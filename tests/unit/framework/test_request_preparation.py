@@ -4,23 +4,23 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.budget.providers import tenant_budget_context
-from framework.database.base import PromptBlockDefinition
-from framework.execution.request_preparation import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.execution.request_preparation import (
     _render_page_context,
     _render_selection_context,
     build_request_context,
     fetch_user_profile,
 )
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.extensions import (
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.extensions import (
     ExtensionContributionError,
     RequestUserProfile,
     register_request_user_profile_provider,
 )
-from framework.plugins.request_profiles import request_user_profile_provider_registry
-from framework.settings.settings_service import SettingsService
+from agentflow_core.plugins.request_profiles import request_user_profile_provider_registry
+from agentflow_core.settings.settings_service import SettingsService
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture
 

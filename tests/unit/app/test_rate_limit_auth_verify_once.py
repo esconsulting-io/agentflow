@@ -17,16 +17,16 @@ import jwt
 import pytest
 from starlette.requests import Request
 
-from app.middleware import rate_limit
-from app.middleware.auth import (
+from agentflow_core.app.middleware import rate_limit
+from agentflow_core.app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
     routing as auth_routing,
     tenant as auth_tenant,
 )
-import config.settings as config_settings
-from framework.security.jwks import AsyncJwksCache
-from framework.utils.principal_ref import PrincipalRef
+import agentflow_core.config.settings as config_settings
+from agentflow_core.security.jwks import AsyncJwksCache
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LEGACY_AUTH0_ISSUER
 
 _HEAVY_SCOPE_PATH = "/api/v1/batches"
@@ -66,7 +66,7 @@ async def _drive_middleware(scope: dict[str, object]) -> int:
         if message["type"] == "http.response.start":
             statuses.append(int(message["status"]))
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     middleware = rate_limit.HeavyRouteRateLimitMiddleware(_app, routes=app.routes, limit_per_minute=10)
     await middleware(scope, _receive, _send)
@@ -122,7 +122,7 @@ def _credentials(token: str) -> HTTPAuthorizationCredentials:
 
 @pytest.mark.protected_behavior("security-0232")
 async def test_user_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
@@ -167,7 +167,7 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
 
 @pytest.mark.protected_behavior("security-0230")
 async def test_machine_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
@@ -209,7 +209,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
 
 @pytest.mark.protected_behavior("security-0226")
 async def test_auth_service_token_verified_exactly_once_across_middleware_and_principal(legacy_auth0, monkeypatch):
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
@@ -255,7 +255,7 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
 @pytest.mark.protected_behavior("security-0233")
 async def test_user_token_verified_exactly_once_with_get_current_user(legacy_auth0, monkeypatch):
     """Heavy routes use ``get_current_user``; it must reuse the cached verify."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)
@@ -295,7 +295,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(legacy_aut
 @pytest.mark.protected_behavior("security-0228")
 async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, monkeypatch):
     """A cache entry is reused ONLY for the byte-for-byte identical token."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
 
@@ -344,7 +344,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(legacy_auth0, 
 @pytest.mark.protected_behavior("security-0231")
 async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(legacy_auth0, monkeypatch):
     """No middleware ran (no cache) → the dependency verifies exactly once."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
 
@@ -372,7 +372,7 @@ async def test_forged_token_cannot_mint_bucket_and_dependency_still_401s(legacy_
     """A token whose signature cannot be verified buckets on the peer IP (no
     spoofed tenant) AND is rejected by the dependency. The #386 guarantee holds:
     nothing the limiter wrote can turn an unverifiable token into a principal."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     _patch_tenant_binding(monkeypatch)
     monkeypatch.setattr(rate_limit, "get_shared_redis", _no_redis)

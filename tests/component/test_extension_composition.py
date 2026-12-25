@@ -8,16 +8,16 @@ from types import ModuleType
 
 import pytest
 
-from config import settings as config_settings
-from framework.content_sources.registry import ExtensionRegistry, extension_registry
-from framework.extensions import AgentFlowExtension
-from framework.extensions.contributions import (
+from agentflow_core.config import settings as config_settings
+from agentflow_core.content_sources.registry import ExtensionRegistry, extension_registry
+from agentflow_core.extensions import AgentFlowExtension
+from agentflow_core.extensions.contributions import (
     extension_contribution_registry,
     register_agent_tool_defaults,
     register_readiness_check,
 )
-from framework.extensions.loader import ExtensionLoadError, load_configured_extensions, load_extensions
-from framework.plugins.registry import plugin_registry
+from agentflow_core.extensions.loader import ExtensionLoadError, load_configured_extensions, load_extensions
+from agentflow_core.plugins.registry import plugin_registry
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def test_configured_composition_runs_readiness_checks_once_per_process(
     monkeypatch.setattr(
         config_settings.settings,
         "AGENTFLOW_FIRST_PARTY_MODULES",
-        ("framework.first_party.brand", "framework.first_party.model_council"),
+        ("agentflow_core.first_party.brand", "agentflow_core.first_party.model_council"),
     )
     extension_registry.restore(extension_registry.snapshot())
 

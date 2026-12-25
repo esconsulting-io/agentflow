@@ -12,13 +12,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.agent_start_service import _ExecutionLifecycle, guard_conversation_turn_serialization
-from framework.channels.runtime import ChannelRuntimeRequest
-from framework.conversation_management.conversation_service import ConversationService
-from framework.slack import agent_bridge
-from framework.slack.agent_bridge import SLACK_QUEUED_TURN_EXPIRED_TEXT, SLACK_QUEUED_TURN_STATUS, SlackAgentBridge
-from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
-from framework.slack.events import SlackTurn, normalize_slack_event
+from agentflow_core.app.agent_start_service import _ExecutionLifecycle, guard_conversation_turn_serialization
+from agentflow_core.channels.runtime import ChannelRuntimeRequest
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.slack import agent_bridge
+from agentflow_core.slack.agent_bridge import SLACK_QUEUED_TURN_EXPIRED_TEXT, SLACK_QUEUED_TURN_STATUS, SlackAgentBridge
+from agentflow_core.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
+from agentflow_core.slack.events import SlackTurn, normalize_slack_event
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

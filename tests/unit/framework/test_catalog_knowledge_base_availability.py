@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.catalog_authoring import content_catalog_store as catalog_mixin_module
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
+from agentflow_core.catalog_authoring import content_catalog_store as catalog_mixin_module
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseOwnerError
 
 
 class _Result:

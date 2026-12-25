@@ -95,10 +95,11 @@ RULE = Rule(
     fix=(
         "Let cancellation propagate: catch `asyncio.CancelledError` in its own clause, do the cleanup, then `raise`. "
         "A write that must finish even when cancelled goes through `await_cancellation_safe(...)`; owned child tasks "
-        "are stopped with `cancel_and_drain(...)` (framework.utils.async_tasks). To carry the exception across a task "
+        "are stopped with `cancel_and_drain(...)` (agentflow_core.utils.async_tasks). To "
+        "carry the exception across a task "
         "or generator boundary, bind it (`as exc`) and hand it to the owner that re-raises it."
     ),
-    example="framework/agents/agent.py:4831",
+    example="agentflow_core/agents/agent.py:4831",
     rationale=(
         "A swallowed CancelledError turns a user stop, a client disconnect or a shutdown into a silent no-op: the task "
         "keeps running, TaskGroup and timeout() lose track of it, and the caller never learns it was cancelled."

@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.plans import MAX_PLAN_STEP_CONTENT_CHARS, MAX_PLAN_STEPS, MAX_PLAN_TITLE_CHARS
-from framework.exceptions import ToolError
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal import planning
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.plans import MAX_PLAN_STEP_CONTENT_CHARS, MAX_PLAN_STEPS, MAX_PLAN_TITLE_CHARS
+from agentflow_core.bundled.tools.internal import planning
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 

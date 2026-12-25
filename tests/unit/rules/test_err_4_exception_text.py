@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def _domain_error_subclasses() -> set[str]:
     unread = {
         path: path.read_text(encoding="utf-8")
-        for directory in ("app", "framework", "agentflow_core", "agents", "tools", "connection_providers")
+        for directory in ("agentflow_core",)
         for path in (ROOT / directory).rglob("*.py")
     }
     bases: dict[str, set[str]] = {}

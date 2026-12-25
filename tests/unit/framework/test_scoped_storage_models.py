@@ -4,7 +4,7 @@ from importlib import import_module
 
 from sqlalchemy import CheckConstraint, UniqueConstraint
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
     TenantMappingModel,

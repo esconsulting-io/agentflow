@@ -54,15 +54,15 @@ PACKAGES = (
     "tools",
 )
 ENTRYPOINTS = ("main",)
-_SKIP_PARTS = frozenset({"__pycache__", "tests"})
+_SKIP_PARTS = frozenset({"__pycache__", "tests", "scripts", "migrations"})
 _IMPORT_TIMEOUT_SECONDS = 300
 # Modules that only run inside a host which sets up their context first. They stay in the cycle graph; they are not
 # cold-imported alone because they fail by design outside that host. Each pattern needs its reason.
 HOST_RUN_MODULES: dict[str, str] = {
     "agentflow_core.migrations.*": "Frozen migration code requires the Alembic environment",
-    "framework.extensions.alembic.env": "Alembic's env script: runs only under alembic, which provides context.config",
+    "agentflow_core.extensions.alembic.env": "Alembic's env script: requires Alembic context.config",
     "agentflow_core.bundled.connection_providers.*.tools": (
-        "framework.tools.connection_providers imports a provider's tools only after registering its manifest, "
+        "agentflow_core.tools.connection_providers imports a provider's tools only after registering its manifest, "
         "which their Connection(...) requirements look up at import time"
     ),
 }
@@ -73,7 +73,7 @@ def first_party_modules(root: Path = _ROOT) -> dict[str, Path]:
     for package in PACKAGES:
         for path in sorted((root / package).rglob("*.py")):
             relative = path.relative_to(root)
-            if _SKIP_PARTS & set(relative.parts):
+            if _SKIP_PARTS & set(relative.parts) or relative.is_relative_to("agentflow_core/bundled/prompts"):
                 continue
             parts = relative.with_suffix("").parts
             if parts[-1] == "__init__":
@@ -143,12 +143,12 @@ def _is_package_name(module: str, known: set[str]) -> bool:
 
 # Modules that execute other first-party files by path while they are being imported. The static graph cannot see
 # those imports, so each such file counts as an import-time edge of its loader (a cycle through it is a real cycle).
-# framework.prompts.blocks runs prompt discovery at import time, which execs every dynamic PROMPT.py it finds.
+# agentflow_core.prompts.blocks runs prompt discovery at import time, which execs every dynamic PROMPT.py it finds.
 DYNAMIC_IMPORTERS: dict[str, tuple[str, ...]] = {
-    "framework.prompts.blocks": (
-        "framework/prompts/builtins/dynamic/*/PROMPT.py",
-        "prompts/dynamic/*/PROMPT.py",
-        "content_packs/*/prompts/dynamic/*/PROMPT.py",
+    "agentflow_core.prompts.blocks": (
+        "agentflow_core/prompts/builtins/dynamic/*/PROMPT.py",
+        "agentflow_core/bundled/prompts/dynamic/*/PROMPT.py",
+        "agentflow_core/bundled/content_packs/*/prompts/dynamic/*/PROMPT.py",
     ),
 }
 
@@ -156,7 +156,12 @@ DYNAMIC_IMPORTERS: dict[str, tuple[str, ...]] = {
 # Of those, the bundled-content files are discovered only when bundled content is enabled
 # (AGENTFLOW_DEFAULT_CONTENT_ENABLED, AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED). Cycles count them; layer contracts,
 # which describe an installation with bundled content off, do not.
-CONTENT_GATED_PATTERNS = frozenset({"prompts/dynamic/*/PROMPT.py", "content_packs/*/prompts/dynamic/*/PROMPT.py"})
+CONTENT_GATED_PATTERNS = frozenset(
+    {
+        "agentflow_core/bundled/prompts/dynamic/*/PROMPT.py",
+        "agentflow_core/bundled/content_packs/*/prompts/dynamic/*/PROMPT.py",
+    }
+)
 
 
 def dynamically_imported_files(loader: str, root: Path = _ROOT, *, include_gated: bool = True) -> list[Path]:
@@ -265,7 +270,7 @@ class LayerContract:
 # boundary at runtime, lifespan included.
 LAYER_CONTRACTS = (
     LayerContract(
-        name="framework/app load no bundled content",
+        name="agentflow_core/app load no bundled content",
         sources=("framework", "app"),
         forbidden=(
             "agentflow_core.bundled",
@@ -277,7 +282,7 @@ LAYER_CONTRACTS = (
             "migrations",
         ),
         exceptions={
-            "framework.extensions.alembic.env": (
+            "agentflow_core.extensions.alembic.env": (
                 "Alembic's env script for the bundled migration history; runs only under alembic, never in the app "
                 "(rule LAYER-1/bundled-content baselines no edge for it)"
             ),
@@ -287,6 +292,14 @@ LAYER_CONTRACTS = (
 
 
 def _top(module: str) -> str:
+    """Classify canonical names by architectural layer, including synthetic fixture graphs."""
+    if module == "agentflow_core" or module.startswith("agentflow_core."):
+        child = module.partition(".")[2].partition(".")[0]
+        if child == "bundled":
+            return "agentflow_core.bundled"
+        if child in {"app", "config", "scripts", "main", "sandbox", "migrations"}:
+            return child
+        return "framework"
     return module.partition(".")[0]
 
 
@@ -499,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         failed = True
 
     if worker is not None:
-        scope = set(modules) if args.scope == "all" else {*ENTRYPOINTS, *members} & set(modules)
+        scope = set(modules) if args.scope == "all" else {"agentflow_core.main", *ENTRYPOINTS, *members} & set(modules)
         index, count = args.shard
         targets = sorted(module for module in scope if not is_host_run(module))[index - 1 :: count]
         started = time.monotonic()

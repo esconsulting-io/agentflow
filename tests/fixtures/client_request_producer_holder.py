@@ -6,12 +6,12 @@ import json
 import sys
 from uuid import uuid4
 
-from framework import cancellation
-from framework.batch import client_request_cancellation
-from framework.context.call_registration import register_call
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import set_current_tenant
-from framework.execution import root_turn, root_turn_authority, root_turn_leases
+from agentflow_core import cancellation
+from agentflow_core.batch import client_request_cancellation
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.execution import root_turn, root_turn_authority, root_turn_leases
 from tests.fixtures.principals import set_full_context_fixture
 
 

@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.agents.tool_runners import _background_child_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-import framework.first_party.builtins.attachment_reads  # noqa: F401
-from framework.tools.registry import tool_registry
-import tools.attachments.view_file  # noqa: F401
-import tools.conversations.message_agent  # noqa: F401
-import tools.internal.ask_question  # noqa: F401
-import tools.internal.background_sub_agents  # noqa: F401
-import tools.internal.retrieval  # noqa: F401
-import tools.knowledge.read_kb_document  # noqa: F401
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.agents.tool_runners import _background_child_context
+import agentflow_core.bundled.tools.attachments.view_file  # noqa: F401
+import agentflow_core.bundled.tools.conversations.message_agent  # noqa: F401
+import agentflow_core.bundled.tools.internal.ask_question  # noqa: F401
+import agentflow_core.bundled.tools.internal.background_sub_agents  # noqa: F401
+import agentflow_core.bundled.tools.internal.retrieval  # noqa: F401
+import agentflow_core.bundled.tools.knowledge.read_kb_document  # noqa: F401
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+import agentflow_core.first_party.builtins.attachment_reads  # noqa: F401
+from agentflow_core.tools.registry import tool_registry
 
 _SUB_AGENT_CONTROLS = {"get_agent_progress", "stop_agent"}
 

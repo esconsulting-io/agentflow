@@ -19,28 +19,28 @@ import uuid
 
 import pytest
 
-from app.endpoints.chat_replay import _workflow_run_record_payload
-from framework.context.tool_context import clear_context, get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import ArtifactInstance, ArtifactModel
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.plugins.workflow_events import (
+from agentflow_core.app.endpoints.chat_replay import _workflow_run_record_payload
+from agentflow_core.bundled.tools.goals import primitives
+from agentflow_core.bundled.tools.workflows import events as workflow_events
+from agentflow_core.bundled.tools.workflows.events import search_workflow_events
+from agentflow_core.context.tool_context import clear_context, get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.goals import primitives
-from tools.workflows import events as workflow_events
-from tools.workflows.events import search_workflow_events
 
 pytestmark = [
     pytest.mark.integration,

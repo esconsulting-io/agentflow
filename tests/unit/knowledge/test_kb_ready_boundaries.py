@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.asgi import app
+from agentflow_core.app.asgi import app
 
 
 def test_knowledge_base_creation_has_one_queued_job_contract_in_openapi() -> None:
@@ -17,7 +17,7 @@ def test_knowledge_base_creation_has_one_queued_job_contract_in_openapi() -> Non
 
 
 def test_all_runtime_kb_loaders_require_active_rows() -> None:
-    from framework.knowledge import catalog as registry, kb_lookup, knowledge_base as knowledge_base_module
+    from agentflow_core.knowledge import catalog as registry, kb_lookup, knowledge_base as knowledge_base_module
 
     sources = [
         kb_lookup.__file__,

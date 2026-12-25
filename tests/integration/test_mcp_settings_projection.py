@@ -5,8 +5,8 @@ import json
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import mcp_servers
-from framework.mcp.service import McpService
+from agentflow_core.app.endpoints import mcp_servers
+from agentflow_core.mcp.service import McpService
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     create_job,
     defer_processing_job,
     get_pending_jobs,
@@ -15,10 +15,10 @@ from framework.batch.job_store import (
     mark_processing,
     recover_stale_batch_jobs,
 )
-from framework.database.connection import get_database
-from framework.job_admission import JobMetadata
-from framework.workers import batch_worker
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.database.connection import get_database
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.workers import batch_worker
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

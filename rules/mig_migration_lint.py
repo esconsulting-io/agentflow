@@ -38,7 +38,7 @@ from rules.engine.repo import Repo
 VERSIONS = "agentflow_core/migrations/versions"
 # Revisions numbered at or below this are frozen history and are not linted.
 WATERMARK = 453
-# Tables that grow with traffic (framework/database/table_lifecycle.py growth classes; see migrations/README.md).
+# Tables that grow with traffic (agentflow_core/database/table_lifecycle.py growth classes; see migrations/README.md).
 HOT_TABLES = (
     # one or more rows per provider request
     "llm_usage_events",
@@ -73,7 +73,7 @@ HOT_TABLE_HISTORY = {
 }
 # A hot-table statement passed (as the second argument or ``statement=``) to one of these calls is batched.
 BATCHED_REWRITE_CALLS = frozenset({"backfill_v1.run_batched", "run_batched"})
-FORBIDDEN_IMPORT_ROOTS = frozenset({"framework", "app", "config", "tools"})
+FORBIDDEN_IMPORT_ROOTS = frozenset({"agentflow_core", "framework", "app", "config", "tools"})
 
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
 # Alembic runner modules: env.py and connection_envelope.py read operator settings, schema_contract.py reads ORM
@@ -223,6 +223,8 @@ def imports(tree: ast.Module) -> Iterator[tuple[int, str]]:
         else:
             continue
         for module in modules:
+            if module == "agentflow_core.migrations" or module.startswith("agentflow_core.migrations."):
+                continue
             if module.split(".")[0] in FORBIDDEN_IMPORT_ROOTS:
                 yield node.lineno, f"imports live code {module!r}"
 
@@ -471,7 +473,8 @@ RULES = [
         fixtures="mig_lint_imports",
         fix=(
             "Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live "
-            "framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new "
+            "agentflow_core/app/config/tools code. A helper revisions already import is "
+            "hash-locked: freeze it in a new "
             "_v2 module, or change it under the migration-history-change label with an upgrade proof."
         ),
         example="agentflow_core/migrations/frozen_0366_kb_vectors_v1.py",

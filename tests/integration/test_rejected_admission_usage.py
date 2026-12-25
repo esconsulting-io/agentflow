@@ -5,10 +5,10 @@ from decimal import Decimal
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_authority import ReservationDenied
-from framework.budget.funder_enrollment import enroll_funder
-from framework.llm.billing.usage_recording import record_provider_attempt_failure
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_authority import ReservationDenied
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.llm.billing.usage_recording import record_provider_attempt_failure
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_enrollment import enrollment_stack
 

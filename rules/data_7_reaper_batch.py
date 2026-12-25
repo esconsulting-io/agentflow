@@ -45,10 +45,10 @@ RULE = Rule(
     scope=PRODUCTION,
     fix=(
         "Select at most `:limit` keys `FOR UPDATE SKIP LOCKED` in a CTE and delete those, then run the statement "
-        "through `framework.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, "
+        "through `agentflow_core.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, "
         "`backlog_may_remain`)."
     ),
-    example="framework/workers/scheduled_job_handlers.py:162",
+    example="agentflow_core/workers/scheduled_job_handlers.py:162",
     rationale=(
         "A retention delete runs over a backlog that, after an outage or on first deploy, is the whole table. One "
         "unbounded statement holds row locks and builds WAL in proportion to it, and two replicas running the same "

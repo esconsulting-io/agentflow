@@ -108,8 +108,8 @@ async def seed_source_inventory() -> str:
     """Create database-only inventory state; object-storage downloads are provider-bound."""
     import sqlalchemy as sa
 
-    from framework.database.connection import get_async_session
-    from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.knowledge.source_files import SourceFileInput, register_source_files_in_session
 
     name = "Load test source inventory"
     async with get_async_session() as session:
@@ -163,7 +163,7 @@ async def seed_icon(client: httpx.AsyncClient) -> str:
 
 async def seed_attachment_metadata(client: httpx.AsyncClient) -> str:
     """Seed display metadata only; the load profile does not read object storage."""
-    from framework.attachments import save_attachment_metadata
+    from agentflow_core.attachments import save_attachment_metadata
 
     filename = "load-test-metadata.txt"
     response = await client.get("/api/v1/attachments", params={"query": filename, "limit": 1})
@@ -194,14 +194,14 @@ async def seed_evaluation_reads(agent_id: str) -> dict[str, str]:
     """Persist an explicitly cancelled run for database-only reads; dispatch no model calls."""
     from sqlalchemy import select
 
-    from app.middleware.auth.dependencies import _get_dev_user
-    from framework.database.connection import get_async_session
-    from framework.database.migration_models import EvaluationQuestionSet
-    from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-    from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-    from framework.evals.run_models import EvaluationModelConfig
-    from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-    from framework.llm.reasoning import ReasoningConfig
+    from agentflow_core.app.middleware.auth.dependencies import _get_dev_user
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.database.migration_models import EvaluationQuestionSet
+    from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+    from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+    from agentflow_core.evals.run_models import EvaluationModelConfig
+    from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+    from agentflow_core.llm.reasoning import ReasoningConfig
 
     principal = await _get_dev_user()
     async with get_async_session() as session:
@@ -246,7 +246,7 @@ async def seed(
     if not api_only and os.getenv("ENVIRONMENT") == "local" and os.getenv("DEV_AUTH_BYPASS") == "true":
         from sqlalchemy import text
 
-        from framework.database.connection import get_async_session
+        from agentflow_core.database.connection import get_async_session
 
         async with get_async_session() as session:
             marker = await session.scalar(text("SELECT current_setting('agentflow_load.run', true)"))
@@ -311,8 +311,8 @@ async def seed(
 
 async def refresh_reporting() -> None:
     """Run the normal reporting worker before measuring the worker-free API."""
-    from framework.billing.usage_summary import handle_usage_summary_daily
-    from framework.database.connection import close_database, tenant_context
+    from agentflow_core.billing.usage_summary import handle_usage_summary_daily
+    from agentflow_core.database.connection import close_database, tenant_context
 
     tenant = os.environ["TENANT"]
     try:

@@ -4,9 +4,9 @@ import uuid
 
 import pytest
 
-from config import settings as config_settings
-from framework.execution import request_lock
-from framework.utils import redis_pool
+from agentflow_core.config import settings as config_settings
+from agentflow_core.execution import request_lock
+from agentflow_core.utils import redis_pool
 from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = pytest.mark.integration

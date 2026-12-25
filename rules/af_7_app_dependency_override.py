@@ -1,6 +1,7 @@
 """AF-7/app-dependency-override: a test writes the global app's ``dependency_overrides`` by hand.
 
-``app.asgi.app`` is one object for the whole worker. An override a test installs and forgets (or removes with
+``agentflow_core.app.asgi.app`` is one object for the whole worker. An override a test
+installs and forgets (or removes with
 ``pop`` after an earlier test's override was in place) authenticates or fakes a dependency for every later test, so
 results depend on order. Tests install overrides through ``api_client(principal=...)`` / ``act_as`` and
 ``app_dependency_overrides`` (``tests/fixtures/api_client.py``), which put back exactly what they found. Shared
@@ -13,9 +14,12 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator
 
+from agentflow_core._legacy_names import old_name
 from rules.engine.api import TESTS, Rule, SourceFile, Visitor
 
-_GLOBAL_APP_MODULES = frozenset({"app.asgi", "main"})
+_GLOBAL_APP_MODULES = frozenset(
+    {"agentflow_core.app.asgi", old_name("agentflow_core.app.asgi"), "agentflow_core.main", "main"}
+)
 
 
 def _global_names(file: SourceFile) -> tuple[set[str], set[str]]:
@@ -26,7 +30,7 @@ def _global_names(file: SourceFile) -> tuple[set[str], set[str]]:
         for alias in node.names:
             if node.module in _GLOBAL_APP_MODULES and alias.name == "app":
                 apps.add(alias.asname or "app")
-            if node.module == "app" and alias.name == "asgi":
+            if node.module in {"agentflow_core.app", "app"} and alias.name == "asgi":
                 modules.add(alias.asname or "asgi")
     for node in file.of(ast.Import):
         for alias in node.names:

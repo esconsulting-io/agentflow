@@ -8,13 +8,13 @@ from uuid import uuid4
 from PIL import Image
 import pytest
 
-from framework import file_views
-from framework.agents import _prompt_mixin
-from framework.agents.agent import Agent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.litellm_service import LiteLLMService
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
+from agentflow_core import file_views
+from agentflow_core.agents import _prompt_mixin
+from agentflow_core.agents.agent import Agent
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.llm.billing import usage_recording
+from agentflow_core.llm.billing import usage_recording
 
 
 @pytest.fixture(autouse=True)

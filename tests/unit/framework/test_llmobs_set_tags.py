@@ -22,8 +22,8 @@ from typing import Any
 
 import pytest
 
-from framework.observability import llmobs
-from framework.observability._noop import NoOpSpan
+from agentflow_core.observability import llmobs
+from agentflow_core.observability._noop import NoOpSpan
 
 
 class _RecordingSpan:
@@ -60,7 +60,7 @@ def test_span_capture_policy_covers_creation_and_later_annotations(monkeypatch, 
     from contextlib import nullcontext
     from unittest.mock import Mock
 
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     exporter = Mock()
     span = _RecordingSpan()

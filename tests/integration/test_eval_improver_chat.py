@@ -15,12 +15,12 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, text, update
 
-from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_AGENT_NAME
-from agents.resource_author_agent import ResourceAuthorAgent
-from app import agent_chat_execution
-from app.api_errors import ApiError, api_error_handler
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     agents as agents_endpoint,
     artifact_types as artifact_types_endpoint,
     artifacts as artifacts_endpoint,
@@ -29,28 +29,28 @@ from app.endpoints import (
     skills as skills_endpoint,
     tools as tools_endpoint,
 )
-from app.endpoints.shared import BaseAgentRequest
-from app.eval_improvement import (
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.eval_improvement import (
     API_PREFIX,
     READ_ROUTES,
     RUN_REPORT_ROUTE,
     ApplicationEvalImprovement,
     register_eval_improvement,
 )
-from app.middleware.auth import get_current_principal, get_current_user
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agent_catalog import shared_registry
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.batch import job_store
-from framework.batch.job_store import mark_completed, mark_processing
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.content_provenance import content_trust_label
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_store import mark_completed, mark_processing
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_AGENT_NAME
+from agentflow_core.bundled.agents.resource_author_agent import ResourceAuthorAgent
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.content_provenance import content_trust_label
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context
+from agentflow_core.database.migration_models import (
     AgentTools,
     ArtifactInstance,
     ConversationRun,
@@ -58,28 +58,28 @@ from framework.database.migration_models import (
     ExecutionMetric,
     ToolModel,
 )
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.improvement import eval_improvement_runtime_slot
-from framework.evals.judge_contract import EVALUATION_JUDGE_ROLE
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.exceptions import ToolError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.approval_models import ApprovalStatus
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.request_capture import _redacted_canonical_bytes, _sha256
-from framework.tools import executable_approval
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.execution_safety import conversation_untrusted_sources, record_untrusted_content
-from framework.tools.tool_service import ToolService
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.improvement import eval_improvement_runtime_slot
+from agentflow_core.evals.judge_contract import EVALUATION_JUDGE_ROLE
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.request_capture import _redacted_canonical_bytes, _sha256
+from agentflow_core.tools import executable_approval
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.execution_safety import conversation_untrusted_sources, record_untrusted_content
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -609,7 +609,7 @@ async def test_concurrent_reads_each_run_as_their_own_caller(improver, monkeypat
     async def caller(principal: AuthenticatedPrincipal = Depends(get_current_principal)) -> str:
         return principal.user_id
 
-    monkeypatch.setattr("app.eval_improvement.READ_ROUTES", ("/caller",))
+    monkeypatch.setattr("agentflow_core.app.eval_improvement.READ_ROUTES", ("/caller",))
     runtime = ApplicationEvalImprovement(api)
     other = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"other-{uuid4().hex}"), tenant_name=improver.tenant_name

@@ -10,10 +10,10 @@ import zipfile
 from fastapi import HTTPException, Request, UploadFile
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import create_from_files
-from framework.knowledge.upload_staging import safe_extract_zip
-from framework.knowledge_errors import ZipExtractionError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import create_from_files
+from agentflow_core.knowledge.upload_staging import safe_extract_zip
+from agentflow_core.knowledge_errors import ZipExtractionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -471,7 +471,7 @@ async def test_explicit_pdf_choice_skips_automatic_provider_discovery(monkeypatc
 
 @pytest.mark.asyncio
 async def test_unavailable_explicit_vision_model_rejects_before_staging_or_creation(monkeypatch):
-    from framework.llm.tenant_model_policy import TenantModelPolicyError
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 
     reason = "Selected vision model is disabled."
     select = AsyncMock(side_effect=TenantModelPolicyError(reason))

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest
 
 
 @pytest.mark.parametrize(

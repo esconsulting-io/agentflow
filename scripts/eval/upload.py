@@ -28,7 +28,7 @@ import uuid
 from dotenv import load_dotenv
 import httpx
 
-from framework.security.redaction import redact_value
+from agentflow_core.security.redaction import redact_value
 from scripts.eval.provider_unavailable import normalize_verdict
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,

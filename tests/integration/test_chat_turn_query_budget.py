@@ -11,10 +11,10 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
-from framework.settings.settings_service import get_settings_service
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.integration.test_conversation_system_prompt_frozen import (  # noqa: F401
     _TIMEZONE,
     _Conversation,

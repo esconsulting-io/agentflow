@@ -10,12 +10,12 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import llm
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import get_model_provider
-from framework.llm.provider_model_access import ProviderModelAccess
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.app.endpoints import llm
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import get_model_provider
+from agentflow_core.llm.provider_model_access import ProviderModelAccess
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
@@ -41,7 +41,7 @@ def provider_lists_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
     async def resolve_access(*, model_ids, **_kwargs):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
-    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("agentflow_core.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
 
 
 async def test_one_anthropic_key_lists_and_resolves_only_anthropic_models(

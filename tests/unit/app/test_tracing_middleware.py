@@ -28,11 +28,11 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
-from app.middleware import tracing_middleware
-from app.middleware.request_size_limit import RequestSizeLimitMiddleware
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY, TracingMiddleware
-from framework.logging.enhanced_logger import request_id_var
-from framework.observability import tracing
+from agentflow_core.app.middleware import tracing_middleware
+from agentflow_core.app.middleware.request_size_limit import RequestSizeLimitMiddleware
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY, TracingMiddleware
+from agentflow_core.logging.enhanced_logger import request_id_var
+from agentflow_core.observability import tracing
 
 _SSE_CHUNKS = [
     b"event: token\ndata: first\n\n",

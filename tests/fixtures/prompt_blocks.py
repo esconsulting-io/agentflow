@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from framework.database.base import PromptBlockData
+from agentflow_core.database.base import PromptBlockData
 
 _CREATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

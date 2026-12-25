@@ -10,14 +10,14 @@ from typing import Any
 
 import pytest
 
-from framework.tools.sandbox import sugarbun_pool
-from framework.tools.sandbox.sugarbun_pool import (
+from agentflow_core.tools.sandbox import sugarbun_pool
+from agentflow_core.tools.sandbox.sugarbun_pool import (
     SugarbunPoolLimits,
     SugarbunToolError,
     SugarbunToolTimeout,
     SugarbunWorkerPool,
 )
-from framework.tools.sandbox.sugarbun_sdk import toolkit_bundle_source
+from agentflow_core.tools.sandbox.sugarbun_sdk import toolkit_bundle_source
 
 
 class _SugarbunError(Exception):
@@ -392,8 +392,8 @@ async def test_worker_start_counts_against_the_call_deadline(slow_step: str) -> 
 
 
 async def test_a_missing_sugarbun_install_is_a_configuration_result(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
-    from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
+    from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
+    from agentflow_core.tools.sandbox.sugarbun_executor import execute_sugarbun_export
 
     monkeypatch.setitem(sys.modules, "sugarbun", None)
     result = await execute_sugarbun_export(

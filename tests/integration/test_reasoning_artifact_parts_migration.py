@@ -8,11 +8,11 @@ from alembic import command
 import pytest
 import sqlalchemy as sa
 
-from framework.conversations.history_rebuilder import _HistoryRebuilder
-from framework.database.base import ConversationPartData
-from framework.llm.model_dispatch import _fence_reasoning_artifacts
-from framework.llm.providers.responses import messages_to_responses_input
-from framework.llm.reasoning import reasoning_tools_digest
+from agentflow_core.conversations.history_rebuilder import _HistoryRebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.llm.model_dispatch import _fence_reasoning_artifacts
+from agentflow_core.llm.providers.responses import messages_to_responses_input
+from agentflow_core.llm.reasoning import reasoning_tools_digest
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

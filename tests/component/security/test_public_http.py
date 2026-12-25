@@ -11,8 +11,8 @@ import httpx
 import httpx2
 import pytest
 
-from framework.mcp import client as mcp_client, oauth_flow
-from framework.security import url_safety
+from agentflow_core.mcp import client as mcp_client, oauth_flow
+from agentflow_core.security import url_safety
 
 
 def _addresses(address: str):

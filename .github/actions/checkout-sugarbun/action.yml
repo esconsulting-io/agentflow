@@ -1,6 +1,6 @@
 name: Check out SugarBun
 description: >-
-  Check out esconsulting-io/sugarbun at the commit pinned in sandbox/sugarbun.ref, the one source of the
+  Check out esconsulting-io/sugarbun at the commit pinned in agentflow_core/sandbox/sugarbun.ref, the one source of the
   SugarBun ref for CI and image publishing. Run it after checking out this repository.
 inputs:
   token:
@@ -17,9 +17,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        ref="$(cat sandbox/sugarbun.ref)"
+        ref="$(cat agentflow_core/sandbox/sugarbun.ref)"
         if [[ ! "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
-          echo "::error::sandbox/sugarbun.ref must hold one 40-character commit SHA"
+          echo "::error::agentflow_core/sandbox/sugarbun.ref must hold one 40-character commit SHA"
           exit 1
         fi
         echo "ref=${ref}" >> "$GITHUB_OUTPUT"

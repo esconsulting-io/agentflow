@@ -3,7 +3,7 @@ from io import BytesIO
 from PIL import Image
 import pytest
 
-from framework.slack.app_provisioning import prepare_slack_icon
+from agentflow_core.slack.app_provisioning import prepare_slack_icon
 
 
 @pytest.mark.parametrize(

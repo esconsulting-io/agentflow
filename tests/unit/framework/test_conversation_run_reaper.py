@@ -12,13 +12,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.conversation_management.conversation_service import (
+from agentflow_core.conversation_management.conversation_service import (
     ORPHANED_RUN_ERROR_INFO,
     STALE_CONVERSATION_RUN_AFTER,
     ConversationService,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.workers import conversation_run_reaper
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.workers import conversation_run_reaper
 
 
 async def test_reaper_wakes_every_recovered_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,10 +60,10 @@ async def test_reaper_continues_after_a_failed_notification(monkeypatch: pytest.
 async def test_sweep_orphaned_runs_cuts_off_at_the_heartbeat_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """The sweep must select on missed heartbeats and write the shared recovery shape."""
     fail_stale = AsyncMock(return_value=[])
-    monkeypatch.setattr("framework.conversation_management.conversation_service.get_database", AsyncMock())
+    monkeypatch.setattr("agentflow_core.conversation_management.conversation_service.get_database", AsyncMock())
     store = Mock(fail_orphaned_conversation_runs=fail_stale)
     monkeypatch.setattr(
-        "framework.conversation_management.conversation_service.conversation_run_store", Mock(return_value=store)
+        "agentflow_core.conversation_management.conversation_service.conversation_run_store", Mock(return_value=store)
     )
 
     before = utc_now_aware()
@@ -83,18 +83,18 @@ async def test_sweep_orphaned_runs_rejects_a_non_positive_limit() -> None:
 
 async def test_reaper_and_targeted_recovery_write_the_same_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     """A recovered run must not reveal which path noticed it."""
-    from framework.database.base import ConversationRunData
+    from agentflow_core.database.base import ConversationRunData
 
     single = AsyncMock(return_value=None)
     bulk = AsyncMock(return_value=[])
-    monkeypatch.setattr("framework.conversation_management.conversation_service.get_database", AsyncMock())
+    monkeypatch.setattr("agentflow_core.conversation_management.conversation_service.get_database", AsyncMock())
     store = Mock(fail_orphaned_conversation_run=single, fail_orphaned_conversation_runs=bulk)
     monkeypatch.setattr(
-        "framework.conversation_management.conversation_service.conversation_run_store", Mock(return_value=store)
+        "agentflow_core.conversation_management.conversation_service.conversation_run_store", Mock(return_value=store)
     )
 
-    monkeypatch.setattr("framework.execution.run_recovery.get_database", AsyncMock())
-    monkeypatch.setattr("framework.execution.run_recovery.conversation_run_store", Mock(return_value=store))
+    monkeypatch.setattr("agentflow_core.execution.run_recovery.get_database", AsyncMock())
+    monkeypatch.setattr("agentflow_core.execution.run_recovery.conversation_run_store", Mock(return_value=store))
 
     stamped = utc_now_aware() - STALE_CONVERSATION_RUN_AFTER - timedelta(minutes=1)
     run = ConversationRunData(

@@ -6,7 +6,7 @@ import uuid
 import pytest
 from redis.asyncio import Redis
 
-from framework.streaming import capacity
+from agentflow_core.streaming import capacity
 from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

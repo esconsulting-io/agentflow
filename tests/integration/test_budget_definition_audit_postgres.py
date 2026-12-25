@@ -12,20 +12,20 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.active_policy import BudgetCapOverride, get_active_budget_policy_in_session
-from framework.budget.contributions import (
+from agentflow_core.budget.active_policy import BudgetCapOverride, get_active_budget_policy_in_session
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
-from framework.database.connection import tenant_context
-from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
-from framework.plugins.budget_context import BudgetSubject
-from framework.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -148,7 +148,7 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
         return None
 
     monkeypatch.setattr(
-        "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
+        "agentflow_core.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
     )
     provider = "audit-" + uuid.uuid4().hex
     register_scoped_budget_definition_validator(provider, lambda **_kwargs: None)
@@ -217,7 +217,7 @@ async def test_scoped_put_patch_delete_all_audit_budget_changes(monkeypatch):
 
 
 async def test_concurrent_policy_writers_have_one_winner_and_one_audit(monkeypatch):
-    from framework.budget.policy_store import BudgetPolicyConflictError
+    from agentflow_core.budget.policy_store import BudgetPolicyConflictError
 
     async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
@@ -251,7 +251,7 @@ async def test_concurrent_policy_writers_have_one_winner_and_one_audit(monkeypat
 
 
 async def test_user_cap_edit_and_clear_are_audited_atomically(monkeypatch):
-    from framework.budget.user_settings import set_user_monthly_budget
+    from agentflow_core.budget.user_settings import set_user_monthly_budget
 
     async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
@@ -268,7 +268,7 @@ async def test_user_cap_edit_and_clear_are_audited_atomically(monkeypatch):
         async def database():
             return SimpleNamespace(async_session_factory=sessions)
 
-        monkeypatch.setattr("framework.budget.user_settings.get_database", database)
+        monkeypatch.setattr("agentflow_core.budget.user_settings.get_database", database)
         await set_user_monthly_budget("subject", 25.0, updated_by="admin", request_id="set")
         await set_user_monthly_budget("subject", None, updated_by="admin", request_id="clear")
         async with sessions() as session:
@@ -284,7 +284,7 @@ async def test_unrelated_scoped_edit_preserves_unchanged_legacy_budget(monkeypat
         return None
 
     monkeypatch.setattr(
-        "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
+        "agentflow_core.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session", revoke
     )
     async with isolated_definitions(monkeypatch) as sessions:
         legacy_budget = {"monthlyBudgetUsd": "100", "poolEnabled": True}

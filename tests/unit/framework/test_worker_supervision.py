@@ -5,9 +5,9 @@ from contextlib import suppress
 
 import pytest
 
-from framework.database.connection import get_current_tenant
-from framework.workers import supervision
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.workers import supervision
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller, supervise
 
 _real_sleep = asyncio.sleep
 

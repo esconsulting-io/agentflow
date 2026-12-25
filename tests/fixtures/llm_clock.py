@@ -6,7 +6,7 @@ from collections.abc import Iterator
 import contextlib
 from datetime import datetime, timedelta, timezone
 
-from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
+from agentflow_core.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 
 
 class FakeLLMClock:

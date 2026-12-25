@@ -6,16 +6,16 @@ import uuid
 from httpx import AsyncClient
 import pytest
 
-from app.endpoints import approval as approval_endpoints
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.connection import tenant_context
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.approval_models import (
+from agentflow_core.app.endpoints import approval as approval_endpoints
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalRequest,
     ApprovalStatus,
 )
-from framework.tools.approval_manager import ApprovalManager
+from agentflow_core.tools.approval_manager import ApprovalManager
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -526,7 +526,7 @@ async def test_approval_administration_rejects_non_admin_before_accessing_tenant
 async def test_approval_statistics_failure_is_retryable_and_never_a_zero_summary(
     approvals_client, approval_admin, approval_manager, monkeypatch, path, message
 ):
-    from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
+    from agentflow_core.approvals.approval_statistics import ApprovalStatisticsUnavailable
 
     for method in ("get_dashboard_statistics", "get_approval_statistics"):
         monkeypatch.setattr(

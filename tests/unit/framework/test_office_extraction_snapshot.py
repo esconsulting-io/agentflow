@@ -5,9 +5,9 @@ import hashlib
 
 import pytest
 
-from framework.attachments.extracted_text import extract_attachment_text
-from framework.attachments.parsers import MAX_TEXT_LENGTH, ExcelParser, truncate_context_text
-from framework.knowledge.sources.xlsx import read_excel
+from agentflow_core.attachments.extracted_text import extract_attachment_text
+from agentflow_core.attachments.parsers import MAX_TEXT_LENGTH, ExcelParser, truncate_context_text
+from agentflow_core.knowledge.sources.xlsx import read_excel
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -20,7 +20,7 @@ async def test_office_ingestion_derives_preview_and_full_text_from_one_native_pa
     if format_name.startswith("docx"):
         from docx import Document
 
-        from framework.knowledge.sources import docx as source
+        from agentflow_core.knowledge.sources import docx as source
 
         document = Document()
         if format_name == "docx_no_default":
@@ -39,7 +39,7 @@ async def test_office_ingestion_derives_preview_and_full_text_from_one_native_pa
         from pptx import Presentation
         from pptx.util import Inches
 
-        from framework.knowledge.sources import pptx as source
+        from agentflow_core.knowledge.sources import pptx as source
 
         document = Presentation()
         slide = document.slides.add_slide(document.slide_layouts[6])
@@ -49,7 +49,7 @@ async def test_office_ingestion_derives_preview_and_full_text_from_one_native_pa
     else:
         from reportlab.pdfgen.canvas import Canvas
 
-        from framework.attachments import parsers as source
+        from agentflow_core.attachments import parsers as source
 
         document = Canvas(str(path))
         # Keep ordinary visible text on each page, beyond the preview's character budget.
@@ -105,7 +105,7 @@ async def test_excel_full_attachment_and_kb_share_all_sheet_text_and_cell_bounda
     document.close()
     canonical, metadata = await read_excel(str(path), max_rows=None)
     expected_preview = await ExcelParser().parse(str(path))
-    from framework.attachments import parsers
+    from agentflow_core.attachments import parsers
 
     reads = []
     original = parsers.read_native_document

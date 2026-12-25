@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import conversation_changes as changes, conversation_streams
-from framework.database import conversation_stream_notifications as notifications
+from agentflow_core.app.endpoints import conversation_changes as changes, conversation_streams
+from agentflow_core.database import conversation_stream_notifications as notifications
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

@@ -4,10 +4,10 @@ from bs4 import BeautifulSoup
 import pytest
 from yarl import URL
 
-from framework.document_parsing.html_text import extract_html_text
-from framework.knowledge.chunking import get_document_type_config
-from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.security.url_safety import UnsafeUrlError
+from agentflow_core.document_parsing.html_text import extract_html_text
+from agentflow_core.knowledge.chunking import get_document_type_config
+from agentflow_core.knowledge.sources.website import WebsiteKnowledgeSource
+from agentflow_core.security.url_safety import UnsafeUrlError
 
 
 class _Session:
@@ -75,8 +75,10 @@ async def test_seed_page_unsafe_redirect_is_propagated(monkeypatch) -> None:
     async def _raise_unsafe_redirect(*_args, **_kwargs):
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _raise_unsafe_redirect)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr(
+        "agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _raise_unsafe_redirect
+    )
 
     with pytest.raises(UnsafeUrlError, match="non-public"):
         await _source()._fetch_page_content(_Session(), "https://example.test", raise_unsafe=True)
@@ -90,8 +92,10 @@ async def test_discovered_page_unsafe_redirect_is_skipped(monkeypatch) -> None:
     async def _raise_unsafe_redirect(*_args, **_kwargs):
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _raise_unsafe_redirect)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr(
+        "agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _raise_unsafe_redirect
+    )
 
     content, metadata = await _source()._fetch_page_content(_Session(), "https://example.test/page")
 
@@ -133,9 +137,9 @@ async def test_crawl_uses_configured_delay_between_requests(monkeypatch) -> None
     async def _sleep(delay: float) -> None:
         observed_delays.append(delay)
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
-    monkeypatch.setattr("framework.knowledge.sources.website.asyncio.sleep", _sleep)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.asyncio.sleep", _sleep)
 
     source = WebsiteKnowledgeSource(
         "https://example.test",
@@ -183,8 +187,8 @@ async def test_crawl_reuses_fetched_html_for_link_discovery(monkeypatch) -> None
             """,
         )
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
 
     source = WebsiteKnowledgeSource(
         "https://example.test",
@@ -230,8 +234,8 @@ async def test_crawl_queues_links_when_fetched_page_has_no_main_content(monkeypa
             """,
         )
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
 
     source = WebsiteKnowledgeSource(
         "https://example.test",
@@ -264,8 +268,8 @@ async def test_crawl_normalizes_response_url_objects_to_strings(monkeypatch) -> 
             """,
         )
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
 
     source = WebsiteKnowledgeSource(
         "https://example.test",
@@ -292,8 +296,8 @@ async def test_client_shell_uses_only_server_returned_html(monkeypatch) -> None:
             '<div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>',
         )
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch_page)
     source = WebsiteKnowledgeSource(
         "https://example.test",
         max_depth=1,

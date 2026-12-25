@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge import multi_kb_search
-from framework.knowledge.base import Document
-from framework.knowledge.search_models import SearchParams
+from agentflow_core.knowledge import multi_kb_search
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.search_models import SearchParams
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -36,7 +36,7 @@ def _search(monkeypatch, models, rerankers, owners):
 
 
 async def test_rerank_models_overlap_with_a_bound_and_preserve_fused_slots(monkeypatch):
-    monkeypatch.setattr("framework.utils.async_tasks.settings.SEMAPHORE_LIMIT", 2)
+    monkeypatch.setattr("agentflow_core.utils.async_tasks.settings.SEMAPHORE_LIMIT", 2)
     started = {model: asyncio.Event() for model in ("a", "b", "c")}
     release = {model: asyncio.Event() for model in started}
     calls = []

@@ -20,7 +20,7 @@ Both the published Mintlify documentation site (`.mdx` files) and internal engin
 - Navigation structure is defined in `docs.json`, not by file layout; every `.mdx` file must be listed in `docs.json`
 - Use Mintlify components (`<Card>`, `<CardGroup>`, `<Columns>`, `<Tabs>`, `<Accordion>`, `<Steps>`, `<Note>`, `<Warning>`, `<Tip>`) for rich content
 - Use root-relative links without file extensions for internal Mintlify links (`/concepts/agents`, not `../concepts/agents.mdx`)
-- All Python extension examples must import only from the public Extension API (`framework.extensions`, `framework.extensions.api.*`, `app.extension_api`, `app.extension_artifacts`)
+- All Python extension examples must import only from the public Extension API (`agentflow_core.extensions`, `agentflow_core.extensions.api.*`, `agentflow_core.app.extension_api`, `agentflow_core.app.extension_artifacts`)
 - All HTTP operation references (`GET /api/v1/...`) in `concepts/` and `guides/` must exist verbatim in `openapi.json`
 - Never reference customer-specific or non-core concepts (enforced by `scripts/audit_navigation.py`)
 

@@ -5,14 +5,14 @@ import hashlib
 
 import pytest
 
-from framework.artifacts.custom_renderer import CustomArtifactDefinition
-from framework.artifacts.custom_requests import (
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition
+from agentflow_core.artifacts.custom_requests import (
     AGENT_CALL_PATH,
     ArtifactComponentCall,
     content_with_call_result,
     prepare_agent_call,
 )
-from framework.database.base import ArtifactContentConflict
+from agentflow_core.database.base import ArtifactContentConflict
 
 CALL = "/lookup/{artifact_id}"
 BUTTON = '<Button id="lookup" label="Look up" call="/lookup/{artifact_id}" input="{{/query}}" result="{{/answer}}" />'

@@ -14,13 +14,13 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import manifests
-from framework.agents.agent import Agent
-from framework.database.connection import get_database, tenant_context
-from framework.integrations.availability import filter_required_integration_tools
-from framework.tools.assigned_catalog import resolve_assigned_tools
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.endpoints import manifests
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.integrations.availability import filter_required_integration_tools
+from agentflow_core.tools.assigned_catalog import resolve_assigned_tools
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

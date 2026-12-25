@@ -5,7 +5,7 @@ from copy import deepcopy
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.map_content import LayeredMapContent
+from agentflow_core.artifacts.map_content import LayeredMapContent
 
 
 def test_map_layers_validate_real_rows_and_reject_location_cards():

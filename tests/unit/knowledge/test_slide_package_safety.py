@@ -12,10 +12,10 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from framework.document_parsing.pdf_render import RENDER_WIDTH
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge.sources import slide_deck
-from framework.knowledge.sources.slide_package import prepare_render_package
+from agentflow_core.document_parsing.pdf_render import RENDER_WIDTH
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge.sources import slide_deck
+from agentflow_core.knowledge.sources.slide_package import prepare_render_package
 
 
 def svg_deck(svg: bytes, *, declared_extension: str = "svg") -> bytes:

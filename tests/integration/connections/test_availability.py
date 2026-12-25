@@ -19,25 +19,25 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EvalImproverAgent
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import connections as connections_endpoints, shared as shared_endpoint
-from framework.agent_chat_error_classifier import TOOL_FAILURE_USER_MESSAGE
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.connections.availability import agent_connection_availability
-from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, Connection
-from framework.connections.store import OAuthTokenSecret, save_user_oauth_connection
-from framework.database.connection import get_database
-from framework.decorators.tool import tool
-from framework.integrations.manifests import register_connection_provider
-from framework.models.executable import Event, EventType
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
-from framework.streaming.event_json import event_to_public_dict
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agent_chat_error_classifier import TOOL_FAILURE_USER_MESSAGE
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import connections as connections_endpoints, shared as shared_endpoint
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EvalImproverAgent
+from agentflow_core.connections.availability import agent_connection_availability
+from agentflow_core.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, Connection
+from agentflow_core.connections.store import OAuthTokenSecret, save_user_oauth_connection
+from agentflow_core.database.connection import get_database
+from agentflow_core.decorators.tool import tool
+from agentflow_core.integrations.manifests import register_connection_provider
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
+from agentflow_core.streaming.event_json import event_to_public_dict
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.connections import AUTH_HOST, provider_manifest
 from tests.fixtures.prerequisites import session_tenant

@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import pytest
 
-from framework.content_paths import builtin_prompt_root
-from framework.execution_contract import ExecutionType
-from framework.prompts import build_prompt
-from framework.prompts.agent_blocks import get_agent_blocks
-from framework.prompts.discovery import default_prompt_root, discover_prompts
+from agentflow_core.content_paths import builtin_prompt_root
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.prompts import build_prompt
+from agentflow_core.prompts.agent_blocks import get_agent_blocks
+from agentflow_core.prompts.discovery import default_prompt_root, discover_prompts
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -24,8 +24,8 @@ def _register_framework_prompts() -> None:
     # blocks (registered at agent-module import time via ``static_block``).
     discover_prompts(builtin_prompt_root(), raise_on_failure=True)
     discover_prompts(default_prompt_root(), raise_on_failure=True)
-    import agents.default_sub_agent  # noqa: F401
-    import agents.slack_agent  # noqa: F401
+    import agentflow_core.bundled.agents.default_sub_agent  # noqa: F401
+    import agentflow_core.bundled.agents.slack_agent  # noqa: F401
 
 
 @pytest.mark.parametrize(

@@ -9,12 +9,12 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.funder_reconciliation import reconcile_due_funders
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, LLMUsageEvent
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import fence_from_row
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, LLMUsageEvent
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import isolated_attempts, scope, upgrade_opening_ledger
 
@@ -32,8 +32,8 @@ async def enrollment_stack(
     opening_ledger=True,
 ):
     async with isolated_attempts(monkeypatch, legacy_cutoff=legacy_cutoff) as (sessions, database):
-        from framework.budget.policy import BudgetPolicyDocument
-        from framework.budget.policy_store import ensure_budget_policy_in_session
+        from agentflow_core.budget.policy import BudgetPolicyDocument
+        from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
 
         async with database.begin() as conn:
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__):
@@ -50,7 +50,7 @@ async def enrollment_stack(
             )
             await session.commit()
         if tenant_funder:
-            from framework.budget.providers import tenant_budget_context
+            from agentflow_core.budget.providers import tenant_budget_context
 
             context = tenant_budget_context("budget-disposable")
         else:
@@ -82,7 +82,7 @@ async def enrollment_stack(
 
 
 async def historical_event(sessions, fence, amount, *, user_id=None):
-    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+    from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     charge = ExecutionCharge(
         source="provider_receipt",
@@ -130,7 +130,7 @@ async def historical_event(sessions, fence, amount, *, user_id=None):
 
 
 async def test_enrollment_preserves_exact_history_and_rebuilds_signed_correction(monkeypatch):
-    from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
+    from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 
     async with enrollment_stack(monkeypatch, opening_amounts=("10.250000001",)) as (
         sessions,
@@ -169,7 +169,7 @@ async def test_enrollment_preserves_exact_history_and_rebuilds_signed_correction
 
 
 async def test_opening_adjustment_during_rebuild_cannot_certify_stale_headroom(monkeypatch):
-    from framework.budget import funder_rebuild
+    from agentflow_core.budget import funder_rebuild
 
     async with enrollment_stack(monkeypatch, opening_amounts=("10",)) as (sessions, _, context, fence, authority):
         applied = False
@@ -239,14 +239,14 @@ async def test_enrollment_refuses_stale_policy_or_wrong_subject_without_creating
 async def test_enrollment_revalidates_scoped_cap_owner_under_lock(monkeypatch, manifest_cap):
     from dataclasses import replace
 
-    from framework.budget.contributions import (
+    from agentflow_core.budget.contributions import (
         ScopedBudgetFundingDefinition,
         register_scoped_budget_funding_resolver,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from framework.database.migration_models import ScopedConfigOverrideModel
-    from framework.plugins.contracts import ScopeRef
+    from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+    from agentflow_core.plugins.contracts import ScopeRef
 
     snapshot = snapshot_budget_contributions()
     try:

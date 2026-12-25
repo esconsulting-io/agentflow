@@ -11,8 +11,8 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import (
     approval,
     conversations,
     direct_runs,  # noqa: F401 - register the actual direct route before including its router
@@ -20,22 +20,22 @@ from app.endpoints import (
     runs,
     shared,
 )
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from app.job_runtimes import register_app_job_runtimes
-from config import settings
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch.job_store import get_status
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import ToolModel
-from framework.execution import dispatch_wait_queries
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import ToolModel
+from agentflow_core.execution import dispatch_wait_queries
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration import (
@@ -109,14 +109,14 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             output.write(json.dumps({"body": body, "call_id": runtime.execution.call_id}) + "\n")
         return {"delivered": body}
 
-    from framework.approval_config import ApprovalConfig
+    from agentflow_core.approval_config import ApprovalConfig
 
     model_requests = []
     if is_chat:
         from copy import deepcopy
         from types import SimpleNamespace
 
-        from framework.utils.service_registry import ServiceRegistry
+        from agentflow_core.utils.service_registry import ServiceRegistry
         from tests.utils.mock_services import MockLLMService
 
         class ChatModel(MockLLMService):
@@ -135,7 +135,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
 
         model = ChatModel()
         monkeypatch.setitem(ServiceRegistry._services, "llm_service", model)
-        monkeypatch.setattr("framework.agents.agent.get_llm_service", lambda: model)
+        monkeypatch.setattr("agentflow_core.agents.agent.get_llm_service", lambda: model)
 
     tool = Tool(
         name=f"foreground_send_{uuid4().hex[:8]}",
@@ -234,10 +234,10 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
         get_approval_manager.cache_clear()
         await shared.get_agent_registry().invalidate_cache(agent_id)
         if preserve_journal:
-            from framework.execution.detached_run_state import subscriber_count
+            from agentflow_core.execution.detached_run_state import subscriber_count
 
             if stop_after_crash:
-                from framework.utils.redis_pool import get_blocking_redis
+                from agentflow_core.utils.redis_pool import get_blocking_redis
 
                 # The run event stream reads on the blocking-command client; shorten its XREAD wait
                 # so the reader sees the stop well inside this test's 5 s stream deadline.
@@ -374,9 +374,9 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 stale = await ConversationService.get_run(run.id)
                 assert await ConversationService.reap_orphaned_run(stale) is None
                 assert conversation_id not in await ConversationService.sweep_orphaned_runs()
-            from framework.batch.async_job_recovery import recover_stale_async_jobs
-            from framework.execution.root_turn import _LegacyTurnKey
-            from framework.utils.redis_pool import get_shared_redis
+            from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+            from agentflow_core.execution.root_turn import _LegacyTurnKey
+            from agentflow_core.utils.redis_pool import get_shared_redis
 
             redis = await get_shared_redis()
             # Advance only this dead producer's compatibility TTL; retain its journal.
@@ -385,7 +385,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             assert await recover_stale_async_jobs(processing_tenant) == 1
             assert not sink.exists() if crash_phase == "prepared" else len(sink.read_text().splitlines()) == 1
             if terminal_successor:
-                from framework.batch.job_store import fail_queued_job_if_generation
+                from agentflow_core.batch.job_store import fail_queued_job_if_generation
 
                 assert (
                     await fail_queued_job_if_generation(
@@ -399,7 +399,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
                 assert not sink.exists() and len(model_requests) == 1
                 return
             if stop_after_crash:
-                from app.endpoints.cancellation import authenticate_cancellation_principal
+                from agentflow_core.app.endpoints.cancellation import authenticate_cancellation_principal
 
                 app.dependency_overrides[authenticate_cancellation_principal] = lambda: principal
                 stopped = await client.post(f"/api/v1/runs/{run.id}/cancel")
@@ -502,7 +502,7 @@ async def test_foreground_tool_resumes_the_same_approved_call_after_redis_restar
             assert ("approval_denied" if denied else "accepted") in tool_result["content"]
             parts = await ConversationService.get_conversation_parts(conversation_id)
             assert any(part.content == final_answer for part in parts)
-            from framework.utils.async_tasks import drain_background_tasks
+            from agentflow_core.utils.async_tasks import drain_background_tasks
 
             await drain_background_tasks()
             async with get_async_session() as session:

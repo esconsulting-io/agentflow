@@ -13,15 +13,16 @@ RULE = Rule(
     scope=PRODUCTION.but(
         # The timeout profiles and the engine defaults own these settings.
         exclude=[
-            "framework/database/bounded_transaction.py",
-            "config/settings.py",
-            "config/tenant_database.py",
+            "agentflow_core/database/bounded_transaction.py",
+            "agentflow_core/config/settings.py",
+            "agentflow_core/config/tenant_database.py",
         ]
     ),
     fix=(
-        "Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile "
+        "Use `apply_profile(session, TimeoutProfile.X)` "
+        "(agentflow_core/database/bounded_transaction.py); add a profile "
         "there if none fits."
     ),
-    example="framework/budget/funder_delivery.py:34",
+    example="agentflow_core/budget/funder_delivery.py:34",
     rationale=("Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely."),
 )

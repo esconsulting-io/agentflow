@@ -12,7 +12,7 @@ import asyncio
 
 from bs4 import BeautifulSoup
 
-from framework.knowledge.metadata_extractor import MetadataExtractor
+from agentflow_core.knowledge.metadata_extractor import MetadataExtractor
 
 
 def _extract(extractor: MetadataExtractor, content: str) -> dict:

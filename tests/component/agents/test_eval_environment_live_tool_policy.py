@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.message_roles import MessageRole
-from framework.evals import dispatcher
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, ExecutionContext
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.evals import dispatcher
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")
@@ -100,9 +100,9 @@ def _named_tools(message: str) -> list[str]:
 def _environment_runtime(monkeypatch: pytest.MonkeyPatch):
     dispatcher.reset_eval_environment_runtime_for_testing()
     install_in_memory_eval_environment_dispatcher(monkeypatch)
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock(return_value=None)
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock(return_value=None)
     )
     yield
     dispatcher.reset_eval_environment_runtime_for_testing()

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Response
 import pytest
 
-from app.endpoints import _podcast_voice_catalog as voice_catalog
-from framework.first_party import podcast_audio, xai_tts_service
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import _podcast_voice_catalog as voice_catalog
+from agentflow_core.first_party import podcast_audio, xai_tts_service
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -85,7 +85,7 @@ async def test_preview_returns_audio_and_caches(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_preview_maps_xai_tool_error_to_status(monkeypatch: pytest.MonkeyPatch):
-    from framework.exceptions import ToolError
+    from agentflow_core.exceptions import ToolError
 
     monkeypatch.setattr(
         xai_tts_service,

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[4]
     "outcome", ["valid", "wrong_arguments", "split_arguments", "one_matching_call", "forbidden", "missing_evidence"]
 )
 def test_offline_bundled_probe_replay_retains_exact_argument_and_selection_contracts(tmp_path, outcome):
-    dataset_file = ROOT / "eval_datasets/local/bundled_tool_selection.json"
+    dataset_file = ROOT / "agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json"
     selections = {
         "calculator_power": [("calculator", {"number1": 7, "number2": 3, "operator": "^"})],
         "stats_columns": [

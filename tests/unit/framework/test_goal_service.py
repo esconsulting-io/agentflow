@@ -10,24 +10,24 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.conversation_management import conversation_service as conversation_service_module
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.goal_runs import goal_service as goal_service_module, session_writes
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import (
+from agentflow_core.conversation_management import conversation_service as conversation_service_module
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.goal_runs import goal_service as goal_service_module, session_writes
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import (
     goal_attention_marker_id,
     goal_attention_marker_kind,
     goal_user_attention_marker_kind,
 )
-from framework.goals.errors import (
+from agentflow_core.goals.errors import (
     GoalContinuationFollowUpEnqueueError,
     GoalNotFoundError,
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
-from framework.goals.models import (
+from agentflow_core.goals.metadata import GOAL_JOURNAL_METADATA_KEY
+from agentflow_core.goals.models import (
     GOAL_JOURNAL_MAX_CHARS,
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -42,15 +42,15 @@ from framework.goals.models import (
     GoalRunData,
     GoalSnapshot,
 )
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.store import GoalStore
-from framework.goals.transition_events import (
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.store import GoalStore
+from agentflow_core.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,
     render_goal_state,
     render_goal_transition,
 )
-from framework.goals.wake_types import WakeReason, continuation_wake_event_type
+from agentflow_core.goals.wake_types import WakeReason, continuation_wake_event_type
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -2196,7 +2196,7 @@ async def test_close_continuation_marks_one_active_continuation_failed(
 
     monkeypatch.setattr(goal_service_module, "get_database", _get_database)
     monkeypatch.setattr(
-        "framework.goal_runs.goal_service.cancel_goal_external_wait_best_effort",
+        "agentflow_core.goal_runs.goal_service.cancel_goal_external_wait_best_effort",
         _cancel_goal_external_wait_best_effort,
     )
     monkeypatch.setattr(GoalStore, "fetch_continuation_for_update", staticmethod(_fetch_continuation_for_update))

@@ -1,5 +1,5 @@
-from framework.database import clock as database_clock
-from framework.utils.datetime_utils import as_utc_naive, utc_now_naive
+from agentflow_core.database import clock as database_clock
+from agentflow_core.utils.datetime_utils import as_utc_naive, utc_now_naive
 
 
 async def stamp(row, session, value):

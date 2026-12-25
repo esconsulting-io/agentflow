@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context import entity_resolvers
+from agentflow_core.context import entity_resolvers
 
 
 class _AvailabilityDb:
@@ -57,9 +57,9 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
         encoding="utf-8",
     )
 
-    from framework.content_sources.registry import LoadedExtension, extension_registry
-    from framework.context.discovery import import_context_modules
-    from framework.extensions import AgentFlowExtension
+    from agentflow_core.content_sources.registry import LoadedExtension, extension_registry
+    from agentflow_core.context.discovery import import_context_modules
+    from agentflow_core.extensions import AgentFlowExtension
 
     snapshot = extension_registry.snapshot()
     extension_registry.register(

@@ -5,12 +5,12 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.base import ArtifactReviewMarkerProjection
-from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.base import ArtifactReviewMarkerProjection
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_streams_changed
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

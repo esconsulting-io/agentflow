@@ -1,0 +1,76 @@
+# pyright: reportAttributeAccessIssue=false
+"""The tool definitions and resource catalog a turn offers the agent's model."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from agentflow_core.context.tool_context import get_runtime_resources, get_user_id, set_runtime_resources, set_tools
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.knowledge.tool_access import validate_retrieval_tool_access
+from agentflow_core.tool_catalog import MCP_RESOURCE_TOOL_NAMES
+from agentflow_core.tools.mcp_runtime import McpTool
+
+
+@dataclass(frozen=True, slots=True)
+class TurnTools:
+    """The function definitions a turn sends to the model, their names, and the artifact types the turn binds."""
+
+    definitions: list[dict[str, Any]]
+    names: set[str]
+    artifact_types: frozenset[str]
+
+
+class TurnToolsMixin:
+    """Mixin resolving the callable catalog of one agent turn."""
+
+    async def resolve_turn_tools(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext,
+    ) -> TurnTools:
+        """Resolve the turn's tool definitions and bind its runtime resources and tool names.
+
+        Binds the run's own resource composition (a delegated run otherwise inherits its parent's), drops MCP tools
+        the user cannot see and tools whose resources are unavailable, then binds the names for prompt blocks.
+        """
+        set_runtime_resources(None)
+        definitions = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        validate_retrieval_tool_access(
+            request_context.knowledge_bases,
+            self._tool_names_from_definitions(definitions),
+        )
+        visible_mcp_tool_names = await self._resolve_user_visible_mcp_tool_names(definitions, user_id=get_user_id())
+
+        definitions = self._filter_mcp_tool_definitions_by_name(
+            definitions, visible_mcp_tool_names=visible_mcp_tool_names
+        )
+        if not any(
+            isinstance(self.tool_manager.get_tool(name), McpTool)
+            for name in self._tool_names_from_definitions(definitions)
+        ):
+            definitions = [
+                definition
+                for definition in definitions
+                if not self._tool_names_from_definitions([definition]).intersection(set(MCP_RESOURCE_TOOL_NAMES))
+            ]
+        names = self._tool_names_from_definitions(definitions)
+        artifact_types = await self.bind_runtime_artifact_types(
+            request_context,
+            tool_names=frozenset(names),
+            omit_unavailable_producers=selected_tools is None,
+        )
+        runtime_resources = get_runtime_resources()
+        if runtime_resources is not None and runtime_resources.unavailable_tool_names:
+            definitions = [
+                definition
+                for definition in definitions
+                if not self._tool_names_from_definitions([definition]).intersection(
+                    runtime_resources.unavailable_tool_names
+                )
+            ]
+            names = self._tool_names_from_definitions(definitions)
+        set_tools(names)
+        return TurnTools(definitions=definitions, names=names, artifact_types=artifact_types)

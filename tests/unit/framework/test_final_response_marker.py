@@ -16,13 +16,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 
 def _turn_result(content: str = "final answer") -> ChatTurnResult:
@@ -191,7 +191,7 @@ async def test_empty_turn_text_skips_agent_text_persistence(monkeypatch):
     enqueue = AsyncMock()
     monkeypatch.setattr(ExecutionService, "checkpoint_assistant_message_state", checkpoint)
     monkeypatch.setattr(ExecutionService, "record_agent_text_segment", record)
-    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.turn_response.enqueue_outbox", enqueue)
 
     turn_result = _turn_result(content="")
     turn_result.durable_text_part_id = "stream_text_10"

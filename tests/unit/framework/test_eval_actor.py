@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.evals.actor import (
+from agentflow_core.evals.actor import (
     DEFAULT_EVAL_ACTOR_EMAIL,
     DEFAULT_EVAL_ACTOR_NAME,
     DEFAULT_EVAL_ACTOR_SUBJECT,

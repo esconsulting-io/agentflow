@@ -10,7 +10,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Scope
 
-from app.middleware.request_size_limit import (
+from agentflow_core.app.middleware.request_size_limit import (
     DEFAULT_MAX_REQUEST_BODY_BYTES,
     RequestSizeLimitMiddleware,
     get_max_request_body_bytes,
@@ -123,6 +123,6 @@ def test_default_body_limit_admits_the_documented_per_file_upload_cap():
     """The middleware's contract: the body cap must sit above the per-file
     upload validator's limit, or the documented 100MB file limit is dead code
     and oversized uploads die with the wrong error shape."""
-    from framework.knowledge.upload_staging import MAX_FILE_SIZE
+    from agentflow_core.knowledge.upload_staging import MAX_FILE_SIZE
 
     assert DEFAULT_MAX_REQUEST_BODY_BYTES > MAX_FILE_SIZE

@@ -11,8 +11,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import parse_database_url
-from scripts.count_dead_tool_credential_keys import COUNT_JOB_KEYS_SQL, COUNT_TOOL_KEYS_SQL
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.scripts.count_dead_tool_credential_keys import COUNT_JOB_KEYS_SQL, COUNT_TOOL_KEYS_SQL
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

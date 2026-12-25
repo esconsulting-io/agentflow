@@ -8,14 +8,14 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework import outbox_service
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.context_writer import build_artifact_action_event_payload
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.migration_models import (
+from agentflow_core import outbox_service
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.context_writer import build_artifact_action_event_payload
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ArtifactModel,
     Conversation,
@@ -103,7 +103,7 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
 
     # Rewriting conversation history does not undo an accepted client intent.
     # Its receipt can leave the visible transcript without permitting another follow-up.
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     async with db.async_session_factory() as session:
         await session.execute(
@@ -180,9 +180,9 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
 
 async def test_content_snapshot_guard_serializes_competing_board_edits():
     """Two editors of the same snapshot cannot overwrite each other's card data."""
-    from framework.database.base import ArtifactCatalogChangedError
-    from framework.exceptions import OptimisticLockError
-    from framework.utils.datetime_utils import utc_now_naive
+    from agentflow_core.database.base import ArtifactCatalogChangedError
+    from agentflow_core.exceptions import OptimisticLockError
+    from agentflow_core.utils.datetime_utils import utc_now_naive
 
     db = await get_database()
     suffix = uuid.uuid4().hex[:12]

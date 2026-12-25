@@ -126,10 +126,10 @@ RULE = Rule(
     },
     fix=(
         "Catch `asyncio.CancelledError` in its own `except` clause and end it with `raise` (run cleanup that must "
-        "finish through `await_cancellation_safe(...)` from framework.utils.async_tasks first). Catch ordinary "
+        "finish through `await_cancellation_safe(...)` from agentflow_core.utils.async_tasks first). Catch ordinary "
         "errors in a separate clause. A `raise OtherError(...) from e` does not count as re-raising."
     ),
-    example="framework/utils/async_tasks.py:21",
+    example="agentflow_core/utils/async_tasks.py:21",
     rationale=(
         "Swallowing CancelledError turns a user's Stop or a client disconnect into a silent no-op: the request keeps "
         "running and the task can never be cancelled."

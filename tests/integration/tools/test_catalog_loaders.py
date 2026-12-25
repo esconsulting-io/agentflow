@@ -16,16 +16,16 @@ import uuid
 import pytest
 from sqlalchemy import text as sa_text
 
-from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
-from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.context.tool_context import current_tools, set_runtime_resources
-from framework.database.connection import get_database
-from framework.observability.usage_context import current_agent_id
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.skills import get_skill_by_id, get_skill_file_content
-from framework.skills.defaults import skill_id_for
-from framework.skills.validation import validate_skill_name
+from agentflow_core.artifacts.html_charts import HTML_CHART_GUIDANCE
+from agentflow_core.artifacts.html_safety import HTML_SANDBOX_CONTRACT
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.context.tool_context import current_tools, set_runtime_resources
+from agentflow_core.database.connection import get_database
+from agentflow_core.observability.usage_context import current_agent_id
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.skills import get_skill_by_id, get_skill_file_content
+from agentflow_core.skills.defaults import skill_id_for
+from agentflow_core.skills.validation import validate_skill_name
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     BackgroundChildren,
@@ -507,8 +507,8 @@ async def _as(
 
 
 async def test_scoped_load_of_static_base_brand_uses_assigned_content(children, monkeypatch, tmp_path):
-    from framework.first_party.brand import brand_profile_service
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.first_party.brand import brand_profile_service
+    from agentflow_core.skills.defaults import scan_skill_root
 
     harness: BackgroundChildren = await children(CallOnCue())
     base = tmp_path / "brand"

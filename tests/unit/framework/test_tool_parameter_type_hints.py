@@ -3,8 +3,8 @@ from typing import Any
 
 from typing_extensions import NotRequired, TypedDict
 
-from framework.tool_arguments import create_model_from_signature
-from framework.tools.parameter_type_hints import build_parameter_type_hints, format_type_hint
+from agentflow_core.tool_arguments import create_model_from_signature
+from agentflow_core.tools.parameter_type_hints import build_parameter_type_hints, format_type_hint
 
 
 class QuestionOptionPayload(TypedDict):
@@ -78,7 +78,7 @@ def test_build_parameter_type_hints_warns_for_unresolved_typed_dict_references(c
 
     param_model = create_model_from_signature(ask, "ask")
 
-    with caplog.at_level(logging.WARNING, logger="framework.tools.parameter_type_hints"):
+    with caplog.at_level(logging.WARNING, logger="agentflow_core.tools.parameter_type_hints"):
         hints = build_parameter_type_hints(param_model)
 
     assert hints["payload"] == "BrokenPayload"

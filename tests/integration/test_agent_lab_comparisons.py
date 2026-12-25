@@ -11,14 +11,14 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select
 
-from app.agent_lab import agent_lab_comparisons as comparisons
-from app.endpoints import agent_lab_comparisons as routes
-from framework.budget.providers import tenant_budget_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, ConversationPart, ConversationRun
-from framework.utils.canonical_json import sorted_json_sha256
+from agentflow_core.app.agent_lab import agent_lab_comparisons as comparisons
+from agentflow_core.app.endpoints import agent_lab_comparisons as routes
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, ConversationPart, ConversationRun
+from agentflow_core.utils.canonical_json import sorted_json_sha256
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

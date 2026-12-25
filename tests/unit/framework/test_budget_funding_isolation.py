@@ -9,10 +9,10 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from framework.budget import BudgetContext, BudgetSubject
-from framework.budget.contributed_context import attach_budget_actor
-from framework.extensions.contributions import ExtensionContributionError
-from framework.plugins.contracts import AuthPrincipal
+from agentflow_core.budget import BudgetContext, BudgetSubject
+from agentflow_core.budget.contributed_context import attach_budget_actor
+from agentflow_core.extensions.contributions import ExtensionContributionError
+from agentflow_core.plugins.contracts import AuthPrincipal
 
 
 class _ProviderInvoked(AssertionError):

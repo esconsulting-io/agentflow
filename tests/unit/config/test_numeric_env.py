@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-import config.settings as config_settings
+import agentflow_core.config.settings as config_settings
 
 
 def test_int_env_uses_default_when_unset(monkeypatch):

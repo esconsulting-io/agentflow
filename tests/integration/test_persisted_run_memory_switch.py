@@ -14,8 +14,8 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import background_follow_up_jobs, job_store
-from framework.database.connection import get_database
+from agentflow_core.batch import background_follow_up_jobs, job_store
+from agentflow_core.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

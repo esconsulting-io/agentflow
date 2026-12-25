@@ -23,46 +23,50 @@ from mcp.server.transport_security import TransportSecuritySettings
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
-from app.middleware.auth import get_current_user
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints import (
+    execution as execution_routes,
+    shared as shared_endpoint,
+    tools as tools_endpoint,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
     get_auth_principal,
     get_user_id,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.exceptions import ToolExecutionError
-from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
-from framework.mcp import client as mcp_client
-from framework.mcp.service import McpService
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
-from framework.models.tool_data import ToolData
-from framework.slack.identity import slack_member_identity
-from framework.tools import custom_api_runtime
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.argument_locks import configured_locked_arguments
-from framework.tools.custom_api_service import get_custom_api_integration_service
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.tools.system_values import get_system_value
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
+from agentflow_core.mcp import client as mcp_client
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import EventType, ExecutionContext, adopt_owned_seq_block
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.slack.identity import slack_member_identity
+from agentflow_core.tools import custom_api_runtime
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.argument_locks import configured_locked_arguments
+from agentflow_core.tools.custom_api_service import get_custom_api_integration_service
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.tools.system_values import get_system_value
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
@@ -157,7 +161,7 @@ async def test_custom_api_argument_bound_to_current_user_is_hidden_refused_and_f
     requests: list[dict] = []
     script: list[tuple[str, dict]] = []
     monkeypatch.setattr(
-        "framework.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
+        "agentflow_core.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
     )
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -694,8 +698,8 @@ async def test_worker_background_tools_agent_lab_and_prompt_preview_use_the_agen
 ):
     """Fails when a worker's own background-only tool drops its fixed or system-value arguments, or when Agent Lab
     or the prompt preview offers a fixed argument the agent's runs never see."""
-    from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
-    from app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
+    from agentflow_core.app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
+    from agentflow_core.app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
 
     calculator = await ToolService.get_tool_by_name("calculator")
     assert calculator is not None
@@ -770,7 +774,8 @@ async def test_current_user_id_is_the_canonical_account_id_on_every_sign_in_meth
         return current_user_id.resolve(runtime), current_user_email.resolve(runtime)
 
     web = authenticated_principal_fixture(user_id=account, tenant_name=processing_tenant, email="ada@example.com")
-    # A linked Slack turn runs as the account principal, with the Slack profile's email (app/channel_runtime.py).
+    # A linked Slack turn runs as the account principal, with the Slack profile's email.
+
     linked_slack = authenticated_principal_fixture(
         user_id=account, tenant_name=processing_tenant, email="ada.slack@example.com"
     )

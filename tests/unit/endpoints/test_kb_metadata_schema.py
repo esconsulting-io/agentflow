@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from fastapi import Request
 import pytest
 
-from app.endpoints.knowledge_bases import filter as endpoint
+from agentflow_core.app.endpoints.knowledge_bases import filter as endpoint
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = "11111111-1111-1111-1111-111111111111"

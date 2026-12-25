@@ -10,10 +10,10 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.connections.requirements import Connection
-from framework.decorators.tool import tool
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.decorators.tool import tool
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 EXAMPLE = Connection("example", capabilities=["documents.read"], owner="user")
 

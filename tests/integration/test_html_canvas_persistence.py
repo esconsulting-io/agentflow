@@ -18,24 +18,24 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from framework import conversation_part_store
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.html_safety import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.html_safety import (
     validate_html_canvas_document,
 )
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant

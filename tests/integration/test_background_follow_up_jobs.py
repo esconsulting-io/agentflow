@@ -16,24 +16,24 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.batches import router as batch_router
-from app.endpoints.cancellation import router as cancellation_router
-from app.middleware.auth import get_current_principal, get_current_user
-from framework import conversation_part_store, outbox_service
-from framework.agents.agent import Agent
-from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import create_job, get_pending_jobs, get_status
-from framework.budget.providers import tenant_budget_context
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import Agent as AgentRow, Conversation, ToolModel
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_admission import JobMetadata
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.tools.tool import Tool
-from framework.utils.datetime_utils import utc_now_aware
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core import conversation_part_store, outbox_service
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.endpoints.batches import router as batch_router
+from agentflow_core.app.endpoints.cancellation import router as cancellation_router
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+from agentflow_core.batch.job_store import create_job, get_pending_jobs, get_status
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import Agent as AgentRow, Conversation, ToolModel
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -163,7 +163,9 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
 
     agent = RootAgent(name=f"FollowUp{suffix}", llm_service=model, max_turns=1)
     agent._db_agent_id = agent_id
-    monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent))
+    monkeypatch.setattr(
+        "agentflow_core.agents.agent_factory.AgentFactory.create_from_db", AsyncMock(return_value=agent)
+    )
 
     def drop_dispatch(coro, **_kwargs):
         coro.close()
@@ -222,7 +224,7 @@ async def follow_up_rows(completion):
 
 @pytest.mark.parametrize("completion", ["tool_async", "sub_agent_async"], indirect=True)
 async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_root_or_child(completion):
-    from framework.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn import hold_root_turn
 
     async with hold_root_turn(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
         for _ in range(2):
@@ -292,8 +294,8 @@ async def test_failed_handoff_rolls_back_job_and_retains_outbox_intent(completio
 
 
 async def deliver(completion, job):
-    from framework.workers.agent_jobs import process_async_job
-    from framework.workers.batch_worker import _request_payload_from_job
+    from agentflow_core.workers.agent_jobs import process_async_job
+    from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     metadata = job["metadata"]
 
@@ -325,7 +327,7 @@ async def make_retry_due(completion, job):
 
 
 async def test_post_commit_dispatch_delivers_without_waiting_for_worker_poll(completion, monkeypatch):
-    from framework.utils.async_tasks import drain_background_tasks, fire_and_forget
+    from agentflow_core.utils.async_tasks import drain_background_tasks, fire_and_forget
 
     monkeypatch.setattr(outbox_service, "fire_and_forget", fire_and_forget)
     job = await make_delivery(completion)
@@ -367,7 +369,7 @@ async def test_internal_delivery_cannot_be_listed_cancelled_or_deleted_by_its_ex
 
 
 async def test_root_changed_while_delivery_is_deferred_is_rejected_before_agent_execution(completion):
-    from framework.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn import hold_root_turn
 
     job = await make_delivery(completion)
     replacement_id = f"agent_{uuid4().hex}"
@@ -394,7 +396,7 @@ async def test_root_changed_while_delivery_is_deferred_is_rejected_before_agent_
 
 
 async def test_retry_after_completed_root_output_reuses_seed_without_running_the_agent_again(completion, monkeypatch):
-    from framework.batch import internal_wake_jobs as jobs
+    from agentflow_core.batch import internal_wake_jobs as jobs
 
     job = await make_delivery(completion)
     mark_completed = jobs.mark_completed
@@ -414,7 +416,7 @@ async def test_retry_after_completed_root_output_reuses_seed_without_running_the
     assert first["run_after"] is not None
     assert job["id"] not in {pending["id"] for pending in await get_pending_jobs()}
     monkeypatch.setattr(
-        "framework.agents.goal_follow_up_context.GoalService.get_active_goal",
+        "agentflow_core.agents.goal_follow_up_context.GoalService.get_active_goal",
         AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),
     )
     await make_retry_due(completion, job)
@@ -539,7 +541,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
 
     completion.execution.hook = fail_model
     if failure == "timeout":
-        from framework.batch import internal_wake_jobs
+        from agentflow_core.batch import internal_wake_jobs
 
         deadline = None
 
@@ -563,7 +565,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
         completion.execution.hook = blocked_model
     elif failure == "goal_unavailable":
         monkeypatch.setattr(
-            "framework.agents.goal_follow_up_context.GoalService.get_active_goal",
+            "agentflow_core.agents.goal_follow_up_context.GoalService.get_active_goal",
             AsyncMock(side_effect=RuntimeError("goal state unavailable")),
         )
     elif failure == "invalid_payload":
@@ -618,7 +620,7 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
 
 
 async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(completion, monkeypatch):
-    from framework.batch import async_job_payloads, job_store
+    from agentflow_core.batch import async_job_payloads, job_store
 
     job = await make_delivery(completion)
     started, cancelled = asyncio.Event(), asyncio.Event()
@@ -678,7 +680,7 @@ async def test_claim_loss_cancels_delivery_and_recovery_keeps_child_complete(com
 
 @pytest.mark.parametrize("gone", ["conversation", "child", "malformed"])
 async def test_undeliverable_completion_is_parked_for_operators_instead_of_retrying_forever(completion, gone):
-    from framework.outbox_service import get_outbox_queue_depth
+    from agentflow_core.outbox_service import get_outbox_queue_depth
 
     if gone == "malformed":
         completion.payload["success"] = "true"

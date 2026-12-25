@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.scoping import runtime_scope_policy_snapshot_service as snapshots
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.scoping import runtime_scope_policy_snapshot_service as snapshots
 
 
 class _SessionContext:

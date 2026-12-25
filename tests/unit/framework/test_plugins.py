@@ -1,7 +1,7 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.plugins import (
+from agentflow_core.plugins import (
     AuthPrincipal,
     DuplicatePluginProviderError,
     ScopeDirectoryLoadingError,
@@ -9,7 +9,7 @@ from framework.plugins import (
     ScopePath,
     ScopeRef,
 )
-from framework.plugins.registry import (
+from agentflow_core.plugins.registry import (
     InvalidPluginProviderError,
     PluginProviderNotFoundError,
     PluginProviderSelection,

@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, update
 
-from app.endpoints import conversation_streams
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
+from agentflow_core.app.endpoints import conversation_streams
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation, ConversationGrant, ConversationPart
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -18,7 +18,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import conversations
+    from agentflow_core.app.endpoints import conversations
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
@@ -128,8 +128,8 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
     ]
     from jsonschema import Draft202012Validator
 
-    from app.openapi_schema import document_sse_models
-    from app.schemas.conversation_stream import ConversationStreamEvent
+    from agentflow_core.app.openapi_schema import document_sse_models
+    from agentflow_core.app.schemas.conversation_stream import ConversationStreamEvent
 
     schema = document_sse_models(app.openapi())
     media = schema["paths"]["/conversations/{conversation_id}/stream"]["get"]["responses"]["200"]["content"]

@@ -11,13 +11,13 @@ import uuid
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.discovery import import_context_modules
-from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.discovery import import_context_modules
+from agentflow_core.context.entity_resolvers import resolve_entities
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

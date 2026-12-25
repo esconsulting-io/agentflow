@@ -24,6 +24,6 @@ RULE = Rule(
         "Break cycles by moving shared definitions into a lower module. For intentional lazy loading, "
         "name an allowed case and explain why the dependency must stay deferred at this site."
     ),
-    example="config/agent_identity.py:1",
+    example="agentflow_core/config/agent_identity.py:1",
     rationale="A function-level import hides a dependency (often a cycle) and moves import failures to run time.",
 )

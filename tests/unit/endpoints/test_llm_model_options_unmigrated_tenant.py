@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 import pytest
 from sqlalchemy.exc import ProgrammingError
 
-from app.endpoints import llm as llm_endpoint
+from agentflow_core.app.endpoints import llm as llm_endpoint
 
 
 class _DatabaseError(Exception):

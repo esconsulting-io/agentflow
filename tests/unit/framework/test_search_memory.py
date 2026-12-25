@@ -2,7 +2,7 @@
 
 import tracemalloc
 
-from framework.tool_results.result_bounding import result_search
+from agentflow_core.tool_results.result_bounding import result_search
 
 
 def test_search_memory_is_page_sized_even_for_dense_matches():

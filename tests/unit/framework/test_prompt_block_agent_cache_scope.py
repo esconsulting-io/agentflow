@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.block_registry import prompt_block_registry
+import agentflow_core.prompts  # noqa: F401 - trigger prompt block discovery
+from agentflow_core.prompts.block_registry import prompt_block_registry
 
 
 def test_safe_dynamic_blocks_share_cache_across_agents() -> None:

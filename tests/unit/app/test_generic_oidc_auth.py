@@ -23,7 +23,7 @@ from jwt.algorithms import RSAAlgorithm
 import pytest
 from starlette.requests import Request
 
-from app.middleware.auth import (
+from agentflow_core.app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
     principals as auth_principals,
@@ -32,11 +32,11 @@ from app.middleware.auth import (
     tenant as auth_tenant,
     trust as auth_trust,
 )
-from config.auth_settings import IssuerOverlap, resolve_claim_names
-import config.settings as config_settings
-from config.settings import Settings
-from framework.security.oidc_discovery import OidcDiscoveryCache
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.config.auth_settings import IssuerOverlap, resolve_claim_names
+import agentflow_core.config.settings as config_settings
+from agentflow_core.config.settings import Settings
+from agentflow_core.security.oidc_discovery import OidcDiscoveryCache
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer, signing_jwks
 
 ISSUER = "https://idp.example.test/realms/acme"
@@ -528,10 +528,10 @@ async def test_sign_in_bound_member_scopes(fetched_jwks, monkeypatch, fixed):
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints.member_access import router
-    from framework.database.connection import get_current_tenant
-    from framework.plugins import ScopeLevel
-    from framework.plugins.registry import plugin_registry
+    from agentflow_core.app.endpoints.member_access import router
+    from agentflow_core.database.connection import get_current_tenant
+    from agentflow_core.plugins import ScopeLevel
+    from agentflow_core.plugins.registry import plugin_registry
 
     class Directory:
         scope_levels = (ScopeLevel("location", "Location", can_enter=True),)

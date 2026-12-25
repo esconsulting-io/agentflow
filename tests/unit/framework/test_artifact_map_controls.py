@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.artifacts.map_controls import LayeredMapObserved, MapControls
+from agentflow_core.artifacts.map_controls import LayeredMapObserved, MapControls
 
 
 @pytest.mark.parametrize("zoom", [7, 12])

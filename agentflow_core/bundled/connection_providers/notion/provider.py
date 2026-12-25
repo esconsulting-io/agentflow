@@ -15,15 +15,15 @@ Operator settings, required when the provider is enabled: ``CONNECTIONS_NOTION_C
 
 from __future__ import annotations
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.provider_catalog.connections import (
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.provider_catalog.connections import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
     ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
-from framework.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
+from agentflow_core.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
 
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_API_VERSION = "2022-06-28"

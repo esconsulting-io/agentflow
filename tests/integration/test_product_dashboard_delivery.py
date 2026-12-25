@@ -11,21 +11,21 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from app.endpoints import evals
-from framework.agent_catalog import shared_registry
-from framework.batch.job_store import get_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database, set_current_tenant
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import DelegatedActor
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import _request_payload_from_job
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.endpoints import evals
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import DelegatedActor
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 from scripts.eval import local_runner, product_queue
 from scripts.eval.product import ProductEvalClient
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService

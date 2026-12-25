@@ -12,7 +12,7 @@ from uuid import uuid4
 from PIL import Image
 import pytest
 
-from framework import file_views
+from agentflow_core import file_views
 
 _METADATA = {
     "conversation_id": "conv_visual",

@@ -13,12 +13,15 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.models.agent_models import AgentConfig
-from framework.skills import filter_skills_for_runtime, get_skill_by_id
-from framework.tool_catalog import SKILL_LOADER_TOOL_NAME
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.skills import filter_skills_for_runtime, get_skill_by_id
+from agentflow_core.tool_catalog import SKILL_LOADER_TOOL_NAME
 
 pytestmark = [
     pytest.mark.usefixtures("requires_database", "fresh_database_instance"),

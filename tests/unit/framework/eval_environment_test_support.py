@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
-from framework.evals import dispatcher
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentContribution
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentContribution
 
 
 def register_test_eval_environment(request: pytest.FixtureRequest, environment_root: Path) -> None:

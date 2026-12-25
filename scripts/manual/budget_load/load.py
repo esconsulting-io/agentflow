@@ -12,8 +12,8 @@ import uuid
 
 import httpx
 
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.identity.principal import local_dev_principal_ref
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.identity.principal import local_dev_principal_ref
 from scripts.manual.budget_load.lab import (
     DELIVERY_TIMEOUT_SECONDS,
     SHED_RETRY_SECONDS,

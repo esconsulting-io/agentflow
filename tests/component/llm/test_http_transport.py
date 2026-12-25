@@ -19,7 +19,7 @@ import h11
 from openai import AsyncOpenAI
 import pytest
 
-from framework.llm import http_client
+from agentflow_core.llm import http_client
 
 pytestmark = [pytest.mark.asyncio]
 

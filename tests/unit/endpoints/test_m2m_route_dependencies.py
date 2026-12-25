@@ -3,16 +3,16 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 import pytest
 
-from app.authorization import declared_policies
-from app.endpoints import direct_runs as direct_run_mod, internal_evals as _internal_evals
-from app.endpoints.agents import router as agents_router
-from app.endpoints.conversations import router as conversations_router
-from app.endpoints.execution import internal_router as evals_internal_router, router as execution_router
-from app.endpoints.llm import router as llm_router
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CONVERSATIONS_SCOPE
-from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
-from app.endpoints.tools import router as tools_router
-from app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app.authorization import declared_policies
+from agentflow_core.app.endpoints import direct_runs as direct_run_mod, internal_evals as _internal_evals
+from agentflow_core.app.endpoints.agents import router as agents_router
+from agentflow_core.app.endpoints.conversations import router as conversations_router
+from agentflow_core.app.endpoints.execution import internal_router as evals_internal_router, router as execution_router
+from agentflow_core.app.endpoints.llm import router as llm_router
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CONVERSATIONS_SCOPE
+from agentflow_core.app.endpoints.tenant_provisioning import router as tenant_provisioning_router
+from agentflow_core.app.endpoints.tools import router as tools_router
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

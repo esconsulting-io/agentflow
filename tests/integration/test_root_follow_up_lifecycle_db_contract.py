@@ -10,20 +10,20 @@ import asyncio
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.conversation_streams import (
+from agentflow_core.app.endpoints.conversation_streams import (
     _build_conversation_stream_change_state,
     _build_conversation_stream_snapshot,
 )
-from framework.batch import background_follow_up
-from framework.batch.background_follow_up_jobs import background_follow_up_job_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_recovery import PENDING_ROOT_WAKE_SQL
-from framework.database.job_control import job_identity
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.outbox_service import enqueue_outbox
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.batch import background_follow_up
+from agentflow_core.batch.background_follow_up_jobs import background_follow_up_job_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_recovery import PENDING_ROOT_WAKE_SQL
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.outbox_service import enqueue_outbox
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_follow_up_recovery import cold_poll
@@ -57,7 +57,7 @@ async def test_stream_stays_live_from_committed_intent_until_the_root_turn_settl
     actual_runs = []
 
     async def hold_generation() -> None:
-        from framework.database.job_control.root_turn_authority import current_root_turn
+        from agentflow_core.database.job_control.root_turn_authority import current_root_turn
 
         lease = current_root_turn()
         assert lease is not None and lease.run_id is not None

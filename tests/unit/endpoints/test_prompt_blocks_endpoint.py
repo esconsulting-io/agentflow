@@ -12,9 +12,9 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.api_errors import ApiError, api_error_handler
-import app.endpoints.prompt_blocks as prompt_blocks_endpoint
-from app.endpoints.prompt_blocks import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+import agentflow_core.app.endpoints.prompt_blocks as prompt_blocks_endpoint
+from agentflow_core.app.endpoints.prompt_blocks import (
     PromptBlockCreateRequest,
     PromptBlockPreviewRequest,
     PromptBlockPreviewResponse,
@@ -27,9 +27,9 @@ from app.endpoints.prompt_blocks import (
     revert_prompt_block_override,
     update_prompt_block,
 )
-from framework.database.base import PromptBlockData
-from framework.memory_policy import MemoryPolicy
-from framework.prompts.block_registry import prompt_block, static_block
+from agentflow_core.database.base import PromptBlockData
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.prompts.block_registry import prompt_block, static_block
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
 
@@ -214,7 +214,7 @@ def _user(*, admin: bool = True):
 
 
 async def test_prompt_block_admin_guard_rejects_non_admin_user():
-    from app.middleware.auth import get_current_principal
+    from agentflow_core.app.middleware.auth import get_current_principal
 
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -700,7 +700,7 @@ async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db)
 
 
 async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as_static(fake_db, monkeypatch):
-    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
 
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:
@@ -725,7 +725,7 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
 
 
 async def test_preview_static_prompt_block_does_not_expose_validation_exception(fake_db, monkeypatch):
-    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
     static_block("tenant_role", "Code default role.", description="Role")
     fake_db.rows["tenant_role"] = _make_prompt_block(name="tenant_role", body="Tenant role.")
     secret = "password=caller-controlled-diagnostic"
@@ -755,7 +755,7 @@ def test_preview_prompt_block_request_rejects_whitespace_repair():
 
 
 async def test_preview_prompt_block_rejects_unknown_agent(fake_db, monkeypatch):
-    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
     fake_db.missing_agent_names.add("MissingAgent")
 
     with pytest.raises(ApiError) as exc:
@@ -771,9 +771,9 @@ async def test_preview_prompt_block_rejects_unknown_agent(fake_db, monkeypatch):
 
 
 async def test_preview_dynamic_prompt_block_binds_agent_context(fake_db, monkeypatch):
-    monkeypatch.setattr("app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
-    from framework.context.tool_context import clear_context
-    from framework.observability.usage_context import get_agent_id, get_agent_name
+    monkeypatch.setattr("agentflow_core.app.endpoints.prompt_blocks.AgentDefinitionStore", lambda db: db)
+    from agentflow_core.context.tool_context import clear_context
+    from agentflow_core.observability.usage_context import get_agent_id, get_agent_name
 
     @prompt_block(name="dynamic_context", agents=["MainAgent"])
     async def dynamic_context() -> str:

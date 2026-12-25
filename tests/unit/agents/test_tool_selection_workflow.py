@@ -8,11 +8,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
-from framework.agents._models import ChatTurnPayload
-from framework.agents.agent import Agent
-from framework.models.executable import Event, ExecutionContext
-from framework.tools.tool import Tool
+from agentflow_core.agents._models import ChatTurnPayload
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -294,7 +294,7 @@ class TestAPIEndpointToolSelection:
 
     def test_base_agent_request_kwargs_integration(self):
         """Test BaseAgentRequest integration with kwargs_utils."""
-        from framework.utils.kwargs_utils import build_execution_kwargs
+        from agentflow_core.utils.kwargs_utils import build_execution_kwargs
 
         # Create request with selected tools
         request_data = {
@@ -319,7 +319,7 @@ class TestAPIEndpointToolSelection:
 
     def test_request_without_selected_tools_uses_default_tool_catalog(self):
         """Test that omitted selected_tools means the default all-tools catalog."""
-        from framework.utils.kwargs_utils import build_execution_kwargs
+        from agentflow_core.utils.kwargs_utils import build_execution_kwargs
 
         # Create request without selected tools: this is the default all-tools contract.
         request_data = {
@@ -460,7 +460,7 @@ class TestRealToolSelectionScenarios:
         assert "RecordsAgent::search_opportunities" in request.selected_tools
 
         # Test kwargs building
-        from framework.utils.kwargs_utils import build_execution_kwargs
+        from agentflow_core.utils.kwargs_utils import build_execution_kwargs
 
         kwargs = build_execution_kwargs(request)
 

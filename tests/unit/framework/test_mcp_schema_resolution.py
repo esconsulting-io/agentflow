@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.mcp_contract import McpToolConfiguration
-from framework.models.executable import ExecutionContext
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.exceptions import ToolExecutionError, ToolValidationError
+from agentflow_core.mcp_contract import McpToolConfiguration
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 def _tool(schema, *, output=False):

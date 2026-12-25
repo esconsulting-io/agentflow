@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.llm.model_registry import get_default_enabled_model_ids
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.model_registry import get_default_enabled_model_ids
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
     BEDROCK_REGION_KEY,
@@ -18,9 +18,9 @@ from framework.llm.providers.bedrock_access import (
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.tenant_models.model_settings import SUPPORTED_EMBEDDING_MODEL_IDS, _TenantModelPolicyState
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.tenant_models.model_settings import SUPPORTED_EMBEDDING_MODEL_IDS, _TenantModelPolicyState
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _BEDROCK_MODEL_ID = "bedrock/anthropic.claude-sonnet-5-5"
@@ -582,7 +582,7 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
 
 
 async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id() -> None:
-    from framework.llm.providers.bedrock_access import BedrockDiscoveryEvidence
+    from agentflow_core.llm.providers.bedrock_access import BedrockDiscoveryEvidence
 
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(
@@ -600,7 +600,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
         return_value=BedrockDiscoveryEvidence((BedrockDiscoveredModel(id=_BEDROCK_PROFILE_ID),), 100, 400)
     )
 
-    with patch("framework.tenant_models.tenant_llm_service.remember_target_model_access") as remember_access:
+    with patch("agentflow_core.tenant_models.tenant_llm_service.remember_target_model_access") as remember_access:
         accessible = await service.get_bedrock_accessible_model_ids(
             "tenant-a",
             model_ids=[_BEDROCK_PROFILE_ID],
@@ -632,7 +632,7 @@ async def test_bedrock_access_inventory_uses_exact_billing_scope_and_profile_id(
 
 
 async def test_bedrock_access_inventory_times_out_without_cancelling_cache_warm() -> None:
-    from framework.llm.providers.bedrock_access import BedrockDiscoveryEvidence
+    from agentflow_core.llm.providers.bedrock_access import BedrockDiscoveryEvidence
 
     service = TenantLLMService()
     service.resolve_litellm_credentials = AsyncMock(

@@ -3,12 +3,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.cancellation import OperationCancelled, cancel_call
-from framework.execution.executable import Executable
-from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED, ExecutionType
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.cancellation import OperationCancelled, cancel_call
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_BLOCKED, TERMINAL_OUTCOME_USER_STOPPED, ExecutionType
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 class _CancellableAgent(Executable):
@@ -137,10 +137,10 @@ async def test_cancellation_forwards_nested_terminal_events_then_closes_do():
 
     with (
         patch(
-            "framework.outbox_service.enqueue_outbox",
+            "agentflow_core.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
-        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
         events = []
         async for event in exe.run(
@@ -185,11 +185,11 @@ async def test_root_agent_cancellation_persists_cancelled_segment():
 
     with (
         patch(
-            "framework.outbox_service.enqueue_outbox",
+            "agentflow_core.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ) as record_agent_text_segment,
         patch(
-            "framework.execution.recording.ExecutionService.log_execution_metrics",
+            "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
             new=AsyncMock(),
         ),
     ):
@@ -248,10 +248,10 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
 
     with (
         patch(
-            "framework.outbox_service.enqueue_outbox",
+            "agentflow_core.outbox_service.enqueue_outbox",
             new=AsyncMock(),
         ),
-        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
 
         async def _collect():
@@ -281,7 +281,7 @@ async def test_guardrail_block_cancel_emits_blocked_root_end_not_user_stopped():
 async def test_root_error_event_emits_no_success_end():
     exe = _RootErrorAgent(name="root-error-agent")
 
-    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [event async for event in exe.run("hello", call_id="root_call", stream=True)]
 
     assert any(event.type == EventType.ERROR and event.call_id == "root_call" for event in events)
@@ -292,7 +292,7 @@ async def test_root_error_event_emits_no_success_end():
 async def test_non_verbose_root_run_streams_nested_live_output_only():
     exe = _NestedLiveAgent(name="nested-live-agent")
 
-    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [event async for event in exe.run("hello", call_id="root_call", stream=True, verbose=False)]
 
     assert not any(event.type == EventType.START and event.call_id == "tool_call_1" for event in events)
@@ -308,7 +308,7 @@ async def test_non_verbose_root_run_streams_nested_live_output_only():
 async def test_tool_result_terminal_outcome_key_is_payload_not_framework_metadata():
     tool = _ExternalTerminalOutcomePayloadTool(name="external_payload_tool")
 
-    with patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
+    with patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()):
         events = [
             event
             async for event in tool.run(
@@ -334,8 +334,8 @@ async def test_raised_root_error_commits_terminal_intent_before_error_event():
 
     enqueue = AsyncMock()
     with (
-        patch("framework.outbox_service.enqueue_outbox", enqueue),
-        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("agentflow_core.outbox_service.enqueue_outbox", enqueue),
+        patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
     ):
         events = [
             event
@@ -359,10 +359,10 @@ async def test_terminal_marker_enqueue_failure_is_not_silently_acknowledged():
     events = []
     with (
         patch(
-            "framework.outbox_service.enqueue_outbox",
+            "agentflow_core.outbox_service.enqueue_outbox",
             new=AsyncMock(side_effect=RuntimeError("durable marker unavailable")),
         ),
-        patch("framework.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.log_execution_metrics", new=AsyncMock()),
         pytest.raises(RuntimeError, match="durable marker unavailable"),
     ):
         async for event in _CancellableAgent(name="failed-marker").run(

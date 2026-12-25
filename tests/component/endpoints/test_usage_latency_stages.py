@@ -9,12 +9,12 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-import app.endpoints.usage as usage_endpoint
-from app.endpoints.usage import get_usage_latency_stages
-from app.middleware.auth import get_current_user
-from framework.database import PostgreSQLSessionPool
-from framework.database.errors import DatabaseBusyError
-from framework.identity.principal import AuthenticatedPrincipal
+import agentflow_core.app.endpoints.usage as usage_endpoint
+from agentflow_core.app.endpoints.usage import get_usage_latency_stages
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database import PostgreSQLSessionPool
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -134,7 +134,7 @@ async def test_latency_stages_preserves_query_error_contract_when_session_acquis
 
 @pytest.mark.asyncio
 async def test_latency_stages_keeps_retryable_database_busy_response_for_shared_callers(monkeypatch) -> None:
-    from app.asgi import database_busy_error_handler
+    from agentflow_core.app.asgi import database_busy_error_handler
 
     class BusySession(_FakeSession):
         async def __aenter__(self):

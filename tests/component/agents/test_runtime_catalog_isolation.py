@@ -3,8 +3,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
 
 
 async def test_run_child_registration_is_private_while_configured_loads_stay_coalesced(monkeypatch):
@@ -25,8 +25,8 @@ async def test_run_child_registration_is_private_while_configured_loads_stay_coa
         assert identity == "private-child"
         return private
 
-    monkeypatch.setattr("framework.tools.run_tool_catalog.load_run_tool_catalog", AsyncMock(return_value={}))
-    monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", load)
+    monkeypatch.setattr("agentflow_core.tools.run_tool_catalog.load_run_tool_catalog", AsyncMock(return_value={}))
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentFactory.create_from_db", load)
     first, second = await asyncio.gather(prototype.with_runtime_tool_catalog(), prototype.with_runtime_tool_catalog())
     shared_loads = [asyncio.create_task(run.get_sub_agent("shared-child")) for run in (first, second)]
     try:

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.extensions.contracts import ExtensionContributionError
-from framework.plugins.workflow_events import (
+from agentflow_core.extensions.contracts import ExtensionContributionError
+from agentflow_core.plugins.workflow_events import (
     DuplicateWorkflowEventProviderError,
     WorkflowEventProviderRegistry,
     WorkflowEventProviderUnavailableError,

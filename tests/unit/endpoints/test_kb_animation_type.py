@@ -6,13 +6,13 @@ from fastapi import HTTPException, Request, UploadFile
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases import (
+from agentflow_core.app.endpoints.knowledge_bases import (
     create_from_files as create_files_endpoint,
     create_from_url as create_url_endpoint,
     update as update_endpoint,
 )
-from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

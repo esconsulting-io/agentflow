@@ -14,12 +14,12 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
-from framework.guardrails.catalog import (
+from agentflow_core.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.guardrails import catalog as guardrail_catalog, llm_evaluator
+from agentflow_core.guardrails.catalog import (
     GuardrailBuiltInError,
     GuardrailDeleteForbiddenError,
     GuardrailInstanceSettings,
@@ -33,15 +33,15 @@ from framework.guardrails.catalog import (
     get_guardrail_settings,
     set_guardrail_setting,
 )
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
     PII_GUARDRAIL_ID,
 )
-from framework.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
-from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
+from agentflow_core.guardrails.llm_evaluator import GuardrailModelResponse
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 

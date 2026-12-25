@@ -1,4 +1,4 @@
-# path: framework/database/example_store.py
+# path: agentflow_core/database/example_store.py
 from sqlalchemy import text
 
 _RESOURCE_QUERY = text("""

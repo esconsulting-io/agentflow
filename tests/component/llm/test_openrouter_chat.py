@@ -5,17 +5,17 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.llm._prompt_cache import _openrouter_prompt_cache_key
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ModelSpec, ReasoningCapabilities
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.models.executable import ExecutionContext
-from framework.observability.usage_context import set_agent_name
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.llm._prompt_cache import _openrouter_prompt_cache_key
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.model_registry import ModelSpec, ReasoningCapabilities
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.observability.usage_context import set_agent_name
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 
 @pytest.fixture
@@ -34,11 +34,13 @@ async def send_chat(monkeypatch, fake_tenant_llm, recorded_admission):  # noqa: 
         )
 
     fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})
-    monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
-    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock())
+    monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", AsyncMock())
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
-        monkeypatch.setattr("framework.llm.providers.litellm_transport.shared_request_client", lambda **_kwargs: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr(
+            "agentflow_core.llm.providers.litellm_transport.shared_request_client", lambda **_kwargs: client
+        )
 
         async def send(model, **params):
             requests.clear()
@@ -131,7 +133,7 @@ async def test_openrouter_cache_affinity_reaches_wire(send_chat, conversation_id
 
 async def test_invalid_conversation_id_is_rejected_before_openrouter_dispatch(send_chat, monkeypatch):
     dispatch = AsyncMock()
-    monkeypatch.setattr("framework.llm.providers.openrouter.OpenRouterChatAdapter.complete", dispatch)
+    monkeypatch.setattr("agentflow_core.llm.providers.openrouter.OpenRouterChatAdapter.complete", dispatch)
     with pytest.raises(ValueError, match="conversation_id must be"):
         await send_chat("openrouter/openai/gpt-5.4", context=ExecutionContext(call_id="c1", conversation_id=""))
     dispatch.assert_not_awaited()

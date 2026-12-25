@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._prompt_mixin import PromptMixin
-from framework.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
-from framework.evals.context import active_prompt_eval_environment
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
-from framework.prompts.block_registry import prompt_block_registry
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
+from agentflow_core.evals.context import active_prompt_eval_environment
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.prompts.block_registry import prompt_block_registry
 
 
 class _PromptHost(PromptMixin):
@@ -62,12 +62,12 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 async def test_catalog_updates_keep_custom_disabled_and_user_placed_blocks_and_unknown_legacy_receipts(
     monkeypatch, tmp_path, isolated_prompt_block_registry
 ):
-    from framework.content_sources import ContentSource
-    from framework.database.base import PromptBlockDefinition
-    from framework.execution.runtime_context import StoredSystemPrompt
-    from framework.prompts.block_registry import prompt_block
-    from framework.prompts.catalog import managed_system_block_names
-    from framework.prompts.resource_catalog_deltas import RESOURCE_CATALOG_NAMES, append_frozen_catalog_updates
+    from agentflow_core.content_sources import ContentSource
+    from agentflow_core.database.base import PromptBlockDefinition
+    from agentflow_core.execution.runtime_context import StoredSystemPrompt
+    from agentflow_core.prompts.block_registry import prompt_block
+    from agentflow_core.prompts.catalog import managed_system_block_names
+    from agentflow_core.prompts.resource_catalog_deltas import RESOURCE_CATALOG_NAMES, append_frozen_catalog_updates
 
     prompt_block_registry.restore({})
     names = ["available_artifacts", "available_skills", "available_knowledge_bases"]
@@ -133,9 +133,9 @@ async def test_catalog_updates_keep_custom_disabled_and_user_placed_blocks_and_u
 
 
 async def test_frozen_company_refresh_passes_the_rendering_agent_and_turn_timezone(monkeypatch):
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
-    from framework.prompts.company_context_deltas import append_company_context_update
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
+    from agentflow_core.prompts.company_context_deltas import append_company_context_update
 
     async def render(ctx: PromptContext) -> str:
         return f"{ctx.agent_name} in {ctx.user_timezone}"

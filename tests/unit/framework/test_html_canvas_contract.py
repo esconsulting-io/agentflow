@@ -3,8 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_safety import (
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
     MAX_HTML_ATTRIBUTES,
     MAX_HTML_BYTES,
@@ -27,7 +27,7 @@ async def test_canvas_contract_text_comes_only_from_the_validator() -> None:
         str(MAX_HTML_ATTRIBUTES),
         str(MAX_MOTION_DURATION_SECONDS),
     }
-    skills_root = Path(__file__).resolve().parents[3] / "skills"
+    skills_root = Path(__file__).resolve().parents[3] / "agentflow_core/bundled/skills"
     for skill_file in (
         skills_root / "html-canvas" / "SKILL.md",
         skills_root / "motion-html-canvas" / "SKILL.md",

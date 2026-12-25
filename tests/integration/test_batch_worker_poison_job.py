@@ -6,17 +6,17 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     create_job,
     fail_queued_job_if_generation,
     get_status,
     mark_processing,
     recover_stale_batch_jobs,
 )
-from framework.database.connection import get_database
-from framework.job_admission import JobMetadata
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.database.connection import get_database
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -81,7 +81,7 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
 
     worker = BatchJobWorker(tenant=processing_tenant, background_capacity=BatchJobBackgroundCapacity(1))
     process_kb_ingest_job = AsyncMock(return_value=None)
-    with patch("framework.workers.batch_worker.process_kb_ingest_job", new=process_kb_ingest_job):
+    with patch("agentflow_core.workers.batch_worker.process_kb_ingest_job", new=process_kb_ingest_job):
         await worker.poll()
         await asyncio.gather(*worker._async_job_tasks.values())
 
@@ -94,8 +94,8 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
 
 
 async def test_transient_preclaim_capacity_preserves_the_wake_and_retries_its_queued_generation(processing_tenant):
-    from framework.batch.job_store import defer_queued_job_if_generation, mark_completed
-    from framework.database.errors import DatabaseBusyError
+    from agentflow_core.batch.job_store import defer_queued_job_if_generation, mark_completed
+    from agentflow_core.database.errors import DatabaseBusyError
 
     job_id = RealTestDataFactory.create_unique_id("capacity-wake")
     await create_job(
@@ -106,7 +106,7 @@ async def test_transient_preclaim_capacity_preserves_the_wake_and_retries_its_qu
     )
     worker = BatchJobWorker(tenant=processing_tenant, background_capacity=BatchJobBackgroundCapacity(1))
     busy = AsyncMock(side_effect=DatabaseBusyError(scope="registry", retry_after_seconds=2))
-    with patch("framework.workers.batch_worker.process_async_job", busy):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", busy):
         await worker.poll()
         await asyncio.gather(*worker._async_job_tasks.values())
     waiting = await get_status(job_id)
@@ -124,7 +124,7 @@ async def test_transient_preclaim_capacity_preserves_the_wake_and_retries_its_qu
         assert ownership is not None
         assert await mark_completed(ownership)
 
-    with patch("framework.workers.batch_worker.process_async_job", side_effect=finish):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", side_effect=finish):
         await worker.poll()
         await asyncio.gather(*worker._async_job_tasks.values())
     completed = await get_status(job_id)

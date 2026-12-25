@@ -22,15 +22,15 @@ from datetime import timedelta
 
 import pytest
 
-from framework.agents.response_write_fences import standalone_conversation_writer
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.observability.usage_context import get_agent_id
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents.response_write_fences import standalone_conversation_writer
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 pytestmark = [
     pytest.mark.usefixtures("requires_database", "fresh_database_instance"),

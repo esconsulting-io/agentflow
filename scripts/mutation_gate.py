@@ -113,7 +113,7 @@ class Mutation:
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M164-prompt-runtime-attribution",
-        "framework/workers/prompt_composition_service.py",
+        "agentflow_core/workers/prompt_composition_service.py",
         'message["role"] in {"system", "developer"}',
         'message["role"] in {"system", "developer", "user"}',
         "User-role runtime context is incorrectly attributed to the system prompt.",
@@ -125,7 +125,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M163-native-thinking-token-accounting",
-        "framework/llm/usage_helpers.py",
+        "agentflow_core/llm/usage_helpers.py",
         '_optional_count(details, "reasoning_tokens", "thinking_tokens")',
         '_optional_count(details, "reasoning_tokens")',
         "Native provider thinking tokens are persisted as zero reasoning even when the receipt reports them.",
@@ -139,7 +139,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M161-image-reasoning-attribution",
-        "framework/tools/image_generation_service.py",
+        "agentflow_core/tools/image_generation_service.py",
         "reasoning_tokens=reasoning_tokens,",
         "reasoning_tokens=0,",
         "Image thinking tokens are billed as output but persisted as completion instead of reasoning.",
@@ -151,7 +151,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M162-image-provider-usage-receipt",
-        "framework/tools/image_generation_service.py",
+        "agentflow_core/tools/image_generation_service.py",
         '**provider_usage_metadata(payload["usage"] if spec.provider == "openai" else payload["usageMetadata"]),',
         "**{},",
         "Paid image calls discard their provider usage receipt, preventing later accounting reconciliation.",
@@ -164,7 +164,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M158-citation-body-releases-unfinished-answer",
-        "framework/citations/rendering.py",
+        "agentflow_core/citations/rendering.py",
         "body_end > remaining",
         "False",
         "An unclosed citation holds the remainder of a live answer until generation completes.",
@@ -175,7 +175,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M159-slack-plain-text-does-not-preserve-markdown-code",
-        "framework/slack/citations.py",
+        "agentflow_core/slack/citations.py",
         'text_format != "plain_text"',
         "True",
         "Slack plain-text fields expose raw citations because backticks are incorrectly treated as code.",
@@ -186,7 +186,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M160-slack-fallback-uses-source-text-before-formatting",
-        "framework/slack/block_kit.py",
+        "agentflow_core/slack/block_kit.py",
         "_fallback_text_from_blocks(raw_blocks)",
         "_fallback_text_from_blocks(blocks)",
         "Slack notification fallback exposes formatted link syntax instead of readable plain-text source labels.",
@@ -197,7 +197,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M85-slack-rejected-citation-locator-stays-inactive",
-        "framework/citations/rendering.py",
+        "agentflow_core/citations/rendering.py",
         '(url if is_web_url else "")',
         "url",
         "A rejected credential-bearing citation URL is exposed as a label that Slack can auto-link.",
@@ -208,7 +208,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M84-slack-citations-render-at-delivery",
-        "framework/citations/rendering.py",
+        "agentflow_core/citations/rendering.py",
         "self._format_citation(_citation_display(opener, body))",
         "opener + body",
         "Slack replies expose raw citation markup instead of readable source links.",
@@ -222,7 +222,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     *(
         Mutation(
             f"M{number}-{provider}-uses-owned-transport",
-            "framework/llm/providers/litellm_transport.py",
+            "agentflow_core/llm/providers/litellm_transport.py",
             'frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})',
             replacement,
             f"{provider} bypasses the shared HTTP pool, losing timing, connection limits and shutdown ownership.",
@@ -235,7 +235,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M105-oauth-resource-derived-from-endpoint",
-        "framework/mcp/service.py",
+        "agentflow_core/mcp/service.py",
         "current.oauth_resource_indicator != next_server.oauth_resource_indicator",
         "current.oauth_resource != next_server.oauth_resource and "
         "current.oauth_resource_indicator != next_server.oauth_resource_indicator",
@@ -248,7 +248,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M88-guardrail-status-commits-before-answer",
-        "framework/guardrails/prompt_block.py",
+        "agentflow_core/guardrails/prompt_block.py",
         "                session=scoped,\n",
         "",
         "A failed answer replacement leaves a durable applied guardrail status from a separate transaction.",
@@ -259,13 +259,14 @@ MUTATIONS: tuple[Mutation, ...] = (
         requires_database=True,
         # Removing the transaction also trips the independent QRY-2 assertion in teardown.
         nested_lease_site=(
-            "framework/database/conversation_run_store.py in update_conversation_run_guardrail_evaluation_if_status "
-            "<- held by framework/guardrails/prompt_block.py in _replace_or_insert_blocked_assistant_part"
+            "agentflow_core/database/conversation_run_store.py in "
+            "update_conversation_run_guardrail_evaluation_if_status "
+            "<- held by agentflow_core/guardrails/prompt_block.py in _replace_or_insert_blocked_assistant_part"
         ),
     ),
     Mutation(
         "M89-recovered-guardrail-still-writes",
-        "framework/guardrails/prompt_block.py",
+        "agentflow_core/guardrails/prompt_block.py",
         "            if applied is None:\n                return False\n",
         "",
         "A guardrail worker replaces the answer after stale recovery has settled its claim as not applied.",
@@ -277,7 +278,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M90-guardrail-finalizer-can-fabricate-application",
-        "framework/guardrails/settlement.py",
+        "agentflow_core/guardrails/settlement.py",
         "    if outcome not in (GuardrailEvaluationStatus.SUPERSEDED, GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED):\n"
         '        raise ValueError("Applied guardrails must commit with their answer replacement")\n',
         "",
@@ -290,7 +291,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M86-guardrail-recovery-ignores-renewal",
-        "framework/guardrails/settlement.py",
+        "agentflow_core/guardrails/settlement.py",
         "        expected_record=dict(record),\n",
         "",
         "Recovery interrupts a live guardrail worker after its heartbeat renewed the stale snapshot.",
@@ -302,7 +303,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M87-guardrail-record-fence-removed",
-        "framework/database/conversation_run_store.py",
+        "agentflow_core/database/conversation_run_store.py",
         "                if expected_record is not None and evaluation != expected_record:\n"
         "                    return None\n",
         "",
@@ -315,7 +316,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M99-csv-prefix-accepts-unfinished-quoted-records",
-        "framework/document_parsing/text_readers.py",
+        "agentflow_core/document_parsing/text_readers.py",
         'stream = io.StringIO(chunk.decode("latin1") + _CSV_RECORD_PROBE, newline="")',
         'stream = io.StringIO(chunk.decode("latin1"), newline="")',
         "A byte cut inside a quoted multiline cell is accepted as a complete record boundary.",
@@ -326,7 +327,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M71-refresh-completion-and-projection-commit-together",
-        "framework/batch/refresh.py",
+        "agentflow_core/batch/refresh.py",
         "        written_changes = await _write_website_status(\n"
         '            scoped, kb, status="ready", clear_refresh_flags=True, searchable_index=validated\n',
         "        await scoped.commit()\n"
@@ -339,7 +340,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M93-local-flag-overrides-production-security",
-        "config/settings.py",
+        "agentflow_core/config/settings.py",
         "    if settings.LOCAL_DEVELOPMENT:\n"
         '        raise RuntimeError("LOCAL_DEVELOPMENT=true is not allowed in production-like environments")\n',
         "",
@@ -352,7 +353,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M153-registry-eviction-runs-inside-creation-cleanup",
-        "framework/database/tenant_registry.py",
+        "agentflow_core/database/tenant_registry.py",
         "        database: TenantDatabase | None = None\n"
         "        published_entry: _TenantEntry | None = None\n"
         "        try:\n"
@@ -371,7 +372,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M150-shared-read-preserves-sibling",
-        "framework/utils/shared_read.py",
+        "agentflow_core/utils/shared_read.py",
         "            yield await asyncio.shield(self.task)\n",
         "            yield await self.task\n",
         "Cancelling one request aborts the provider read that another request is still waiting on.",
@@ -382,7 +383,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M151-owned-task-drain-survives-repeated-cancellation",
-        "framework/utils/async_tasks.py",
+        "agentflow_core/utils/async_tasks.py",
         "await await_cancellation_safe(drain())",
         "await drain()",
         "A second cancellation interrupts a cancelled read's or child task's cleanup, so its database write or "
@@ -392,7 +393,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M152-agent-tree-drains-its-builds",
-        "framework/agents/agent_factory.py",
+        "agentflow_core/agents/agent_factory.py",
         "                await cancel_and_drain(_build_cache.values())\n",
         "                for task in _build_cache.values():\n                    task.cancel()\n",
         "A cancelled agent build returns while its child builds still hold database sessions and run cleanup "
@@ -402,7 +403,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M156-remote-approval-decision-requires-live-owner",
-        "framework/approvals/approval_redis_coordination.py",
+        "agentflow_core/approvals/approval_redis_coordination.py",
         "if not current or current == ARGV[1] then\n    return 0\nend\nlocal ttl",
         "if not current then\n    return 0\nend\nlocal ttl",
         "A decision submitted after orphan cleanup took over the approval is acknowledged as accepted although "
@@ -412,7 +413,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M157-remote-approval-keeps-first-decision",
-        "framework/approvals/approval_redis_coordination.py",
+        "agentflow_core/approvals/approval_redis_coordination.py",
         'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl, "NX") then\n',
         'if redis.call("SET", KEYS[2], ARGV[2], "EX", ttl) then\n',
         "Two competing decisions both report acceptance and the later one overwrites the decision the first "
@@ -422,7 +423,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M154-processing-heartbeat-requires-own-generation",
-        "framework/batch/job_store.py",
+        "agentflow_core/batch/job_store.py",
         "                          AND claim_generation = :claim_generation\n"
         "                          AND status IN ('completed', 'failed', 'submission_unknown')\n",
         "                          AND status IN ('completed', 'failed', 'submission_unknown')\n",
@@ -435,7 +436,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M155-processing-heartbeat-fails-closed",
-        "framework/batch/processor.py",
+        "agentflow_core/batch/processor.py",
         '            event="batch_job_processing_claim_status_unavailable",\n'
         '            data={"job_id": ownership.job_id, "error_type": type(exc).__name__},\n        )',
         '            event="batch_job_processing_claim_status_unavailable",\n'
@@ -449,7 +450,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M127-parent-watchdog-ignores-capacity-wait",
-        "framework/agents/tool_executor.py",
+        "agentflow_core/agents/tool_executor.py",
         "                + settings.TOOL_CONCURRENCY_WAIT_SECONDS\n",
         "                + (0 if self.is_sub_agent else settings.TOOL_CONCURRENCY_WAIT_SECONDS)\n",
         "A parent sub-agent times out while its descendant is legitimately waiting for operation capacity.",
@@ -460,7 +461,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M123-tool-root-capacity-bypass",
-        "framework/execution/tool_concurrency.py",
+        "agentflow_core/execution/tool_concurrency.py",
         "self.counts.get(lease.scope, 0) < settings.TOOL_ROOT_CONCURRENCY_LIMIT",
         "True",
         "Nested child agents multiply tool operations beyond their shared root limit.",
@@ -472,7 +473,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M124-tool-tenant-capacity-bypass",
-        "framework/execution/tool_concurrency.py",
+        "agentflow_core/execution/tool_concurrency.py",
         "self.counts.get((lease.tenant_id,), 0) < settings.TOOL_TENANT_CONCURRENCY_LIMIT",
         "True",
         "Independent roots bypass the tenant operation limit and overload downstream services.",
@@ -484,7 +485,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M125-question-not-durable",
-        "tools/internal/ask_question.py",
+        "agentflow_core/bundled/tools/internal/ask_question.py",
         "    await create_nonblocking_question(request, root_call_id=root_call_id)\n",
         "",
         "A visible question cannot be answered after its initiating turn ends because it was never saved.",
@@ -496,7 +497,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M126-tool-capacity-uses-ambient-tenant",
-        "framework/tools/_execution.py",
+        "agentflow_core/tools/_execution.py",
         "                    tenant_id=runtime.identity.tenant_id,\n",
         "                    tenant_id=context.tenant_id,\n",
         "Tool admission ignores the explicit runtime tenant and blocks unrelated tenants behind each other.",
@@ -508,7 +509,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M130-memory-reviewed-version",
-        "framework/memory/store.py",
+        "agentflow_core/memory/store.py",
         "!= operation.expected_updated_at",
         "!= operation.expected_updated_at and False",
         "A delayed memory review overwrites or deletes a newer explicit user correction.",
@@ -520,7 +521,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M131-memory-listing-fetch-cap",
-        "framework/memory/store.py",
+        "agentflow_core/memory/store.py",
         "ORDER BY updated_at DESC, id DESC LIMIT :limit",
         "ORDER BY updated_at DESC, id DESC",
         "A bounded memory page silently loads the full corpus before slicing, exhausting worker memory.",
@@ -531,7 +532,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M134-memory-listing-continuation",
-        "framework/memory/store.py",
+        "agentflow_core/memory/store.py",
         'next_after=(last["updated_at"], last["id"]) if last is not None else None,',
         "next_after=None,",
         "Listing silently stops at the first page and makes remaining authorized memories unreachable.",
@@ -542,7 +543,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M132-memory-character-cap",
-        "tools/memory/memory_tools.py",
+        "agentflow_core/bundled/tools/memory/memory_tools.py",
         "memories = [_recall_item(match, accessible_sources) for match in ranked]",
         "memories = []\n    used = 0\n    for match in ranked:\n"
         "        used += len(match.content)\n        if memories and used > 8_000:\n"
@@ -556,7 +557,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M94-private-candidate-writes-public-artifacts",
-        "framework/artifacts/writer.py",
+        "agentflow_core/artifacts/writer.py",
         "    if scope is None or not scope.writes_drafts:\n",
         "    if scope is None or not scope.delegated:\n",
         "A root candidate becomes public before its response check accepts it, reproducing the historical authoring "
@@ -569,7 +570,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M95-accepted-candidate-never-publishes-artifacts",
-        "framework/agents/turn_response.py",
+        "agentflow_core/agents/turn_response.py",
         "        if not turn_result.artifact_publications:\n",
         "        if True or not turn_result.artifact_publications:\n",
         "An accepted response points at a private artifact that the user cannot retrieve.",
@@ -581,7 +582,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M91-rejected-artifact-aborts-remaining-cleanup",
-        "framework/artifacts/writer.py",
+        "agentflow_core/artifacts/writer.py",
         "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
         "(DBAPIError, SQLAlchemyTimeoutError)",
         "A database I/O failure leaves later rejected artifacts actionable because cleanup stops at the failed row.",
@@ -595,7 +596,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M92-rejected-artifact-swallows-cancellation",
-        "framework/artifacts/writer.py",
+        "agentflow_core/artifacts/writer.py",
         "(OSError, DBAPIError, SQLAlchemyTimeoutError)",
         "(BaseException,)",
         "Rejected artifact cleanup ignores an operation cancellation and continues changing later rows.",
@@ -608,7 +609,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M103-oauth-refresh-ownership-through-commit",
-        "framework/mcp/token_refresh.py",
+        "agentflow_core/mcp/token_refresh.py",
         "        await acquire_locks(active, [oauth_refresh_lock_key(credential)])\n",
         "",
         "Removing transaction ownership permits duplicate token rotation; "
@@ -621,7 +622,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M104-oauth-terminal-rejection-is-durable",
-        "framework/mcp/token_refresh.py",
+        "agentflow_core/mcp/token_refresh.py",
         "        except McpReauthRequiredError:\n            await active.commit()\n            raise\n",
         "        except McpReauthRequiredError:\n            raise\n",
         "A rejected OAuth grant remains active because raising the reauthorization error rolls back its status change.",
@@ -633,7 +634,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M59-a2mdx-runtime-selection",
-        "framework/artifacts/a2mdx_contract.py",
+        "agentflow_core/artifacts/a2mdx_contract.py",
         'not any(option["value"] == value for option in attributes["options"])',
         "False",
         "Custom artifact content accepts selected values that are absent from the source's allowed options.",
@@ -644,7 +645,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M55-kb-search-funding-context",
-        "app/endpoints/knowledge_bases/search.py",
+        "agentflow_core/app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"
         "            async with asyncio.timeout(TimeoutConfig().get_timeout(1)):",
         "with budget_context_scope(None):\n            async with asyncio.timeout(TimeoutConfig().get_timeout(1)):",
@@ -653,7 +654,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M56-multi-kb-search-funding-context",
-        "app/endpoints/knowledge_bases/search.py",
+        "agentflow_core/app/endpoints/knowledge_bases/search.py",
         "with budget_context_scope(current_user.runtime_budget_context):\n"
         "            async with asyncio.timeout(TimeoutConfig().get_timeout(len(knowledge_bases))):",
         "with budget_context_scope(None):\n"
@@ -663,7 +664,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M57-background-title-funding-context",
-        "app/conversations/conversation_title_generation.py",
+        "agentflow_core/app/conversations/conversation_title_generation.py",
         "with budget_context_scope(budget_context):\n"
         "                title = await title_service.generate_title(\n"
         "                    seed_message,",
@@ -675,7 +676,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M54-budget-template-digest-readiness",
-        "framework/budget/initialization_status.py",
+        "agentflow_core/budget/initialization_status.py",
         "fence.cap_usd != cap",
         'fence.cap_usd != cap or fence.policy_digest != row["document_digest"]',
         "Completed cap edits are falsely reported unavailable when transition and template digests differ.",
@@ -687,7 +688,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M51-budget-worker-policy-initialization",
-        "framework/workers/funder_recovery_worker.py",
+        "agentflow_core/workers/funder_recovery_worker.py",
         "await initialize_budget_policies_in_session(session, snapshot_budget_policy_defaults())",
         "pass  # Mutant: leave registered extension policies absent",
         "Existing tenants cannot enroll when their extension policy was never persisted.",
@@ -699,7 +700,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M52-budget-readiness-without-redis",
-        "framework/budget/initialization_status.py",
+        "agentflow_core/budget/initialization_status.py",
         "except (AuthorityUnavailable, OSError, TimeoutError):\n"
         '        return outcome("present", state, "live_unavailable", "unavailable")',
         "except (AuthorityUnavailable, OSError, TimeoutError):\n"
@@ -715,7 +716,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M84-interrupted-provider-close",
-        "framework/llm/provider_stream.py",
+        "agentflow_core/llm/provider_stream.py",
         "await await_cancellation_safe(finish_close())",
         "await finish_close()",
         "Cancellation releases the LLM slot while the provider connection is still open.",
@@ -724,7 +725,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M85-provider-close-swallows-cancellation",
-        "framework/llm/provider_stream.py",
+        "agentflow_core/llm/provider_stream.py",
         "    await await_cancellation_safe(finish_close())\n",
         "    with contextlib.suppress(asyncio.CancelledError):\n"
         "        await await_cancellation_safe(finish_close())\n",
@@ -733,7 +734,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M80-closed-provider-client",
-        "framework/llm/http_client.py",
+        "agentflow_core/llm/http_client.py",
         'pool.client is not None and not getattr(pool.client, "is_closed", False)',
         "pool.client is not None",
         "After the OpenAI SDK closes the shared pool, every later provider request fails on the dead client.",
@@ -744,7 +745,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M1-connection-reuse",
-        "framework/llm/http_client.py",
+        "agentflow_core/llm/http_client.py",
         "keepalive_expiry=_DEFAULT_KEEPALIVE_EXPIRY,",
         "keepalive_expiry=0.0,",
         "Connection reuse disabled: every LLM call pays a fresh TCP+TLS handshake.",
@@ -752,7 +753,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M2-reasoning-effort",
-        "framework/llm/model_registry.py",
+        "agentflow_core/llm/model_registry.py",
         'DEFAULT_REASONING_EFFORT: ReasoningEffortValue = "low"',
         'DEFAULT_REASONING_EFFORT: ReasoningEffortValue = "high"',
         "Every turn jumps to high reasoning: large TTFT and cost regression.",
@@ -760,7 +761,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M3-prompt-cache-off",
-        "framework/llm/_prompt_cache.py",
+        "agentflow_core/llm/_prompt_cache.py",
         '"text": content,\n                "cache_control": _cache_control_marker(ttl),',
         '"text": content,\n                "cache_control": None,',
         "Anthropic prompt caching disabled: full prefill on every call.",
@@ -769,7 +770,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M4-ttft-overwrite",
-        "framework/agents/turn_diagnostics.py",
+        "agentflow_core/agents/turn_diagnostics.py",
         'if "first_llm_first_chunk_seconds" not in context.custom_metrics:',
         "if True:",
         "TTFT overwritten by each model turn, so a multi-turn run reports its last hop's latency as the user's wait.",
@@ -777,7 +778,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M5-latency-stage-collision",
-        "framework/agents/latency_stages.py",
+        "agentflow_core/agents/latency_stages.py",
         'stages[f"{prefix}.{name}"] = duration_ms',
         "stages[name] = duration_ms",
         "Stage names lose their prefix, so chat_preparation.total and "
@@ -786,7 +787,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M6-metrics-always-success",
-        "framework/execution/executable.py",
+        "agentflow_core/execution/executable.py",
         "finalize_metrics(success=state.success,",
         "finalize_metrics(success=True,",
         "Every run records success=True: failures vanish from metrics and alerting.",
@@ -794,7 +795,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M7-drop-request-stamp",
-        "app/agent_chat_execution.py",
+        "agentflow_core/app/agent_chat_execution.py",
         "request_started_at=(\n"
         "            http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY) if http_request is not None else None\n"
         "        ),",
@@ -804,7 +805,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M8-http2-off",
-        "framework/llm/http_client.py",
+        "agentflow_core/llm/http_client.py",
         "def http2_available() -> bool:",
         "def http2_available() -> bool:\n    return False",
         "HTTP/2 multiplexing silently off for every provider call.",
@@ -812,7 +813,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M9-stale-summary-hides-uncovered-history",
-        "framework/agents/conversation_memory.py",
+        "agentflow_core/agents/conversation_memory.py",
         "self.existing_covered_count >= self.target_covered_count",
         "True",
         "A stale checkpoint resumes the turn before the summary covers its missing history.",
@@ -824,7 +825,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M10-unknown-window-uncapped",
-        "framework/llm/memory_config.py",
+        "agentflow_core/llm/memory_config.py",
         "window = UNKNOWN_MODEL_CONTEXT_WINDOW_TOKENS",
         "window = 10**9",
         "An unregistered model bypasses the conservative window and can send an unbounded history to its provider.",
@@ -835,7 +836,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M11-history-delete-invalidation",
-        "framework/workers/outbox_handlers.py",
+        "agentflow_core/workers/outbox_handlers.py",
         "await history_rebuilder.invalidate_history_caches(conversation_id)",
         "pass",
         "Deleted conversations retain root and sub-agent history snapshots in Redis and worker-local caches.",
@@ -847,7 +848,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M12-sub-agent-history-delete-invalidation",
-        "framework/conversations/history_rebuilder.py",
+        "agentflow_core/conversations/history_rebuilder.py",
         'await _sub_agent_history_cache.delete_prefix(f"{tenant_id}:{conversation_id}:sub-agent:")',
         "return",
         "Deleted conversations retain scoped sub-agent history snapshots in Redis and worker-local caches.",
@@ -855,7 +856,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M13-cached-summary-eviction",
-        "framework/agents/hydration_retention.py",
+        "agentflow_core/agents/hydration_retention.py",
         "if isinstance(message.get(CACHED_TOOL_RESULT_KEY), dict) and message[CACHED_TOOL_RESULT_KEY]:\n"
         "            continue",
         "if False:\n            continue",
@@ -867,7 +868,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M14-artifact-ids-eviction",
-        "framework/agents/hydration_retention.py",
+        "agentflow_core/agents/hydration_retention.py",
         '{**message, "content": _build_stub(message["name"], message["tool_call_id"], artifact_ids=artifact_ids)}',
         '{**message, "content": _build_stub(message["name"], message["tool_call_id"])}',
         "Eviction stubs silently drop server-validated artifact references from tool results.",
@@ -882,7 +883,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     *(
         Mutation(
             f"M15-tenant-fail-open[{scope}]",
-            "framework/conversations/history_rebuilder.py",
+            "agentflow_core/conversations/history_rebuilder.py",
             f"        return None\n    return {tenanted_key}",
             f"        return {untenanted_key}\n    return {tenanted_key}",
             f"{label} snapshots without a tenant use a shared empty namespace and can leak across tenants.",
@@ -907,7 +908,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M18-guard-skips-remeasure",
-        "framework/agents/model_stream.py",
+        "agentflow_core/agents/model_stream.py",
         "        if projected_tokens > available_tokens:\n            raise OutboundContextBudgetExceeded(",
         "        if False:\n            raise OutboundContextBudgetExceeded(",
         "The outbound guard trusts compaction instead of re-measuring, so a request that is still over "
@@ -919,7 +920,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M19-steering-trailing-only",
-        "framework/llm/_prompt_cache.py",
+        "agentflow_core/llm/_prompt_cache.py",
         "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:\n            continue",
         "        if message.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True and index == len(messages) - 1:\n"
         "            continue",
@@ -933,7 +934,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M20-output-limit-unfitted",
-        "framework/llm/memory_config.py",
+        "agentflow_core/llm/memory_config.py",
         "        return min(requested, policy_limit_tokens // 2)",
         "        return requested",
         "An output limit larger than half the compaction limit yields a negative input budget, so every "
@@ -942,11 +943,11 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/component/agents/test_agent_chat_context_budget.py::"
             "test_context_guard_fits_output_limit_for_an_unknown_context_window",
         ),
-        failure="framework.agents.conversation_memory.OutboundContextBudgetExceeded",
+        failure="agentflow_core.agents.conversation_memory.OutboundContextBudgetExceeded",
     ),
     Mutation(
         "M21-structural-bump-suppression",
-        "framework/conversation_part_store.py",
+        "agentflow_core/conversation_part_store.py",
         "            structural_bump = bump_structural_version or canonical_replay_change",
         "            structural_bump = True",
         "Every terminal stream checkpoint invalidates the structural history snapshot, so a lifecycle-only "
@@ -958,7 +959,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M22-reasoning-provenance-fence",
-        "framework/llm/reasoning.py",
+        "agentflow_core/llm/reasoning.py",
         '        or provenance.get("model") != target_model\n',
         "        or False\n",
         "Reasoning artifacts stored under a different model replay into the current one, which the provider "
@@ -970,7 +971,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M24-sent-at-anchor-wall-clock",
-        "framework/conversations/history_rebuilder.py",
+        "agentflow_core/conversations/history_rebuilder.py",
         "started_at.replace(microsecond=0)",
         "datetime.now(timezone.utc).replace(microsecond=0)",
         "The shared user-turn stamp renders the wall clock instead of the part's immutable started_at, so every "
@@ -993,7 +994,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     # that would ship silently: no exception, no log, just a different total.
     Mutation(
         "M25-estimated-charge-settled-as-known",
-        "framework/llm/billing/usage_recording.py",
+        "agentflow_core/llm/billing/usage_recording.py",
         "provider_dispatch_attempt is not None and isinstance(execution_charge, ExecutionCharge) "
         'and execution_charge.source == "estimated_ceiling"',
         "False",
@@ -1007,7 +1008,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M27-charge-digest-not-fenced",
-        "framework/llm/billing/llm_usage_writer.py",
+        "agentflow_core/llm/billing/llm_usage_writer.py",
         'existing["charge_digest"] != expected_charge_digest',
         "False",
         "A usage_event_key already bound to one priced charge silently accepts a retry carrying a "
@@ -1028,7 +1029,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M29-sleep-time-event-admission",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "def _schedule_maintenance(run: _MaintenanceRun) -> None:\n    if not sleep_time_enabled(run.tenant_id):\n"
         "        return\n",
         "def _schedule_maintenance(run: _MaintenanceRun) -> None:\n",
@@ -1040,7 +1041,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M30-sleep-time-pricing-preflight",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "        await validate_memory_embedding_pricing(run.tenant_id)",
         "        pass",
         "Missing embedding prices amplify into paid memory and Wiki calls before the dependency is checked.",
@@ -1051,7 +1052,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M32-sleep-time-between-stage-pause",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "return settings.AGENTFLOW_SLEEP_TIME_ENABLED and tenant_id not in _local.pricing_blocked_tenants",
         "return tenant_id not in _local.pricing_blocked_tenants",
         "An admitted memory call starts additional paid Wiki work after maintenance is paused.",
@@ -1062,7 +1063,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M34-durable-claim-single-owner",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "AND p.claim_token IS NULL",
         "",
         "Competing or restarted workers repeat a paid maintenance operation.",
@@ -1074,7 +1075,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M35-durable-completion-token-fence",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
         "                  AND p.claim_token = :token AND p.completed_seq = :after_seq",
         "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
@@ -1087,7 +1088,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M36-independent-wiki-progress",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "        run.conversation_id,\n        run.user_id,\n        operation,\n"
         "        allow_fresh_owner_activity=run.fresh_owner_activity,",
         '        run.conversation_id,\n        run.user_id,\n        "memory",\n'
@@ -1098,7 +1099,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M37-reviewed-source-fence",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "            if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:\n"
         "                return False\n",
         "",
@@ -1110,7 +1111,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M38-historical-enrollment-boundary",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,",
         "MIN(part.seq) - 1,",
         "Migration silently enrolls historical conversations for paid replay.",
@@ -1122,7 +1123,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M39-streaming-progress-boundary",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         '        if part.status == "streaming":\n            break\n',
         "",
         "A streaming part and later content are retired before review.",
@@ -1130,7 +1131,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M40-empty-wiki-response-is-not-completion",
-        "framework/wiki/sleep_time_curator.py",
+        "agentflow_core/wiki/sleep_time_curator.py",
         "                _WikiCreate,\n"
         "                max_tokens=3500,\n"
         "                on_provider_dispatch=mark_provider_dispatch_started,\n"
@@ -1149,7 +1150,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M40b-empty-wiki-update-response-is-not-completion",
-        "framework/wiki/sleep_time_curator.py",
+        "agentflow_core/wiki/sleep_time_curator.py",
         "                _WikiUpdate,\n"
         "                max_tokens=3500,\n"
         "                on_provider_dispatch=mark_provider_dispatch_started,\n"
@@ -1168,7 +1169,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M41-maintenance-cancellation-before-dispatch",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "    except asyncio.CancelledError:\n"
         "        if not attempt.provider_dispatched:\n"
         '            await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")\n'
@@ -1180,7 +1181,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M42-maintenance-new-turn-wakeup",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "    if advanced and (has_more or await _has_claimable_work(run)):\n",
         "    if advanced and has_more:\n",
         "A newer turn loses its only maintenance wake-up behind an in-flight claim.",
@@ -1198,7 +1199,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M45-maintenance-claim-acquisition-cleanup",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         '                await abandon_maintenance_safely(claim, outcome="claim_acquisition_interrupted")',
         "                pass",
         "Cancellation or an error after claim commit strands a claim before the caller receives its token.",
@@ -1210,7 +1211,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M46-maintenance-abandonment-cancellation-shield",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "    return await await_cancellation_safe(abandon_maintenance(claim, outcome=outcome))",
         "    return await abandon_maintenance(claim, outcome=outcome)",
         "A second cancellation interrupts token-fenced abandonment and permanently strands pre-dispatch work.",
@@ -1222,7 +1223,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M47-maintenance-post-provider-disabled-retention",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         '    if disposition == "disabled":\n'
         "        if attempt.provider_dispatched:\n"
         '            attempt.report("needs_reconciliation", level=logging.WARNING)\n'
@@ -1235,7 +1236,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M48-wiki-missing-pricing-propagation",
-        "framework/wiki/sleep_time_curator.py",
+        "agentflow_core/wiki/sleep_time_curator.py",
         "    except ModelPricingMissingError:\n        raise\n",
         "    except ModelPricingMissingError as e:\n"
         '        outcome("wiki_skipped_error", level=logging.WARNING, error=repr(str(e)))\n',
@@ -1248,7 +1249,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M49-maintenance-dispatch-flag-threading",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "    user_archival, agent_archival = await _select_archival_candidates(\n"
         "        user_id,\n"
         "        conversation_text,\n"
@@ -1268,7 +1269,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M50-maintenance-freeze-precedes-spend",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         "        claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
         "        await review(run, db, claim, conversation_text, attempt)\n",
         "        await _select_archival_candidates(\n"
@@ -1288,7 +1289,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M81-inline-document-parse",
-        "framework/knowledge/sources/html_text.py",
+        "agentflow_core/knowledge/sources/html_text.py",
         'await read_native_document("knowledge_html", file_path)',
         '(extract_html_text(BeautifulSoup(open(file_path, encoding="utf-8").read(), "html.parser"), '
         "full_document=True), {})",
@@ -1301,16 +1302,16 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M82-inline-attachment-tokenizer",
-        "framework/attachments/ingestion.py",
+        "agentflow_core/attachments/ingestion.py",
         "return await asyncio.to_thread(count_local_tokens, model=_TOKEN_COUNT_MODEL, text=text)",
         "await asyncio.sleep(0)\n        return count_local_tokens(model=_TOKEN_COUNT_MODEL, text=text)",
         "Attachment token counting yields once, then blocks the request event loop before context admission.",
         ("tests/component/knowledge/test_sync_parse_offload.py::test_count_attachment_tokens_runs_in_thread",),
-        failure="framework.attachments.ingestion.AttachmentTokenCountError",
+        failure="agentflow_core.attachments.ingestion.AttachmentTokenCountError",
     ),
     Mutation(
         "M83-powerpoint-worker-honors-package-limit",
-        "framework/knowledge/sources/pptx.py",
+        "agentflow_core/knowledge/sources/pptx.py",
         "package_max_bytes=slide_package.MAX_PACKAGE_BYTES",
         "package_max_bytes=1024**3",
         "The isolated PowerPoint reader ignores the package limit selected before worker dispatch.",
@@ -1320,7 +1321,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M51-attachment-preview-row-bound",
-        "framework/document_parsing/text_readers.py",
+        "agentflow_core/document_parsing/text_readers.py",
         "    chunk, truncated_by_bytes = _read_bounded_preview_chunk(file_path)\n"
         "    df = pd.read_csv(io.BytesIO(chunk), nrows=MAX_PREVIEW_ROWS + 1)\n",
         "    truncated_by_bytes = False\n    df = pd.read_csv(file_path, nrows=MAX_PREVIEW_ROWS + 1)\n",
@@ -1330,7 +1331,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M52-attachment-preview-truncation-flag",
-        "framework/document_parsing/text_readers.py",
+        "agentflow_core/document_parsing/text_readers.py",
         "        truncated_by_bytes or len(df) > MAX_PREVIEW_ROWS or len(raw_text) > MAX_TEXT_LENGTH,",
         "        len(df) > MAX_PREVIEW_ROWS,",
         "A preview cut short by the byte bound reports itself complete, so the agent treats a fraction of a "
@@ -1340,7 +1341,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M53-attachment-tokenizer-guard",
-        "framework/attachments/ingestion.py",
+        "agentflow_core/attachments/ingestion.py",
         "        if isinstance(parsed_text, str) and len(parsed_text) > MAX_TOKENIZER_INPUT_CHARS:",
         "        if False:",
         "The backstop behind the parsers' preview bounds is gone, so any parser that loses its bound hands an "
@@ -1352,7 +1353,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M54-attachment-excerpt-whole-text-normalization",
-        "framework/attachments/ingestion.py",
+        "agentflow_core/attachments/ingestion.py",
         '    normalized = _normalize_excerpt_prefix(str(text or ""))\n',
         '    normalized = " ".join(str(text or "").split())\n',
         "Every upload normalizes its whole parsed preview to keep a 280-character hover excerpt, allocating "
@@ -1363,7 +1364,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M55-rejected-memory-response-releases-claim",
-        "framework/memory/sleep_time.py",
+        "agentflow_core/memory/sleep_time.py",
         '    if disposition == "rejected":\n'
         "        if not await finish_maintenance(claim, completed_seq=None, outcome=outcome):\n"
         '            attempt.report("needs_reconciliation", level=logging.WARNING)\n',
@@ -1380,7 +1381,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M63-maintenance-completion-requires-application",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "                  AND ((CAST(:seq AS bigint) IS NULL AND p.application_outcome IS NULL)\n"
         "                       OR (CAST(:seq AS bigint) IS NOT NULL AND p.application_outcome = :outcome))\n",
         "",
@@ -1390,7 +1391,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M60-validated-wiki-no-op-completes-claim",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         '        "wiki_skipped_empty_response": "no_op",\n',
         '        "wiki_skipped_empty_response": "unresolved",\n',
         "A validated wiki no-op keeps its claim for reconciliation, which can never resolve it, so wiki "
@@ -1403,7 +1404,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M61-recovery-resumes-partitioned-conversations",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "                    WHERE c.owner_user_id IS NOT NULL\n                      AND {_CLAIMABLE_WORK}\n",
         "                    WHERE c.owner_user_id IS NOT NULL\n"
         "                      AND c.scope_partition_key IS NULL\n"
@@ -1418,7 +1419,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         "M62-recovery-offers-each-conversation-once",
-        "framework/maintenance_progress.py",
+        "agentflow_core/maintenance_progress.py",
         "                    SELECT DISTINCT ON (c.id)\n",
         "                    SELECT\n",
         "One recovery tick schedules a conversation once per operation snapshot; the later schedule supersedes "

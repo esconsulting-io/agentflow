@@ -12,11 +12,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.bootstrap.tenant_bootstrap import _report_reserved_attribution_name_collisions
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.migration_models import Agent
-from framework.models.agent_models import AgentConfig
-from framework.observability.usage_context import (
+from agentflow_core.bootstrap.tenant_bootstrap import _report_reserved_attribution_name_collisions
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.observability.usage_context import (
     LEGACY_MAINTENANCE_USAGE_AGENT_NAME,
     RESERVED_USAGE_AGENT_NAMES,
     SYSTEM_USAGE_AGENT_NAME,
@@ -170,8 +170,8 @@ async def test_bootstrap_reports_existing_legacy_maintenance_name(monkeypatch):
     row = SimpleNamespace(id="agent-a", name="maintenance", is_active=True)
     db = _CollisionDb([row])
     increment = Mock()
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.safe_increment", increment)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.logger.warning", lambda *_args, **_kwargs: None)
 
     assert await _report_reserved_attribution_name_collisions(db, "tenant-a") == 1
     assert db.session.params == {"reserved_lookup_keys": ["maintenance", "system"]}
@@ -191,8 +191,8 @@ async def test_bootstrap_is_silent_without_reserved_name_collisions(monkeypatch)
     db = _CollisionDb([])
     increment = Mock()
     warning = Mock()
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", warning)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.safe_increment", increment)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.logger.warning", warning)
 
     assert await _report_reserved_attribution_name_collisions(db, "tenant-a") == 0
     assert db.session.committed is False

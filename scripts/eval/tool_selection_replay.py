@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from framework.evals.datasets import EvalDataset
-from framework.evals.tool_selection import tool_selection_failures
+from agentflow_core.evals.datasets import EvalDataset
+from agentflow_core.evals.tool_selection import tool_selection_failures
 
 
 def replay(dataset_file: Path, trace_file: Path) -> dict[str, Any]:

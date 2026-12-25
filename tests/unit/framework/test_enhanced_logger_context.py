@@ -7,7 +7,7 @@ import logging
 
 import pytest
 
-from framework.observability.enhanced_logger import EnhancedJSONFormatter, EnhancedLogger
+from agentflow_core.observability.enhanced_logger import EnhancedJSONFormatter, EnhancedLogger
 
 _METHODS = ("debug", "info", "warning", "error", "critical", "exception", "log")
 

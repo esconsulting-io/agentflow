@@ -12,8 +12,8 @@ from types import SimpleNamespace
 from pydantic import SecretStr
 import pytest
 
-from app.middleware.auth.principals import AUTH_SERVICE_PROVIDER
-from config.auth_issuers import (
+from agentflow_core.app.middleware.auth.principals import AUTH_SERVICE_PROVIDER
+from agentflow_core.config.auth_issuers import (
     M2M_ISSUERS_SETTING,
     RESERVED_PROVIDER_LABELS,
     USER_ISSUERS_SETTING,
@@ -22,18 +22,18 @@ from config.auth_issuers import (
     parse_issuer_entries,
     parse_tenant_claim,
 )
-from config.auth_settings import (
+from agentflow_core.config.auth_settings import (
     IssuerOverlap,
     check_renamed_auth_settings,
     resolve_claim_names,
     validate_auth_configuration,
 )
-from config.auth_static import StaticKeyConfiguration, StaticKeyIssuer, static_key_issuer
-import config.settings as settings_module
-from config.settings import Settings
-from framework.evals.actor import EVAL_ACTOR_PROVIDER
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, LOCAL_DEV_PROVIDER
-from framework.utils.principal_ref import SLACK_BOT_PROVIDER, TEAMS_BOT_PROVIDER
+from agentflow_core.config.auth_static import StaticKeyConfiguration, StaticKeyIssuer, static_key_issuer
+import agentflow_core.config.settings as settings_module
+from agentflow_core.config.settings import Settings
+from agentflow_core.evals.actor import EVAL_ACTOR_PROVIDER
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY, LOCAL_DEV_PROVIDER
+from agentflow_core.utils.principal_ref import SLACK_BOT_PROVIDER, TEAMS_BOT_PROVIDER
 
 ISSUER = "https://idp.example.test/realms/acme"
 STATIC_KEY_FIELDS = tuple(StaticKeyConfiguration.__annotations__)

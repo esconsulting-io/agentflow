@@ -4,7 +4,7 @@ import base64
 
 import pytest
 
-from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
+from agentflow_core.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 
 _ORDER = "created_at:desc,id:desc"
 _FIELDS = ("created_at", "id")

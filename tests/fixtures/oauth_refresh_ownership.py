@@ -14,11 +14,11 @@ from cryptography.x509.oid import NameOID
 import httpx
 from sqlalchemy import text
 
-from framework.database.connection import get_database
-from framework.mcp import token_refresh
-from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp import token_refresh
+from agentflow_core.mcp.service import McpService
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,7 @@ async def credential_endpoint(monkeypatch, handler, tmp_path):
         assert host == "127.0.0.1" and port == runner.addresses[0][1]
         return ("127.0.0.1",)
 
-    monkeypatch.setattr("framework.security.public_network.resolve_public_addresses", fixture_addresses)
+    monkeypatch.setattr("agentflow_core.security.public_network.resolve_public_addresses", fixture_addresses)
     try:
         server = await McpService.create_server(
             name=f"rotation_{uuid4().hex}",

@@ -8,14 +8,14 @@ import textwrap
 
 import pytest
 
-from config import settings as config_settings
-from framework.bootstrap.startup import Application
-from framework.content_sources.registry import extension_registry
-from framework.extensions.contributions import extension_contribution_registry
-from framework.llm import http_client
-from framework.plugins.registry import plugin_registry
-from framework.prompts.block_registry import prompt_block_registry
-import framework.prompts.blocks  # noqa: F401
+from agentflow_core.bootstrap.startup import Application
+from agentflow_core.config import settings as config_settings
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.llm import http_client
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.prompts.block_registry import prompt_block_registry
+import agentflow_core.prompts.blocks  # noqa: F401
 
 _MODULE_NAME = "startup_prompt_refresh_extension"
 _PROMPT_NAME = "extension_startup_prompt_refresh"
@@ -64,7 +64,7 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_EXTENSION_MODULES", [_MODULE_NAME])
-    monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True)
     monkeypatch.delenv("PREWARM_TENANTS", raising=False)
     monkeypatch.delenv("TENANT", raising=False)
 

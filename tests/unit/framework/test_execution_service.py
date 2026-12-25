@@ -13,15 +13,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
     ExecutionMetricData,
 )
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import ExecutionType, build_execution_part_id
-from framework.models.executable import ExecutionMetrics
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import ExecutionType, build_execution_part_id
+from agentflow_core.models.executable import ExecutionMetrics
 
 # ---------------------------------------------------------------------------
 # Shared fixtures / helpers
@@ -125,15 +125,15 @@ def mock_db():
     notify = AsyncMock()
     db.notify_conversation_stream_changed = notify
     with (
-        patch("framework.execution.recording.ExecutionMetricStore", side_effect=lambda owner: owner),
-        patch("framework.execution.recording.ConversationPartStore", return_value=db),
-        patch("framework.execution.recording.ConversationPartReadStore", return_value=db),
-        patch("framework.execution.recording.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.execution.recording.ExecutionMetricStore", side_effect=lambda owner: owner),
+        patch("agentflow_core.execution.recording.ConversationPartStore", return_value=db),
+        patch("agentflow_core.execution.recording.ConversationPartReadStore", return_value=db),
+        patch("agentflow_core.execution.recording.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.database.conversation_call_store.ConversationCallStore.get_parts_by_call_id",
+            "agentflow_core.database.conversation_call_store.ConversationCallStore.get_parts_by_call_id",
             new=db.get_parts_by_call_id,
         ),
-        patch("framework.execution.recording.notify_conversation_stream_changed", new=notify),
+        patch("agentflow_core.execution.recording.notify_conversation_stream_changed", new=notify),
     ):
         yield db
 

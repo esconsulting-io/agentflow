@@ -6,16 +6,16 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.agents.goal_follow_up_context import GoalFollowUpContext
-from framework.agents.goal_progress_follow_up import goal_progress_follow_up_prompt, run_goal_progress_follow_up
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
-from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
-from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext
+from agentflow_core.agents.goal_progress_follow_up import goal_progress_follow_up_prompt, run_goal_progress_follow_up
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult
+from agentflow_core.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from agentflow_core.goals.turn_context import add_goal_prompt_blocks
+from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 
 def _now() -> datetime:
@@ -111,7 +111,7 @@ async def test_run_goal_progress_follow_up_enforces_contract(
     monkeypatch: pytest.MonkeyPatch,
     deferred: bool,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     terminal_snapshot = _snapshot(status="completed", version=3)
@@ -204,7 +204,7 @@ def test_goal_progress_follow_up_prompt_preserves_wake_reason_and_payload() -> N
 async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot(status="waiting")
     terminal_snapshot = _snapshot(status="completed", version=3)
@@ -257,7 +257,7 @@ async def test_run_goal_progress_follow_up_can_start_from_waiting_when_allowed(
 async def test_run_goal_progress_follow_up_rejects_revised_start_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot(status="waiting", version=2)
     revised = _snapshot(status="waiting", version=3)
@@ -278,7 +278,7 @@ async def test_run_goal_progress_follow_up_rejects_revised_start_version(
 async def test_run_goal_progress_follow_up_does_not_start_from_waiting_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     find_run = AsyncMock(return_value=None)
     start_run = AsyncMock()
@@ -296,7 +296,7 @@ async def test_run_goal_progress_follow_up_does_not_start_from_waiting_by_defaul
 async def test_run_goal_progress_follow_up_propagates_background_run_conflict(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     conflict = GoalBackgroundRunInFlightError(
@@ -317,7 +317,7 @@ async def test_run_goal_progress_follow_up_propagates_background_run_conflict(
 async def test_run_goal_progress_follow_up_passes_reason_key_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     terminal_snapshot = _snapshot(status="completed", version=3)
@@ -366,7 +366,7 @@ async def test_run_goal_progress_follow_up_passes_reason_key_metadata(
 async def test_run_goal_progress_follow_up_blocks_when_turn_contract_setup_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     current = _snapshot(version=3)
@@ -415,7 +415,7 @@ async def test_run_goal_progress_follow_up_blocks_when_turn_contract_setup_fails
 async def test_run_goal_progress_follow_up_uses_fresh_snapshot_when_tool_advanced_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     changed_snapshot = _snapshot(status="waiting", version=3)
@@ -454,7 +454,7 @@ async def test_run_goal_progress_follow_up_uses_fresh_snapshot_when_tool_advance
 async def test_run_goal_progress_follow_up_blocks_when_progress_run_creation_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     blocked_snapshot = _snapshot(status="blocked", version=3)

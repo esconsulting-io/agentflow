@@ -1,6 +1,6 @@
 import httpx
 
-from framework.llm.http_client import get_async_http_client
+from agentflow_core.llm.http_client import get_async_http_client
 
 
 async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:

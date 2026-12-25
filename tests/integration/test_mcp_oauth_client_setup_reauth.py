@@ -16,18 +16,18 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.oauth_flow import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.oauth_flow import (
     McpOauthFlowError,
     _DiscoveredAuthorizationServer,
     exchange_authorization_pending_completion,
     start_authorization,
 )
-from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
-from framework.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService
-from framework.oauth.flow_states import state_hash
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
+from agentflow_core.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService
+from agentflow_core.oauth.flow_states import state_hash
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 pytestmark = [
     pytest.mark.usefixtures("fixed_encryption_key", "requires_database"),
@@ -296,7 +296,7 @@ async def test_connect_started_before_a_client_change_cannot_store_the_old_grant
             scopes_supported=("read", "write"),
         )
 
-    monkeypatch.setattr("framework.mcp.oauth_flow.discover_authorization_server", pause_discovery)
+    monkeypatch.setattr("agentflow_core.mcp.oauth_flow.discover_authorization_server", pause_discovery)
     connect = asyncio.create_task(
         start_authorization(
             server=server,
@@ -386,7 +386,7 @@ async def test_endpoint_change_requires_reconnect_when_the_oauth_resource_change
 async def test_configuration_changed_during_token_exchange_cannot_accept_the_old_grant(
     monkeypatch, change, explicit_resource
 ):
-    from framework.mcp import oauth_flow
+    from agentflow_core.mcp import oauth_flow
 
     server = await _create_oauth_server(pre_registered=True)
     if explicit_resource is not None:

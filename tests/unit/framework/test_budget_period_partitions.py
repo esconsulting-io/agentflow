@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-from framework.budget.partitions import month_start, next_month_reset_utc, next_month_start
+from agentflow_core.budget.partitions import month_start, next_month_reset_utc, next_month_start
 
 
 def test_month_start_normalises_dates_and_aware_datetimes() -> None:

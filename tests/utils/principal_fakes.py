@@ -5,8 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 def principal_namespace(**fields: Any) -> SimpleNamespace:

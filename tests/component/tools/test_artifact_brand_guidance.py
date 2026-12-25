@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts import Artifact
-from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, artifact_id_for
-from framework.first_party.brand import brand_profile_service
+from agentflow_core.artifacts import Artifact
+from agentflow_core.artifacts.defaults import _DEFAULTS, ArtifactDefault, artifact_id_for
+from agentflow_core.bundled.tools.internal import load_artifact_spec
+from agentflow_core.first_party.brand import brand_profile_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal import load_artifact_spec
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -26,7 +26,7 @@ def brand_reads(monkeypatch):
     )
     assets = AsyncMock(return_value={"logo_url": "https://example.com/available-logo.svg"})
     monkeypatch.setattr(brand_profile_service, "get_brand_profile", profile)
-    monkeypatch.setattr("framework.first_party.brand.brand_profile_service.get_brand_assets", assets)
+    monkeypatch.setattr("agentflow_core.first_party.brand.brand_profile_service.get_brand_assets", assets)
     return profile, assets
 
 
@@ -54,7 +54,7 @@ async def test_brand_read_failure_is_not_misreported_as_unconfigured(brand_reads
 
 @pytest.mark.parametrize("kind", ["native", "custom", "packaged"])
 async def test_authoring_spec_includes_effective_brand_without_replacing_contract(monkeypatch, brand_reads, kind):
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     set_full_context_fixture(
         bearer_token=None, tenant_id="brand-test", user_id=canonical_test_user_id("brand-author"), agent_id="agent-main"

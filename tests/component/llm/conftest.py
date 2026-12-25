@@ -14,8 +14,8 @@ from tests.fixtures.fake_llm import fake_tenant_llm, recorded_admission, recorde
 
 @pytest.fixture(autouse=True)
 def isolate_canonical_budget_gate(monkeypatch):
-    from framework.database.connection import get_current_tenant, set_current_tenant
-    from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
+    from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+    from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
 
     previous_tenant = get_current_tenant()
     set_current_tenant(None)
@@ -32,13 +32,13 @@ def isolate_canonical_budget_gate(monkeypatch):
         return await capture_provider_charge_plan(**kwargs)
 
     # Share pytest's patch owner with opt-in admission fixtures for exact teardown.
-    monkeypatch.setattr("framework.llm.billing.usage_recording.require_provider_execution_accounting", MagicMock())
+    monkeypatch.setattr("agentflow_core.llm.billing.usage_recording.require_provider_execution_accounting", MagicMock())
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.capture_provider_charge_plan",
+        "agentflow_core.llm.billing.provider_charge_plan.capture_provider_charge_plan",
         AsyncMock(side_effect=protocol_charge_plan),
     )
     monkeypatch.setattr(
-        "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
+        "agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
     )
     try:
         yield

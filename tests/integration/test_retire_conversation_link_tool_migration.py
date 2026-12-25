@@ -13,8 +13,8 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import parse_database_url
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [
     pytest.mark.integration,

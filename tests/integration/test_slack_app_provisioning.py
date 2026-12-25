@@ -16,13 +16,13 @@ from PIL import Image
 import pytest
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.connections.key_provider import get_key_provider
-from framework.connections.store import open_connection_secret, stored_workspace_connection
-from framework.database.connection import get_async_session
-from framework.database.migration_models import Agent, ConnectionModel, SlackBot, SlackInstallation
-from framework.settings.tenant_config_service import set_agent_display_name_override
-from framework.slack.app_provisioning import (
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.store import open_connection_secret, stored_workspace_connection
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import Agent, ConnectionModel, SlackBot, SlackInstallation
+from agentflow_core.settings.tenant_config_service import set_agent_display_name_override
+from agentflow_core.slack.app_provisioning import (
     AUTHORIZATION_INTEGRATION_ID,
     SlackAppCreationUncertainError,
     SlackAppProvisioningService,
@@ -31,8 +31,8 @@ from framework.slack.app_provisioning import (
     SlackProvisioningError,
     SlackProvisioningNotConfiguredError,
 )
-from framework.slack.slack_integration_service import SlackIntegrationService
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.slack.slack_integration_service import SlackIntegrationService
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -678,7 +678,7 @@ async def test_bot_appearance_updates_owned_app_and_retains_confirmed_state(owne
 async def test_bot_selector_uses_public_names_without_exposing_credentials(owned_tenant):
     from types import SimpleNamespace
 
-    from app.endpoints.slack_admin import list_slack_bots
+    from agentflow_core.app.endpoints.slack_admin import list_slack_bots
 
     bot_id = await create_bot()
     second_id = uuid.uuid4()
@@ -710,7 +710,7 @@ async def test_bot_selector_uses_public_names_without_exposing_credentials(owned
 
 @pytest.mark.parametrize("scopes", [[], ["chat:write", "users:read"]])
 async def test_bot_updates_preserve_permissions_and_persist_enabled_state(owned_tenant, scopes):
-    from app.endpoints.slack_admin import SlackBotUpdateRequest, list_slack_bots, update_slack_bot
+    from agentflow_core.app.endpoints.slack_admin import SlackBotUpdateRequest, list_slack_bots, update_slack_bot
     from tests.fixtures.principals import authenticated_principal_fixture
 
     bot_id = await create_bot()

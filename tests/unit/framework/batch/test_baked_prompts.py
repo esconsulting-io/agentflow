@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.batch.models import CompletionRequest
+from agentflow_core.batch.models import CompletionRequest
 
 _GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "baked_prompts_golden.json").read_text(encoding="utf-8"))
 

@@ -6,13 +6,13 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.budget.identity import canonical_budget_subject_key_for
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.billing.scoped_usage_metrics import scope_usage_metrics_queries
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.budget.identity import canonical_budget_subject_key_for
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
 
 pytestmark = pytest.mark.integration
 

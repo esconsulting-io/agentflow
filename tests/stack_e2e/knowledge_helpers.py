@@ -28,7 +28,7 @@ POLL_SECONDS = 0.5
 OPERATION_TIMEOUT = 120.0
 
 
-# The code-defined eval actor (framework/evals/actor.py): sending the fixture header remaps the dev-bypass
+# The code-defined eval actor (agentflow_core/evals/actor.py): sending the fixture header remaps the dev-bypass
 # principal to it, and unlike the bypass user it is not a tenant admin. Only honoured on get_current_user routes.
 def regular_user() -> dict[str, str]:
     """A non-admin user of the stack tenant (dev-bypass callers are all tenant admins)."""

@@ -12,14 +12,19 @@ import litellm
 import pytest
 import pytest_asyncio
 
-from config import settings as config
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_reconciliation import reconcile_users
-from framework.context.tool_context import clear_context
-from framework.database.connection import _tenant_database_registry, get_async_session, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_reconciliation import reconcile_users
+from agentflow_core.config import settings as config
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import (
+    _tenant_database_registry,
+    get_async_session,
+    get_database,
+    tenant_context,
+)
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.tools.memory_wiki_harness import (
@@ -49,7 +54,7 @@ async def embedding_provider() -> AsyncIterator[DeterministicEmbeddingProvider]:
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     with pytest.MonkeyPatch.context() as patch:
-        from framework.llm import http_client as provider_http
+        from agentflow_core.llm import http_client as provider_http
 
         patch.setattr(provider_http, "get_shared_http_client", lambda: client)
         patch.setenv("OPENAI_API_KEY", PROVIDER_KEY)
@@ -99,9 +104,9 @@ async def tenant(embedding_provider: DeterministicEmbeddingProvider, budget_runt
 @pytest.fixture
 def short_retry_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """Retry a transient provider failure at once: what these suites assert is the retry, not its 0.5-1 s pause."""
-    from framework.integrations import web_search_client
-    from tools.research import url_context
-    from tools.youtube import client_singleton
+    from agentflow_core.bundled.tools.research import url_context
+    from agentflow_core.bundled.tools.youtube import client_singleton
+    from agentflow_core.integrations import web_search_client
 
     monkeypatch.setattr(web_search_client, "PROVIDER_RETRY_BACKOFF_SECONDS", (0.0, 0.01))
     monkeypatch.setattr(url_context, "FETCH_RETRY_BACKOFF_SECONDS", (0.0, 0.01))

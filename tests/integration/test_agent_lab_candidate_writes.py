@@ -8,14 +8,14 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.endpoints import agent_lab, agent_lab_session_state
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
-from framework.utils.invariants import present
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, BatchJob, Conversation, ConversationGrant, ConversationPart
+from agentflow_core.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request
 
@@ -250,11 +250,11 @@ async def test_initial_session_child_failure_rolls_back_parent_grants_then_prese
 
 
 async def test_evaluation_source_and_seed_overrides_publish_together_or_rollback(processing_tenant):
-    from framework.evals.evaluation_lab import EvaluationLabSource
-    from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
-    from framework.llm.reasoning import ReasoningConfig
-    from framework.tools.tool_service import ToolService
-    from tools.basic.calculator import calculator
+    from agentflow_core.bundled.tools.basic.calculator import calculator
+    from agentflow_core.evals.evaluation_lab import EvaluationLabSource
+    from agentflow_core.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+    from agentflow_core.llm.reasoning import ReasoningConfig
+    from agentflow_core.tools.tool_service import ToolService
 
     owner, _, ids = await experiment(processing_tenant)
     calculator_tool = calculator.get()
@@ -405,8 +405,8 @@ async def test_response_retries_use_server_ids_are_idempotent_and_keep_unadmitte
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from framework.agent_lab.conversations import agent_lab_lane_job_id
-    from framework.database.migration_models import ConversationRun
+    from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+    from agentflow_core.database.migration_models import ConversationRun
 
     owner, saved, ids = await experiment(processing_tenant)
     saved = await agent_lab.add_agent_lab_candidate(
@@ -524,7 +524,7 @@ async def test_response_retries_use_server_ids_are_idempotent_and_keep_unadmitte
 
 
 async def test_retry_refuses_active_or_observed_responses_without_changing_saved_identity(processing_tenant):
-    from framework.database.migration_models import ConversationRun
+    from agentflow_core.database.migration_models import ConversationRun
 
     owner, saved, _ = await experiment(processing_tenant)
     candidate = saved.candidates[0]
@@ -594,8 +594,8 @@ async def test_retry_refuses_active_or_observed_responses_without_changing_saved
 
 
 async def test_seeded_lane_takes_overrides_at_start_and_then_locks_its_slot(processing_tenant):
-    from framework.agent_lab.conversations import agent_lab_lane_job_id
-    from framework.error_codes import ErrorCode
+    from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+    from agentflow_core.error_codes import ErrorCode
 
     owner, _, ids = await experiment(processing_tenant)
     source = await ConversationService.create_conversation(

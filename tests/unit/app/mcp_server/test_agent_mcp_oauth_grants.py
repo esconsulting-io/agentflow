@@ -15,14 +15,14 @@ from typing import Any
 
 import pytest
 
-from framework.agent_mcp import grant_service
-from framework.agent_mcp.grant_service import (
+from agentflow_core.agent_mcp import grant_service
+from agentflow_core.agent_mcp.grant_service import (
     GrantAuthority,
     GrantRejected,
     redeem_authorization_code,
     rotate_refresh_token,
 )
-from framework.agent_mcp.tokens import pkce_s256_challenge
+from agentflow_core.agent_mcp.tokens import pkce_s256_challenge
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import OTHER_PUBLIC_ID, PUBLIC_ID
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)

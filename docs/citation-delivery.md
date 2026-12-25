@@ -12,12 +12,12 @@ HTTP(S) URL display their source label. Rendering creates no public source URLs 
 
 ## Shared parser and destination formatters
 
-`framework/citations/rendering.py` owns incremental recognition, code-literal state, source labels and HTTP(S)
+`agentflow_core/citations/rendering.py` owns incremental recognition, code-literal state, source labels and HTTP(S)
 link eligibility. `CitationTextRenderer` accepts a formatter from `CitationDisplay(label, url)` to destination text.
 The URL is `None` for private locators, non-HTTP(S) URLs and URLs with credentials or whitespace. Labels use citation
 body text, then title/file/name/source name, then an eligible URL, then `Source`.
 
-`framework/slack/citations.py` owns Slack link syntax, escaping and the choice to preserve code literals. Another
+`agentflow_core/slack/citations.py` owns Slack link syntax, escaping and the choice to preserve code literals. Another
 destination, such as Teams, can supply its own formatter without copying the parser. This does not change Teams
 transport, native cards, or its current delivery behavior.
 

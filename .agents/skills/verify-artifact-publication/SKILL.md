@@ -40,7 +40,7 @@ The bound excludes multiple-artifact atomic publication, arbitrary provider outp
 
 ## Historical replay and mutation proof
 
-`conversation_only_scope.fixture` is the byte-exact `_delegated_scope` function from `ef854f70899919ce6638616bead61885b166be7c:framework/services/artifact_service.py`. The probe binds it at the current authoring-policy seam and runs the real chat again. This restores the historical policy that drafted delegated writes but published root creations immediately; child revision presentation remains a positive control under the current reference-only protocol. The historical source fails privacy after one step and preservation after three; successful acceptance remains a positive control. The original full-source chat regression also failed six of eight observation cases before this change.
+`conversation_only_scope.fixture` is the byte-exact `_delegated_scope` function from `ef854f70899919ce6638616bead61885b166be7c:agentflow_core/services/artifact_service.py`. The probe binds it at the current authoring-policy seam and runs the real chat again. This restores the historical policy that drafted delegated writes but published root creations immediately; child revision presentation remains a positive control under the current reference-only protocol. The historical source fails privacy after one step and preservation after three; successful acceptance remains a positive control. The original full-source chat regression also failed six of eight observation cases before this change.
 
 Read every model result with `$statechart` when installed. The historical paths are: write an unreviewed report, observe it publicly; and write a report, reject or stop, observe the changed public content after settlement. If the real probe does not reproduce a modeled failure, investigate the model before changing the invariant. Use `$maintain-formal-verification-skill` when changing covered code without having rechecked it.
 
@@ -52,11 +52,11 @@ Last synchronized product commit: `31b5c935465083f5923590a6b06950af34370a6d`, ve
 
 Covered production paths:
 
-- `framework/artifacts/child_drafts.py`: `ArtifactAuthoringScope.writes_drafts` and the bound authoring scope.
-- `framework/artifacts/writer.py`: `_draft_write_scope`, draft creation/revision targets, selection and `publish_selected_artifact`.
-- `framework/streaming/artifact_middleware.py`: owned draft writes, selected snapshots, public marker IDs, and deferred reference selection.
-- `framework/agents/_models.py`: terminal payload/result publication snapshots.
-- `framework/agents/agent.py`: private-turn scope, accepted final/tool-preamble/forced-final publication, and rejection cleanup.
-- `framework/database/postgresql.py`: existing draft publication and revision compare-and-swap transactions, exercised through the service and the child-artifact tests.
+- `agentflow_core/artifacts/child_drafts.py`: `ArtifactAuthoringScope.writes_drafts` and the bound authoring scope.
+- `agentflow_core/artifacts/writer.py`: `_draft_write_scope`, draft creation/revision targets, selection and `publish_selected_artifact`.
+- `agentflow_core/streaming/artifact_middleware.py`: owned draft writes, selected snapshots, public marker IDs, and deferred reference selection.
+- `agentflow_core/agents/_models.py`: terminal payload/result publication snapshots.
+- `agentflow_core/agents/agent.py`: private-turn scope, accepted final/tool-preamble/forced-final publication, and rejection cleanup.
+- `agentflow_core/database/postgresql.py`: existing draft publication and revision compare-and-swap transactions, exercised through the service and the child-artifact tests.
 
 On a covered change, compare the implementation with every modeled transition, run the real probes and historical replay, and confirm the two production mutations still fail. Advance the synchronization commit only after that review; preserve counterexamples as findings rather than weakening invariants.

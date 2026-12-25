@@ -9,13 +9,13 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_lab, agent_lab_session_state, evaluation_configurations
-from app.middleware.auth import get_current_principal
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Conversation
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.model_registry import get_model_spec
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state, evaluation_configurations
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.model_registry import get_model_spec
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_evaluation_bulk_actions import _ScriptedProvider, evaluation_harness
 

@@ -1,6 +1,6 @@
 """API retrieval options retain typed filter values through runtime conversion."""
 
-from app.schemas.knowledge_bases import KBSearchRequest
+from agentflow_core.app.schemas.knowledge_bases import KBSearchRequest
 
 
 def test_typed_filters_survive_search_request_conversion():

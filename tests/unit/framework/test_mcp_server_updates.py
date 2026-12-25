@@ -11,9 +11,9 @@ import uuid
 
 import pytest
 
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService
-from framework.mcp_contract import McpServerRecord
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import STORED_OAUTH_SECRET_REQUIRES_REPLACEMENT, McpService
+from agentflow_core.mcp_contract import McpServerRecord
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -60,7 +60,9 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "mark_imported_tools_catalog_status", _mark)
-    monkeypatch.setattr("framework.mcp.service.encrypt_mcp_server_secret", lambda secret, **_kwargs: f"enc:{secret}")
+    monkeypatch.setattr(
+        "agentflow_core.mcp.service.encrypt_mcp_server_secret", lambda secret, **_kwargs: f"enc:{secret}"
+    )
     return state
 
 

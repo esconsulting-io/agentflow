@@ -16,16 +16,16 @@ import uuid
 import httpx2 as httpx
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
-from framework.database.connection import set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.mcp import client as mcp_client_module
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.models.executable import Event, EventType
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.context.tool_context import clear_context, set_tenant_context
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.mcp import client as mcp_client_module
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
 from tests.fixtures.principals import canonical_test_user_id
 

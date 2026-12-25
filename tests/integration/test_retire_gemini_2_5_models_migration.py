@@ -14,12 +14,12 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.llm.llm_config import LLMGenerationConfig
-from framework.llm.model_registry import get_model_spec
-from framework.models.agent_models import AgentConfig
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.tools.tool_manager import ToolManager
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.llm.llm_config import LLMGenerationConfig
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.tools.tool_manager import ToolManager
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

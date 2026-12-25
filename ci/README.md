@@ -100,7 +100,7 @@ for full Git IDs.
 | --- | --- | --- |
 | python | #3582 rehearsal script | fresh |
 | docs | only the configuration reference change from #3313 | warm, new tree |
-| guarded | all of #3313 including config/settings.py | warm, new tree |
+| guarded | all of #3313 including agentflow_core/config/settings.py | warm, new tree |
 | suite | #3590, including registered suite paths | warm, new tree |
 | migration | #3545, migration 0511 | warm, new tree and same-tree repeat |
 

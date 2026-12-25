@@ -4,8 +4,8 @@ import httpx
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 
-from framework.llm.litellm_errors import is_litellm_exception
-from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
+from agentflow_core.llm.litellm_errors import is_litellm_exception
+from agentflow_core.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 
 
 @pytest.mark.parametrize("outcome", ["success", "unavailable", "connection_failed"])
@@ -54,7 +54,7 @@ async def test_non_openai_embedding_dispatch_uses_the_provider_once(monkeypatch,
         arguments.pop("input_type")
         arguments.pop("api_key")
     async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as shared:
-        monkeypatch.setattr("framework.llm.http_client.get_shared_http_client", lambda: shared)
+        monkeypatch.setattr("agentflow_core.llm.http_client.get_shared_http_client", lambda: shared)
         if outcome == "success":
             result = await aembedding_with_exact_provider_receipt(**arguments)
             assert result.data[0]["embedding"] == [0.25, 0.75]

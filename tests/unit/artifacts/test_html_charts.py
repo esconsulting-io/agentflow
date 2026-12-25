@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.html_charts import html_chart_source_hash
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.attachments.html_chart_export import html_canvas_export_source
+from agentflow_core.artifacts.html_charts import html_chart_source_hash
+from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.attachments.html_chart_export import html_canvas_export_source
 
 
 def source(data=None):
@@ -63,10 +63,10 @@ async def test_export_requires_current_source_and_conversation_bound_capture():
     rendered = b'<html><body><img alt="Revenue" src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E"></body></html>'
     with (
         patch(
-            "framework.attachments.get_attachment_metadata",
+            "agentflow_core.attachments.get_attachment_metadata",
             new=AsyncMock(return_value={"conversation_id": "conv_1", "file_type": ".html"}),
         ) as metadata,
-        patch("framework.attachments.fetch_attachment_bytes", new=AsyncMock(return_value=rendered)) as fetch,
+        patch("agentflow_core.attachments.fetch_attachment_bytes", new=AsyncMock(return_value=rendered)) as fetch,
     ):
         assert (
             await html_canvas_export_source(html, {"html_chart_export": capture}, conversation_id="conv_1", tenant="t")
@@ -94,8 +94,8 @@ async def test_export_requires_current_source_and_conversation_bound_capture():
 async def test_late_browser_capture_cannot_replace_export_for_newer_source(monkeypatch):
     from types import SimpleNamespace
 
-    from framework.artifacts import artifact_service as module
-    from framework.database.base import ArtifactContentConflict
+    from agentflow_core.artifacts import artifact_service as module
+    from agentflow_core.database.base import ArtifactContentConflict
 
     html = source()
     artifact = SimpleNamespace(

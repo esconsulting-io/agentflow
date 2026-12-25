@@ -11,26 +11,26 @@ from unittest.mock import Mock
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.context.tool_context import set_auth_principal
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.llm.model_registry import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.llm.model_registry import (
     REASONING_EFFORT_VALUES,
     get_model_spec,
     get_supported_model_ids,
 )
-from framework.llm.providers import responses
-from framework.llm.reasoning import ReasoningConfig
-from framework.mcp.service import McpService
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
-from framework.utils.kwargs_utils import build_execution_kwargs
+from agentflow_core.llm.providers import responses
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.utils.kwargs_utils import build_execution_kwargs
 from tests.fixtures.agent_chat import model_turn_inputs
 
 
@@ -181,8 +181,8 @@ class TestAgentSelectedToolResolution:
         self.agent.tool_manager.register_tool(mock_tool)
 
     def test_installation_policy_filters_cached_and_explicit_tool_selection(self):
-        from framework.extensions import register_tool_runtime_policy
-        from framework.extensions.contributions import extension_contribution_registry
+        from agentflow_core.extensions import register_tool_runtime_policy
+        from agentflow_core.extensions.contributions import extension_contribution_registry
 
         snapshot = extension_contribution_registry.snapshot()
         cached = self.agent.tool_definitions

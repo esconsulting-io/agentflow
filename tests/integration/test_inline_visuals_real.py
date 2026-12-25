@@ -11,15 +11,15 @@ from docx import Document
 from openpyxl import load_workbook
 import pytest
 
-from app.endpoints.artifact_types import ArtifactTypeCreateRequest, create_artifact_type
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.guardrails import llm_evaluator
-from framework.llm.litellm_service import LiteLLMService
+from agentflow_core.app.endpoints.artifact_types import ArtifactTypeCreateRequest, create_artifact_type
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.guardrails import llm_evaluator
+from agentflow_core.llm.litellm_service import LiteLLMService
 from tests.fixtures.guardrail_chat import ChatHarness, root_answers
 from tests.integration.test_agent_definition_history import history_api  # noqa: F401
 
@@ -201,7 +201,7 @@ async def test_export_new_report(visual_chat, monkeypatch, model):
             "content_type": kwargs["content_type"],
         }
 
-    monkeypatch.setattr("framework.attachments.artifact_export.ingest_bytes", capture)
+    monkeypatch.setattr("agentflow_core.attachments.artifact_export.ingest_bytes", capture)
     stream = await harness.stream(
         agent_id,
         "Create a short report titled Renewals saying exactly 'Three accounts renew this quarter.' "

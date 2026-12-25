@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.approval_config import ApprovalConfig
-from framework.approvals import approval_redis_coordination as approval_redis_module
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
-from framework.models.approval_models import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.approvals import approval_redis_coordination as approval_redis_module
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.connection import require_resolved_tenant_name, set_current_tenant, tenant_context
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
     ApprovalNotFoundError,
@@ -19,8 +19,8 @@ from framework.models.approval_models import (
     ApprovalStatus,
     PendingApprovalPage,
 )
-from framework.tools import approval_manager as approval_manager_module
-from framework.tools.approval_manager import ApprovalManager
+from agentflow_core.tools import approval_manager as approval_manager_module
+from agentflow_core.tools.approval_manager import ApprovalManager
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.utils.approval_artifacts import install_approval_artifact_store
@@ -1081,7 +1081,7 @@ async def test_response_without_live_waiter_marks_durable_request_orphaned(monke
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("agentflow_core.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
 
@@ -1110,7 +1110,7 @@ async def test_response_loads_legacy_persisted_timeout_before_orphaning(monkeypa
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("agentflow_core.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
     store[request.id].content["timestamp"] = (request.timestamp - timedelta(minutes=10)).isoformat()
@@ -1411,7 +1411,7 @@ async def test_cancel_without_live_waiter_marks_durable_request_orphaned(monkeyp
         return None
 
     _disable_distributed_coordination(monkeypatch)
-    monkeypatch.setattr("framework.tools.approval_manager.get_shared_redis", _no_redis)
+    monkeypatch.setattr("agentflow_core.tools.approval_manager.get_shared_redis", _no_redis)
 
     await manager._ensure_persisted_request(request)
 
@@ -1480,7 +1480,7 @@ async def test_cleanup_expired_requests_ignores_in_memory_requests_from_other_te
         return PendingApprovalPage(approvals=[], total=0, expired=0)
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
         _no_stored_pending,
     )
 
@@ -1641,7 +1641,7 @@ async def test_delayed_cleanup_does_not_persist_discovery_time_as_approval_wait(
 
 
 async def test_local_approval_lookup_requires_canonical_tenant_and_preserves_standalone(monkeypatch):
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     store = install_approval_artifact_store(monkeypatch)
     manager = ApprovalManager()
@@ -1681,7 +1681,7 @@ async def test_local_approval_lookup_requires_canonical_tenant_and_preserves_sta
 
 
 async def test_shared_approval_poller_settles_each_request_under_its_own_tenant(monkeypatch):
-    from framework.context.tool_context import get_auth_principal, service_principal_context
+    from agentflow_core.context.tool_context import get_auth_principal, service_principal_context
 
     store = install_approval_artifact_store(monkeypatch)
     manager = ApprovalManager()

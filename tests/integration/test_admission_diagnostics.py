@@ -12,18 +12,18 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import budget, usage
-from config import settings as config
-from framework.budget import funder_runtime
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.policy_store import append_budget_policy_version_in_session
-from framework.budget.user_reconciliation import reconcile_users
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.utils.principal_ref import canonical_principal_id
+from agentflow_core.app.endpoints import budget, usage
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.policy_store import append_budget_policy_version_in_session
+from agentflow_core.budget.user_reconciliation import reconcile_users
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.config import settings as config
+from agentflow_core.utils.principal_ref import canonical_principal_id
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record, scope

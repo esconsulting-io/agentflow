@@ -15,24 +15,24 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, text
 
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints import evals as evals_endpoint
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch import job_store
-from framework.batch.job_store import mark_completed, mark_processing
-from framework.database.base import ConversationPartData
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import Agent, Conversation
-from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentContribution
-from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.utils.datetime_utils import as_utc_aware
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints import evals as evals_endpoint
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_store import mark_completed, mark_processing
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.evals.actor import eval_actor_email, eval_actor_name
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentContribution
+from agentflow_core.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.utils.datetime_utils import as_utc_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (

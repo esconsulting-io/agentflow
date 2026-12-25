@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework.llm.batch_service import BatchLLMService
+from agentflow_core.llm.batch_service import BatchLLMService
 
 
 class _RecordingLLMService:
@@ -100,7 +100,7 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(
     def _record_metric(name: str, *, tags: list[str]) -> None:
         metrics.append((name, tags))
 
-    monkeypatch.setattr("framework.observability.metrics.safe_increment", _record_metric)
+    monkeypatch.setattr("agentflow_core.observability.metrics.safe_increment", _record_metric)
 
     with pytest.raises(RuntimeError, match="LLM batch returned 1 result\\(s\\) for 2 submitted item\\(s\\)"):
         await service.process_batch(

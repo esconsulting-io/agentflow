@@ -18,23 +18,23 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.guardrails import llm_evaluator, prompt_block
-from framework.guardrails.catalog import assign_agent_guardrail
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
-from framework.guardrails.execution import (
+from agentflow_core.app.endpoints import conversations as conversation_endpoints
+from agentflow_core.app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.guardrails import llm_evaluator, prompt_block
+from agentflow_core.guardrails.catalog import assign_agent_guardrail
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.guardrails.prompt_block import PromptGuardrailJob
-from framework.guardrails.settlement import (
+from agentflow_core.guardrails.llm_evaluator import GuardrailModelResponse
+from agentflow_core.guardrails.prompt_block import PromptGuardrailJob
+from agentflow_core.guardrails.settlement import (
     PROMPT_BACKGROUND_EVALUATION_KEY,
     STALE_SETTLEMENT_AFTER,
     claim_block_application,
@@ -42,7 +42,7 @@ from framework.guardrails.settlement import (
     recover_stale_settlements,
     renew_block_application,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -6,15 +6,15 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError
-from app.endpoints import agents
-from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import BootstrapResult
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent
-from framework.settings.tenant_config_store import get_agent_display_name_overrides
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import agents
+from agentflow_core.app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

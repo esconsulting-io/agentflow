@@ -15,7 +15,7 @@ Select every tenant explicitly. Repeat `--tenant`, or set `TENANT`, `TENANT_NAME
 running the command. The command does not fall back to scanning all connectable databases.
 
 ```bash
-uv run python scripts/report_database_query_telemetry.py \
+uv run python agentflow_core/scripts/report_database_query_telemetry.py \
   --tenant tenant-one \
   --tenant tenant-two \
   --limit 20 \

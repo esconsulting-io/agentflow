@@ -14,23 +14,24 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
-from framework.agents.response_write_fences import standalone_conversation_writer
-from framework.batch import job_store
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.job_control import job_claim, job_identity
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.job_admission import JobMetadata
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.child_message_wake_jobs import child_message_wake_job_id, child_message_wake_seed_part_id
+from agentflow_core.agents.response_write_fences import standalone_conversation_writer
+from agentflow_core.batch import job_store
+from agentflow_core.bundled.tools.internal.message_parent import message_parent
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.job_control import job_claim, job_identity
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import (
     CompletionIntent,
@@ -46,7 +47,6 @@ from tests.integration.test_background_completion_coalescing import (
     unconsumed,
 )
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
-from tools.internal.message_parent import message_parent
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -55,7 +55,7 @@ QUESTION = "Which fiscal year should the comparison use?"
 
 async def running_child(state: CompletionIntent) -> tuple[str, job_claim.BatchJobOwnership, str]:
     """Admit a real child request under its parent, then retain its actual worker claim."""
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.budget.providers import tenant_budget_context
 
     set_full_context_fixture(bearer_token=None, tenant_id=state.tenant, user_id=state.owner, agent_id=state.agent_id)
     call_id = f"question_child_{uuid.uuid4().hex}"
@@ -218,7 +218,7 @@ async def test_question_preempted_by_a_human_turn_is_read_by_that_turn_once(comp
 
 async def test_active_root_prioritizes_a_child_question_over_a_peer_completion(completion_intent):
     """A question arriving during inference precedes peer evidence at the next decision, without another root turn."""
-    from framework.execution.root_turn_authority import detached_root_turn
+    from agentflow_core.execution.root_turn_authority import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)

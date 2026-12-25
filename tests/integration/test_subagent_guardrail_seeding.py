@@ -7,18 +7,18 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.agents import configuration_service as agent_configuration_service
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap import tenant_bootstrap
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.agents import configuration_service as agent_configuration_service
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
-from framework.guardrails.execution import resolve_guardrail_execution_plan
+from agentflow_core.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [

@@ -27,28 +27,28 @@ import litellm
 from openai import AsyncOpenAI
 import pytest
 
-from framework.context.message_roles import USER_TURN_STARTED_AT_KEY
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm.billing import provider_usage_pricing
-from framework.llm.billing.errors import ProviderCostReceiptMissingError
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import normalize_llm_parameters
-from framework.llm.model_dispatch import _fence_reasoning_artifacts, _strip_internal_message_keys
-from framework.llm.model_registry import (
+from agentflow_core.context.message_roles import USER_TURN_STARTED_AT_KEY
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.llm.billing import provider_usage_pricing
+from agentflow_core.llm.billing.errors import ProviderCostReceiptMissingError
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.litellm_service import normalize_llm_parameters
+from agentflow_core.llm.model_dispatch import _fence_reasoning_artifacts, _strip_internal_message_keys
+from agentflow_core.llm.model_registry import (
     ResponsesAPIRequiredError,
     get_known_model_ids,
     get_model_spec,
 )
-from framework.llm.providers import litellm_transport
-from framework.llm.reasoning import (
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.model_requests.message_metadata import REASONING_PROVENANCE_KEY
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.model_requests.message_metadata import REASONING_PROVENANCE_KEY
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
@@ -66,7 +66,7 @@ def _resolved_credentials(params: dict) -> SimpleNamespace:
 
 
 def _successful_usage_accounting(total: str = "0") -> dict[str, object]:
-    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+    from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     amount = Decimal(total)
     charge = ExecutionCharge(
@@ -94,8 +94,8 @@ def _successful_usage_accounting(total: str = "0") -> dict[str, object]:
 
 
 def _local_charge_plan(model: str):
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
-    from framework.llm.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
+    from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
+    from agentflow_core.llm.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     provider = provider_for_model(model) or model.split("/", 1)[0]
@@ -218,7 +218,7 @@ def test_user_turn_send_time_sidecar_never_reaches_the_provider():
 
 @contextlib.contextmanager
 def _authenticated_user(user_id: str, tenant_name: str):
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
     from tests.fixtures.principals import authenticated_principal_fixture
 
     token = current_auth_principal.set(authenticated_principal_fixture(user_id=user_id, tenant_name=tenant_name))
@@ -234,8 +234,8 @@ def _authenticated_user(user_id: str, tenant_name: str):
 
 
 def _protocol_service():
-    with patch("framework.llm.providers.litellm_transport.litellm"):
-        from framework.llm.litellm_service import LiteLLMService
+    with patch("agentflow_core.llm.providers.litellm_transport.litellm"):
+        from agentflow_core.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4"
@@ -249,44 +249,48 @@ def _protocol_service():
 def recorded_admission(recorded_admission, monkeypatch):
     """A generous per-tenant RPM limit, so every admitted request leaves a reservation to assert on."""
     # The RPM limits are import-time settings; cq-contracts/config (CQ-114) owns their read path.
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None)
     return recorded_admission
 
 
 @pytest.fixture()
 def service(monkeypatch):
     """Protocol tests retain real pricing and substitute only durable usage delivery."""
-    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True)
+    )
     return _protocol_service()
 
 
 @pytest.fixture()
 def accounted_service(monkeypatch):
     """Accounting tests retain the real recorder with an explicitly enrolled fixture attempt."""
-    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
 
     async def enrolled_attempt(**kwargs):
         return ProviderDispatchAttempt(
             attempt_id="protocol-dispatch", tenant_id=kwargs["tenant_id"], usage_event_key=kwargs["usage_event_key"]
         )
 
-    monkeypatch.setattr("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", enrolled_attempt)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", enrolled_attempt
+    )
     return _protocol_service()
 
 
 def test_llmobs_setup_skips_payload_build_when_llmobs_inactive(monkeypatch):
     """Disabled LLMObs must not walk/materialize the full message history."""
-    from framework.llm import litellm_service
-    from framework.observability import llmobs
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.observability import llmobs
 
     monkeypatch.setattr(llmobs, "__name__", "renamed.llmobs")
     monkeypatch.setattr(llmobs.annotation_context, "__module__", llmobs.__name__)
 
     with (
-        patch("framework.observability.llmobs.llmobs_active", return_value=False),
-        patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-        patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+        patch("agentflow_core.observability.llmobs.llmobs_active", return_value=False),
+        patch("agentflow_core.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("agentflow_core.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
     ):
         model_provider, prompt, input_data, tags = litellm_service._llmobs_setup(
             target_model="openai/gpt-5.4",
@@ -324,12 +328,12 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-        patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
-        patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
-        patch("framework.observability.llmobs.annotate_llmobs_span") as annotate,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
+        patch("agentflow_core.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+        patch("agentflow_core.observability.llmobs.start_llm_span", return_value=MagicMock()) as mock_start_llm_span,
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span") as annotate,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
 
@@ -350,8 +354,8 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service, 
 @pytest.mark.parametrize("scope", ["matching", "other_model", "other_account", "missing"])
 async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(model, scope, fake_tenant_llm):
     """Signed reasoning leaves shared request preparation only for its original model and account."""
-    from framework.llm.litellm_service import _prepare_dispatch_messages
-    from framework.llm.reasoning import reasoning_provenance
+    from agentflow_core.llm.litellm_service import _prepare_dispatch_messages
+    from agentflow_core.llm.reasoning import reasoning_provenance
 
     blocks = [{"type": "thinking", "thinking": "private", "signature": "sig"}]
     assistant = {"role": "assistant", "content": "", "thinking_blocks": blocks}
@@ -414,11 +418,11 @@ async def test_create_chat_completion_requires_model(service):
 @pytest.mark.asyncio
 async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_selection(service, monkeypatch):
     """The real operation/batch/single-call chain must reauthorize the checked model, never replace it."""
-    from framework.llm.batch_service import BatchLLMService
-    from framework.llm.provider_model_access import ProviderModelAccess
-    from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
-    from framework.tenant_models import tenant_llm_service
-    from framework.utils.service_registry import ServiceRegistry
+    from agentflow_core.llm.batch_service import BatchLLMService
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
+    from agentflow_core.llm.task_executor import OperationConfig, OperationItem, execute_operation
+    from agentflow_core.tenant_models import tenant_llm_service
+    from agentflow_core.utils.service_registry import ServiceRegistry
 
     checked_model, replacement_model = "openai/gpt-5.4-mini", "openai/gpt-5.4"
     policy = TenantModelPolicy(
@@ -436,12 +440,12 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     monkeypatch.setattr(policy_service, "get_model_policy", AsyncMock(return_value=policy))
     monkeypatch.setattr(tenant_llm_service, "get_tenant_llm_service", lambda: policy_service)
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={replacement_model: ProviderModelAccess(accessible=True)}),
     )
     monkeypatch.setitem(ServiceRegistry.all(), "batch_service", BatchLLMService(service))
     prepare_provider = Mock(side_effect=AssertionError("Unchecked replacement reached provider preparation"))
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.shared_request_client", prepare_provider)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.shared_request_client", prepare_provider)
 
     results = await execute_operation(
         OperationConfig(
@@ -503,7 +507,7 @@ async def test_create_chat_completion_forwards_per_call_request_timeout(service)
     )
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
@@ -520,7 +524,7 @@ async def test_create_chat_completion_forwards_per_call_request_timeout(service)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("empty", [False, True], ids=["leaked-tool-syntax", "missing-message"])
 async def test_unusable_completed_chat_records_receipt_before_protocol_error(service, empty, fake_tenant_llm):
-    from framework.llm.litellm_service import LLMProtocolError
+    from agentflow_core.llm.litellm_service import LLMProtocolError
 
     fake_response = SimpleNamespace(
         choices=[]
@@ -549,12 +553,12 @@ async def test_unusable_completed_chat_records_receipt_before_protocol_error(ser
     fake_tenant_llm.model = "openai/gpt-5.4"
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
-            "framework.llm.billing.usage_recording.record_llm_usage_event",
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event",
             new=AsyncMock(return_value=True),
         ) as record_usage,
-        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         with pytest.raises(
@@ -578,7 +582,7 @@ async def test_unusable_completed_chat_records_receipt_before_protocol_error(ser
 
 @pytest.mark.parametrize("request_timeout", [True, False, 0, -1, float("nan"), float("inf")])
 def test_resolve_request_timeout_rejects_invalid_values(request_timeout):
-    from framework.llm.model_dispatch import _resolve_request_timeout
+    from agentflow_core.llm.model_dispatch import _resolve_request_timeout
 
     with pytest.raises(ValueError, match="positive finite number"):
         _resolve_request_timeout(60, request_timeout)
@@ -595,7 +599,7 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
         service._provider_capacity.total.release()
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_fake_stream())
         stream = await service.create_chat_completion(
@@ -615,7 +619,7 @@ async def test_streaming_chat_completion_aclose_releases_llm_slot_before_iterati
 @pytest.mark.asyncio
 async def test_lazy_provider_stream_is_primed_before_open_returns():
     """Provider-open timing must include adapters that defer HTTP until iteration."""
-    from framework.llm.litellm_service import _prime_async_stream
+    from agentflow_core.llm.litellm_service import _prime_async_stream
 
     started = False
 
@@ -680,8 +684,8 @@ async def test_streaming_tool_call_deltas_join_once_for_llmobs(service):
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch("framework.observability.llmobs.build_output_data", build_output_data),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.observability.llmobs.build_output_data", build_output_data),
     ):
         async for _ in wrapped:
             pass
@@ -719,7 +723,7 @@ async def test_streaming_unknown_served_model_records_a_ceiling_and_returns(serv
 
     with (
         patch(
-            "framework.llm.billing.usage_recording.record_llm_usage_event",
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event",
             new_callable=AsyncMock,
         ) as usage_event,
     ):
@@ -777,7 +781,9 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
     ):
         async for _ in wrapped:
             pass
@@ -803,8 +809,8 @@ async def test_streaming_usage_event_persists_provider_reported_total(service):
 @pytest.mark.asyncio
 async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_final_chunk(service):
     """Provider completion remains billable even if app consumption stops before exhaustion."""
-    from framework.llm.billing.provider_receipts import ProviderCostReceipt
-    from framework.llm.usage_helpers import TokenUsage
+    from agentflow_core.llm.billing.provider_receipts import ProviderCostReceipt
+    from agentflow_core.llm.usage_helpers import TokenUsage
 
     service._extract_stream_usage_tokens = AsyncMock(
         return_value=TokenUsage(100, 20, 0, 0, 0, 0, False, 0, provider_reported=True)
@@ -839,7 +845,9 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
     ):
         terminal_chunk = await anext(wrapped)
         assert terminal_chunk.choices[0].finish_reason == "stop"
@@ -855,7 +863,7 @@ async def test_terminal_provider_receipt_is_booked_when_consumer_closes_after_fi
 @pytest.mark.asyncio
 async def test_production_rate_card_stream_rejects_locally_counted_tokens(service, monkeypatch):
     """Direct-provider spend requires provider usage, never locally inferred token counts."""
-    from framework.llm.billing.errors import ProviderBillableUsageMissingError
+    from agentflow_core.llm.billing.errors import ProviderBillableUsageMissingError
 
     async def _stream_without_usage():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
@@ -871,7 +879,9 @@ async def test_production_rate_card_stream_rejects_locally_counted_tokens(servic
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
         pytest.raises(ProviderBillableUsageMissingError),
     ):
         _ = [chunk async for chunk in wrapped]
@@ -884,7 +894,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
     """A completed turn whose fallback token count raises must not be booked
     silently as zero-cost — the failure is surfaced as StreamTokenCountingError.
     """
-    from framework.llm.litellm_service import StreamTokenCountingError
+    from agentflow_core.llm.litellm_service import StreamTokenCountingError
 
     async def _fake_stream():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="answer"))])
@@ -903,7 +913,7 @@ async def test_streaming_fallback_token_counting_failure_surfaces_on_completed_t
 
     with (
         patch("litellm.token_counter", side_effect=_boom),
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
         pytest.raises(StreamTokenCountingError),
     ):
         async for _ in wrapped:
@@ -941,7 +951,7 @@ async def test_stream_wrapper_closes_underlying_iterator_on_early_close(service)
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         chunk = await anext(wrapped)
         assert chunk.choices[0].delta.content == "hi"
@@ -978,9 +988,9 @@ async def test_direct_chat_dispatch_removes_transcript_provenance_without_mutati
     )
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         # This projection test substitutes the accounting persistence boundary, not its provider sanitization.
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         result = await service.create_chat_completion(
@@ -1005,7 +1015,7 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
     latest stable history cache breakpoint, then strip the marker before
     dispatch.
     """
-    from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
+    from agentflow_core.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
 
     model = "anthropic/claude-sonnet-4-5-20250929"
     messages = [
@@ -1031,8 +1041,8 @@ async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispat
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
 
@@ -1077,7 +1087,7 @@ async def test_chat_rejects_enum_role_before_dispatch(service):
         USER = "user"
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as send,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as send,
         pytest.raises(ValueError, match="role must be one of"),
     ):
         await service.create_chat_completion(
@@ -1094,7 +1104,7 @@ async def test_chat_rejects_enum_role_before_dispatch(service):
 @pytest.mark.asyncio
 async def test_normalization_strips_name_from_non_user_roles(service):
     """'name' field is stripped from system/assistant messages before provider calls."""
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     messages = [
         {"role": "system", "content": "system prompt", "name": "should_be_stripped"},
@@ -1113,7 +1123,7 @@ async def test_normalization_strips_name_from_non_user_roles(service):
     )
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(
@@ -1249,7 +1259,7 @@ async def test_response_format_reaches_dispatch_and_requires_compatible_openrout
     service, model, format_type, fake_tenant_llm
 ):
 
-    from framework.model_requests.response_formats import strict_json_schema
+    from agentflow_core.model_requests.response_formats import strict_json_schema
 
     response_format = (
         {"type": "json_object"}
@@ -1326,11 +1336,11 @@ async def _chat_completion_request(
 
     request_params.setdefault("tenant_id", "tenant-wire")
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         in_memory_tenant_llm(model=resolved_model, credentials=_resolved_credentials({})),
         patch(
-            "framework.observability.metrics.safe_increment",
+            "agentflow_core.observability.metrics.safe_increment",
             side_effect=lambda metric, tags=None: safe_increment_calls.append((metric, tags)),
         ),
     ):
@@ -1364,7 +1374,7 @@ async def _chat_completion_request(
 )
 async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
     """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
-    with patch("framework.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshot:
+    with patch("agentflow_core.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshot:
         request, _ = await _chat_completion_request(
             service,
             model,
@@ -1561,7 +1571,7 @@ async def test_anthropic_reasoning_control_sets_reasoning_and_drops_temperature(
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
@@ -1585,7 +1595,7 @@ def _anthropic_dispatch(model="anthropic/claude-sonnet-4-5-20250929"):
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         in_memory_tenant_llm(model=model, credentials=_resolved_credentials({})),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -1708,7 +1718,7 @@ async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service, fa
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
@@ -1775,9 +1785,9 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.observability.llmobs.annotate_llmobs_span") as mock_annotate_llmobs_span,
-        patch("framework.observability.tracing.start_span") as mock_start_span,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span") as mock_annotate_llmobs_span,
+        patch("agentflow_core.observability.tracing.start_span") as mock_start_span,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
@@ -1818,7 +1828,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
 @pytest.mark.asyncio
 async def test_temperature_normalization_applied(service):
     """The normalized parameters are what dispatch sends: an out-of-range temperature is dropped."""
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     messages = [{"role": "user", "content": "hello"}]
 
@@ -1833,7 +1843,7 @@ async def test_temperature_normalization_applied(service):
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
 
-    with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+    with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(
             messages=messages,
@@ -1852,8 +1862,8 @@ async def test_non_stream_completion_submits_priced_usage_payload(
     accounted_service, fake_tenant_llm, recorded_metrics, monkeypatch
 ):
     """Successful calls submit the exact priced/attributed payload to the durable accounting seam."""
-    from framework.context.tool_context import current_auth_principal
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import authenticated_principal_fixture
 
     fake_response = SimpleNamespace(
@@ -1879,8 +1889,8 @@ async def test_non_stream_completion_submits_priced_usage_payload(
         fake_tenant_llm.credentials = _resolved_credentials({})
         fake_tenant_llm.model = "openai/gpt-5.4"
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.database.connection.tenant_context", fake_tenant_context),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.database.connection.tenant_context", fake_tenant_context),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_response)
             result = await accounted_service.create_chat_completion(
@@ -1958,10 +1968,10 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(
 
     with (
         _authenticated_user("auth0|alice", "tenant-123"),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.request_capture.record_llm_request_snapshot",
+            "agentflow_core.request_capture.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -2027,12 +2037,14 @@ async def test_non_stream_paid_call_without_an_exact_price_retains_unknown_dispa
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.billing.usage_recording.record_provider_dispatch_unknown", new=AsyncMock()) as unknown,
-        _authenticated_user("auth0|alice", "tenant-123"),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
-            "framework.request_capture.record_llm_request_snapshot",
+            "agentflow_core.llm.billing.usage_recording.record_provider_dispatch_unknown", new=AsyncMock()
+        ) as unknown,
+        _authenticated_user("auth0|alice", "tenant-123"),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.database.connection.tenant_context", fake_tenant_context),
+        patch(
+            "agentflow_core.request_capture.record_llm_request_snapshot",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -2058,7 +2070,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
     accounted_service, response_model, fake_tenant_llm, monkeypatch
 ):
     """A provider-reported dated OpenAI model id records usage under the canonical model."""
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     fake_response = SimpleNamespace(
         model=response_model,
@@ -2080,8 +2092,8 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
     fake_tenant_llm.credentials = _resolved_credentials({})
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.database.connection.tenant_context", fake_tenant_context),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         result = await accounted_service.create_chat_completion(
@@ -2132,9 +2144,9 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
     fake_tenant_llm.credentials = _resolved_credentials({})
     fake_tenant_llm.model = "anthropic/claude-sonnet-4-6"
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(
-            "framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
         ) as record,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
@@ -2156,8 +2168,8 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
 
 
 def test_rate_card_pricing_preserves_mixed_anthropic_cache_write_ttls():
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "anthropic/claude-sonnet-4-6"
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
@@ -2250,8 +2262,10 @@ async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_reco
     fake_tenant_llm.model = model
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         with pytest.raises(ProviderCostReceiptMissingError):
@@ -2287,8 +2301,8 @@ async def test_create_chat_completion_propagates_credential_resolution_failure(s
 
 def test_usage_agent_name_ignores_generic_event_metadata():
     """Usage attribution should only use explicit agent names, not UI labels."""
-    from framework.models.executable import EventMetadata, ExecutionContext
-    from framework.usage_attribution import resolve_usage_agent_name
+    from agentflow_core.models.executable import EventMetadata, ExecutionContext
+    from agentflow_core.usage_attribution import resolve_usage_agent_name
 
     generic_context = ExecutionContext(
         call_id="call-1",
@@ -2311,7 +2325,7 @@ def test_usage_agent_name_ignores_generic_event_metadata():
 
 @pytest.mark.asyncio
 async def test_admission_consumes_one_rate_limit_slot(recorded_admission):
-    from framework.llm.litellm_service import admit_llm_request
+    from agentflow_core.llm.litellm_service import admit_llm_request
 
     await admit_llm_request("tenant-123")
 
@@ -2320,10 +2334,10 @@ async def test_admission_consumes_one_rate_limit_slot(recorded_admission):
 
 @pytest.mark.asyncio
 async def test_unenrolled_provider_charge_is_rejected_before_enqueue():
-    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from agentflow_core.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     with (
-        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
+        patch("agentflow_core.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
         pytest.raises(LLMUsageAccountingError, match="enrolled provider dispatch attempt"),
     ):
         await record_llm_usage_event(
@@ -2342,10 +2356,10 @@ async def test_unenrolled_provider_charge_is_rejected_before_enqueue():
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue():
-    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from agentflow_core.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     with (
-        patch("framework.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
+        patch("agentflow_core.llm.billing.usage_recording.enqueue_outbox", new=AsyncMock(return_value=True)) as enqueue,
         pytest.raises(LLMUsageAccountingError, match="ExecutionCharge"),
     ):
         await record_llm_usage_event(
@@ -2369,8 +2383,8 @@ async def test_record_llm_usage_event_rejects_chargeless_success_before_enqueue(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("usage_event_key", [None, "usage-different"])
 async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_event(usage_event_key):
-    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from agentflow_core.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     attempt = ProviderDispatchAttempt(
         attempt_id="dispatch-1",
@@ -2395,9 +2409,9 @@ async def test_record_llm_usage_event_rejects_a_dispatch_attempt_for_another_eve
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_identity(monkeypatch):
-    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.llm.billing.usage_recording import record_llm_usage_event
-    from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+    from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from agentflow_core.llm.billing.usage_recording import record_llm_usage_event
+    from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
     finalized = capture_dispatch_finalization(monkeypatch)
     attempt = ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-charge")
@@ -2451,8 +2465,8 @@ async def test_record_llm_usage_event_emits_exact_charge_and_provider_billing_id
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_grouping(monkeypatch):
-    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.llm.billing.usage_recording import record_llm_usage_event
+    from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from agentflow_core.llm.billing.usage_recording import record_llm_usage_event
 
     finalized = capture_dispatch_finalization(monkeypatch)
     attempt = ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-alias")
@@ -2479,7 +2493,7 @@ async def test_record_llm_usage_event_canonicalizes_lookup_alias_for_model_group
 
 @pytest.mark.asyncio
 async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
-    from framework.llm.billing.usage_recording import record_llm_usage_event
+    from agentflow_core.llm.billing.usage_recording import record_llm_usage_event
 
     common = {
         "tenant_id": "tenant-a",
@@ -2509,13 +2523,15 @@ async def test_record_llm_usage_event_rejects_malformed_accounting_payloads():
 
 @pytest.mark.asyncio
 async def test_enrolled_provider_charge_surfaces_database_failure():
-    from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
+    from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+    from agentflow_core.llm.billing.usage_recording import LLMUsageAccountingError, record_llm_usage_event
 
     attempt = ProviderDispatchAttempt(attempt_id="attempt-1", tenant_id="tenant-a", usage_event_key="usage-a")
     with (
         _authenticated_user("auth0|alice", "tenant-a"),
-        patch("framework.database.connection.get_database", new=AsyncMock(side_effect=RuntimeError("unavailable"))),
+        patch(
+            "agentflow_core.database.connection.get_database", new=AsyncMock(side_effect=RuntimeError("unavailable"))
+        ),
         pytest.raises(LLMUsageAccountingError, match="could not be durably recorded"),
     ):
         await record_llm_usage_event(
@@ -2534,7 +2550,7 @@ async def test_enrolled_provider_charge_surfaces_database_failure():
 
 
 def test_execution_context_accumulates_exact_decimal_costs_without_narrowing():
-    from framework.models.executable import ExecutionContext
+    from agentflow_core.models.executable import ExecutionContext
 
     context = ExecutionContext(call_id="call-exact-decimal")
     context.add_llm_metrics(11, 7, Decimal("0.123456789123456789"), "xai/grok-4")
@@ -2544,7 +2560,7 @@ def test_execution_context_accumulates_exact_decimal_costs_without_narrowing():
 
 
 def test_primary_cost_metrics_serialize_small_decimals_without_exponents():
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     metrics: dict[str, object] = {}
     context = SimpleNamespace(add_custom_metric=metrics.__setitem__)
@@ -2605,7 +2621,7 @@ async def test_streaming_slot_not_leaked_when_stream_never_iterated(service):
             yield SimpleNamespace(choices=[])
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_fake_stream())
         stream = await service.create_chat_completion(
@@ -2637,7 +2653,7 @@ async def test_streaming_slot_released_when_provider_open_raises(service):
     handed off (provider open error) must release the slot, not pin it."""
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=RuntimeError("provider exploded"))
         with pytest.raises(RuntimeError, match="provider exploded"):
@@ -2665,8 +2681,8 @@ async def test_streaming_slot_released_when_open_cancelled(service, fake_tenant_
     arm_dispatch = AsyncMock(return_value=None)
     fake_tenant_llm.model = resolved_model
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_cancelled_open)
         with pytest.raises(asyncio.CancelledError):
@@ -2690,9 +2706,9 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     service, api, stream, authority_end, fake_tenant_llm
 ):
     """A copied producer cannot start paid work after its original owner ends while admission waits."""
-    from framework.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
-    from framework.execution.root_turn_authority import bind_root_turn
-    from framework.execution_contract import RootTurnAuthorityLost
+    from agentflow_core.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.execution_contract import RootTurnAuthorityLost
 
     admitted, release = asyncio.Event(), asyncio.Event()
     lease = RootTurnLease(RootTurnAuthority("conv-owner", uuid4(), 1, "owner-attempt", "tenant"), time.monotonic() + 60)
@@ -2719,10 +2735,10 @@ async def test_inherited_root_cannot_dispatch_after_waiting_for_provider_admissi
     fake_tenant_llm.model = "openai/gpt-5.4"
     fake_tenant_llm.credentials = _resolved_credentials({})
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as chat_provider,
-        patch("framework.llm.providers.litellm_transport.litellm") as responses_provider,
-        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
-        patch("framework.llm.billing.usage_recording.record_provider_attempt_failure", new=failed_attempt),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as chat_provider,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as responses_provider,
+        patch("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("agentflow_core.llm.billing.usage_recording.record_provider_attempt_failure", new=failed_attempt),
     ):
         chat_provider.acompletion = AsyncMock(side_effect=AssertionError("stale root reached provider"))
         responses_provider.aresponses = AsyncMock(side_effect=AssertionError("stale root reached provider"))
@@ -2763,7 +2779,7 @@ async def test_many_never_iterated_streams_do_not_exhaust_pool(service):
             yield SimpleNamespace(choices=[])
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=lambda **_k: _fake_stream())
         for _ in range(30):
@@ -2782,7 +2798,7 @@ async def test_many_never_iterated_streams_do_not_exhaust_pool(service):
 async def test_wrap_stream_with_metrics_raises_stream_idle_timeout(service):
     """C3: once the stream is open, a provider that stalls between chunks
     must raise StreamIdleTimeout instead of hanging for the whole budget."""
-    from framework.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
 
     started = asyncio.Event()
 
@@ -2792,7 +2808,7 @@ async def test_wrap_stream_with_metrics_raises_stream_idle_timeout(service):
         await asyncio.Event().wait()  # stall forever between chunks
         yield SimpleNamespace(choices=[])  # never reached
 
-    with patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05):
+    with patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=_stalling_stream(),
             messages=[],
@@ -2816,7 +2832,7 @@ async def test_idle_stall_releases_slot_through_managed_stream(service):
     """C3 + err#1 together: a stall mid-stream raises StreamIdleTimeout and,
     because the agent always closes the managed stream in its finally, the
     slot is released rather than pinned forever."""
-    from framework.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
 
     async def _stalling_stream():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
@@ -2824,8 +2840,8 @@ async def test_idle_stall_releases_slot_through_managed_stream(service):
         yield SimpleNamespace(choices=[])
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_stalling_stream())
         stream = await service.create_chat_completion(
@@ -2852,7 +2868,7 @@ async def test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort(servi
     -chunk wait is bounded by the larger LLM_STREAM_FIRST_CHUNK_TIMEOUT, not
     the tight inter-chunk LLM_STREAM_IDLE_TIMEOUT, so a long-but-legitimate
     silent open must NOT raise StreamIdleTimeout."""
-    from framework.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
 
     first_chunk_delay = 0.15  # longer than the idle bound, shorter than first-chunk bound
 
@@ -2868,8 +2884,8 @@ async def test_pre_first_chunk_gap_longer_than_idle_timeout_does_not_abort(servi
         )
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
-        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 5.0),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("agentflow_core.config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 5.0),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=_slow_to_open_stream(),
@@ -2897,7 +2913,7 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
     inter-chunk guard. With the first-chunk budget generous, a stall *after*
     the first chunk still raises StreamIdleTimeout bound by the tight
     LLM_STREAM_IDLE_TIMEOUT, and the slot is released via the managed stream."""
-    from framework.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
 
     async def _stall_after_first_chunk():
         yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="hi"))])
@@ -2905,9 +2921,9 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
         yield SimpleNamespace(choices=[])  # never reached
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
-        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 30.0),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("agentflow_core.config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 30.0),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(return_value=_stall_after_first_chunk())
         stream = await service.create_chat_completion(
@@ -2940,7 +2956,7 @@ async def test_inter_chunk_stall_still_raises_idle_timeout_and_releases_slot(ser
 
 async def _counter_calls(recorded_metrics, counter_name):
     """The ``counter_name`` increments sent once the background metric emission has run."""
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     await drain_background_tasks(timeout=1.0)
     return [counter for counter in recorded_metrics.counters if counter[0] == counter_name]
@@ -2949,7 +2965,7 @@ async def _counter_calls(recorded_metrics, counter_name):
 @pytest.mark.asyncio
 async def test_streamed_tool_arguments_keep_idle_budget_without_silent_rescue(service, recorded_metrics):
     """Healthy argument chunks reset the adapted idle budget without heartbeat rescue."""
-    from framework.llm.provider_stream import _ResponsesEventHeartbeat
+    from agentflow_core.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Running the query.")
@@ -3005,7 +3021,7 @@ async def test_streamed_tool_arguments_keep_idle_budget_without_silent_rescue(se
     )
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.1),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.1),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3034,7 +3050,7 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service, reco
     adapter consumes without yielding (here: ignored lifecycle events). Even
     past the first-chunk budget, those raw events prove the provider is alive
     and the wait must continue."""
-    from framework.llm.provider_stream import _ResponsesEventHeartbeat
+    from agentflow_core.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         for _ in range(50):
@@ -3058,8 +3074,8 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service, reco
     )
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
-        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.25),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("agentflow_core.config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.25),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3087,8 +3103,8 @@ async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service, re
     """When raw Responses events themselves stop, the event heartbeat must not
     weaken the guard: the stall raises StreamIdleTimeout on the tight
     inter-chunk budget and emits the true-stall counter."""
-    from framework.llm.litellm_service import StreamIdleTimeout
-    from framework.llm.provider_stream import _ResponsesEventHeartbeat
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="hi")
@@ -3105,7 +3121,7 @@ async def test_true_raw_silence_mid_stream_still_raises_idle_timeout(service, re
     )
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.05),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3131,8 +3147,8 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
     """With zero raw Responses events ever arriving, the event heartbeat changes nothing:
     the pre-first-chunk wait is still bounded by the generous first-chunk
     budget and raises with the first_chunk stage."""
-    from framework.llm.litellm_service import StreamIdleTimeout
-    from framework.llm.provider_stream import _ResponsesEventHeartbeat
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.provider_stream import _ResponsesEventHeartbeat
 
     async def _raw_events():
         await asyncio.Event().wait()  # never emits a single event
@@ -3148,8 +3164,8 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
     )
 
     with (
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
-        patch("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.08),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02),
+        patch("agentflow_core.config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.08),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=adapted,
@@ -3179,15 +3195,15 @@ async def test_true_raw_silence_before_first_event_uses_first_chunk_budget(servi
 
 
 _OPTB_PATCHES = (
-    "framework.llm.litellm_service.normalize_llm_parameters",
-    "framework.observability.llmobs.start_llm_span",
-    "framework.observability.llmobs.finish_llm_span",
-    "framework.observability.llmobs.annotate_llmobs_span",
-    "framework.observability.llmobs.annotation_context",
-    "framework.observability.llmobs.build_prompt_metadata",
-    "framework.observability.llmobs.build_input_data",
-    "framework.observability.tracing.start_span",
-    "framework.observability.metrics.MetricsClient.get",
+    "agentflow_core.llm.litellm_service.normalize_llm_parameters",
+    "agentflow_core.observability.llmobs.start_llm_span",
+    "agentflow_core.observability.llmobs.finish_llm_span",
+    "agentflow_core.observability.llmobs.annotate_llmobs_span",
+    "agentflow_core.observability.llmobs.annotation_context",
+    "agentflow_core.observability.llmobs.build_prompt_metadata",
+    "agentflow_core.observability.llmobs.build_input_data",
+    "agentflow_core.observability.tracing.start_span",
+    "agentflow_core.observability.metrics.MetricsClient.get",
 )
 
 
@@ -3197,7 +3213,7 @@ def _optb_boundary(acompletion_side_effect):
     create_chat_completion (slot, retry) runs for
     real. Returns the litellm mock so the test can assert call kwargs."""
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         patch(_OPTB_PATCHES[0], side_effect=lambda _m, **p: p),
         patch(_OPTB_PATCHES[1], return_value=MagicMock()),
         patch(_OPTB_PATCHES[2]),
@@ -3264,13 +3280,13 @@ async def test_transient_rate_limit_retried_by_jittered_layer_and_litellm_retrie
 
     handlers = [object(), object(), object()]
     with (
-        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
-        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
-        patch("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
-        patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
-        patch("framework.llm.providers.litellm_transport.shared_request_client", side_effect=handlers),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.01),
+        patch("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+        patch("agentflow_core.llm.providers.litellm_transport.shared_request_client", side_effect=handlers),
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshots,
+        patch("agentflow_core.request_capture.record_llm_request_snapshot", new_callable=AsyncMock) as snapshots,
     ):
         response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
@@ -3341,7 +3357,7 @@ async def test_create_chat_completion_stream_records_response_diagnostics(servic
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         response_metadata: dict[str, object] = {}
         stream = await service.create_chat_completion(
@@ -3405,8 +3421,8 @@ async def test_slot_released_before_backoff_sleep(service):
     # Backoff window (~0.4s) >> the probe's acquire, so the probe lands
     # squarely inside the sleep rather than racing attempt 2.
     with (
-        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.4),
-        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.4),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.4),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.4),
         _optb_boundary(_side_effect),
     ):
         probe = asyncio.create_task(_probe_slot_during_backoff())
@@ -3428,7 +3444,7 @@ async def test_slot_released_before_backoff_sleep(service):
 
 @pytest.mark.asyncio
 async def test_stream_open_does_not_redispatch_when_backoff_wakes_past_deadline(service):
-    from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
+    from agentflow_core.llm.llm_clock import LLMClock, use_llm_clock_for_testing
 
     now = 0.0
     failure = _rate_limit_error()
@@ -3467,10 +3483,10 @@ async def test_total_retry_time_bounded_by_turn_budget(service):
     total_cap = 1.5  # stand-in for the production LLM_STREAM_RETRY_MAX_TOTAL
     with (
         fake_llm_clock() as clock,
-        patch("config.settings.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
-        patch("config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
-        patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
-        patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_TOTAL", total_cap),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 50),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.2),
+        patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.5),
         _optb_boundary(_always_rate_limited),
         pytest.raises(Exception) as exc_info,
     ):  # noqa: PT011 - type asserted below
@@ -3536,9 +3552,9 @@ async def test_non_transient_errors_not_retried_and_typed(service, make_error, e
 @pytest.mark.parametrize("drain_failure", ["timeout", "shutdown"])
 async def test_interrupted_terminal_drain_still_records_accounting(service, drain_failure):
     """Closing a visible stream must keep the dispatch's charge on record even if receipt cleanup fails."""
-    from framework.llm.litellm_service import StreamIdleTimeout
-    from framework.llm.provider_stream import _LLMSlotStream
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.llm.litellm_service import StreamIdleTimeout
+    from agentflow_core.llm.provider_stream import _LLMSlotStream
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     draining = asyncio.Event()
     release = asyncio.Event()
@@ -3573,9 +3589,11 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
         patch(
-            "framework.budget.provider_dispatch_attempt.record_provider_dispatch_unknown", new_callable=AsyncMock
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
+        patch(
+            "agentflow_core.budget.provider_dispatch_attempt.record_provider_dispatch_unknown", new_callable=AsyncMock
         ) as unknown,
     ):
         await anext(wrapped)
@@ -3601,7 +3619,7 @@ async def test_interrupted_terminal_drain_still_records_accounting(service, drai
 
 @pytest.mark.asyncio
 async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(service, caplog):
-    from framework.llm.provider_stream import _LLMSlotStream
+    from agentflow_core.llm.provider_stream import _LLMSlotStream
 
     class ProviderStream:
         def __init__(self):
@@ -3639,7 +3657,9 @@ async def test_exhausted_slot_stream_is_not_read_again_by_terminal_billing(servi
         charge_plan=_local_charge_plan("openai/gpt-5.4"),
         provider_dispatch_attempt=SimpleNamespace(attempt_id="dispatch-1", tenant_id="tenant-123"),
     )
-    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch(
+        "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+    ) as usage_event:
         assert len([chunk async for chunk in wrapped]) == 1
     assert not [
         record
@@ -3685,8 +3705,8 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 
     with (
         _optb_boundary(_side_effect) as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
     ):
         stream = await service.create_chat_completion(
             messages=messages,
@@ -3717,9 +3737,9 @@ async def test_chat_snapshot_provider_request_records_the_wire_payload(service):
 @pytest.mark.asyncio
 async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provider_accounting(service, caplog):
     """A background guardrail can cancel between provider dispatch and first iteration."""
-    from framework.llm.litellm_service import _ManagedStream
-    from framework.llm.provider_stream import _LLMSlotStream
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.llm.litellm_service import _ManagedStream
+    from agentflow_core.llm.provider_stream import _LLMSlotStream
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     cancellation = asyncio.Event()
     cancellation.set()
@@ -3756,7 +3776,9 @@ async def test_unstarted_cancelled_stream_closes_without_error_and_retains_provi
             pytest.fail("Cancelled stream exposed rejected model content")
 
     wrapped = _ManagedStream(metrics_stream, cleanup=slot, on_unstarted_close=close_unstarted)
-    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event:
+    with patch(
+        "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+    ) as usage_event:
         await wrapped.aclose()
         await drain_background_tasks(timeout=1)
         await wrapped.aclose()
@@ -3808,7 +3830,7 @@ async def test_agent_owned_open_retry_budget_is_not_repeated_inside_service(serv
 
 async def test_provider_admission_preserves_interactive_capacity_during_bulk_streams(service):
     """A backlogged tenant's bulk streams leave slots for local and other-tenant interactive users."""
-    from framework.llm.capacity import bulk_provider_work
+    from agentflow_core.llm.capacity import bulk_provider_work
 
     service._provider_capacity = ProviderCapacity(4)
 

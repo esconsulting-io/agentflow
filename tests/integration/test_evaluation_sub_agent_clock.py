@@ -15,18 +15,18 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_chat_execution
-from app.endpoints.shared import BaseAgentRequest
-from framework.agent_catalog import shared_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.evals.context import EvalChatContext
-from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
-from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 

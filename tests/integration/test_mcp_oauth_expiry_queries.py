@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.mcp.service import McpService
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

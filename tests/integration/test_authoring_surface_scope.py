@@ -8,23 +8,23 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.agents import list_agents
-from framework.agent_catalog import shared_registry
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import (
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.endpoints.agents import list_agents
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import (
     get_runtime_resources,
     set_auth_principal,
     set_runtime_resources,
 )
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.execution.runtime_context import RuntimeContext
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.skills.defaults import skill_id_for
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.skills.defaults import skill_id_for
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -157,8 +157,8 @@ async def test_populated_0425_keeps_unknown_and_old_writer_intent_user_owned(pro
 async def test_populated_author_cutover_preserves_user_grants_and_old_history(
     _legacy_lifecycle_database, processing_tenant, monkeypatch
 ):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.migration_models import Agent
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.migration_models import Agent
 
     db = await get_database()
     await bootstrap_tenant(db)

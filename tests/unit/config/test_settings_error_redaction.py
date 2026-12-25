@@ -21,23 +21,23 @@ from pydantic import SecretStr, ValidationError
 import pytest
 from sqlalchemy.exc import ArgumentError
 
+from agentflow_core.agent_mcp.tokens import agent_mcp_token_secret
+from agentflow_core.app.middleware.auth.startup import report_auth_configuration
+from agentflow_core.bootstrap.startup import Application
+from agentflow_core.config.auth_issuers import M2M_ISSUERS_SETTING, USER_ISSUERS_SETTING, parse_issuer_entries
+from agentflow_core.config.settings import Settings, settings
+from agentflow_core.config.tenant_database import TenantDatabaseRegistrySettings
+from agentflow_core.connections.providers import bundled_connection_provider
+from agentflow_core.content_sources.discovery import discover_extensions
+from agentflow_core.database import connection, connection_budget, tenant_registry
+from agentflow_core.database.tenant_names import control_database_name
+from agentflow_core.database_endpoint import DatabaseEndpoint
+from agentflow_core.mcp.oauth_config import validate_mcp_oauth_configuration
 from agentflow_core.migrations.schema_contract import get_database_url
-from app.middleware.auth.startup import report_auth_configuration
-from config.auth_issuers import M2M_ISSUERS_SETTING, USER_ISSUERS_SETTING, parse_issuer_entries
-from config.settings import Settings, settings
-from config.tenant_database import TenantDatabaseRegistrySettings
-from framework.agent_mcp.tokens import agent_mcp_token_secret
-from framework.bootstrap.startup import Application
-from framework.connections.providers import bundled_connection_provider
-from framework.content_sources.discovery import discover_extensions
-from framework.database import connection, connection_budget, tenant_registry
-from framework.database.tenant_names import control_database_name
-from framework.database_endpoint import DatabaseEndpoint
-from framework.mcp.oauth_config import validate_mcp_oauth_configuration
-from framework.observability import backend as observability
-from framework.slack.tenant_config import _database_url_tenant
-from framework.utils.redis_pool import build_redis_client, shared_client_limits
-from scripts.sync_system_catalog import _resolve_tenant_name
+from agentflow_core.observability import backend as observability
+from agentflow_core.scripts.sync_system_catalog import _resolve_tenant_name
+from agentflow_core.slack.tenant_config import _database_url_tenant
+from agentflow_core.utils.redis_pool import build_redis_client, shared_client_limits
 
 # Digits, so that the same value fits numeric settings.
 CANARY = "7731"

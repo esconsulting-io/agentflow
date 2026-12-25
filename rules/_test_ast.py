@@ -49,13 +49,18 @@ def production_names(file: SourceFile) -> frozenset[str]:
     """Names this test module binds by importing production code."""
     names: set[str] = set()
     for node in file.of(ast.ImportFrom):
-        if node.level == 0 and (node.module or "").split(".")[0] in PRODUCTION_ROOTS:
+        if (
+            node.level == 0
+            and node.module
+            and not node.module.startswith("agentflow_core.scripts")
+            and (node.module or "").split(".")[0] in PRODUCTION_ROOTS
+        ):
             names.update(alias.asname or alias.name for alias in node.names)
     for node in file.of(ast.Import):
         names.update(
             (alias.asname or alias.name).split(".")[0]
             for alias in node.names
-            if alias.name.split(".")[0] in PRODUCTION_ROOTS
+            if not alias.name.startswith("agentflow_core.scripts.") and alias.name.split(".")[0] in PRODUCTION_ROOTS
         )
     return frozenset(names)
 

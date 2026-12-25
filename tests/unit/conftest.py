@@ -27,7 +27,7 @@ def _complete_lazy_prompt_block_registration() -> None:
     agent modules are already cached in ``sys.modules`` and never re-register.
     Running discovery once up front makes every snapshot include them.
     """
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
 
     AgentFactory.ensure_implementations_registered()
 
@@ -42,7 +42,7 @@ def _reset_agent_registry():
     Resetting to None ensures each test starts with a clean slate.
     """
     yield
-    registry = sys.modules.get("framework.agent_catalog.shared_registry")
+    registry = sys.modules.get("agentflow_core.agent_catalog.shared_registry")
     if registry is not None:
         registry.set_agent_registry(None)
 
@@ -55,7 +55,7 @@ def pytest_collection_modifyitems(config, items):  # noqa: ARG001 - pytest hook 
 @pytest.fixture
 def cleared_request_context():
     """Start and end the test with an empty request context."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     clear_context()
     yield
@@ -65,7 +65,7 @@ def cleared_request_context():
 @pytest.fixture
 def isolated_prompt_block_registry():
     """Restore the process-wide prompt block registry after the test."""
-    from framework.prompts.block_registry import prompt_block_registry
+    from agentflow_core.prompts.block_registry import prompt_block_registry
 
     snapshot = prompt_block_registry.snapshot()
     yield

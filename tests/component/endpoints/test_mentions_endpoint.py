@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.endpoints import mention_types, request_context
-from framework.mentions.models import (
+from agentflow_core.app.endpoints import mention_types, request_context
+from agentflow_core.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
     MentionOptionHover,
     MentionOptionHoverField,
 )
-from framework.mentions.providers import MentionSearchProvider
+from agentflow_core.mentions.providers import MentionSearchProvider
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

@@ -18,13 +18,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
-from framework.database import connection as database_connection
-from framework.database.bounded_transaction import lock_wait
-from framework.database.connection import parse_database_url
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge import knowledge_base_scope_service, system_kbs as system_kbs_module
-from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
+from agentflow_core.app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
+from agentflow_core.database import connection as database_connection
+from agentflow_core.database.bounded_transaction import lock_wait
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.knowledge import knowledge_base_scope_service, system_kbs as system_kbs_module
+from agentflow_core.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 

@@ -10,16 +10,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
-from framework.batch import async_job_recovery
-from framework.batch.async_job_recovery import (
+from agentflow_core.batch import async_job_recovery
+from agentflow_core.batch.async_job_recovery import (
     _owned_execution_part_ids,
     _parse_stale_job_metadata,
     _quarantine_invalid_metadata_jobs,
     _recovery_candidate,
     recover_stale_async_jobs,
 )
-from framework.database.job_control.job_recovery import STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
+from agentflow_core.config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
+from agentflow_core.database.job_control.job_recovery import STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
 

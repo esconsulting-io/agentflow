@@ -2,15 +2,15 @@
 
 import pytest
 
-from config.settings import settings
-from framework.agents.agent import Agent
-from framework.context.tool_context import clear_context, current_auth_principal
-from framework.database.connection import tenant_context
-from framework.exceptions import ToolExecutionError
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import clear_context, current_auth_principal
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

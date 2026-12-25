@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.knowledge.base import Document
-from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
 
 
 def _completion(text: str = "ctx") -> SimpleNamespace:

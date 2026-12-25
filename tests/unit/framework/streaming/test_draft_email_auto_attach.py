@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.attachments import artifact_export
-from framework.context.tool_context import set_tenant_context
-from framework.database.base import ArtifactData
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.attachments import artifact_export
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.database.base import ArtifactData
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -65,7 +65,7 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(
-        "framework.artifacts.authored_content.search_attachment_files",
+        "agentflow_core.artifacts.authored_content.search_attachment_files",
         _empty_search,
     )
 
@@ -88,7 +88,7 @@ async def test_auto_materializes_bare_art_id_attachment(
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=AsyncMock(side_effect=_fake_materialize)),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
     ):
@@ -120,7 +120,7 @@ async def test_auto_materialize_respects_caller_supplied_format(
 
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=spy),
-        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup_spy),
+        patch("agentflow_core.artifacts.authored_content.ArtifactService.get_artifact", new=lookup_spy),
     ):
         await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_report_auto", "format": "pdf"}]})
 
@@ -141,7 +141,7 @@ async def test_auto_materialize_skips_when_file_id_already_present(
 
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=untouched),
-        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
+        patch("agentflow_core.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
         enriched = await preparer.prepare(
             "draft_email",
@@ -165,7 +165,7 @@ async def test_auto_materialize_warns_when_format_unresolvable(
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=materialize_spy),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(ValueError, match="no resolvable format"),
@@ -197,7 +197,7 @@ async def test_auto_materialize_caches_artifact_lookup_across_drafts(
 
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
-        patch("framework.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
+        patch("agentflow_core.artifacts.authored_content.ArtifactService.get_artifact", new=lookup),
     ):
         await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_shared"}]})
         await preparer.prepare("draft_email", {"attachments": [{"art_id": "art_shared"}]})

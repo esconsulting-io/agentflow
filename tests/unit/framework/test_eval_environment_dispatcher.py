@@ -6,13 +6,13 @@ import json
 
 import pytest
 
-from framework.approval_config import ApprovalConfig
-from framework.evals import dispatcher
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.evals import dispatcher
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,
@@ -270,7 +270,7 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
     The live tool rejects those arguments; the mock answered with an opaque environment mismatch instead, so the
     model never learned the fix and gave up. The mock must reject them with the live tool's own error.
     """
-    importlib.import_module("tools.wiki.wiki_tools")
+    importlib.import_module("agentflow_core.bundled.tools.wiki.wiki_tools")
     load_wiki = tool_registry.get_tool("load_wiki")
     assert load_wiki is not None
 
@@ -742,7 +742,7 @@ async def test_generic_environment_lists_multiple_kbs_and_writes_minimal_q3_page
             arguments={"path": "home.md", "content": "Juniper"},
         )
     assert await dispatcher.eval_environment_state_snapshot("generic", "core-q3-page-minimal") == before
-    importlib.import_module("tools.wiki.wiki_tools")
+    importlib.import_module("agentflow_core.bundled.tools.wiki.wiki_tools")
     write = tool_registry.get_tool("write_wiki")
     assert write is not None
     page = {"path": "notes/q3-planning.md", "content": "# Q3 Planning\n\nDate: July 15, 2026"}
@@ -851,7 +851,7 @@ async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_n
 
 async def test_generic_environment_computes_unseeded_calculator_inputs():
     """A catch-all mock once returned 36 for every unmatched calculation."""
-    importlib.import_module("tools.basic.calculator")
+    importlib.import_module("agentflow_core.bundled.tools.basic.calculator")
     tool = tool_registry.get_tool("calculator")
     assert tool is not None
     events = await _events(

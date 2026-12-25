@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.extensions import register_shared_integration_provider
-from framework.integrations import shared_grants, shared_provider
-from framework.integrations.shared_actions import execute_shared_integration_action
-from framework.integrations.shared_grants import resolve_shared_integration_grant
-from framework.integrations.shared_provider import (
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.extensions import register_shared_integration_provider
+from agentflow_core.integrations import shared_grants, shared_provider
+from agentflow_core.integrations.shared_actions import execute_shared_integration_action
+from agentflow_core.integrations.shared_grants import resolve_shared_integration_grant
+from agentflow_core.integrations.shared_provider import (
     DuplicateSharedIntegrationProviderError,
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,

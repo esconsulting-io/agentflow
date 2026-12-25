@@ -2,8 +2,8 @@
 
 import pytest
 
-from framework.llm import model_dispatch
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm import model_dispatch
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.fake_llm import ResolveCredentialsCall
 
 

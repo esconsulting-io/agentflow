@@ -18,10 +18,10 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_kb_rows import (
     DEFAULT_EMBEDDING_MODEL,

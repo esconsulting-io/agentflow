@@ -2,8 +2,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
-from framework.observability.metrics import MetricsClient, safe_histogram
+from agentflow_core.context.tool_context import clear_context, set_tenant_context
+from agentflow_core.observability.metrics import MetricsClient, safe_histogram
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +67,7 @@ def test_metrics_client_can_disable_high_cardinality_tenant_tag():
 def test_optional_telemetry_failures_continue_with_sampled_payload_free_diagnostics(monkeypatch, operation):
     from itertools import count
 
-    from framework.observability import llmobs, metrics
+    from agentflow_core.observability import llmobs, metrics
 
     class _BrokenMetricsClient:
         def histogram(self, *_args, **_kwargs):
@@ -77,10 +77,10 @@ def test_optional_telemetry_failures_continue_with_sampled_payload_free_diagnost
         def set_tags(self, _tags):
             raise RuntimeError("authorization=Bearer private-span-token")
 
-    monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
+    monkeypatch.setattr("agentflow_core.observability.metrics.MetricsClient.get", lambda: _BrokenMetricsClient())
     monkeypatch.setattr(metrics, "TELEMETRY_FAILURE_COUNT", count(1))
     logger = MagicMock()
-    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", lambda: logger)
+    monkeypatch.setattr("agentflow_core.observability.enhanced_logger.get_logger", lambda: logger)
 
     for _ in range(5):
         if operation == "metric.histogram":

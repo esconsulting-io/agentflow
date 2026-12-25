@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.policy_store import (
+from agentflow_core.budget.policy_store import (
     ensure_budget_policy_in_session,
 )
 from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_upgrade_requires_a_durable_policy_before_retiring_saved_cap(monkeypatch):
-    from framework.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy import BudgetPolicyDocument
 
     async with (
         enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, _, _),
@@ -44,7 +44,7 @@ async def test_upgrade_requires_a_durable_policy_before_retiring_saved_cap(monke
         await session.commit()
         async with database.begin() as conn:
             await conn.run_sync(upgrade_opening_ledger)
-        from framework.budget.active_policy import get_active_budget_policy_in_session
+        from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
 
         policy = await get_active_budget_policy_in_session(session, policy_id="default")
         assert policy.document.monthly_cap_usd == Decimal("2000")

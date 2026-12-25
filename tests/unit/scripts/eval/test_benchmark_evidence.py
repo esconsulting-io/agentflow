@@ -1,13 +1,13 @@
 """Reject misleading agreement and distinguish actual outcomes from agent and judge prose."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.judge_input import build_judge_message
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.judge_input import build_judge_message
 from scripts.eval.benchmark import audit_evidence
 
 
@@ -45,8 +45,8 @@ def test_replay_comparison_requires_same_input_and_rubric():
 
 
 def test_scorecard_checks_real_results_even_when_the_judge_passes_or_is_unavailable():
-    rules = json.loads(Path("eval_datasets/local/fixtures/harness_traces.json").read_text())
-    durable = json.loads(Path("eval_datasets/local/fixtures/harness_durable.json").read_text())
+    rules = json.loads((BUNDLED_ROOT / "eval_datasets/local/fixtures/harness_traces.json").read_text())
+    durable = json.loads((BUNDLED_ROOT / "eval_datasets/local/fixtures/harness_durable.json").read_text())
     rules.update({name: check for name, check in durable.items() if "artifacts" in check["schema"]["properties"]})
     calculator = "harness_analysis_calculator_01"
     plan = "harness_explicit_plan_01"
@@ -83,7 +83,7 @@ def test_scorecard_checks_real_results_even_when_the_judge_passes_or_is_unavaila
 
 
 def test_trace_check_identifies_only_the_judgment_that_accepted_unsupported_work():
-    checks = json.loads(Path("eval_datasets/local/fixtures/harness_traces.json").read_text())
+    checks = json.loads((BUNDLED_ROOT / "eval_datasets/local/fixtures/harness_traces.json").read_text())
     request = {"kind": "tool_request", "tool": "calculator", "arguments": {"operator": "+"}}
     response = {
         "kind": "tool_response",

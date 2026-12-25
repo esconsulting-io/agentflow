@@ -30,7 +30,7 @@ Keep local investigation notes and generated evidence in an ignored `.scratch/` 
 make up                                  # API and web app together, no sign-in (needs Node and pnpm)
 make local                               # The same API without the web app
 uv sync --locked
-uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json   # Local dev
+uv run python -m uvicorn agentflow_core.main:app --reload --port 8000 --log-config agentflow_core/config/uvicorn_logging.json   # Local dev
 make dev                                 # Docker dev
 make start                               # Docker prod
 ```
@@ -59,17 +59,17 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **litellm**: Pinned to an exact version in `pyproject.toml`. Versions 1.82.7 and 1.82.8 were compromised (supply chain attack, 2026-03-24); skip those two when bumping. Always verify the target release on PyPI / GitHub advisories before upgrading.
 - **Datadog LLM Observability**: Keep `ddtrace>=4.15.6` for the CVE-2026-116588 (URL query obfuscation ReDoS) and CVE-2026-116589 (IAST crash) fixes, which also carries the 4.8.2 W3C baggage-header DoS fix, as well as `LLMObs.annotation_context()`, prompt tracking, and Responses API support. Use `DD_TRACE_ENABLED=true`, `DD_LLMOBS_ENABLED=true`, and a lowercase `DD_LLMOBS_ML_APP` when enabling LLM traces.
 - **EnhancedLogger**: `get_logger()` returns `EnhancedLogger` (not stdlib `logging.Logger`). Format messages inline and pass context as keyword-only `event=` / `data=` (never `extra=`); `%`-style format args and unknown keywords raise `TypeError`.
-- **Diagnostics redaction**: Use `framework/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
-- **UI icon wire contract**: Every bundled agent/tool/artifact/mention/KB/event icon is an exact key from `framework/ui_icon_contract.py` (`UI_ICON_KEYS`); clients map each key to a glyph. Never normalize values or add compatibility aliases; change the producer to the canonical key. Adding a key is a contract change every client must render. AF003 (`rules/af_3_icon_contract.py`, run by `make rules` in CI lint and pre-commit) rejects bundled Python/YAML producers outside that set; `tests/unit/framework/test_ui_icon_contract.py` keeps the KB and timeline vocabularies inside it. Default mentions to `keyword-tag`.
+- **Diagnostics redaction**: Use `agentflow_core/security/redaction.py` (`redact_text`, `redact_value`) for tool errors and externally visible diagnostics so nested secrets are removed while LLM token metric keys remain intact.
+- **UI icon wire contract**: Every bundled agent/tool/artifact/mention/KB/event icon is an exact key from `agentflow_core/ui_icon_contract.py` (`UI_ICON_KEYS`); clients map each key to a glyph. Never normalize values or add compatibility aliases; change the producer to the canonical key. Adding a key is a contract change every client must render. AF003 (`rules/af_3_icon_contract.py`, run by `make rules` in CI lint and pre-commit) rejects bundled Python/YAML producers outside that set; `tests/unit/agentflow_core/test_ui_icon_contract.py` keeps the KB and timeline vocabularies inside it. Default mentions to `keyword-tag`.
 - **Bundled content packs**: any directory under `content_packs/` is a bundled pack with the same layout as a content root (`prompts/`, `mentions/`, `entity_resolvers/`, …). Their prompt blocks, mention definitions, and entity resolvers load generically when present unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`; a checkout with no packs loads nothing. Customer-owned content belongs in an `AgentFlowExtension`, not this directory. The framework hardcodes no pack name.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11.5 through 3.12 (`>=3.11.5,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Customer JS tool sandbox**: SugarBun is the only runtime and inspector for custom tools and toolkits
- (`framework/tools/sandbox/sugarbun_*`); AgentFlow interprets JSDoc tags itself in `framework/tools/jsdoc_tool_parser.py`
+ (`agentflow_core/tools/sandbox/sugarbun_*`); AgentFlow interprets JSDoc tags itself in `agentflow_core/tools/jsdoc_tool_parser.py`
  and owns worker pooling. The `sugarbun` wheel is not on PyPI: CI and the Dockerfile build it from the private
- `esconsulting-io/sugarbun` repo at the commit in `sandbox/sugarbun.ref` (`--build-context sugarbun-source=...`). JavaScript
+ `esconsulting-io/sugarbun` repo at the commit in `agentflow_core/sandbox/sugarbun.ref` (`--build-context sugarbun-source=...`). JavaScript
  tools use `sandbox_mode="sugarbun"`. `python_analysis` / `python_stats` run Pyodide on single-use stateful SugarBun
- workers (`framework/tools/sandbox/worker_pool.py`, `sandbox/pyodide/runner.ts`) that read only the vendored Pyodide
+ workers (`agentflow_core/tools/sandbox/worker_pool.py`, `agentflow_core/sandbox/pyodide/runner.ts`) that read only the vendored Pyodide
  assets. Loading Pyodide takes about 1.5 seconds on Linux and over a minute on macOS, where JavaScriptCore interprets
  WebAssembly; set `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` for local macOS runs.
 - **Test charter**: Use `.agents/skills/agentflow-test-charter/SKILL.md` whenever adding, changing, reviewing,
@@ -93,7 +93,7 @@ Follow the [verification skill](.agents/skills/agentflow-code-change-verificatio
 ```bash
 # Database
 make db-migrate                    # Run migrations
-uv run python scripts/migrate_tenants.py  # Tenant-aware runner
+uv run python agentflow_core/scripts/migrate_tenants.py  # Tenant-aware runner
 uv run python -m scripts.alembic_cli heads                   # Check for conflicts
 
 # Docker

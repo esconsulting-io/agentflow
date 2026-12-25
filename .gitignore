@@ -68,19 +68,19 @@ credentials/
 
 # Local eval runtime artifacts (not tracked)
 tmp/evals/
-eval_datasets/*
-!eval_datasets/local/
-eval_datasets/local/*
-!eval_datasets/local/demo_smoke.json
-!eval_datasets/local/goal_unattended_self_test.json
-!eval_datasets/local/goal_behavior.json
-!eval_datasets/local/memory_shorthand.json
-!eval_datasets/local/harness_scorecard.json
-!eval_datasets/local/bundled_tool_selection.json
-!eval_datasets/local/image_follow_ups.json
-!eval_datasets/local/fixtures/
-!eval_datasets/scheduled/
-eval_datasets/scheduled/*
+agentflow_core/bundled/eval_datasets/*
+!agentflow_core/bundled/eval_datasets/local/
+agentflow_core/bundled/eval_datasets/local/*
+!agentflow_core/bundled/eval_datasets/local/demo_smoke.json
+!agentflow_core/bundled/eval_datasets/local/goal_unattended_self_test.json
+!agentflow_core/bundled/eval_datasets/local/goal_behavior.json
+!agentflow_core/bundled/eval_datasets/local/memory_shorthand.json
+!agentflow_core/bundled/eval_datasets/local/harness_scorecard.json
+!agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json
+!agentflow_core/bundled/eval_datasets/local/image_follow_ups.json
+!agentflow_core/bundled/eval_datasets/local/fixtures/
+!agentflow_core/bundled/eval_datasets/scheduled/
+agentflow_core/bundled/eval_datasets/scheduled/*
 results.tsv
 scored_results.tsv
 results*.log

@@ -4,8 +4,8 @@ import json
 
 from starlette.requests import Request
 
-from app import asgi
-from framework.database.errors import DatabaseBusyError
+from agentflow_core.app import asgi
+from agentflow_core.database.errors import DatabaseBusyError
 
 
 async def test_database_busy_maps_to_retryable_503_with_retry_after() -> None:

@@ -1,7 +1,7 @@
 # Observability backends
 
 Rulebook OBS-3, roadmap C29. Core emits metrics, trace spans, log trace-correlation and LLM-call spans through
-`framework/observability`, which hands them to one backend. No other Core module imports a vendor package. Datadog is
+`agentflow_core/observability`, which hands them to one backend. No other Core module imports a vendor package. Datadog is
 the bundled backend and is an optional install.
 
 ## Installing
@@ -13,8 +13,8 @@ the bundled backend and is an optional install.
 | `uv sync` (development) | Everything, including Datadog, through the `dev` group. |
 
 CI job `install without extras` installs only the core dependencies. It checks that neither vendor package is present,
-imports `app.asgi`, and gets a 200 from `/health`. The first-party Brand module needs the separate `[brand]` extra, so
-the job sets `AGENTFLOW_FIRST_PARTY_MODULES=framework.first_party.model_council`; a slim deployment does the same.
+imports `agentflow_core.app.asgi`, and gets a 200 from `/health`. The first-party Brand module needs the separate `[brand]` extra, so
+the job sets `AGENTFLOW_FIRST_PARTY_MODULES=agentflow_core.first_party.model_council`; a slim deployment does the same.
 
 ## Configuration
 
@@ -35,20 +35,20 @@ no-op.
 
 ## Interfaces
 
-`framework/observability/backend.py` defines the typed surface:
+`agentflow_core/observability/backend.py` defines the typed surface:
 
 - `MetricsSink`: `increment`, `histogram` and `gauge`, with `key:value` tag strings.
 - `Tracer` and `Span`: `trace(name, service=, resource=, span_type=)`, `current_span()`, and
   `set_tag` / `set_tags` / `set_metric` / `finish`.
 - Log correlation: a callable that returns the fields to add to each log record.
-- LLM observability: the vendor's LLM-span API, which `framework/observability/llmobs.py` adapts.
+- LLM observability: the vendor's LLM-span API, which `agentflow_core/observability/llmobs.py` adapts.
 
 An `ObservabilityBackend` bundles whichever of these a vendor supports; a missing field means that signal is off.
 `register_observability_backend(name, factory)` adds a backend, and `use_observability_backend(...)` installs one for
 a test. The lifespan calls `start_observability()` once, which starts exporters such as Datadog LLM Observability.
 
 Call sites keep using `safe_increment` / `safe_histogram` / `safe_gauge` / `MetricsClient`, `start_span` /
-`tag_span`, and the `llmobs` helpers. Nothing outside `framework/observability` changes when the backend does.
+`tag_span`, and the `llmobs` helpers. Nothing outside `agentflow_core/observability` changes when the backend does.
 
 ## Bounded tag values
 
@@ -60,7 +60,7 @@ bound. Tenant tags count like any other tag.
 ## Gates
 
 - `tests/unit/framework/observability/test_observability_backend.py::test_only_the_datadog_backend_imports_vendor_packages`
-  fails any Core module, other than `framework/observability/datadog_backend.py`, that imports `ddtrace` or `datadog`.
+  fails any Core module, other than `agentflow_core/observability/datadog_backend.py`, that imports `ddtrace` or `datadog`.
 - `tests/unit/test_required_dependency_contracts.py` keeps both packages in the `[datadog]` extra and out of the
   core dependencies.
 - The `install without extras` CI job, described above.

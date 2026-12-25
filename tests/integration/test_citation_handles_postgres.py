@@ -18,48 +18,48 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import conversations
-from framework.agents.response_write_fences import standalone_conversation_writer
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.citations.assignment import (
+from agentflow_core.agents.response_write_fences import standalone_conversation_writer
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.citations.assignment import (
     assign_kb_search_citations,
     assign_page_citations,
     assign_web_search_citations,
 )
-from framework.citations.authority import admitted_citation_authority, search_source_hint
-from framework.citations.egress import (
+from agentflow_core.citations.authority import admitted_citation_authority, search_source_hint
+from agentflow_core.citations.egress import (
     expand_citation_arguments,
     expand_owned_citation_messages,
     expand_visible_citation_parts,
     prepare_citation_invocation,
 )
-from framework.citations.handles import (
+from agentflow_core.citations.handles import (
     MAX_CITATION_ORDINAL,
     CitationHandleContractError,
     PageCitation,
     WebCitation,
     citation_handle,
 )
-from framework.citations.keys import (
+from agentflow_core.citations.keys import (
     CITATION_AUTHORITY_METADATA_KEY,
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
-from framework.citations.read_pages import cited_read_page
-from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
-from framework.citations.store import assign_citation_handles, load_admitted_citations
-from framework.citations.web_model_view import build_web_search_model_view
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_current_tenant, get_database
-from framework.execution.recording import ExecutionService
-from framework.knowledge.base import Document
-from framework.knowledge.multi_kb_search import _format_search_results
-from framework.models.agent_models import RetrievalResult
-from framework.stored_tool_results import tool_result_storage_metadata
-from framework.tool_results.result_bounding import result_page, truncated_envelope
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.citations.read_pages import cited_read_page
+from agentflow_core.citations.source_slots import cached_page_citation_slots, citation_source_slots
+from agentflow_core.citations.store import assign_citation_handles, load_admitted_citations
+from agentflow_core.citations.web_model_view import build_web_search_model_view
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.multi_kb_search import _format_search_results
+from agentflow_core.models.agent_models import RetrievalResult
+from agentflow_core.stored_tool_results import tool_result_storage_metadata
+from agentflow_core.tool_results.result_bounding import result_page, truncated_envelope
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]

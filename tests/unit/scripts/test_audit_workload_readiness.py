@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
-from scripts import audit_workload_readiness as audit
+from agentflow_core.scripts import audit_workload_readiness as audit
 
 
 def _report(**overrides: object) -> audit.TenantWorkloadReadiness:

@@ -17,17 +17,17 @@ import litellm
 from litellm.types.utils import ModelResponse
 import pytest
 
-from agents.main_agent import MainAgent
-from agents.research_agent import ResearchAgent
-from framework.context.tool_context import clear_context, set_memory_policy, set_tools
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.memory_policy import MemoryPolicy
-from framework.prompts.block_registry import prompt_block_registry
-from framework.utils.wiki_paths import validate_wiki_page_path
-from framework.wiki.wiki_service import validate_wiki_directory
-from tools.internal.ask_question import ask_question
-from tools.memory.memory_tools import save_memory
-from tools.wiki.wiki_tools import load_wiki
+from agentflow_core.bundled.agents.main_agent import MainAgent
+from agentflow_core.bundled.agents.research_agent import ResearchAgent
+from agentflow_core.bundled.tools.internal.ask_question import ask_question
+from agentflow_core.bundled.tools.memory.memory_tools import save_memory
+from agentflow_core.bundled.tools.wiki.wiki_tools import load_wiki
+from agentflow_core.context.tool_context import clear_context, set_memory_policy, set_tools
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.utils.wiki_paths import validate_wiki_page_path
+from agentflow_core.wiki.wiki_service import validate_wiki_directory
 
 pytestmark = [pytest.mark.real_api]
 

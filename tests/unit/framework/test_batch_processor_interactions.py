@@ -8,22 +8,22 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
-from framework import conversation_part_store
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.approval_config import ApprovalConfig
-from framework.batch import internal_wake_jobs
-from framework.batch.job_store import RetryProcessingOutcome
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import build_internal_proxy_principal, clear_context
-from framework.database.connection import tenant_context
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools.approval_manager import get_approval_manager
-from framework.workers import agent_jobs as processor, background_execution
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.batch import internal_wake_jobs
+from agentflow_core.batch.job_store import RetryProcessingOutcome
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.tool_context import build_internal_proxy_principal, clear_context
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.workers import agent_jobs as processor, background_execution
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -84,7 +84,7 @@ def _artifact_progress_payload() -> dict[str, str]:
 async def test_artifact_follow_up_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import artifact_follow_up as follow_up
+    from agentflow_core.agents import artifact_follow_up as follow_up
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -130,7 +130,7 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
 async def test_artifact_progress_job_restores_persisted_kb_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import artifact_follow_up as follow_up
+    from agentflow_core.agents import artifact_follow_up as follow_up
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -163,8 +163,8 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
 async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_continuation_runner
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     defer_error = _background_run_conflict()
     retry_processing_job = AsyncMock(return_value=True)
@@ -198,8 +198,8 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
 async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_continuation_runner
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     record_checkpoint = AsyncMock()
     monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=make_batch_job_ownership))
@@ -236,8 +236,8 @@ async def test_goal_continuation_job_stops_when_retry_claim_is_lost(
 async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_start_follow_up
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_start_follow_up
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     conflict = _background_run_conflict()
     retry = AsyncMock(return_value=True)
@@ -274,8 +274,8 @@ async def test_goal_start_job_requeues_background_run_conflict_without_blocking(
 async def test_goal_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_progress_follow_up
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_progress_follow_up
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     conflict = _background_run_conflict()
     retry = AsyncMock(return_value=True)
@@ -312,8 +312,8 @@ async def test_goal_progress_job_requeues_background_run_conflict_without_blocki
 async def test_due_system_recheck_enters_the_goal_wake_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_wake
-    from framework.goals.wake_types import WakeReason
+    from agentflow_core.agents import goal_wake
+    from agentflow_core.goals.wake_types import WakeReason
 
     wake = AsyncMock()
     mark_completed = AsyncMock()
@@ -345,8 +345,8 @@ async def test_due_system_recheck_enters_the_goal_wake_path(
 async def test_system_recheck_job_requeues_a_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from config import settings as config_settings
-    from framework.agents import goal_wake
+    from agentflow_core.agents import goal_wake
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", 7)
     retry = AsyncMock(return_value=RetryProcessingOutcome.REQUEUED)
@@ -379,7 +379,7 @@ async def test_system_recheck_job_requeues_a_transient_failure(
 async def test_artifact_progress_job_requeues_background_run_conflict_without_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import artifact_follow_up as follow_up
+    from agentflow_core.agents import artifact_follow_up as follow_up
 
     conflict = _background_run_conflict()
     busy_failure = AsyncMock()
@@ -411,9 +411,9 @@ async def test_artifact_progress_job_requeues_background_run_conflict_without_bl
 
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_background_run_guard, goal_progress_follow_up
-    from framework.agents.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_background_run_guard, goal_progress_follow_up
+    from agentflow_core.agents.goal_check_now_jobs import USER_CHECK_NOW_SEED_NOTE
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     snapshot = _goal_snapshot()
     updated = snapshot.model_copy(
@@ -447,8 +447,8 @@ async def test_goal_check_now_job_runs_waiting_reassessment(monkeypatch: pytest.
 
 @pytest.mark.usefixtures("internal_wake_backend")
 async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_progress_follow_up
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_progress_follow_up
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     snapshot = _goal_snapshot()
 
@@ -474,8 +474,8 @@ async def test_goal_check_now_job_skips_stale_version(monkeypatch: pytest.Monkey
 async def test_goal_check_now_job_defers_when_conversation_run_starts_after_enqueue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_background_run_guard, goal_progress_follow_up
-    from framework.goal_runs.goal_service import GoalService
+    from agentflow_core.agents import goal_background_run_guard, goal_progress_follow_up
+    from agentflow_core.goal_runs.goal_service import GoalService
 
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
     defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)

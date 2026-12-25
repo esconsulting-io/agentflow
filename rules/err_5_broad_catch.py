@@ -64,7 +64,7 @@ RULES = [
             "behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in "
             "a loop."
         ),
-        example="app/middleware/auth/routing.py:125",
+        example="agentflow_core/app/middleware/auth/routing.py:125",
         fixtures="err_5_broad_catch_4xx",
     ),
     Rule(
@@ -76,7 +76,7 @@ RULES = [
             "A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or "
             "`exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line."
         ),
-        example="framework/observability/metrics.py:78",
+        example="agentflow_core/observability/metrics.py:78",
         fixtures="err_5_broad_catch_no_traceback",
         waiver_cases={
             "sensitive-message": (

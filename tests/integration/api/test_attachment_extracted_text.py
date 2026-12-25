@@ -25,23 +25,27 @@ import pytest
 from reportlab.pdfgen import canvas
 from sqlalchemy import text
 
-from app.asgi import app
-from app.endpoints import shared as shared_endpoint
-from app.middleware.auth import get_current_user
-from framework.attachments import get_attachment_metadata, parsers as attachment_parsers, reader as attachment_reader
-from framework.attachments.extracted_text import extracted_text_key
-from framework.attachments.ingestion import ingest_file
-from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.exceptions import ToolError
-from framework.file_inputs.user_content import gather_attachment_contents
-from framework.models.agent_models import AgentConfig
-from framework.storage.s3_service import get_s3_service
-from framework.vision.analyzer import VisionAnalyzer
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import shared as shared_endpoint
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.attachments import (
+    get_attachment_metadata,
+    parsers as attachment_parsers,
+    reader as attachment_reader,
+)
+from agentflow_core.attachments.extracted_text import extracted_text_key
+from agentflow_core.attachments.ingestion import ingest_file
+from agentflow_core.attachments.reader import ATTACHMENT_READER_TOOL_NAME, read_attachment_page
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.file_inputs.user_content import gather_attachment_contents
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import InMemoryS3, in_memory_s3, isolated_provider_environment
 

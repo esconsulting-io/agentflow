@@ -75,7 +75,7 @@ The runtime rule should therefore be:
 This gives the desired split: old calls remain traceable, while future calls do
 not inherit a stale conversation-pinned memory block.
 
-`framework/request_capture.py` captures every tenant-scoped
+`agentflow_core/request_capture.py` captures every tenant-scoped
 chat-completion and Responses API dispatch made inside a root turn or claimed job
 (or with no conversation), including delegated calls; conversation-bound calls made
 outside any turn (title generation, topic labelling) record only their usage event.
@@ -101,10 +101,10 @@ second memory-specific event stream.
 The current implementation stores a conversation-start snapshot and then adds a
 delta for rows updated after that snapshot. The relevant paths are:
 
-- `framework/prompts/user_memory.py` — renders the current active core rows.
-- `app/endpoints/chat_preparation.py` — persists the unrelated conversation-start
+- `agentflow_core/prompts/user_memory.py` — renders the current active core rows.
+- `agentflow_core/app/endpoints/chat_preparation.py` — persists the unrelated conversation-start
   task snapshot and its metadata.
-- `framework/memory/memory_service.py` — deletes memories and invalidates
+- `agentflow_core/memory/memory_service.py` — deletes memories and invalidates
   the prompt cache.
 
 That delta model cannot naturally represent “this previously injected memory

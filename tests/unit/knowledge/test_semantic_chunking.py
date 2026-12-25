@@ -11,8 +11,8 @@ from pathlib import Path
 from fastapi import UploadFile
 import pytest
 
-from framework.knowledge import chunking
-from framework.knowledge.chunking import (
+from agentflow_core.knowledge import chunking
+from agentflow_core.knowledge.chunking import (
     ChunkingConfig,
     ChunkingOverrides,
     ChunkingStrategy,
@@ -21,10 +21,10 @@ from framework.knowledge.chunking import (
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.utils.token_count import count_text_tokens
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.utils.token_count import count_text_tokens
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 _FINANCE_SENTENCES = [
@@ -212,7 +212,7 @@ async def test_file_ingestion_records_semantic_strategy(tmp_path: Path) -> None:
 
 
 async def test_preview_endpoint_chunks_semantically() -> None:
-    from app.endpoints.knowledge_bases import preview
+    from agentflow_core.app.endpoints.knowledge_bases import preview
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     upload = UploadFile(file=io.BytesIO(_TWO_TOPIC_TEXT.encode("utf-8")), filename="topics.txt")

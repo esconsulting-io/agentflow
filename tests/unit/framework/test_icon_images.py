@@ -3,7 +3,7 @@ from io import BytesIO
 from PIL import Image
 import pytest
 
-from framework.icons.images import prepare_icon
+from agentflow_core.icons.images import prepare_icon
 
 
 def test_uploaded_vector_preserves_transparency_and_aspect_without_serving_markup():

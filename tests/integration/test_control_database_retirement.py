@@ -7,8 +7,8 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.tenant_scope import CURRENT_TENANT
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.tenant_scope import CURRENT_TENANT
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.test_execution_charge_persistence_postgres import _sync_root_url
 
@@ -32,11 +32,11 @@ async def test_tenant_routing_and_background_usage_stay_in_the_selected_database
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from config.settings import settings
-    from framework import outbox_service
-    from framework.database import connection
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
-    from framework.workers import outbox_handlers
+    from agentflow_core import outbox_service
+    from agentflow_core.config.settings import settings
+    from agentflow_core.database import connection
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.workers import outbox_handlers
     from tests.integration.test_execution_charge_persistence_postgres import _usage_event
 
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")

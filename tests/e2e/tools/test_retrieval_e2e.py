@@ -21,7 +21,7 @@ import uuid
 import httpx
 import pytest
 
-from tools.internal.retrieval import retrieval
+from agentflow_core.bundled.tools.internal.retrieval import retrieval
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

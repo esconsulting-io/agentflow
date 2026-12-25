@@ -1,17 +1,17 @@
 import httpx
 import pytest
 
-from framework.agent_chat_error_classifier import (
+from agentflow_core.agent_chat_error_classifier import (
     classify_agent_chat_error,
     enrich_error_info,
     error_part_content,
     error_part_extra_metadata,
     project_public_error_content,
 )
-from framework.artifacts.writer import ArtifactPresentationContractError
-from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
-from framework.llm.litellm_service import LLMProtocolError
-from framework.llm.providers.errors import (
+from agentflow_core.artifacts.writer import ArtifactPresentationContractError
+from agentflow_core.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
+from agentflow_core.llm.litellm_service import LLMProtocolError
+from agentflow_core.llm.providers.errors import (
     ProviderAcceptedStreamError,
     ProviderConnectionError,
     ProviderRequestNotSent,
@@ -19,7 +19,7 @@ from framework.llm.providers.errors import (
     ProviderTransportError,
     raise_for_provider_status,
 )
-from framework.llm.tenant_model_policy import NoChatModelError
+from agentflow_core.llm.tenant_model_policy import NoChatModelError
 
 
 def _exception_named(name: str, message: str) -> BaseException:
@@ -180,7 +180,7 @@ def test_a_missing_chat_model_tells_the_user_where_to_fix_it_live_and_after_a_re
 
 
 def _runtime_error_types(base: type) -> list[str]:
-    from framework.llm.billing import errors as billing_errors
+    from agentflow_core.llm.billing import errors as billing_errors
 
     return sorted(
         value.__name__
@@ -196,7 +196,7 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
     ``model_policy``: evaluations treat that category as "nothing was sent", so
     real provider spend was reported as a failed attempt with $0 known cost.
     """
-    from framework.llm.billing import errors as billing_errors
+    from agentflow_core.llm.billing import errors as billing_errors
 
     refusal_types = _runtime_error_types(billing_errors.ModelPricingMissingError)
     unknown_charge_types = _runtime_error_types(billing_errors.ProviderChargeUnknownError)
@@ -236,8 +236,8 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
 
 def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:
     """Enumerated from the resolver's own rejections, so a new one that raises bare ValueError fails here."""
-    from framework.llm.model_registry import get_code_model_spec
-    from framework.llm.reasoning import (
+    from agentflow_core.llm.model_registry import get_code_model_spec
+    from agentflow_core.llm.reasoning import (
         ReasoningConfig,
         ReasoningNotSupportedError,
         resolve_reasoning,
@@ -703,7 +703,7 @@ def test_classifies_evaluation_run_and_user_cap_refusals() -> None:
 
 @pytest.mark.parametrize("transported", [False, True])
 def test_coordination_unavailability_keeps_retry_delay_and_specific_category(transported):
-    from framework.execution.request_lock import RequestLockUnavailable
+    from agentflow_core.execution.request_lock import RequestLockUnavailable
 
     exc = RequestLockUnavailable(retry_after_seconds=60)
     result = classify_agent_chat_error(
@@ -724,7 +724,7 @@ def test_coordination_unavailability_keeps_retry_delay_and_specific_category(tra
 
 @pytest.mark.parametrize("transported", [False, True])
 def test_platform_credential_failure_is_safe_retryable_before_provider_dispatch(transported):
-    from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
+    from agentflow_core.llm.providers.secrets_manager import PlatformSecretUnavailable
 
     exc = PlatformSecretUnavailable("private-secret-authority-marker")
     result = classify_agent_chat_error(

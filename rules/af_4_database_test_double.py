@@ -8,8 +8,8 @@ from rules.engine.api import TESTS, Rule, SourceFile, Visitor
 
 _CANONICAL_BINDINGS = frozenset(
     {
-        "framework.database.connection.get_async_session",
-        "framework.database.connection.resolved_tenant_name",
+        "agentflow_core.database.connection.get_async_session",
+        "agentflow_core.database.connection.resolved_tenant_name",
     }
 )
 _PATCH_CALLS = frozenset({"patch", "setattr", "object"})
@@ -64,7 +64,7 @@ RULE = Rule(
     scope=TESTS,
     fix=(
         "Patch the name where the module under test looks it up "
-        "(`patch('framework.services.x.get_async_session', ...)`), not `framework.database.connection`."
+        "(`patch('agentflow_core.services.x.get_async_session', ...)`), not `agentflow_core.database.connection`."
     ),
     example="tests/fixtures/root_memory_checkpoint.py:69",
     rationale=(

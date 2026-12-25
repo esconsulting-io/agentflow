@@ -11,26 +11,26 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select, text
 
-from app.endpoints import evals as evals_endpoint
-from app.middleware.auth import get_current_principal
-from framework.agent_catalog import shared_registry
-from framework.batch.job_store import get_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget.providers import tenant_budget_context
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database, set_current_tenant
-from framework.database.migration_models import Conversation
-from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.llm.reasoning import ReasoningConfig
-from framework.plugins.budget_context import BudgetSubject
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import _request_payload_from_job
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.endpoints import evals as evals_endpoint
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 from scripts.eval.benchmark import audit_run
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
@@ -170,7 +170,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
 
             assert judge["human_review_available"] is True
             # A public API snapshot must feed the same offline scorer as the queue, without another judge.
-            from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
+            from agentflow_core.evals.regression import ProductRunReceipt, product_scoring_receipt
             from scripts.eval import product
 
             published = await client.get(f"/api/v1/evals/runs/{run_id}")
@@ -229,7 +229,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 item["id"] for item in rerun["questions"][0]["candidate_attempts"][0]["judge_attempts"]
             ]
 
-            from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
+            from agentflow_core.evals.calibration import HumanJudgeLabels, calibrate_product_judges
 
             label_response = await client.get(reviews_url)
             assert label_response.json() == {"labels": [corrected.json()]}

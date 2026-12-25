@@ -8,9 +8,9 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.skills import SkillFileEntry, list_skill_file_entries
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.skills import SkillFileEntry, list_skill_file_entries
 
 pytestmark = [
     pytest.mark.integration,

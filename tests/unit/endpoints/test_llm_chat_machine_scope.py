@@ -15,10 +15,10 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException, Request
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import llm, llm_chat_models
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_LLM_KEY_RESOLVE_SCOPE
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import llm, llm_chat_models
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_LLM_KEY_RESOLVE_SCOPE
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]

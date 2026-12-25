@@ -18,24 +18,24 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import cancellation as cancellation_endpoints
-from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import artifact_id_for
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.guardrails import catalog as guardrail_catalog
-from framework.guardrails.catalog import assign_agent_guardrail, create_guardrail
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.app.endpoints import cancellation as cancellation_endpoints
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.guardrails import catalog as guardrail_catalog
+from agentflow_core.guardrails.catalog import assign_agent_guardrail, create_guardrail
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
-from framework.model_requests.response_formats import strict_json_schema
+from agentflow_core.model_requests.response_formats import strict_json_schema
 from tests.fixtures.guardrail_chat import (
     CLEAR_VERDICT,
     ChatHarness,
@@ -432,7 +432,7 @@ async def test_a_background_response_check_that_cannot_run_keeps_the_answer_and_
     """Fails when a failed background response check withholds the answer, or is not recorded as failed open."""
     failure_metrics = []
     monkeypatch.setattr(
-        "framework.guardrails.execution.safe_increment",
+        "agentflow_core.guardrails.execution.safe_increment",
         lambda name, *, tags: failure_metrics.append((name, tags)),
     )
     main, _research = await system_agents()
@@ -680,7 +680,7 @@ async def test_an_empty_forced_final_remains_incomplete_with_a_response_guardrai
     response = await harness.respond(main.id, _QUESTION, max_turns=1)
 
     assert await root_answers(response["conversation_id"]) == []
-    from app.endpoints.chat_replay import existing_chat_response_payload
+    from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
 
     replay = await existing_chat_response_payload(response["conversation_id"], response["message_id"])
     assert replay["assistant_message"] == response["assistant_message"]

@@ -7,9 +7,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import slack_admin
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.endpoints import slack_admin
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import canonical_test_user_id
 
 _ADMIN_SUBJECT = "auth0|admin"
@@ -26,8 +26,8 @@ def configured_slack_identity_provider(monkeypatch):
 
 def _api_client(principal: AuthenticatedPrincipal) -> TestClient:
     app = FastAPI()
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.slack_events import router as slack_events_router
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.slack_events import router as slack_events_router
 
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(slack_admin.router, prefix="/api/v1")

@@ -12,21 +12,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import sqlalchemy as sa
 
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     PROVIDER_DISPATCH_ATTEMPT_SCHEMA,
 )
-from framework.database.connection import close_database, tenant_context
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.tenant_models.tenant_llm_service import install_model_resolution
-from framework.workers.outbox_handlers import register_default_outbox_handlers
+from agentflow_core.database.connection import close_database, tenant_context
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.tenant_models.tenant_llm_service import install_model_resolution
+from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 
 async def _responses_provider_crash(*, tenant: str, usage_event_key: str, **_kwargs: object) -> None:
-    from framework.database.connection import get_database
+    from agentflow_core.database.connection import get_database
 
     database = await get_database()
     async with database.async_session_factory() as session:
@@ -87,9 +87,9 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
         elif action == "responses-dispatch-crash":
             if payload_path is None:
                 raise ValueError("responses-dispatch-crash requires --payload")
-            from framework.budget.funder_runtime import start_funder_runtime
-            from framework.llm import litellm_service
-            from framework.plugins.budget_context import BudgetContext
+            from agentflow_core.budget.funder_runtime import start_funder_runtime
+            from agentflow_core.llm import litellm_service
+            from agentflow_core.plugins.budget_context import BudgetContext
 
             payload = json.loads(payload_path.read_text())
             await start_funder_runtime()
@@ -107,18 +107,18 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
             mock_litellm.aresponses = AsyncMock(side_effect=_crash_from_provider)
             mock_litellm.token_counter.return_value = 20
             with (
-                patch("framework.llm.providers.litellm_transport.litellm", mock_litellm),
+                patch("agentflow_core.llm.providers.litellm_transport.litellm", mock_litellm),
                 in_memory_tenant_llm(
                     credentials=ResolvedLiteLLMCredentials(
                         billing_scope_id="crash-test-provider", credential_version_id="crash-test-credential"
                     )
                 ),
-                patch("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
-                patch("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None),
-                patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
-                patch("framework.observability.llmobs.start_llm_span", return_value=MagicMock()),
-                patch("framework.observability.llmobs.annotate_llmobs_span"),
-                patch("framework.observability.llmobs.finish_llm_span"),
+                patch("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None),
+                patch("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None),
+                patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+                patch("agentflow_core.observability.llmobs.start_llm_span", return_value=MagicMock()),
+                patch("agentflow_core.observability.llmobs.annotate_llmobs_span"),
+                patch("agentflow_core.observability.llmobs.finish_llm_span"),
             ):
                 await litellm_service.LiteLLMService().create_response(
                     messages=[{"role": "user", "content": "verify dispatch ordering"}],

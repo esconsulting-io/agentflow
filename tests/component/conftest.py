@@ -22,9 +22,9 @@ def _set_test_tenant():
     The tenant is the pytest session's own database (``tests/fixtures/session_database.py``),
     which exists only when ``DATABASE_URL`` locates a PostgreSQL server.
     """
-    from framework.context.tool_context import service_principal_context
-    from framework.database.connection import get_current_tenant, set_current_tenant
-    from framework.knowledge import kb_registry
+    from agentflow_core.context.tool_context import service_principal_context
+    from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+    from agentflow_core.knowledge import kb_registry
 
     previous = get_current_tenant()
     set_current_tenant(SESSION_TENANT)

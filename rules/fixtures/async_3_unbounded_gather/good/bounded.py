@@ -1,7 +1,7 @@
-# path: framework/services/example_fan_out.py
+# path: agentflow_core/services/example_fan_out.py
 import asyncio
 
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.utils.async_tasks import bounded_gather
 
 LOAD_CONCURRENCY = 8
 KINDS = ("agents", "tools")

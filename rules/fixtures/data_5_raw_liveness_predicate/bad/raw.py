@@ -1,7 +1,7 @@
-# path: framework/services/example.py
+# path: agentflow_core/services/example.py
 import sqlalchemy as sa
 
-from framework.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
+from agentflow_core.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
 
 
 def live_configs():

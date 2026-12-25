@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.models.tool_data import ToolData
-from framework.tools import tool_service
-from framework.tools.tool_service import ToolService
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools import tool_service
+from agentflow_core.tools.tool_service import ToolService
 
 _JS_FUNCTION = "export function custom_lookup(query) { return { query }; }"
 

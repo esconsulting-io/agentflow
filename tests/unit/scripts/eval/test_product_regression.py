@@ -7,8 +7,8 @@ import json
 import httpx
 import pytest
 
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.regression import (
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.regression import (
     IncomparableRuns,
     ProductRunReceipt,
     compare_product_runs,
@@ -250,7 +250,7 @@ def test_calibration_cli_uses_exact_product_attempts_and_separates_rubric_versio
 
 @pytest.mark.parametrize("invalid", ["unknown", "unversioned", "pending", "duplicate_label", "duplicate_receipt"])
 def test_product_calibration_refuses_unattributable_or_ambiguous_labels(invalid):
-    from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
+    from agentflow_core.evals.calibration import HumanJudgeLabels, calibrate_product_judges
 
     run = receipt("labelled")
     judge = run["questions"][0]["candidate_attempts"][0]["judge_attempts"][0]
@@ -305,7 +305,7 @@ def test_product_comparison_does_not_ignore_persisted_candidate_request_override
 
 
 def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide_a_regression():
-    from framework.evals.regression import ProductRunReceipt, compare_product_runs, product_scoring_receipt
+    from agentflow_core.evals.regression import ProductRunReceipt, compare_product_runs, product_scoring_receipt
 
     before = receipt("before", ("pass",))
     before["questions"][0]["turns"].append({"question": "Verify again", "expected_answer": "Verified"})
@@ -340,8 +340,8 @@ def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide
 def test_repeating_questions_does_not_shrink_population_uncertainty(verdict):
     from math import log, sqrt
 
-    from framework.evals.evaluation_lab import EvaluationLabRunLink
-    from framework.evals.trials import trial_summary
+    from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink
+    from agentflow_core.evals.trials import trial_summary
 
     intervals = []
     for repeats in (1, 5):

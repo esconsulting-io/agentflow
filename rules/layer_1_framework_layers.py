@@ -1,14 +1,16 @@
 """LAYER-1/framework-layers and LAYER-1/framework-mutual-pairs: the layer contract inside framework/ (CQ-108).
 
-A framework *unit* is a direct child of ``framework/``: a subpackage (``framework.database``) or a top-level module
-(``framework.cancellation``). Each unit sits in one tier of ``TIERS``, lowest first. A unit may import units in its own
+A framework *unit* is a direct child of ``framework/``: a subpackage (``agentflow_core.database``) or a top-level module
+(``agentflow_core.cancellation``). Each unit sits in one tier of ``TIERS``, lowest first. A
+unit may import units in its own
 tier or below; importing a unit in a higher tier is an upward edge. Every import counts: module level, inside a
 function (the PLC0415 kind that hides cycles) and under ``TYPE_CHECKING``.
 
-- ``LAYER-1/framework-layers`` keys on the unit edge (``framework.database -> framework.services``) and counts the
+- ``LAYER-1/framework-layers`` keys on the unit edge (``agentflow_core.database ->
+agentflow_core.services``) and counts the
   modules of the lower unit that import the higher one.
 - ``LAYER-1/framework-mutual-pairs`` keys on each pair of units that import each other, in any tiers
-  (``framework.budget <-> framework.services``).
+  (``agentflow_core.budget <-> agentflow_core.services``).
 
 Both are shrink-only and reject stale entries: once an edge or pair is gone, ``make rules-update`` must drop it before
 the branch merges, so the room it held cannot be spent again.
@@ -26,7 +28,7 @@ from rules.engine.repo import Repo
 LAYERS_ID = "LAYER-1/framework-layers"
 PAIRS_ID = "LAYER-1/framework-mutual-pairs"
 
-FRAMEWORK = Scope(include=("framework/**",), exclude=("**/__pycache__/**",))
+FRAMEWORK = Scope(include=("agentflow_core/**",), exclude=("**/__pycache__/**",))
 
 # Lowest tier first. A unit not named here is in "domain". Within a tier, imports go either way; the mutual-pair rule
 # still counts cycles between two units of the same tier.
@@ -35,6 +37,8 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
         "foundation",
         frozenset(
             {
+                "_legacy_names",
+                "_migration_imports",
                 "agent_configuration_errors",
                 "agent_request_options",
                 "base_client",
@@ -74,6 +78,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
         "orchestration",
         frozenset(
             {
+                "_exports",
                 "agent_mcp",
                 "agents",
                 "bootstrap",
@@ -112,7 +117,7 @@ def _module_name(path: str) -> str:
 
 def _unit(module: str, units: set[str]) -> str | None:
     parts = module.split(".")
-    if len(parts) < 2 or parts[0] != "framework" or parts[1] not in units:
+    if len(parts) < 2 or parts[0] != "agentflow_core" or parts[1] not in units:
         return None
     return parts[1]
 
@@ -129,9 +134,9 @@ def _imported(module: str, path: str, tree: ast.Module) -> Iterator[tuple[str, i
             if node.level:
                 anchor = package.split(".")[: max(0, len(package.split(".")) - node.level + 1)]
                 base = ".".join([*anchor, *([base] if base else [])])
-            if base == "framework":  # `from framework import agents` names the unit in the alias
+            if base == "agentflow_core":  # `from framework import agents` names the unit in the alias
                 for alias in node.names:
-                    yield f"framework.{alias.name}", node.lineno
+                    yield f"agentflow_core.{alias.name}", node.lineno
             elif base:
                 yield base, node.lineno
 
@@ -142,7 +147,9 @@ def unit_edges(repo: Repo) -> dict[tuple[str, str], dict[str, int]]:
     units = {
         path.split("/")[1].removesuffix(".py")
         for path in paths
-        if path.count("/") >= 1 and path.split("/")[1] != "__init__.py"
+        if path.count("/") >= 1
+        and path.split("/")[1]
+        not in {"__init__.py", "app", "config", "main.py", "migrations", "scripts", "bundled", "sandbox"}
     }
     edges: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for path in paths:
@@ -164,13 +171,13 @@ def _layers(repo: Repo) -> Iterator[Finding]:
         low, high = tier_of(source), tier_of(target)
         if _TIER_INDEX[low] >= _TIER_INDEX[high]:
             continue
-        key = f"framework.{source} -> framework.{target}"
+        key = f"agentflow_core.{source} -> agentflow_core.{target}"
         for path, line in sorted(sites.items()):
             yield Finding(
                 LAYERS_ID,
                 path,
                 line,
-                f"framework.{source} ({low}) imports framework.{target} ({high}), a higher tier",
+                f"agentflow_core.{source} ({low}) imports agentflow_core.{target} ({high}), a higher tier",
                 key=key,
             )
 
@@ -186,9 +193,9 @@ def _pairs(repo: Repo) -> Iterator[Finding]:
             PAIRS_ID,
             path,
             line,
-            f"framework.{source} and framework.{target} import each other "
+            f"agentflow_core.{source} and agentflow_core.{target} import each other "
             f"({len(sites)} module(s) one way, {len(edges[(target, source)])} back, e.g. {back_path}:{back_line})",
-            key=f"framework.{source} <-> framework.{target}",
+            key=f"agentflow_core.{source} <-> agentflow_core.{target}",
         )
 
 
@@ -208,7 +215,7 @@ RULES = [
             "(or a foundation module), or have the higher unit pass in a callable or register a hook at startup. "
             f"Tiers, lowest first: {_TIER_DOC}."
         ),
-        example="framework/security/__init__.py:1",
+        example="agentflow_core/security/__init__.py:1",
         rationale=(
             "Upward imports, usually hidden inside functions, make every framework package depend on every other: "
             "nothing can be tested, loaded or reasoned about alone, and import cycles surface at run time."
@@ -226,7 +233,7 @@ RULES = [
             "Break the cycle on its thinner side: move what the lower unit borrows (a type, constant, error or pure "
             "helper) down into it, or invert the call (the caller passes a callable, or registers a hook at startup)."
         ),
-        example="framework/security/__init__.py:1",
+        example="agentflow_core/security/__init__.py:1",
         rationale="A mutual dependency makes two packages one package with two names; neither can change alone.",
     ),
 ]

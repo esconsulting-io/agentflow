@@ -1,10 +1,10 @@
 """Bundled agent content registration for the default installation."""
 
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.discovery import discover_agent_implementations
 from agentflow_core.bundled.agents.tool_defaults import register_system_agent_tool_defaults
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.discovery import discover_agent_implementations
-from framework.integrations.manifests import register_integration_manifest_bindings
-from framework.provider_catalog.integrations import IntegrationAgentBinding, get_integration_manifest
+from agentflow_core.integrations.manifests import register_integration_manifest_bindings
+from agentflow_core.provider_catalog.integrations import IntegrationAgentBinding, get_integration_manifest
 
 
 def register_agent_implementations() -> None:

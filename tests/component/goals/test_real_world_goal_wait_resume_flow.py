@@ -7,26 +7,26 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import goal_continuations
-from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.schemas.goals import GoalContinuationCallbackRequest
-from framework.agents.goal_continuation_runner import goal_wake_follow_up_part_id
-from framework.agents.goal_follow_up_context import GoalFollowUpContext
-from framework.agents.goal_wake import WakeResult
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
-from framework.batch import internal_wake_jobs
-import framework.batch.goal_continuation_jobs as continuation_jobs
-from framework.batch.goal_continuation_jobs import (
+from agentflow_core.agents.goal_continuation_runner import goal_wake_follow_up_part_id
+from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext
+from agentflow_core.agents.goal_wake import WakeResult
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult
+from agentflow_core.app.endpoints import goal_continuations
+from agentflow_core.app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
+from agentflow_core.app.schemas.goals import GoalContinuationCallbackRequest
+from agentflow_core.batch import internal_wake_jobs
+import agentflow_core.batch.goal_continuation_jobs as continuation_jobs
+from agentflow_core.batch.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
     goal_continuation_follow_up_job_id,
 )
-from framework.execution.runtime_context import RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.identity.principal import AuthenticatedPrincipal
-import framework.workers.agent_jobs as processor_module
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalEventData, GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.turn_context import add_goal_prompt_blocks
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+import agentflow_core.workers.agent_jobs as processor_module
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -106,7 +106,7 @@ def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
 async def test_external_world_event_returns_waiting_ack_then_worker_completes_goal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _world_wake_record()
     captured_job: dict[str, object] = {}
@@ -154,8 +154,10 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     )
     monkeypatch.setattr(goal_continuations, "wake_goal", AsyncMock(side_effect=fake_wake))
 
-    monkeypatch.setattr("framework.database.clock.now_naive", AsyncMock(return_value=_now()))
-    monkeypatch.setattr("framework.database.clock.utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc)))
+    monkeypatch.setattr("agentflow_core.database.clock.now_naive", AsyncMock(return_value=_now()))
+    monkeypatch.setattr(
+        "agentflow_core.database.clock.utc_now", AsyncMock(return_value=_now().replace(tzinfo=timezone.utc))
+    )
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(
             actor_id="workflow_run_calendar_acceptance",
@@ -297,7 +299,7 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
     monkeypatch.setattr(internal_wake_jobs, "mark_failed", mark_failed)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=record))
     monkeypatch.setattr(
-        "framework.agents.goal_continuation_runner.run_goal_wake_follow_up",
+        "agentflow_core.agents.goal_continuation_runner.run_goal_wake_follow_up",
         run_follow_up,
     )
 

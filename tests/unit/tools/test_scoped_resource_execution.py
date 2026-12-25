@@ -3,11 +3,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import set_auth_principal
-from framework.execution_contract import ExecutionType
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
 
 
 def _scoped_principal(*, resource_type: str, resource_id: str, enabled: bool) -> SimpleNamespace:
@@ -132,9 +132,9 @@ def test_scoped_dependency_remove_denies_imported_tool_dispatch(dependency_type:
 
 
 def test_installation_policy_denies_dispatch_even_when_scope_and_assignment_allow_it():
-    from framework.exceptions import ToolExecutionError
-    from framework.extensions import register_tool_runtime_policy
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.exceptions import ToolExecutionError
+    from agentflow_core.extensions import register_tool_runtime_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     tool = Tool(name="restricted_action", description="fixture", func=lambda: "unexpected")
     manager = ToolManager("MainAgent")

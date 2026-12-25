@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.settings import tenant_config_service, tenant_config_store
+from agentflow_core.settings import tenant_config_service, tenant_config_store
 
 
 class _Result:

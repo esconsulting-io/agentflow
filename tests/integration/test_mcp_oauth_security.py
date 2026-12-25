@@ -21,17 +21,17 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.mcp import oauth_flow, token_refresh
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, _client_error
-from framework.mcp.oauth_flow import McpOauthFlowError, discover_authorization_server, start_authorization
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpToolConfiguration
-from framework.tools.mcp_runtime import McpServerRequestError, McpTool
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.mcp import oauth_flow, token_refresh
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, _client_error
+from agentflow_core.mcp.oauth_flow import McpOauthFlowError, discover_authorization_server, start_authorization
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpToolConfiguration
+from agentflow_core.tools.mcp_runtime import McpServerRequestError, McpTool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -329,7 +329,7 @@ async def test_concurrent_users_share_one_encrypted_dynamic_registration(oauth_p
         )
     assert len(rows) == 1
     assert "provider-client-secret" not in str(rows[0])
-    from framework.credential_binding import secret_associated_data
+    from agentflow_core.credential_binding import secret_associated_data
 
     assert (
         oauth_flow.decrypt_mcp_credential_payload(
@@ -454,7 +454,7 @@ async def test_database_lock_single_flights_concurrent_rejected_token_refreshes(
     async def forbidden_redis():
         raise AssertionError("OAuth refresh ownership must not depend on Redis availability")
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", forbidden_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", forbidden_redis)
     credential = await _grant(server)
     oauth_provider.refresh_started = asyncio.Event()
     oauth_provider.allow_refresh = asyncio.Event()
@@ -484,7 +484,7 @@ async def test_disconnect_waits_for_rotation_and_revokes_latest_tokens(
     server: Any,
     target: str,
 ):
-    from app.endpoints import mcp_servers
+    from agentflow_core.app.endpoints import mcp_servers
     from tests.fixtures.principals import authenticated_principal_fixture
 
     principal = authenticated_principal_fixture(
@@ -552,7 +552,7 @@ async def test_pending_discovery_refresh_preserves_pending_status_and_revocation
     assert refreshed.oauth_grant_id == credential.oauth_grant_id
     assert refreshed.plaintext_payload()["tokens"]["access_token"] == "fresh-access"
     assert refreshed.plaintext_payload()["revocation_endpoint"] == ORIGIN + "/revoke"
-    from framework.mcp.credentials import McpCredentialError, headers_for_credential
+    from agentflow_core.mcp.credentials import McpCredentialError, headers_for_credential
 
     stored = await McpService.get_runtime_credential(server_id=server.id, credential_scope="user", user_id=USER)
     assert stored is not None and stored.status == "pending_projection"
@@ -603,9 +603,9 @@ async def test_rotating_refresh_cannot_reactivate_disabled_grant(oauth_provider:
 async def test_pending_credential_serializes_for_admin_and_self_without_exposing_tokens(
     oauth_provider: Provider, server: Any
 ):
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.mcp_servers import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.mcp_servers import router
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     credential = await _grant(server, status="pending_projection")

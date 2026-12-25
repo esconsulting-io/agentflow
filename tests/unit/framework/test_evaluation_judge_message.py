@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from framework.database.base import ArtifactData
-from framework.evals.datasets import QuestionTurn
-from framework.evals.judge_contract import InsufficientJudgeEvidence, parse_judge_reply
-from framework.evals.judge_input import (
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.evals.datasets import QuestionTurn
+from agentflow_core.evals.judge_contract import InsufficientJudgeEvidence, parse_judge_reply
+from agentflow_core.evals.judge_input import (
     JUDGE_SECTION_HEADINGS,
     JudgeTurn,
     build_judge_message,

@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.llm.litellm_service import _OPEN_PROVIDER_STREAM_DIAGNOSTIC, _diagnostic_span
-from framework.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
-from framework.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.agents.agent import Agent
+from agentflow_core.llm.litellm_service import _OPEN_PROVIDER_STREAM_DIAGNOSTIC, _diagnostic_span
+from agentflow_core.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
 from tests.utils.real_data_factory import RealTestDataFactory
 
 

@@ -1,0 +1,277 @@
+"""Shared helpers for artifact-scoped live progress."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentflow_core.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
+from agentflow_core.artifacts.preview import compute_artifact_preview
+from agentflow_core.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import iso_or_none
+
+logger = get_logger()
+ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"
+ARTIFACT_RESULT_DELTA_CONTENT_TYPE = "artifact_result_delta"
+# Stands in for a sub-agent's unpublished draft on every user-visible channel.
+ARTIFACT_DRAFT_CONTENT_TYPE = "artifact_draft"
+
+
+class _ArtifactLivePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ArtifactProgress(_ArtifactLivePayload):
+    """Structured progress payload for updating durable artifact state.
+
+    This does not present the artifact. A tool's ordinary terminal result
+    returns ``artifact_ids`` for the agent to consider presenting.
+    """
+
+    type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    phase: str
+    status: str | None = None
+
+
+class ArtifactResultDelta(_ArtifactLivePayload):
+    """Full replacement content snapshot, including partial generation snapshots."""
+
+    type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    conversation_id: str = Field(min_length=1)
+    content: dict[str, Any]
+    content_hash: str | None = Field(
+        default=None,
+        strict=True,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Canonical SHA-256 of this content snapshot; stored events may omit it.",
+    )
+    state: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ArtifactProgressContractError(ToolError):
+    """Raised when a tool-owned artifact progress sequence is missing or malformed."""
+
+    def __init__(self, message: str, *, tool_name: str | None = None):
+        super().__init__(
+            message,
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="ARTIFACT_PROGRESS_CONTRACT_ERROR",
+        )
+
+
+def _missing_artifact_progress_contract(name: str, *, owner_label: str) -> ArtifactProgressContractError:
+    return ArtifactProgressContractError(
+        f"Artifact type {name!r} must declare stream_progress and progress_updates.",
+        tool_name=owner_label,
+    )
+
+
+def _resolve_artifact_default(
+    name: str | None = None,
+    artifact_default: ArtifactDefault | None = None,
+) -> ArtifactDefault | None:
+    if artifact_default is not None:
+        return artifact_default
+    if not name:
+        return None
+    return get_artifact_default(name)
+
+
+def artifact_uses_progress_stream(
+    name: str | None = None,
+    *,
+    artifact_default: ArtifactDefault | None = None,
+) -> bool:
+    """Return True when an artifact type declares reusable progress copy."""
+    resolved = _resolve_artifact_default(name, artifact_default)
+    return bool(resolved and resolved.stream_progress and resolved.progress_updates)
+
+
+def artifact_progress_state(
+    name: str | None = None,
+    *,
+    index: int = 0,
+    artifact_default: ArtifactDefault | None = None,
+) -> dict[str, str]:
+    """Return the renderer state fields for a clamped progress index, or ``{}`` without progress copy."""
+    resolved = _resolve_artifact_default(name, artifact_default)
+    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
+        return {}
+    update = resolved.progress_updates[max(0, min(index, len(resolved.progress_updates) - 1))]
+    return {
+        "progress_phase": update.phase,
+        "status_label": update.status,
+    }
+
+
+def artifact_progress_payload(
+    artifact_id: str,
+    name: str | None = None,
+    *,
+    index: int = 0,
+    artifact_default: ArtifactDefault | None = None,
+) -> dict[str, Any] | None:
+    """Build an ``ArtifactProgress`` live-delta payload from artifact defaults."""
+    resolved = _resolve_artifact_default(name, artifact_default)
+    state = artifact_progress_state(name, index=index, artifact_default=resolved)
+    if not resolved or not state:
+        return None
+    return ArtifactProgress(
+        artifact_id=artifact_id,
+        artifact_type=name or resolved.name,
+        phase=state["progress_phase"],
+        status=state["status_label"],
+    ).model_dump(exclude_none=True)
+
+
+def _progress_update_from_sequence(
+    progress_updates: Sequence[ProgressPhrase],
+    *,
+    index: int,
+    owner_label: str,
+) -> ProgressPhrase:
+    if not progress_updates:
+        raise ArtifactProgressContractError(
+            f"{owner_label} must declare progress_updates.",
+            tool_name=owner_label,
+        )
+    if index < 0:
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress index {index} is negative; progress indexes must be zero or greater.",
+            tool_name=owner_label,
+        )
+    if index >= len(progress_updates):
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress index {index} is outside the declared progress_updates range "
+            f"0..{len(progress_updates) - 1}.",
+            tool_name=owner_label,
+        )
+    update = progress_updates[index]
+    if not isinstance(update, ProgressPhrase):
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress_updates entries must be ProgressPhrase instances.",
+            tool_name=owner_label,
+        )
+    return update
+
+
+def artifact_progress_state_from_updates(
+    progress_updates: Sequence[ProgressPhrase],
+    *,
+    index: int = 0,
+    owner_label: str = "Artifact producer",
+) -> dict[str, str]:
+    """Return UI state fields from an explicit tool-owned progress sequence."""
+    update = _progress_update_from_sequence(progress_updates, index=index, owner_label=owner_label)
+    return {
+        "progress_phase": update.phase,
+        "status_label": update.status,
+    }
+
+
+def _require_progress_updates(
+    name: str, progress_updates: Sequence[ProgressPhrase] | None, *, owner_label: str
+) -> Sequence[ProgressPhrase]:
+    """The explicit tool-owned sequence, or the artifact type's declared progress copy."""
+    if progress_updates is not None:
+        return progress_updates
+    resolved = get_artifact_default(name)
+    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
+        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
+    return resolved.progress_updates
+
+
+def require_artifact_progress_state(
+    name: str,
+    *,
+    index: int,
+    progress_updates: Sequence[ProgressPhrase] | None = None,
+    owner_label: str = "Artifact producer",
+) -> dict[str, str]:
+    """Return artifact progress state, requiring registered artifact progress metadata."""
+    return artifact_progress_state_from_updates(
+        _require_progress_updates(name, progress_updates, owner_label=owner_label),
+        index=index,
+        owner_label=owner_label,
+    )
+
+
+def _artifact_string_attr(artifact: Any | None, name: str) -> str | None:
+    value = getattr(artifact, name, None)
+    return value if isinstance(value, str) else None
+
+
+def _artifact_state(artifact: Any | None) -> dict[str, Any]:
+    value = getattr(artifact, "state", None)
+    return value if isinstance(value, dict) else {}
+
+
+def artifact_result_delta_payload(
+    *,
+    artifact_id: str,
+    artifact_type: str,
+    conversation_id: str,
+    content: dict[str, Any],
+    state: dict[str, Any] | None = None,
+    artifact: Any | None = None,
+) -> dict[str, Any]:
+    """Build an ``ArtifactResultDelta`` snapshot for live cache synchronization."""
+    merged_state = {
+        **_artifact_state(artifact),
+        **(state or {}),
+    }
+    try:
+        preview = compute_artifact_preview(artifact_type, content)
+    except (TypeError, ValueError) as e:
+        logger.warning(
+            "Failed to compute artifact live preview",
+            event="artifact.result_delta_preview_failed",
+            data={
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
+                "error": str(e)[:240],
+            },
+        )
+        preview = None
+    return ArtifactResultDelta(
+        artifact_id=artifact_id,
+        artifact_type=artifact_type,
+        conversation_id=conversation_id,
+        content=content,
+        content_hash=canonical_json_hash(content),
+        state=merged_state or None,
+        preview=preview,
+        created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),
+        updated_by_part_id=_artifact_string_attr(artifact, "updated_by_part_id"),
+        created_at=iso_or_none(getattr(artifact, "created_at", None)),
+        updated_at=iso_or_none(getattr(artifact, "updated_at", None)),
+    ).model_dump(exclude_none=True)
+
+
+def terminal_artifact_state(name: str, stream_status: str) -> dict[str, Any]:
+    """Build the persisted ``state`` patch for an artifact's terminal status.
+
+    Pure function of ``name`` + ``stream_status`` (no middleware
+    instance state), so the rejected-draft supersede path can reuse the
+    exact patch the streaming finalize/rescue paths write.
+    """
+    state: dict[str, Any] = {"stream_status": stream_status}
+    if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(name):
+        state.update({"status_label": None, "progress_phase": None})
+    return state

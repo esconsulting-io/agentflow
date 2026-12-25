@@ -9,7 +9,7 @@ from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
 _HEADER = "retry-after"
 _PARSER = "parse_retry_after"
-_OWNER = "framework/utils/http_headers.py"
+_OWNER = "agentflow_core/utils/http_headers.py"
 
 
 def _is_header_key(node: ast.expr) -> bool:
@@ -46,15 +46,15 @@ RULE = Rule(
     id="ORG-2/retry-after-parser",
     title="Retry-After header parsed outside the shared parser",
     detector=Visitor(check),
-    # app/asgi.py copies the Retry-After of the app's own HTTPException (always str(int) it wrote) into the error
+    # ASGI copies its own integer Retry-After into the error
     # envelope; it is not reading a peer's header.
-    scope=PRODUCTION.but(exclude=["app/asgi.py", _OWNER]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/app/asgi.py", _OWNER]),
     fix=(
-        "Pass the header value straight to framework.utils.http_headers.parse_retry_after(...), which handles "
+        "Pass the header value straight to agentflow_core.utils.http_headers.parse_retry_after(...), which handles "
         "delay-seconds and HTTP-dates (RFC 9110 section 10.2.3) and returns None for anything else; apply your own "
         "default or bound to its result."
     ),
-    example="framework/connections/runtime.py:271",
+    example="agentflow_core/connections/runtime.py:271",
     rationale=(
         "Local parsers drifted: one accepted negative and exponent values, one rejected fractions, one ignored "
         "HTTP-dates. One parser gives every client the same wait for the same header."

@@ -22,8 +22,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.execution import request_lock
-from framework.execution.request_lock import (
+from agentflow_core.execution import request_lock
+from agentflow_core.execution.request_lock import (
     RequestLockLease,
     RequestLockUnavailable,
     _build_key,

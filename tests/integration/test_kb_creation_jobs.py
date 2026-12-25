@@ -17,18 +17,18 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth import get_current_user
-from framework.batch import refresh
-from framework.batch.job_store import get_status, recover_stale_batch_jobs
-from framework.database.connection import get_async_session, tenant_asyncpg_connection
-from framework.database.migration_models import Agent, AgentKnowledgeBases
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import read_source_file_page
-from framework.knowledge.sources import website
-from framework.knowledge_bases import creation_runtime
-from framework.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch import refresh
+from agentflow_core.batch.job_store import get_status, recover_stale_batch_jobs
+from agentflow_core.database.connection import get_async_session, tenant_asyncpg_connection
+from agentflow_core.database.migration_models import Agent, AgentKnowledgeBases
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import read_source_file_page
+from agentflow_core.knowledge.sources import website
+from agentflow_core.knowledge_bases import creation_runtime
+from agentflow_core.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -143,9 +143,9 @@ def _serve_website(monkeypatch, *, robots_disallow: bool = False) -> None:
         text = "<html><title>Policies</title><main><p>Guests must follow the course policies.</p></main></html>"
         return SimpleNamespace(status=status, url=url, text=text, headers={"content-type": "text/html"})
 
-    monkeypatch.setattr("app.endpoints.knowledge_bases.create_from_url.assert_url_fetch_allowed", allow)
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", allow)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
+    monkeypatch.setattr("agentflow_core.app.endpoints.knowledge_bases.create_from_url.assert_url_fetch_allowed", allow)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", allow)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
 
 
 async def _create_website(kb_admin_api, name: str):
@@ -346,7 +346,7 @@ async def test_scoped_creation_binds_the_knowledge_base_to_its_creation_scope(pr
     """A KB created below the root is owned by and bound to that scope; one created at the root is tenant-wide and
     bound to the root. The binding is written with the queued row, so the KB is available where it was created while
     its job runs and after it finishes."""
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.budget.providers import tenant_budget_context
 
     scope = (
         ScopeRef(provider="external", scope_type="account", scope_id=f"account-{uuid4().hex[:8]}")
@@ -578,7 +578,7 @@ async def test_failure_between_row_custody_and_job_leaves_no_orphan_row(cleanup,
 
 
 async def test_process_death_before_the_job_commits_leaves_no_row(processing_tenant, monkeypatch):
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.budget.providers import tenant_budget_context
 
     monkeypatch.setattr(creation_runtime, "create_job_in_session", AsyncMock(side_effect=_WorkerDied()))
     name = f"died-{uuid4()}"
@@ -656,7 +656,7 @@ async def test_failed_website_creation_is_refreshed_in_place_after_the_cause_is_
 
 
 async def test_failed_file_creation_is_retried_in_place(cleanup, pipeline, monkeypatch):
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     working_embed = LiteLLMEmbedder.embed_documents
 
@@ -760,8 +760,8 @@ async def test_refresh_started_before_an_edit_keeps_the_edit_and_its_refresh_req
 
 async def test_edit_conflicts_only_with_a_write_committed_between_its_read_and_its_write(cleanup, monkeypatch):
     """The PATCH that read a row since rewritten is refused whole with 409; the retry applies."""
-    from app.endpoints.knowledge_bases import update
-    from framework.knowledge.processing_status import write_processing_status
+    from agentflow_core.app.endpoints.knowledge_bases import update
+    from agentflow_core.knowledge.processing_status import write_processing_status
 
     kb_id = await _published_website(cleanup, monkeypatch, f"conflicting-edit-{uuid4()}")
     authorize = update.get_authorized_kb_from_database

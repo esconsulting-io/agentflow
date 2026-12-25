@@ -81,7 +81,8 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 @dataclass(frozen=True)
 class Scope:
-    """Which repo-relative files a rule reads. Globs: ``app/**`` or ``app`` (a directory), ``**/tests/**``."""
+    """Which repo-relative files a rule reads. Globs: ``agentflow_core/app/**`` or ``app`` (a
+    directory), ``**/tests/**``."""
 
     include: tuple[str, ...]
     exclude: tuple[str, ...] = ()
@@ -118,19 +119,16 @@ class Scope:
 
 # Production code: what ships and runs. Tests, migrations, scripts, benchmarks and examples are out of scope.
 PRODUCTION = Scope(
-    include=(
-        "agentflow_core/**",
-        "agents/**",
-        "app/**",
-        "artifacts/**",
-        "config/**",
-        "connection_providers/**",
-        "content_packs/**",
-        "framework/**",
-        "tools/**",
-        "main.py",
+    include=("agentflow_core/**",),
+    exclude=(
+        "agentflow_core/scripts/**",
+        "agentflow_core/bundled/prompts/**",
+        "agentflow_core/migrations/**",
+        "**/__pycache__/**",
+        "**/.venv/**",
+        "**/node_modules/**",
+        "**/tests/**",
     ),
-    exclude=("agentflow_core/migrations/**", "**/__pycache__/**", "**/.venv/**", "**/node_modules/**", "**/tests/**"),
 )
 TESTS = Scope(include=("tests/**",), exclude=("**/__pycache__/**",))
 REPO = Scope(include=("**",), suffixes=())

@@ -8,10 +8,10 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_async_session
-from framework.knowledge.base import Document
-from framework.storage.s3_service import S3Service
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge.base import Document
+from agentflow_core.storage.s3_service import S3Service
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy

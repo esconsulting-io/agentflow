@@ -19,25 +19,25 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import usage_metric_queries
-import app.endpoints.usage as usage_endpoints
-from framework.billing.usage_summary import refresh_usage_summary_day
-from framework.budget.contributions import (
+from agentflow_core.app.endpoints import usage_metric_queries
+import agentflow_core.app.endpoints.usage as usage_endpoints
+from agentflow_core.billing.usage_summary import refresh_usage_summary_day
+from agentflow_core.budget.contributions import (
     BudgetReportingEntitlement,
     register_budget_reporting_entitlement_provider,
 )
-from framework.budget.identity import canonical_budget_subject_key_for
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.base import DatabaseConfig
-from framework.database.connection import get_database
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_registry import (
+from agentflow_core.budget.identity import canonical_budget_subject_key_for
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_registry import (
     TenantDatabaseRegistry,
     TenantDatabaseRegistrySettings,
     sessions_are_admission_leases,
 )
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -674,7 +674,7 @@ async def test_usage_metrics_empty_state_returns_seeded_ranges(authed_client):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("days", [7, 30, 90])
 async def test_usage_headline_comparison_uses_disjoint_calendar_windows(authed_client, days):
-    from app.endpoints.usage import _resolve_since
+    from agentflow_core.app.endpoints.usage import _resolve_since
 
     now = datetime.now(timezone.utc)
     since = _resolve_since(f"{days}d", now)
@@ -1433,8 +1433,8 @@ async def test_usage_metrics_by_agent_keeps_name_only_history_separate_and_exclu
 @pytest.mark.asyncio
 async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(authed_client):
     """Named off-turn work stays separate from an identified turn and platform work."""
-    from config.agent_identity import MAIN_AGENT_NAME
-    from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+    from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+    from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
     db = await get_database()
     main_agent = await AgentDefinitionStore(db).get_agent_by_name(MAIN_AGENT_NAME)
@@ -1778,8 +1778,8 @@ async def test_usage_metrics_entity_history_respects_ranking_utc_days_and_query_
 @pytest.mark.asyncio
 async def test_skill_usage_separates_operations_files_outcomes_and_paginates(authed_client):
     """A load attempt must not become a read when it failed, was denied, or only searched/listed."""
-    from framework.database.migration_models import ConversationPart
-    from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
+    from agentflow_core.database.migration_models import ConversationPart
+    from agentflow_core.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
 
     now = datetime.now(timezone.utc)
     conversation = f"skill-usage-{uuid.uuid4().hex}"
@@ -1953,7 +1953,7 @@ async def test_skill_usage_separates_operations_files_outcomes_and_paginates(aut
 async def test_skill_usage_preserves_reporting_scope_and_rejects_invalid_requests(
     app_dependency_overrides, authed_client, monkeypatch
 ):
-    from framework.database.migration_models import ConversationPart
+    from agentflow_core.database.migration_models import ConversationPart
 
     now = datetime.now(timezone.utc)
     agent = "usage_metrics_agent_skill_scope"

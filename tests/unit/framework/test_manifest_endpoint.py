@@ -11,18 +11,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.endpoints import manifests as manifest_endpoint
-from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
-from framework.artifacts import Artifact, specs as artifact_specs
-from framework.execution_contract import ExecutionType
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations.dependency_metadata import (
+from agentflow_core.app.endpoints import manifests as manifest_endpoint
+from agentflow_core.app.endpoints.manifests import artifacts, prompts, sub_agents, tools
+from agentflow_core.artifacts import Artifact, specs as artifact_specs
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
-import framework.prompts  # noqa: F401 — triggers content discovery
-from framework.tools.tool import Tool
+import agentflow_core.prompts  # noqa: F401 — triggers content discovery
+from agentflow_core.tools.tool import Tool
 
 _NO_APPROVAL = {"mode": "none", "pre_authorizable": False, "asks_when": None, "fingerprint": None}
 
@@ -408,9 +408,9 @@ def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
 
 def test_manifest_reads_bind_catalog_scope_and_admit_the_agent_chat_scope() -> None:
     path = "/agents/{agent_id}/manifest"
-    from app.endpoints.catalog_scope import get_catalog_inspection_principal
-    from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-    from app.middleware.auth import get_current_principal
+    from agentflow_core.app.endpoints.catalog_scope import get_catalog_inspection_principal
+    from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+    from agentflow_core.app.middleware.auth import get_current_principal
 
     (route,) = [route for route in manifest_endpoint.router.routes if route.path == path]
 

@@ -33,12 +33,12 @@ DOCKERFILES = ("Dockerfile", "ci/preflight.Dockerfile")
 IMAGE_INPUTS = (
     *DOCKERFILES,
     ".python-version",
-    "framework/knowledge/constants.py",
+    "agentflow_core/knowledge/constants.py",
     "pyproject.toml",
-    "sandbox/pyodide/assets.json",
-    "sandbox/sugarbun.ref",
-    "scripts/fetch_pyodide_assets.py",
-    "scripts/prefetch_semantic_model.py",
+    "agentflow_core/sandbox/pyodide/assets.json",
+    "agentflow_core/sandbox/sugarbun.ref",
+    "agentflow_core/scripts/fetch_pyodide_assets.py",
+    "agentflow_core/scripts/prefetch_semantic_model.py",
     "uv.lock",
 )
 SERVER_FILES = ("scripts/local_tests/server.py", "scripts/mutation_forkserver.py", "scripts/cold_import_worker.py")

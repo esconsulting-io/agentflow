@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.slack.app_provisioning import (
+from agentflow_core.slack.app_provisioning import (
     _DEFINITE_CREATE_REJECTIONS,
     _callback_manifest,
     _require_public_callback_urls,

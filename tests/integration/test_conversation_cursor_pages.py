@@ -10,11 +10,11 @@ import pytest
 from sqlalchemy import event, text, update
 from sqlalchemy.exc import IntegrityError
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database.connection import get_database
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
-from framework.database.migration_models import Agent, Conversation, ConversationPart, ConversationRun
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.database.migration_models import Agent, Conversation, ConversationPart, ConversationRun
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

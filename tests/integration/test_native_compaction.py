@@ -15,19 +15,19 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import conversation_memory
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild
-from framework.database.connection import get_async_session, tenant_context
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import Agent, Conversation, ConversationPart
-from framework.llm.http_client import close_shared_http_client
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_spec
+from agentflow_core.agents import conversation_memory
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database.connection import get_async_session, tenant_context
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import Agent, Conversation, ConversationPart
+from agentflow_core.llm.http_client import close_shared_http_client
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_spec
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_responses_store_gate import (
     _errors,
@@ -154,7 +154,7 @@ async def test_native_model_compacts_once_and_resends_the_item_verbatim(
     operation settles from the model's published catalog token prices for every provider.
     """
     await _prepare_tenant(processing_tenant, model, monkeypatch)
-    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 9_000)
+    monkeypatch.setattr("agentflow_core.llm.memory_config.get_model_context_window", lambda _model: 9_000)
     compaction = _compaction_item(model)
     events_before = await _compact_usage_events()
 

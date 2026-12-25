@@ -1,4 +1,4 @@
-# path: framework/services/example_state.py
+# path: agentflow_core/services/example_state.py
 from contextvars import ContextVar
 
 SUPPORTED = {"a", "b"}  # never mutated: a constant

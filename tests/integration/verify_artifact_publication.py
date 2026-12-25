@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from framework.artifacts import writer as artifact_service
+from agentflow_core.artifacts import writer as artifact_service
 from tests.integration.test_agent_guardrail_turns import (
     artifact_publication_observation,
     tenant,  # noqa: F401 - registers the isolated tenant fixture

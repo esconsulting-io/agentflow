@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from framework.artifacts import get_content_schema, normalize_artifact_state
-from framework.artifacts.defaults import load_artifact_defaults
+from agentflow_core.artifacts import get_content_schema, normalize_artifact_state
+from agentflow_core.artifacts.defaults import load_artifact_defaults
 
 load_artifact_defaults()
 

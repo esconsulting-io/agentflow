@@ -15,12 +15,16 @@ import uuid
 from pydantic import ValidationError
 import pytest
 
-import app.agent_start_service as execution_endpoint
-from app.agent_start_service import _record_agent_run_dispatch_latency, apply_agent_defaults
-from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
-import app.endpoints.chat_preparation as chat_preparation_endpoint
-import app.endpoints.chat_preparation_progress as preparation_progress
-from app.endpoints.shared import (
+from agentflow_core.agent_request_options import (
+    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+    SELECTED_TOOLS_FIELD_DESCRIPTION,
+)
+import agentflow_core.app.agent_start_service as execution_endpoint
+from agentflow_core.app.agent_start_service import _record_agent_run_dispatch_latency, apply_agent_defaults
+from agentflow_core.app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+import agentflow_core.app.endpoints.chat_preparation as chat_preparation_endpoint
+import agentflow_core.app.endpoints.chat_preparation_progress as preparation_progress
+from agentflow_core.app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
     SESSION_CONTEXT_MAX_STRING_CHARS,
@@ -30,25 +34,21 @@ from app.endpoints.shared import (
     SystemPromptPreviewRequest,
     ToolCallRequest,
 )
-from framework.agent_request_options import (
-    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-    SELECTED_TOOLS_FIELD_DESCRIPTION,
-)
-from framework.execution.scoped_runtime import effective_memory_policy
-from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
-from framework.llm.model_registry import (
+from agentflow_core.execution.scoped_runtime import effective_memory_policy
+from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
+from agentflow_core.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )
-from framework.memory.auto_recall import (
+from agentflow_core.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import ArchivalRecall, MemoryRecallMatch
-from framework.memory_policy import MemoryPolicy
-from framework.settings.reader import DEFAULT_SETTINGS
-from framework.utils.settings_merge import merge_settings_objects
+from agentflow_core.memory.recall import ArchivalRecall, MemoryRecallMatch
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.settings.reader import DEFAULT_SETTINGS
+from agentflow_core.utils.settings_merge import merge_settings_objects
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
@@ -200,7 +200,7 @@ class TestRemovedFieldsRejected:
     def test_agent_run_dispatch_latency_records_total_and_post_prep_gap(self, monkeypatch):
         now = 1000.25
         monkeypatch.setattr(execution_endpoint.time, "perf_counter", lambda: now)
-        from framework.execution.runtime_context import RuntimeContext
+        from agentflow_core.execution.runtime_context import RuntimeContext
 
         request_context = RuntimeContext(
             memory_enabled=True,
@@ -278,7 +278,7 @@ class TestRemovedFieldsRejected:
     async def test_auto_recall_archival_memory_uses_auto_policy(self, monkeypatch):
         match = _archival_match("Acme deadline is May 12.")
         recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[match], search="hybrid"))
-        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr("agentflow_core.memory.auto_recall.recall_archival_matches", recall_archival_mock)
 
         result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, min_score=0.25),
@@ -301,7 +301,7 @@ class TestRemovedFieldsRejected:
     async def test_auto_recall_archival_memory_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
         recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
-        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr("agentflow_core.memory.auto_recall.recall_archival_matches", recall_archival_mock)
 
         result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True),
@@ -321,14 +321,14 @@ class TestRemovedFieldsRejected:
         so the downstream renderer can still hit the requested section count
         when a few matches fail ``_rebuild_llm_history_from_parts``.
         """
-        from framework.memory.auto_recall import (
+        from agentflow_core.memory.auto_recall import (
             CONVERSATION_RECALL_OVERFETCH_BUFFER,
         )
 
         match_sentinel = object()
         search_mock = AsyncMock(return_value=[match_sentinel])
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -358,7 +358,7 @@ class TestRemovedFieldsRejected:
         """Whitespace queries can't produce useful FTS matches — short-circuit early."""
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -377,9 +377,9 @@ class TestRemovedFieldsRejected:
         matched against NULL instead of refusing the recall."""
         recall_archival_mock = AsyncMock(return_value=ArchivalRecall(matches=[], search="hybrid"))
         search_mock = AsyncMock(return_value=[object()])
-        monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival_mock)
+        monkeypatch.setattr("agentflow_core.memory.auto_recall.recall_archival_matches", recall_archival_mock)
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
         policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
@@ -401,10 +401,10 @@ class TestRemovedFieldsRejected:
         search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))
         warning_mock = MagicMock()
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
-        monkeypatch.setattr("framework.memory.auto_recall.logger.warning", warning_mock)
+        monkeypatch.setattr("agentflow_core.memory.auto_recall.logger.warning", warning_mock)
 
         result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
@@ -417,11 +417,11 @@ class TestRemovedFieldsRejected:
         assert warning_mock.call_args.kwargs["data"]["error"] == "password=[REDACTED]"
 
     async def test_auto_recall_conversations_propagates_cancellation(self, monkeypatch):
-        from framework.cancellation import OperationCancelled
+        from agentflow_core.cancellation import OperationCancelled
 
         search_mock = AsyncMock(side_effect=OperationCancelled("call-1"))
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             search_mock,
         )
 
@@ -440,7 +440,7 @@ class TestRemovedFieldsRejected:
             await asyncio.Event().wait()
 
         monkeypatch.setattr(
-            "framework.conversations.recall.search_conversations_for_recall",
+            "agentflow_core.conversations.recall.search_conversations_for_recall",
             _hang,
         )
 

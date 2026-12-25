@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, text
 
-from framework.database import conversation_part_queries
-from framework.database.base import SYSTEM_EVENT_PART_TYPE
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, ConversationPart
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation, ConversationPart
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [
     pytest.mark.integration,

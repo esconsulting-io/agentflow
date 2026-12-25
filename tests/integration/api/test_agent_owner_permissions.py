@@ -17,16 +17,16 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from agents.research_agent import ResearchAgent
-from app.asgi import app
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.skills.defaults import skill_id_for
-from framework.tools.tool_service import ToolService
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.app.asgi import app
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bundled.agents.research_agent import ResearchAgent
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID
+from agentflow_core.skills.defaults import skill_id_for
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id

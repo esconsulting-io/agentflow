@@ -2,9 +2,9 @@
 
 import asyncio
 
-from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
-from framework.models.executable import Event, ExecutionContext
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.execution.trace_phases import TracePhase, queue_trace_phase_persistence
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.utils.async_tasks import drain_background_tasks
 
 
 def _end_phase_event(context: ExecutionContext) -> Event:
@@ -28,7 +28,7 @@ async def test_trace_phase_write_is_queued_and_drained(monkeypatch):
         await release.wait()
 
     monkeypatch.setattr(
-        "framework.execution.trace_phases.ExecutionService.record_trace_phase",
+        "agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase",
         slow_record_trace_phase,
     )
 

@@ -5,18 +5,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import agent_start_service as execution
-from app.conversations import conversation_title_generation
-from app.endpoints.chat_preparation import ChatRunPreparation
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.providers import tenant_budget_context
-from framework.conversation_management.conversation_service import ConversationData
-from framework.database import conversation_title_store
-from framework.database.connection import tenant_context
-from framework.database.conversation_title_store import TitleState
-from framework.execution.runtime_context import RuntimeContext
-from framework.plugins.budget_context import (
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.app import agent_start_service as execution
+from agentflow_core.app.conversations import conversation_title_generation
+from agentflow_core.app.endpoints.chat_preparation import ChatRunPreparation
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.conversation_management.conversation_service import ConversationData
+from agentflow_core.database import conversation_title_store
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.database.conversation_title_store import TitleState
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.plugins.budget_context import (
     BudgetContext,
     BudgetSubject,
     budget_context_scope,
@@ -50,7 +50,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch.setattr(conversation_title_store, "claim_initial_title", AsyncMock(return_value="claim-token"))
     monkeypatch.setattr(conversation_title_store, "release_refresh", AsyncMock())
     monkeypatch.setattr(
-        "framework.agents.conversation_title_service.get_tenant_llm_service",
+        "agentflow_core.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o-mini"))
         ),

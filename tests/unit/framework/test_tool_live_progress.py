@@ -4,21 +4,21 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.artifacts.progress import (
+from agentflow_core.artifacts.progress import (
     ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     ArtifactProgress,
     ArtifactResultDelta,
 )
-from framework.exceptions import FrameworkError
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
-from framework.models.executable import Event, EventType
-from framework.tools.progress import ToolProgress, ToolResultDelta, persist_live_stream_delta
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool
+from agentflow_core.exceptions import FrameworkError
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.progress import ToolProgress, ToolResultDelta, persist_live_stream_delta
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.streaming import AwaitableToolStream
+from agentflow_core.tools.tool import Tool
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -43,7 +43,7 @@ async def test_persist_live_stream_delta_pins_update_payload_and_warning_label(
     update_progress = AsyncMock(return_value=object())
     warning = Mock()
     monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
-    monkeypatch.setattr("framework.tools.progress.logger.warning", warning)
+    monkeypatch.setattr("agentflow_core.tools.progress.logger.warning", warning)
 
     updated = await persist_live_stream_delta(
         payload,

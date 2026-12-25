@@ -27,27 +27,28 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
-from config import settings as config
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.citations.authority import admitted_citation_authority
-from framework.citations.citation_locator import build_kb_document_locator
-from framework.citations.egress import expand_owned_citation_messages, prepare_citation_invocation
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge import kb_registry
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
-from framework.line_pages import READ_PAGE_CHARS
-from framework.llm import http_client as provider_http
-from framework.stored_tool_results import tool_result_storage_metadata
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from agentflow_core.bundled.tools.knowledge.read_kb_document import read_kb_document
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.citations.authority import admitted_citation_authority
+from agentflow_core.citations.citation_locator import build_kb_document_locator
+from agentflow_core.citations.egress import expand_owned_citation_messages, prepare_citation_invocation
+from agentflow_core.citations.keys import CITATION_SOURCE_HINT_KEY
+from agentflow_core.config import settings as config
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
+from agentflow_core.line_pages import READ_PAGE_CHARS
+from agentflow_core.llm import http_client as provider_http
+from agentflow_core.stored_tool_results import tool_result_storage_metadata
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
@@ -64,7 +65,6 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
-from tools.knowledge.read_kb_document import read_kb_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="function")]
 
@@ -443,9 +443,9 @@ async def test_kb_document_page_handles_preserve_exact_ranges_through_allocator_
 
     from fastapi import FastAPI
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.document_viewer import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.document_viewer import router
+    from agentflow_core.app.middleware.auth import get_current_user
 
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
@@ -512,7 +512,7 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
     kb_document_world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Concurrent Tool/viewer reads share extraction, retain per-reader access, and preserve every paged line."""
-    from framework.knowledge import kb_document_reader
+    from agentflow_core.knowledge import kb_document_reader
 
     source = _source(kb_document_world, kb_document_world.kb_a, "A/calibration_ledger.md")
     async with tenant_context(kb_document_world.tenant):
@@ -545,9 +545,9 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
     # The authorized citation viewer must reuse the same extraction across ranges and tool reads.
     from fastapi import FastAPI
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.document_viewer import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.document_viewer import router
+    from agentflow_core.app.middleware.auth import get_current_user
 
     application = FastAPI()
     application.include_router(router, prefix="/api/v1")
@@ -570,7 +570,7 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
             return await client.get("/api/v1/documents/citation-text", params={**params, **overrides})
 
     reads_before = kb_document_world.s3.reads()
-    from app.endpoints import document_viewer
+    from agentflow_core.app.endpoints import document_viewer
 
     load = kb_document_reader.load_kb_document_text
     entered = 0

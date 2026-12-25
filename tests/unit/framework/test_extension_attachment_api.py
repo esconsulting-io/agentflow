@@ -3,10 +3,10 @@ from uuid import uuid4
 
 import pytest
 
-from framework.attachments import ingestion
-from framework.context.tool_context import clear_context, set_tenant_context
-from framework.extensions.api import attachments
-from framework.observability.usage_context import set_agent_id
+from agentflow_core.attachments import ingestion
+from agentflow_core.context.tool_context import clear_context, set_tenant_context
+from agentflow_core.extensions.api import attachments
+from agentflow_core.observability.usage_context import set_agent_id
 
 
 @pytest.mark.parametrize("with_agent", [False, True])

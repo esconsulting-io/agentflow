@@ -6,11 +6,11 @@ import json
 import httpx
 import pytest
 
-from framework.llm.litellm_service import provider_rejection_proves_no_spend
-from framework.llm.providers.anthropic import AnthropicChatAdapter
-from framework.llm.providers.chat import ChatRequest
-from framework.llm.providers.errors import ProviderRateLimitError, ProviderTransportError, ProviderUnavailableError
-from framework.llm.providers.reasoning import fold_thinking_delta
+from agentflow_core.llm.litellm_service import provider_rejection_proves_no_spend
+from agentflow_core.llm.providers.anthropic import AnthropicChatAdapter
+from agentflow_core.llm.providers.chat import ChatRequest
+from agentflow_core.llm.providers.errors import ProviderRateLimitError, ProviderTransportError, ProviderUnavailableError
+from agentflow_core.llm.providers.reasoning import fold_thinking_delta
 
 MODEL = "anthropic/claude-sonnet-4-6"
 
@@ -155,7 +155,7 @@ async def test_native_anthropic_stream_replays_signed_thinking_and_emits_argumen
         chunks = [chunk async for chunk in stream]
         await stream.aclose()
         assert client.is_closed is False
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
     buffer = {}
     for chunk in chunks:
@@ -176,7 +176,7 @@ async def test_native_anthropic_stream_replays_signed_thinking_and_emits_argumen
     )
     assert chunks[-1].usage["prompt_tokens"] == 7
     assert chunks[-1].usage["completion_tokens"] == 12
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     service = LiteLLMService.__new__(LiteLLMService)
     accounted = await service._extract_stream_usage_tokens(
@@ -336,7 +336,7 @@ async def test_native_anthropic_preserves_endpoint_environment_and_explicit_prec
 
 
 async def test_explicit_token_count_uses_native_encoder_and_never_generates():
-    from framework.llm.providers.anthropic import anthropic_request_body
+    from agentflow_core.llm.providers.anthropic import anthropic_request_body
 
     parameters = _params(
         messages=[
@@ -373,7 +373,7 @@ async def test_explicit_token_count_uses_native_encoder_and_never_generates():
 
 @pytest.mark.parametrize("outcome", ["url_image", "malformed", "rate_limit"])
 async def test_explicit_token_count_refuses_unsupported_media_and_does_not_retry(outcome):
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     calls = []
 

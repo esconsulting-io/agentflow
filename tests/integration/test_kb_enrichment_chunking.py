@@ -17,17 +17,17 @@ import pytest
 from reportlab.pdfgen import canvas
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch.job_store import create_job_in_session, get_results, get_status
-from framework.batch.processor import process_kb_ingest_job
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_async_session
-from framework.job_admission import JobMetadata
-from framework.knowledge import kb_registry
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
-from framework.knowledge.source_files import (
+from agentflow_core.batch.job_store import create_job_in_session, get_results, get_status
+from agentflow_core.batch.processor import process_kb_ingest_job
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processors.contextual_processor import ContextualChunkProcessor
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     SourceIngestItem,
     read_source_file_page,
@@ -104,7 +104,8 @@ async def _ingest(kb, processing_tenant, monkeypatch, tmp_path, files: dict[Sour
         return [[0.1] * 1536 for _ in documents]
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     job_id = f"enrichment-chunking-{uuid4()}"
@@ -290,7 +291,7 @@ async def test_failed_metadata_enrichment_fails_that_file_and_indexes_the_rest(
                 )
         return results
 
-    monkeypatch.setattr("framework.knowledge.enrichment.processor.execute_operation", execute_operation)
+    monkeypatch.setattr("agentflow_core.knowledge.enrichment.processor.execute_operation", execute_operation)
     job_id, _ = await _ingest(kb, processing_tenant, monkeypatch, tmp_path, files)
     try:
         rows = {row.document_id: row for row in (await read_source_file_page(kb_id=UUID(kb.id))).sources}

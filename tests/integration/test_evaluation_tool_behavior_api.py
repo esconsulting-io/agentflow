@@ -8,12 +8,12 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 import pytest
 
-from app.endpoints import evals
-from framework.database.connection import get_async_session
-from framework.database.migration_models import ToolModel
-from framework.evals.tool_behavior import tool_contract_hash
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.app.endpoints import evals
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import ToolModel
+from agentflow_core.evals.tool_behavior import tool_contract_hash
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

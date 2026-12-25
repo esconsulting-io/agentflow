@@ -1,7 +1,7 @@
 """The legacy demo simulation echoes each update_records row with a neutral persistence flag."""
 
-from framework.evals.demo_simulation import simulate_interaction
-from framework.evals.environments import EvalEnvironmentInteractionRequest
+from agentflow_core.evals.demo_simulation import simulate_interaction
+from agentflow_core.evals.environments import EvalEnvironmentInteractionRequest
 
 
 def test_update_records_echo_reports_each_record_as_persisted_under_a_neutral_key():

@@ -20,32 +20,32 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.delegation_events import inspect_delegation_event_target
+from agentflow_core.app.endpoints import (
     cancellation as cancellation_endpoint,
     delegation_events as event_endpoint,
     execution as execution_routes,
 )
-from app.endpoints.scope_selection import principal_with_verified_scope
-from app.middleware.auth import get_current_principal, get_current_user
-from config import settings
-from framework import conversation_part_store
-from framework.agents.delegation_events import inspect_delegation_event_target
-from framework.batch import job_cancellation
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.cancellation import is_call_active
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_database, tenant_context
-from framework.database.job_control import job_identity
-from framework.database.job_control.job_claim import current_job_claim, job_claim_scope
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.extensions import bind_current_delegation_event_target
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.job_admission import JobMetadata
-from framework.models.agent_models import AgentConfig
-from framework.observability.usage_context import get_agent_id
-from framework.plugins.contracts import (
+from agentflow_core.app.endpoints.scope_selection import principal_with_verified_scope
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.batch import job_cancellation
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.cancellation import is_call_active
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config import settings
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.job_control.job_claim import current_job_claim, job_claim_scope
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.extensions import bind_current_delegation_event_target
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopeOption,
@@ -53,12 +53,12 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping,
 )
-from framework.plugins.registry import plugin_registry
-from framework.security.redaction import redact_value
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     MODEL,
@@ -221,7 +221,7 @@ def app_for(principal: Any) -> FastAPI:
     app.include_router(execution_routes.router, prefix="/api/v1")
     app.include_router(cancellation_endpoint.router, prefix="/api/v1")
     app.include_router(event_endpoint.router, prefix="/api/v1")
-    from app.endpoints import batches, conversations, runs, runtime_auth
+    from agentflow_core.app.endpoints import batches, conversations, runs, runtime_auth
 
     app.include_router(batches.router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
@@ -254,8 +254,8 @@ async def native_scenario(
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(settings.settings, "REDIS_URL", redis_url)
     plugin_snapshot = plugin_registry.snapshot()
-    from app.endpoints import shared
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.app.endpoints import shared
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
 
     try:
         previous_registry = shared.get_agent_registry()
@@ -295,7 +295,7 @@ async def native_scenario(
                             harness.agent_ids["MainAgent"],
                             auth_principal=principal,
                         )
-                        from framework.conversation_management.conversation_service import ConversationService
+                        from agentflow_core.conversation_management.conversation_service import ConversationService
 
                         conversation = await ConversationService.create_conversation(
                             owner_user_id=harness.user_id,
@@ -321,14 +321,14 @@ async def native_scenario(
                     assert calculator is not None
                     await AgentCatalogStore(db).assign_tool_to_agent(harness.agent_ids["ResearchAgent"], calculator.id)
                 await AgentCatalogStore(db).update_agent(harness.agent_ids["ResearchAgent"], {"max_turns": 4})
-                from app.endpoints.shared import invalidate_agent_resource_runtime_cache
+                from agentflow_core.app.endpoints.shared import invalidate_agent_resource_runtime_cache
 
                 await invalidate_agent_resource_runtime_cache(
                     harness.agent_ids["ResearchAgent"], tools=True, operation="native_test_registration"
                 )
                 if session_mode is not None:
                     assert directory is not None
-                    from framework.execution import runtime_session_tokens
+                    from agentflow_core.execution import runtime_session_tokens
 
                     monkeypatch.setattr(
                         runtime_session_tokens.settings,
@@ -443,8 +443,8 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
 ):
     scenario = NativeScenario()
     if session_mode is None:
-        from framework import outbox_service, request_capture
-        from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+        from agentflow_core import outbox_service, request_capture
+        from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 
         monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
         apply_snapshot = outbox_service._handlers[HANDLER_RECORD_LLM_REQUEST_SNAPSHOT]
@@ -468,13 +468,13 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         assert inspected.json()["state"] == "bound"
         assert inspected.json()["job_status"] == "processing"
         identity = inspected.json()["runtime_identity"]
-        from framework.conversation_management.conversation_service import ConversationService
+        from agentflow_core.conversation_management.conversation_service import ConversationService
 
         (root,) = await ConversationService.list_runs(harness.conversation_id, message_id=body["message_id"])
         assert identity["root_call_id"] == root.root_call_id and identity["admitting_call_id"] == root.root_call_id
         assert identity["principal_id"] == principal.user_id and identity["tenant_id"] == harness.tenant
         if session_mode == "tenant_partition":
-            from framework.identity.scope_partition import canonical_scope_partition
+            from agentflow_core.identity.scope_partition import canonical_scope_partition
 
             assert identity["scope_partition_key"] == canonical_scope_partition(harness.tenant, [])
             assert identity["scope_path"] == []
@@ -704,8 +704,8 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
 async def test_retained_stop_drains_the_actual_producer_and_its_descendants_without_stopping_another_root(
     monkeypatch, prepared_catalog, stop_mode
 ):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     scenario = NativeScenario(mode="stop", root_failed=stop_mode == "legacy_failed")
     scenario.creator_may_finish.set()
@@ -733,10 +733,10 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
         old_cancelled = None
         cancellation_signals = []
         if stop_mode in {"native", "client_switched"}:
-            from framework.batch import job_store, subtree_cancellation
-            from framework.database.base import ConversationPartData
-            from framework.execution_contract import build_execution_part_id
-            from framework.utils.datetime_utils import utc_now_aware
+            from agentflow_core.batch import job_store, subtree_cancellation
+            from agentflow_core.database.base import ConversationPartData
+            from agentflow_core.execution_contract import build_execution_part_id
+            from agentflow_core.utils.datetime_utils import utc_now_aware
             from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
             # Explicit retained business history; the Stop source itself is the
@@ -808,9 +808,9 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             runs = await ConversationService.list_runs(harness.conversation_id, statuses=("running",))
             (independent_run,) = [run for run in runs if run.root_call_id != original_root.root_call_id]
         if stop_mode == "legacy_failed":
-            from framework.agents import background_delivery
-            from framework.agents.delegated_parent import ManagerDelivery
-            from framework.batch import background_follow_up_jobs
+            from agentflow_core.agents import background_delivery
+            from agentflow_core.agents.delegated_parent import ManagerDelivery
+            from agentflow_core.batch import background_follow_up_jobs
 
             route_completion = background_delivery.deliver_to_delegated_manager
 
@@ -878,8 +878,8 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 for part in completed_parts
                 if part.part_type == "sub_agent_response" and part.call_id in completed_calls
             } == dict.fromkeys(completed_calls, "completed")
-            from framework.batch.background_follow_up import background_follow_up_seed_part_id
-            from framework.database.child_notice_receipts import is_root_receipt
+            from agentflow_core.batch.background_follow_up import background_follow_up_seed_part_id
+            from agentflow_core.database.child_notice_receipts import is_root_receipt
 
             receipt = next(
                 part for part in completed_parts if part.id == background_follow_up_seed_part_id(target.task_id)
@@ -1124,8 +1124,8 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
 async def test_scoped_native_access_denies_other_authority_and_bounds_real_resume_deferral(
     monkeypatch, prepared_catalog, processing_tenant, unavailable_attempts
 ):
-    from framework.batch import internal_wake_jobs
-    from framework.identity.scope_partition import canonical_scope_partition
+    from agentflow_core.batch import internal_wake_jobs
+    from agentflow_core.identity.scope_partition import canonical_scope_partition
 
     # Keep the real finite policy/counter but retry at once, rather than sleeping through 30/60s.
     monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 0.001)

@@ -12,10 +12,10 @@ import time
 
 import pytest
 
-from framework import message_tokens
-from framework.agents import conversation_memory
-from framework.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
-from framework.model_requests.message_seq import SEQ_KEY
+from agentflow_core import message_tokens
+from agentflow_core.agents import conversation_memory
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager, _per_message_token_counts
+from agentflow_core.model_requests.message_seq import SEQ_KEY
 
 
 @pytest.mark.asyncio

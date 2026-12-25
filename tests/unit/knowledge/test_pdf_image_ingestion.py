@@ -16,7 +16,7 @@ from pypdf import PdfWriter
 from pypdf.generic import RectangleObject
 import pytest
 
-from framework.document_parsing.image_text_policy import (
+from agentflow_core.document_parsing.image_text_policy import (
     ImageTextConfig,
     PdfDetailRegionImageTextConfig,
     PdfPageImageTextConfig,
@@ -24,14 +24,14 @@ from framework.document_parsing.image_text_policy import (
     PdfTableRegionImageTextConfig,
     detail_image_views,
 )
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import file as file_source, image_text as image_text_source, pdf as pdf_source
-from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
-from framework.knowledge.sources.image_text import file_image_text_config
-from framework.knowledge_errors import IndexingError
-from framework.utils import pdf_pages
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.knowledge.chunking import ChunkingOverrides
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources import file as file_source, image_text as image_text_source, pdf as pdf_source
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
+from agentflow_core.knowledge.sources.image_text import file_image_text_config
+from agentflow_core.knowledge_errors import IndexingError
+from agentflow_core.utils import pdf_pages
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.pdf_documents import Fill, Page, Picture, Text, build_pdf, word_boxes
 
 pytestmark = [pytest.mark.asyncio]
@@ -208,7 +208,7 @@ async def test_native_preview_and_existing_policy_do_not_dispatch_image_models(t
 
 
 async def test_page_budget_rejects_the_whole_source_before_any_provider_dispatch(tmp_path, monkeypatch):
-    from framework.knowledge_errors import IndexingError
+    from agentflow_core.knowledge_errors import IndexingError
 
     path = tmp_path / "over-budget.pdf"
     _pdf(path, image_pages=2)
@@ -375,7 +375,7 @@ async def test_context_regions_keep_complete_native_words_at_image_edges_and_pre
 
 
 async def test_distinct_region_budget_rejects_before_any_provider_call(tmp_path, monkeypatch):
-    from framework.knowledge_errors import IndexingError
+    from agentflow_core.knowledge_errors import IndexingError
 
     path = tmp_path / "distinct-images.pdf"
     pages = []
@@ -415,7 +415,7 @@ async def test_region_dispatch_uses_the_exact_preflight_render_without_rendering
     path = tmp_path / "parser-state.pdf"
     _pdf(path, image_pages=1)
     service = _model(monkeypatch)
-    from framework.knowledge.sources import pdf
+    from agentflow_core.knowledge.sources import pdf
 
     actual_preflight = pdf.run_native_parser
     captures = []
@@ -445,7 +445,7 @@ async def test_region_dispatch_uses_the_exact_preflight_render_without_rendering
 
 
 async def test_cancelled_transcription_closes_captured_images_without_emitting_partial_chunks(tmp_path, monkeypatch):
-    from framework.knowledge.sources import pdf
+    from agentflow_core.knowledge.sources import pdf
 
     path = tmp_path / "cancelled-source.pdf"
     _pdf(path, image_pages=1)
@@ -526,7 +526,7 @@ async def test_processing_versions_reject_ambiguous_budget_units(policy):
 async def test_incomplete_vision_response_cannot_publish_even_native_page_chunks(
     tmp_path, monkeypatch, content, finish, refusal, message, policy
 ):
-    from framework.knowledge_errors import IndexingError
+    from agentflow_core.knowledge_errors import IndexingError
 
     path = tmp_path / "partial-source.pdf"
     _pdf(path, image_pages=1)
@@ -540,7 +540,7 @@ async def test_incomplete_vision_response_cannot_publish_even_native_page_chunks
 
 
 async def test_provider_failure_is_not_indexed_or_exposed_as_source_text(tmp_path, monkeypatch):
-    from framework.knowledge_errors import IndexingError
+    from agentflow_core.knowledge_errors import IndexingError
 
     path = tmp_path / "provider-failure.pdf"
     _pdf(path, image_pages=1)
@@ -552,7 +552,7 @@ async def test_provider_failure_is_not_indexed_or_exposed_as_source_text(tmp_pat
 
 
 async def test_budget_rejection_keeps_its_operational_error_contract(tmp_path, monkeypatch):
-    from framework.llm.litellm_service import BudgetEnforcementUnavailable
+    from agentflow_core.llm.litellm_service import BudgetEnforcementUnavailable
 
     path = tmp_path / "budget-rejection.pdf"
     _pdf(path, image_pages=1)

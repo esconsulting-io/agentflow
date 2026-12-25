@@ -33,21 +33,21 @@ from botocore.response import StreamingBody
 import httpx
 import pytest
 
-from config import settings as config
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.funder_runtime import runtime_authority
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_reconciliation import reconcile_users
-from framework.context.tool_context import clear_context, set_conversation_id
-from framework.database.connection import close_database, get_async_session, get_database, tenant_context
-from framework.database.migration_models import Agent
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.executable import Event, EventType
-from framework.storage.s3_service import get_s3_service
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.funder_runtime import runtime_authority
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_reconciliation import reconcile_users
+from agentflow_core.config import settings as config
+from agentflow_core.context.tool_context import clear_context, set_conversation_id
+from agentflow_core.database.connection import close_database, get_async_session, get_database, tenant_context
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -193,7 +193,7 @@ async def disposable_tenant(
         yield tenant
     finally:
         clear_context()
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry.clear(global_clear=True)
         await close_database()

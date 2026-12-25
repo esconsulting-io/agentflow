@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from framework.observability import backend as backend_module
-from framework.observability.backend import (
+from agentflow_core.observability import backend as backend_module
+from agentflow_core.observability.backend import (
     ObservabilityBackend,
     Signal,
     observability_backend,
@@ -19,7 +19,7 @@ from framework.observability.backend import (
     signal_enabled,
     start_observability,
 )
-from framework.observability.metrics import OVERFLOW_TAG_VALUE, _TagBounds
+from agentflow_core.observability.metrics import OVERFLOW_TAG_VALUE, _TagBounds
 
 _REPO = Path(__file__).resolve().parents[4]
 _SWITCHES = (
@@ -92,7 +92,7 @@ def test_switch_values_are_exact(monkeypatch):
 
 def test_missing_datadog_extra_degrades_to_no_backend_and_says_why(monkeypatch):
     monkeypatch.setenv("DD_TRACE_ENABLED", "true")
-    monkeypatch.setitem(sys.modules, "framework.observability.datadog_backend", None)
+    monkeypatch.setitem(sys.modules, "agentflow_core.observability.datadog_backend", None)
 
     backend = start_observability()
 
@@ -101,7 +101,7 @@ def test_missing_datadog_extra_degrades_to_no_backend_and_says_why(monkeypatch):
 
 
 def test_missing_datadog_extra_is_silent_when_datadog_was_not_requested(monkeypatch):
-    monkeypatch.setitem(sys.modules, "framework.observability.datadog_backend", None)
+    monkeypatch.setitem(sys.modules, "agentflow_core.observability.datadog_backend", None)
 
     assert observability_backend().notes == ()
 
@@ -162,7 +162,7 @@ def test_known_llm_observability_setup_failures_warn_without_escaping(monkeypatc
     monkeypatch.setenv("DD_LLMOBS_ENABLED", "true")
     monkeypatch.setattr("ddtrace.llmobs.LLMObs.enable", MagicMock(side_effect=error))
     logger = MagicMock()
-    monkeypatch.setattr("framework.observability.datadog_backend.get_logger", lambda: logger)
+    monkeypatch.setattr("agentflow_core.observability.datadog_backend.get_logger", lambda: logger)
 
     start_observability()
 
@@ -184,7 +184,7 @@ def test_unexpected_llm_observability_errors_surface(monkeypatch):
 
 def test_metric_tag_values_are_bounded_per_metric_and_key(monkeypatch):
     logger = MagicMock()
-    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", lambda: logger)
+    monkeypatch.setattr("agentflow_core.observability.enhanced_logger.get_logger", lambda: logger)
     bounds = _TagBounds(max_values=2, max_keys=100)
 
     assert bounds.bound("m", ["route:a", "kind:x"]) == ["route:a", "kind:x"]
@@ -198,7 +198,7 @@ def test_metric_tag_values_are_bounded_per_metric_and_key(monkeypatch):
 
 
 def test_tracked_tag_keys_are_bounded_too(monkeypatch):
-    monkeypatch.setattr("framework.observability.enhanced_logger.get_logger", MagicMock)
+    monkeypatch.setattr("agentflow_core.observability.enhanced_logger.get_logger", MagicMock)
     bounds = _TagBounds(max_values=10, max_keys=1)
 
     assert bounds.bound("m", ["a:1"]) == ["a:1"]
@@ -227,9 +227,9 @@ def _vendor_imports(path: Path) -> list[int]:
 
 def test_only_the_datadog_backend_imports_vendor_packages():
     """OBS-3: no Core module outside ``datadog_backend.py`` imports ``ddtrace`` or ``datadog``."""
-    allowed = {"framework/observability/datadog_backend.py"}
+    allowed = {"agentflow_core/observability/datadog_backend.py"}
     offenders = []
-    for root in ("app", "framework", "tools", "agents", "config", "connection_providers"):
+    for root in ("agentflow_core",):
         for path in sorted((_REPO / root).rglob("*.py")):
             relative = path.relative_to(_REPO).as_posix()
             if relative not in allowed and (lines := _vendor_imports(path)):

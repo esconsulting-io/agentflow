@@ -15,9 +15,9 @@ from dotenv import load_dotenv
 import httpx
 from pydantic import ValidationError
 
-from framework.evals.datasets import EvalDataset
-from framework.security.redaction import redact_text, redact_value
-from framework.tool_results.result_bounding import MAX_RESULT_DEPTH
+from agentflow_core.evals.datasets import EvalDataset
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tool_results.result_bounding import MAX_RESULT_DEPTH
 from scripts.eval.dashboard import build_dashboard_headers, dashboard_api_base
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

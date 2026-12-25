@@ -20,15 +20,15 @@ from datetime import datetime
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.sub_agent import SubAgent
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 

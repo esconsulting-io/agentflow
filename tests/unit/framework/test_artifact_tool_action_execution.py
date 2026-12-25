@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework import tool
-from framework.artifacts import tool_action_execution as action_execution
-from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.models.tool_data import ToolData
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools import artifact_actions
+from agentflow_core import tool
+from agentflow_core.artifacts import tool_action_execution as action_execution
+from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools import artifact_actions
 
 
 def _artifact(*, content: dict | None = None, state: dict | None = None) -> ArtifactData:

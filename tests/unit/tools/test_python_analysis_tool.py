@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.exceptions import ToolValidationError
-from framework.tools.registry import tool_registry
-from tools.data.python_analysis import python_analysis, python_stats
+from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from agentflow_core.bundled.tools.data.python_analysis import python_analysis, python_stats
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.exceptions import ToolValidationError
+from agentflow_core.tools.registry import tool_registry
 
 
 @pytest.mark.parametrize("name", ["python_analysis", "python_stats"])

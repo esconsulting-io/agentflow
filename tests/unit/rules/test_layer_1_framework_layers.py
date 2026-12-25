@@ -21,51 +21,52 @@ def test_units_are_direct_children_and_every_import_kind_counts(tmp_path: Path) 
     repo = _tree(
         tmp_path,
         {
-            "framework/__init__.py": "",
-            "framework/cancellation.py": "",
-            "framework/database/__init__.py": "",
-            "framework/database/store.py": """
+            "agentflow_core/__init__.py": "",
+            "agentflow_core/cancellation.py": "",
+            "agentflow_core/database/__init__.py": "",
+            "agentflow_core/database/store.py": """
                 from typing import TYPE_CHECKING
 
-                from framework.database import other
-                from framework import cancellation
+                from agentflow_core.database import other
+                from agentflow_core import cancellation
 
                 if TYPE_CHECKING:
-                    from framework.services.thing import Thing
+                    from agentflow_core.services.thing import Thing
 
                 def lazy():
-                    import framework.services.other
+                    import agentflow_core.services.other
             """,
-            "framework/services/__init__.py": "",
-            "framework/services/thing.py": "from ..database.store import lazy\n",
+            "agentflow_core/services/__init__.py": "",
+            "agentflow_core/services/thing.py": "from ..database.store import lazy\n",
         },
     )
     edges = unit_edges(repo)
     assert set(edges) == {("database", "cancellation"), ("database", "services"), ("services", "database")}
-    assert edges[("database", "services")] == {"framework/database/store.py": 8}
+    assert edges[("database", "services")] == {"agentflow_core/database/store.py": 8}
 
 
 def test_upward_edges_and_mutual_pairs_are_reported_once_per_module_and_pair(tmp_path: Path) -> None:
     repo = _tree(
         tmp_path,
         {
-            "framework/logging/__init__.py": "def get_logger(): ...\n",
-            "framework/database/__init__.py": "",
-            "framework/database/a.py": "def f():\n    from framework.services import x\n",
-            "framework/database/b.py": "from framework.services import y\nfrom framework.services import z\n",
-            "framework/services/__init__.py": (
-                "from framework.database import a\nfrom framework.logging import get_logger\n"
+            "agentflow_core/logging/__init__.py": "def get_logger(): ...\n",
+            "agentflow_core/database/__init__.py": "",
+            "agentflow_core/database/a.py": "def f():\n    from agentflow_core.services import x\n",
+            "agentflow_core/database/b.py": "from agentflow_core.services import y\nfrom "
+            "agentflow_core.services import z\n",
+            "agentflow_core/services/__init__.py": (
+                "from agentflow_core.database import a\nfrom agentflow_core.logging import get_logger\n"
             ),
         },
     )
     assert (tier_of("logging"), tier_of("database"), tier_of("services")) == ("foundation", "database", "services")
     layers = list(_LAYERS(repo))
     assert {(f.rule, f.key, f.path, f.line) for f in layers} == {
-        (LAYERS_ID, "framework.database -> framework.services", "framework/database/a.py", 2),
-        (LAYERS_ID, "framework.database -> framework.services", "framework/database/b.py", 1),
+        (LAYERS_ID, "agentflow_core.database -> agentflow_core.services", "agentflow_core/database/a.py", 2),
+        (LAYERS_ID, "agentflow_core.database -> agentflow_core.services", "agentflow_core/database/b.py", 1),
     }
     pairs = list(_PAIRS(repo))
-    assert [(f.rule, f.key) for f in pairs] == [(PAIRS_ID, "framework.database <-> framework.services")]
+    assert [(f.rule, f.key) for f in pairs] == [(PAIRS_ID, "agentflow_core.database <-> agentflow_core.services")]
 
 
 def test_unknown_units_default_to_the_domain_tier() -> None:
@@ -77,11 +78,11 @@ def test_chat_orchestration_can_call_stores_but_stores_cannot_call_back(tmp_path
     repo = _tree(
         tmp_path,
         {
-            "framework/agents/agent.py": "from framework.chat_runs import runtime\n",
-            "framework/integrations/completion.py": "from framework.chat_runs import runtime\n",
-            "framework/chat_runs/runtime.py": "from framework.services import conversations\n",
-            "framework/services/conversations.py": "from framework.chat_runs import runtime\n",
+            "agentflow_core/agents/agent.py": "from agentflow_core.chat_runs import runtime\n",
+            "agentflow_core/integrations/completion.py": "from agentflow_core.chat_runs import runtime\n",
+            "agentflow_core/chat_runs/runtime.py": "from agentflow_core.services import conversations\n",
+            "agentflow_core/services/conversations.py": "from agentflow_core.chat_runs import runtime\n",
         },
     )
-    assert [finding.key for finding in _LAYERS(repo)] == ["framework.services -> framework.chat_runs"]
-    assert [finding.key for finding in _PAIRS(repo)] == ["framework.chat_runs <-> framework.services"]
+    assert [finding.key for finding in _LAYERS(repo)] == ["agentflow_core.services -> agentflow_core.chat_runs"]
+    assert [finding.key for finding in _PAIRS(repo)] == ["agentflow_core.chat_runs <-> agentflow_core.services"]

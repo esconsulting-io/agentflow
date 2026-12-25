@@ -1,7 +1,7 @@
 import sqlalchemy as sa
 
-from framework.database.base import Base
-from framework.database.migration_models import OAuthFlowState  # expect: DATA-7/oauth-flow-state-store
+from agentflow_core.database.base import Base
+from agentflow_core.database.migration_models import OAuthFlowState  # expect: DATA-7/oauth-flow-state-store
 
 
 class GithubOAuthState(Base):

@@ -15,10 +15,10 @@ import math
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import tenant_asyncpg_connection
-from framework.knowledge.base import Document
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import tenant_asyncpg_connection
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.vector_store import new_knowledge_base_id, ranked_chunks
 
 pytestmark = [pytest.mark.usefixtures("requires_database")]

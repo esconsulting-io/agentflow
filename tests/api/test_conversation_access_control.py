@@ -2,14 +2,14 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     conversation_compression as conversation_compression_endpoints,
     conversation_inspection,
     conversation_views,
     conversations as conversations_endpoints,
 )
-from app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]

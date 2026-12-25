@@ -27,31 +27,36 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import conversation_goals, conversations, execution as execution_routes, internal_evals
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from app.endpoints.principal_guards import (
+from agentflow_core.agents.goal_turn_contract import goal_turn_is_declared
+from agentflow_core.app.endpoints import (
+    conversation_goals,
+    conversations,
+    execution as execution_routes,
+    internal_evals,
+)
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
 )
-from app.schemas.internal_evals import EvalGoalTurnResponse
-from config import settings as config_settings
-from framework.agents.goal_turn_contract import goal_turn_is_declared
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch import job_store
-from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.batch.job_store import get_status
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database
-from framework.goal_runs.goal_service import GoalService
-from framework.goals import feature_policy
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.utils import redis_pool
-from framework.utils.principal_ref import PrincipalRef
-from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.app.schemas.internal_evals import EvalGoalTurnResponse
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch import job_store
+from agentflow_core.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.config import settings as config_settings
+from agentflow_core.database.connection import get_database
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals import feature_policy
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
 from tests.utils.real_data_factory import RealTestDataFactory

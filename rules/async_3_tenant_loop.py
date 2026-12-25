@@ -23,15 +23,18 @@ RULE = Rule(
     id="ASYNC-3/tenant-loop",
     title="hand-rolled per-tenant loop",
     detector=Visitor(check),
-    scope=Scope(include=("app/lifespan.py", "framework/workers/**"), exclude=("framework/workers/supervision.py",)),
+    scope=Scope(
+        include=("agentflow_core/app/lifespan.py", "agentflow_core/workers/**"),
+        exclude=("agentflow_core/workers/supervision.py",),
+    ),
     mode="block",
     fix=(
         "Write the work for ONE tenant as `async def poll(tenant)` and run it through "
         "`run_per_tenant_poller(PerTenantPoller(..., tenant_timeout_seconds=...), names)`: the poller binds "
         "`tenant_context`, bounds the fan-out and gives every tenant its own required timeout and failure backoff "
-        "(framework.workers.supervision; docs/supervised-workers.md)."
+        "(agentflow_core.workers.supervision; docs/supervised-workers.md)."
     ),
-    example="framework/workers/outbox_worker.py",
+    example="agentflow_core/workers/outbox_worker.py",
     rationale=(
         "A worker that loops over tenants itself has no per-tenant deadline: one tenant whose database hangs stalls "
         "every tenant behind it (CQ-026). The poller is the one place that loop lives, with a timeout it requires."

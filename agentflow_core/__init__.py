@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from types import CodeType, ModuleType
 
+from agentflow_core._exports import __all__ as __all__, __getattr__ as __getattr__
 from agentflow_core._legacy_names import MOVED, runtime_name
 
 if Path(__file__).resolve().parent in (Path(entry).resolve() for entry in sys.path if isinstance(entry, str)):
@@ -23,7 +24,16 @@ class _AliasLoader(Loader):
         return ModuleType(spec.name)
 
     def exec_module(self, module: ModuleType) -> None:
-        sys.modules[module.__name__] = import_module(self.target)
+        canonical = import_module(self.target)
+        sys.modules[module.__name__] = canonical
+        # Some packages export a function with the same name as its defining
+        # submodule (decorators.tool). Importing that child a second time via
+        # an alias would overwrite the function on the shared parent.
+        if hasattr(canonical, "__path__"):
+            for name, value in vars(canonical).items():
+                child = sys.modules.get(f"{self.target}.{name}")
+                if child is not None and child is not value:
+                    sys.modules[f"{module.__name__}.{name}"] = child
 
     def get_code(self, fullname: str) -> CodeType | None:
         spec = find_spec(self.target)

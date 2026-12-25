@@ -6,14 +6,14 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
-from app import agent_start_service as execution
-from app.endpoints import request_context
-from app.endpoints.request_context import set_request_tool_context
-from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
-from framework.database import connection
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.settings import reader, tenant_config_store
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app import agent_start_service as execution
+from agentflow_core.app.endpoints import request_context
+from agentflow_core.app.endpoints.request_context import set_request_tool_context
+from agentflow_core.context.tool_context import clear_context, get_auth_principal, get_bearer_token, get_is_tenant_admin
+from agentflow_core.database import connection
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.settings import reader, tenant_config_store
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -190,7 +190,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
 async def test_chat_initialization_shares_integration_reads_with_preparation_but_not_next_request(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from framework.integrations import availability
+    from agentflow_core.integrations import availability
 
     provider_read = AsyncMock(
         return_value=availability.IntegrationAvailability(

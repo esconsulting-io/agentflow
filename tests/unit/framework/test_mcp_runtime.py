@@ -12,25 +12,25 @@ import uuid
 import httpx2 as httpx
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.credential_binding import secret_associated_data
-from framework.database.connection import tenant_context
-from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.execution.runtime_context import RuntimeContext
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient, _client_error
-from framework.mcp.credentials import (
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.exceptions import ToolExecutionError, ToolValidationError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient, _client_error
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
     headers_for_credential,
     validate_mcp_credential_payload,
     validate_mcp_header_map,
 )
-from framework.mcp.errors import McpClientError, McpRequestTimeoutError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService, _row_to_server
-from framework.mcp_contract import (
+from agentflow_core.mcp.errors import McpClientError, McpRequestTimeoutError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService, _row_to_server
+from agentflow_core.mcp_contract import (
     McpServerRecord,
     McpToolConfiguration,
     build_agentflow_tool_name,
@@ -39,16 +39,16 @@ from framework.mcp_contract import (
     validate_mcp_icon,
     validate_streamable_http_endpoint,
 )
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.models.tool_data import ToolData
-from framework.security.url_safety import UnsafeUrlError
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.persistence import _validate_tool_runtime_contract
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.security.url_safety import UnsafeUrlError
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.persistence import _validate_tool_runtime_contract
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -277,7 +277,7 @@ class _ToolInsertSession:
 def _install_tool_insert_session(monkeypatch: pytest.MonkeyPatch) -> _ToolInsertSession:
     session = _ToolInsertSession()
     database = SimpleNamespace(async_session_factory=lambda: session)
-    monkeypatch.setattr("framework.tools.tool_service.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("agentflow_core.tools.tool_service.get_database", AsyncMock(return_value=database))
     return session
 
 
@@ -355,7 +355,7 @@ async def test_mcp_client_rechecks_endpoint_public_network_at_request_time(
     async def _deny_private_resolution(_endpoint: str) -> str:
         raise UnsafeUrlError("URL host resolves to a non-public address")
 
-    monkeypatch.setattr("framework.mcp.client.assert_url_fetch_allowed", _deny_private_resolution)
+    monkeypatch.setattr("agentflow_core.mcp.client.assert_url_fetch_allowed", _deny_private_resolution)
 
     client = StreamableHttpMcpClient(timeout_seconds=0.1, read_timeout_seconds=0.1)
 
@@ -574,7 +574,7 @@ async def test_mcp_tool_uses_eval_environment_before_credentials_or_remote_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "framework.evals.dispatcher.eval_environment_includes_tool",
+        "agentflow_core.evals.dispatcher.eval_environment_includes_tool",
         lambda _environment, tool_name: tool_name == "mcp_retail_demo_return_policy",
     )
     environment_result = {
@@ -588,7 +588,7 @@ async def test_mcp_tool_uses_eval_environment_before_credentials_or_remote_call(
         environment_calls.append(kwargs)
         return environment_result
 
-    monkeypatch.setattr("framework.evals.dispatcher.dispatch_eval_environment_tool", _dispatch_environment)
+    monkeypatch.setattr("agentflow_core.evals.dispatcher.dispatch_eval_environment_tool", _dispatch_environment)
     fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
     tool = McpTool(
         name="mcp_retail_demo_return_policy",
@@ -1642,7 +1642,7 @@ async def test_mcp_oauth_tools_fail_closed_without_user_or_access_projection() -
 async def test_mcp_legacy_static_credential_adopts_an_untyped_server(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server(auth_type="none")
     monkeypatch.setattr(
-        "framework.mcp.service.encrypt_mcp_credential_payload",
+        "agentflow_core.mcp.service.encrypt_mcp_credential_payload",
         lambda _payload, **_kwargs: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
     )
 
@@ -2239,7 +2239,7 @@ async def test_mcp_service_rejects_credentials_for_disallowed_server_scope(monke
 async def test_mcp_service_upsert_credential_uses_atomic_conflict_update(monkeypatch: pytest.MonkeyPatch) -> None:
     server = _server(auth_type="static_headers")
     monkeypatch.setattr(
-        "framework.mcp.service.encrypt_mcp_credential_payload",
+        "agentflow_core.mcp.service.encrypt_mcp_credential_payload",
         lambda _payload, **_kwargs: {"__type": "agentflow.encrypted_mcp_credentials.v1", "ciphertext": "x"},
     )
 
@@ -2415,7 +2415,7 @@ def _oauth_credential(
 ) -> McpCredentialRecord:
     from datetime import timedelta
 
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     expiry = utc_now_aware() + timedelta(seconds=expires_in_seconds)
     payload = {
@@ -2463,8 +2463,8 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        from framework.models.executable import ExecutionContext
-        from framework.tools import mcp_runtime as runtime_module
+        from agentflow_core.models.executable import ExecutionContext
+        from agentflow_core.tools import mcp_runtime as runtime_module
 
         result = {"content": [], "structuredContent": None, "isError": False}
         fake_client = _FakeMcpClient(result)
@@ -2580,7 +2580,7 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        from framework.models.executable import ExecutionContext
+        from agentflow_core.models.executable import ExecutionContext
 
         server = _server(auth_type="oauth")
         credential = _oauth_credential(server.id, expires_in_seconds=3600, refreshable=False)
@@ -2647,7 +2647,7 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        from framework.models.executable import ExecutionContext
+        from agentflow_core.models.executable import ExecutionContext
 
         server = _server(auth_type="oauth")
         # Unexpired token: the 401 flip (not expiry) killed this grant, so the
@@ -2701,7 +2701,7 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
     try:
-        from framework.models.executable import ExecutionContext
+        from agentflow_core.models.executable import ExecutionContext
 
         server = _server(auth_type="oauth")
         credential = _oauth_credential(server.id, expires_in_seconds=3600)
@@ -2834,7 +2834,7 @@ async def test_direct_mcp_tool_request_owns_a_deadline_around_server_lookup(monk
 
 
 async def test_direct_mcp_server_request_deadline_includes_credential_resolution(monkeypatch):
-    from framework.tools.mcp_runtime import McpServerRequestError, request_mcp_server
+    from agentflow_core.tools.mcp_runtime import McpServerRequestError, request_mcp_server
 
     async def blocked(**_kwargs):
         await asyncio.Event().wait()

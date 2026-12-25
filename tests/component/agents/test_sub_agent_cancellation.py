@@ -25,16 +25,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnPayload
-from framework.agents.sub_agent import SubAgent
-from framework.cancellation import OperationCancelled, active_calls, cancel_call, deregister_call
-from framework.context.call_registration import register_call
-from framework.context.message_roles import MessageRole
-from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents._models import ChatTurnPayload
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.cancellation import OperationCancelled, active_calls, cancel_call, deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 
 pytestmark = [
@@ -211,7 +211,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
     release = threading.Event()
     finished = asyncio.Event()
     monkeypatch.setattr(
-        "framework.prompts.db_blocks.load_db_prompt_blocks",
+        "agentflow_core.prompts.db_blocks.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
 

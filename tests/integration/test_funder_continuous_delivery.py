@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_current_tenant
-from framework.workers import funder_recovery_worker as worker
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.workers import funder_recovery_worker as worker
 from tests.integration.test_funder_recovery import enroll, record, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

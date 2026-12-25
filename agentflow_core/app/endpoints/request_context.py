@@ -1,0 +1,51 @@
+"""Shared endpoint helpers for request-scoped execution context."""
+
+from fastapi.security import HTTPAuthorizationCredentials
+
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.context.tool_context import set_full_context
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+
+
+async def resolve_request_tool_context_admin(current_user: AuthenticatedPrincipal) -> bool:
+    """Resolve the tenant-admin flag for the current principal."""
+    return await is_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required for this operation.",
+    )
+
+
+def set_resolved_request_tool_context(
+    *,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+    is_tenant_admin: bool,
+) -> None:
+    """Set bearer/tenant/user context for downstream tools and services."""
+    tenant_name = current_user.tenant_name
+    set_current_tenant(tenant_name)
+    bearer_token = (
+        None
+        if current_user.is_machine or current_user.delegated_actor is not None
+        else (credentials.credentials if credentials else None)
+    )
+    set_full_context(
+        bearer_token=bearer_token,
+        is_tenant_admin=is_tenant_admin,
+        auth_principal=current_user,
+    )
+
+
+async def set_request_tool_context(
+    *,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    """Set bearer/tenant/user context for downstream tools and services."""
+    is_tenant_admin = await resolve_request_tool_context_admin(current_user)
+    set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=credentials,
+        is_tenant_admin=is_tenant_admin,
+    )

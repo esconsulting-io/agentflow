@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
 from tests.fixtures.data_views.chart_tags import (
     BEESWARM_POINTS,
     MEMBER_SERIES,

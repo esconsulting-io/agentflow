@@ -4,12 +4,12 @@ from uuid import UUID
 
 import pytest
 
-from app.channel_runtime import AgentFlowChannelRuntimeService
-from app.teams_runtime import run_teams_turn
-from framework.slack.identity import slack_bot_identity
-from framework.teams.events import TeamsChannelMessage
-from framework.teams.identity import teams_bot_identity
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+from agentflow_core.app.teams_runtime import run_teams_turn
+from agentflow_core.slack.identity import slack_bot_identity
+from agentflow_core.teams.events import TeamsChannelMessage
+from agentflow_core.teams.identity import teams_bot_identity
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 ACTOR = PrincipalRef(provider="auth0", issuer="https://tenant.auth0.test", subject="alice", kind="human").user_id
 BOT_ID = UUID("d9d5388a-4160-4fb5-8891-671823419cb1")
@@ -62,9 +62,9 @@ async def test_teams_enters_shared_start_with_exact_actor_budget_and_text_contra
         assert agent_ref == "agent-teams"
         return agent_ref
 
-    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", execute)
-    monkeypatch.setattr("app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve)
-    monkeypatch.setattr("app.channel_runtime.set_current_tenant", lambda _tenant: None)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.execute_agent_chat", execute)
+    monkeypatch.setattr("agentflow_core.app.channel_runtime.resolve_agent_db_id_by_name_or_id", resolve)
+    monkeypatch.setattr("agentflow_core.app.channel_runtime.set_current_tenant", lambda _tenant: None)
     charged = teams_bot_identity("tenant-a", BOT_ID).user_id
     message = TeamsChannelMessage(
         tenant_id=BOT_ID,

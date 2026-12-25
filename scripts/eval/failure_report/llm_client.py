@@ -12,7 +12,7 @@ from typing import Any
 
 import litellm
 
-from framework.llm.utils import extract_provider
+from agentflow_core.llm.utils import extract_provider
 
 
 def _normalize_provider_env_suffix(provider: str | None) -> str | None:

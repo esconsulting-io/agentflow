@@ -2,13 +2,16 @@ import json
 
 import pytest
 
-from framework.domain_errors import ToolResultContractError
-from framework.exceptions import ErrorInfo
-from framework.models.core_models import ToolResponse
-from framework.tool_results import result_serialization
-from framework.tool_results.result_bounding import STORED_RESULT_MAX_CHARS
-from framework.tool_results.result_serialization import completed_without_output_tool_result, validate_retrieval_source
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.domain_errors import ToolResultContractError
+from agentflow_core.exceptions import ErrorInfo
+from agentflow_core.models.core_models import ToolResponse
+from agentflow_core.tool_results import result_serialization
+from agentflow_core.tool_results.result_bounding import STORED_RESULT_MAX_CHARS
+from agentflow_core.tool_results.result_serialization import (
+    completed_without_output_tool_result,
+    validate_retrieval_source,
+)
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 
 
 def test_validate_retrieval_source_rejects_unknown_source():
@@ -233,7 +236,7 @@ def test_tool_history_serialization_preserves_json_supported_native_list_values(
     ],
 )
 def test_execution_storage_preserves_json_values_and_envelope_shaped_business_objects(value):
-    from framework.stored_tool_results import (
+    from agentflow_core.stored_tool_results import (
         tool_result_from_storage,
         tool_result_storage_metadata,
         tool_result_to_storage,
@@ -244,7 +247,7 @@ def test_execution_storage_preserves_json_values_and_envelope_shaped_business_ob
 
 
 def test_unmarked_other_object_keeps_its_historical_business_shape():
-    from framework.stored_tool_results import tool_result_from_storage
+    from agentflow_core.stored_tool_results import tool_result_from_storage
 
     business_value = {"type": "other", "result": ["preserve", "this", "object"]}
     assert tool_result_from_storage(business_value) == business_value

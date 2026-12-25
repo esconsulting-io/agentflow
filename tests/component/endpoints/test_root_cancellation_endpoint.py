@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, call, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.endpoints import cancellation
-from framework.database.job_control.job_identity import async_job_id
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import cancellation
+from agentflow_core.database.job_control.job_identity import async_job_id
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

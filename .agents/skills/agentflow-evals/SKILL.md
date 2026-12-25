@@ -23,14 +23,14 @@ saved or extension-packaged question sets
 ```
 
 Owning code:
-- `app/endpoints/evals.py`: API, worker orchestration and the ordinary chat boundary.
-- `framework/evaluation_runs/evaluation_run_service.py`: durable ownership, attempts and budgets.
-- `framework/evaluation_runs/reports.py`: attempt measurements and reports.
-- `framework/evals/judge_input.py`: trace curation, blinding, tool requirements and complete evidence.
-- `framework/evals/judge_contract.py`: retained rubric, output schema, verdict parsing and serialization digest.
-- `framework/evals/work.py`, `outcomes.py`: bounded work pages, frozen setup and terminal attempt value types.
-- `framework/evals/regression.py`, `trials.py`, `calibration.py`: offline scoring and statistical evidence.
-- `framework/evals/attempt.py`, `context.py`, `dispatcher.py`: environment leases and fixture isolation.
+- `agentflow_core/app/endpoints/evals.py`: API, worker orchestration and the ordinary chat boundary.
+- `agentflow_core/evaluation_runs/evaluation_run_service.py`: durable ownership, attempts and budgets.
+- `agentflow_core/evaluation_runs/reports.py`: attempt measurements and reports.
+- `agentflow_core/evals/judge_input.py`: trace curation, blinding, tool requirements and complete evidence.
+- `agentflow_core/evals/judge_contract.py`: retained rubric, output schema, verdict parsing and serialization digest.
+- `agentflow_core/evals/work.py`, `outcomes.py`: bounded work pages, frozen setup and terminal attempt value types.
+- `agentflow_core/evals/regression.py`, `trials.py`, `calibration.py`: offline scoring and statistical evidence.
+- `agentflow_core/evals/attempt.py`, `context.py`, `dispatcher.py`: environment leases and fixture isolation.
 - `scripts/eval/product.py`, `experiment.py`, `product_queue.py`: clients of the same product lifecycle.
 
 Record the deployed source evidence separately from the run's configuration fingerprint. Product receipts retain

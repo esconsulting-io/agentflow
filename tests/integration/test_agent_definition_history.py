@@ -12,20 +12,20 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, select, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_versions as versions, agents, catalog_origins
-from app.middleware.auth import get_current_principal
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
-from framework.database.connection import get_database
-from framework.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
-from framework.database.prompt_store import PromptStore
-from framework.tools.tool_service import ToolService
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_versions as versions, agents, catalog_origins
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.database.agent_definition_history import AGENT_PRESENTATION_FIELDS
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import AdminAuditEvent, AgentDefinitionVersion
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
@@ -318,7 +318,7 @@ async def test_agent_history_upgrade_preserves_populated_source_without_rewrite_
 
 
 async def test_agent_restore_cannot_reenable_a_model_removed_from_current_workspace_policy(history_api):
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     client, owner, _actor = history_api
     db = await get_database()
@@ -368,7 +368,7 @@ async def test_agent_restore_cannot_reenable_a_model_removed_from_current_worksp
 
 
 async def test_restored_context_is_exact_on_normal_detail_but_other_catalog_rows_stay_trimmed(history_api):
-    from framework.agents.catalog import list_agent_catalog
+    from agentflow_core.agents.catalog import list_agent_catalog
 
     client, _owner, _actor = history_api
     created, other = await create(client), await create(client)
@@ -405,8 +405,8 @@ async def test_restored_context_is_exact_on_normal_detail_but_other_catalog_rows
 async def test_agent_create_delete_audit_commits_with_source_history_and_origin(history_api):
     import hashlib
 
-    from framework.agents.configuration_service import AgentConfigurationService
-    from framework.database.migration_models import Agent as AgentModel, PromptConfig
+    from agentflow_core.agents.configuration_service import AgentConfigurationService
+    from agentflow_core.database.migration_models import Agent as AgentModel, PromptConfig
 
     client, owner, actor = history_api
     db = await get_database()
@@ -543,9 +543,9 @@ async def test_agent_create_delete_audit_commits_with_source_history_and_origin(
 async def test_identity_scoped_alias_and_combined_settings_save_share_audit_transaction(history_api):
     from sqlalchemy import delete
 
-    from framework.database.migration_models import TenantConfigModel
-    from framework.settings.tenant_config_service import set_agent_display_name_override
-    from framework.settings.tenant_config_store import get_agent_display_name_overrides
+    from agentflow_core.database.migration_models import TenantConfigModel
+    from agentflow_core.settings.tenant_config_service import set_agent_display_name_override
+    from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
 
     client, owner, actor = history_api
     created = await create(client, parent_ids=[], prompt_block_ids=[])

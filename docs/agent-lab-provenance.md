@@ -93,7 +93,7 @@ conversation retention own access and deletion of these records.
 
 Recommendation evidence remains addressable in its Lab session after a worker succeeds, fails, times out, or is superseded. Completed proposals are also stored in a separate hidden result event before the worker updates the current recommendation panel. Generating another attempt or clearing that panel does not erase the earlier result. The session's normal conversation retention/purge policy owns these records.
 
-Each generated proposal and its completed attempt retain the initiating user ID and actual analyst model and reasoning, provider response model when supplied, prompt name/version/hash, and evidence part ID/hash/byte count. The evidence hash covers the exact retained snapshot JSON. `prompts/static/agent_lab_analyst/PROMPT.md` owns the instructions; it is a registered, default-disabled helper block. The helper reads its registered content and captures that actual content's hash. It fails clearly if startup has not registered the block.
+Each generated proposal and its completed attempt retain the initiating user ID and actual analyst model and reasoning, provider response model when supplied, prompt name/version/hash, and evidence part ID/hash/byte count. The evidence hash covers the exact retained snapshot JSON. `agentflow_core/bundled/prompts/static/agent_lab_analyst/PROMPT.md` owns the instructions; it is a registered, default-disabled helper block. The helper reads its registered content and captures that actual content's hash. It fails clearly if startup has not registered the block.
 
 The current panel's provenance describes the original analyst result. A user's edits retain that origin and are still labelled edited; they do not claim the analyst authored the revised settings. Human selection, approval and promotion checks keep their existing authority. Provenance is evidence of what generated a proposal, not proof that the proposal improves an agent.
 
@@ -131,8 +131,8 @@ New receipts do not depend on the optional diagnostic snapshot flag or its 30-da
 The migration is DDL only, with a five-second lock timeout. It does not hold a conversation-table migration lock while scanning historical snapshots. Before retiring retained diagnostics, an authorized operator can inspect and backfill existing evidence:
 
 ```bash
-uv run python scripts/backfill_llm_parameters.py --tenant TENANT --page-size 200 --max-pages 100
-uv run python scripts/backfill_llm_parameters.py --tenant TENANT --page-size 200 --max-pages 100 --apply
+uv run python agentflow_core/scripts/backfill_llm_parameters.py --tenant TENANT --page-size 200 --max-pages 100
+uv run python agentflow_core/scripts/backfill_llm_parameters.py --tenant TENANT --page-size 200 --max-pages 100 --apply
 ```
 
 Each read page uses the indexed snapshot key and materializes at most the requested rows. Source locks are released before schema validation/hashing. Each write page uses its own transaction, one set insert and one collision check, with five-second lock and ten-second statement timeouts. Output contains only counts, mode and cursor. `eligible` includes already identical receipts; conflicting receipts fail without replacing them. Missing or malformed source values and snapshots without an exact usage/call/conversation link are counted as skipped rather than inferred. No provider is invoked.

@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.exceptions import ToolError
-from framework.integrations import action_requests
-from framework.integrations.action_requests import offer_integrations
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations import action_requests
+from agentflow_core.integrations.action_requests import offer_integrations
 
 pytestmark = [pytest.mark.asyncio]
 

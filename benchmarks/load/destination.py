@@ -33,9 +33,9 @@ MARKER_SETTING = "agentflow_load.run"
 
 
 def resolved_urls(tenant: str) -> dict[str, str]:
-    from framework.database.connection import _build_tenant_database_url
-    from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.tenant_discovery import build_tenant_database_url
+    from agentflow_core.database.connection import _build_tenant_database_url
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.tenant_discovery import build_tenant_database_url
 
     return {
         "application tenant connections": _build_tenant_database_url(tenant),

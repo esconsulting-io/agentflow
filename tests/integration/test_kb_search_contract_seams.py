@@ -21,9 +21,9 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_async_session, set_current_tenant
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_async_session, set_current_tenant
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -48,8 +48,8 @@ async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_over
     """POST /knowledge-bases/search end to end: real rows, real fusion, and the
     strict response model validating the handler's own payload. A metadata
     field fusion emits that the contract does not declare fails here as a 500."""
-    from app.asgi import app
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.middleware.auth import get_current_user
 
     marker = uuid.uuid4().hex[:8]
     contents = {
@@ -140,8 +140,8 @@ async def test_multi_kb_search_serializes_the_fused_contract(app_dependency_over
 async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_kb(app_dependency_overrides) -> None:
     """Fails when a one-KB selection answers in a different shape, when an unreadable or unknown KB is silently
     dropped instead of failing the whole request with 404, or when a non-UUID or repeated KB id is accepted."""
-    from app.asgi import app
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.middleware.auth import get_current_user
 
     marker = uuid.uuid4().hex[:8]
     principal = authenticated_principal_fixture(

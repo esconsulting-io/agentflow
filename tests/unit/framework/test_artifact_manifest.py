@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from framework.artifacts import EventAction, artifact
-from framework.artifacts.defaults import _DEFAULTS
-from framework.artifacts.manifest import artifact_manifest, artifact_manifests
-from framework.artifacts.specs import _EVENT_ACTIONS, _EVENT_FOLLOW_UP_ACTIONS
-from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+from agentflow_core.artifacts import EventAction, artifact
+from agentflow_core.artifacts.defaults import _DEFAULTS
+from agentflow_core.artifacts.manifest import artifact_manifest, artifact_manifests
+from agentflow_core.artifacts.specs import _EVENT_ACTIONS, _EVENT_FOLLOW_UP_ACTIONS
+from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
 
 def _teardown(type_name: str) -> None:

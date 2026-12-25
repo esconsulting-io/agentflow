@@ -11,10 +11,15 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import (
+    _tenant_database_registry,
+    get_current_tenant,
+    get_database,
+    tenant_context,
+)
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = pytest.mark.usefixtures("platform_credentials")
 
@@ -50,8 +55,8 @@ async def isolated_catalog_tenant(monkeypatch):
                 raise RuntimeError(
                     f"Refusing catalog bootstrap write: expected {tenant!r}, connected to {actual_database!r}"
                 )
-            from framework.bootstrap.tenant_tools import create_tenant_tool_state
-            from framework.tools.discovery import import_tool_modules
+            from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+            from agentflow_core.tools.discovery import import_tool_modules
 
             import_tool_modules()
             await create_tenant_tool_state().sync_system_tools_to_db(db)
@@ -75,8 +80,8 @@ class TestAgentDatabaseSync:
         """Verify the exact core catalog and both persisted lookup paths."""
         db = await get_database()
         assert db is not None, "Database should be configured"
-        from agents import register_agent_implementations
-        from framework.bootstrap.tenant_bootstrap import _upsert_system_agents
+        from agentflow_core.bootstrap.tenant_bootstrap import _upsert_system_agents
+        from agentflow_core.bundled.agents import register_agent_implementations
 
         register_agent_implementations()
         await _upsert_system_agents(db)
@@ -96,13 +101,13 @@ class TestAgentDatabaseSync:
     @pytest.mark.asyncio
     async def test_author_history_and_resource_opt_outs_survive_bootstrap(self, isolated_catalog_tenant):
         """An older composition preserves absent system agents, history, and grant choices."""
-        from agents import register_agent_implementations
-        from framework.artifacts.defaults import artifact_id_for
-        from framework.bootstrap.tenant_bootstrap import (
+        from agentflow_core.artifacts.defaults import artifact_id_for
+        from agentflow_core.bootstrap.tenant_bootstrap import (
             _sync_resource_catalog,
             bootstrap_tenant,
         )
-        from framework.skills.defaults import skill_id_for
+        from agentflow_core.bundled.agents import register_agent_implementations
+        from agentflow_core.skills.defaults import skill_id_for
 
         db = await get_database()
         register_agent_implementations()
@@ -241,12 +246,12 @@ class TestAgentDatabaseSync:
 @pytest.mark.asyncio
 async def test_relationship_exclusion_converges_without_removing_other_parents(isolated_catalog_tenant, monkeypatch):
     """The installation removes one existing edge, not Research or other owners' choices."""
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.sub_agent import SubAgent
-    from framework.bootstrap.tenant_bootstrap import _sync_relationships, _sync_sub_agent_counts
-    from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
-    from framework.extensions import register_agent_relationship_defaults
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.bootstrap.tenant_bootstrap import _sync_relationships, _sync_sub_agent_counts
+    from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
+    from agentflow_core.extensions import register_agent_relationship_defaults
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     class Root:
         pass

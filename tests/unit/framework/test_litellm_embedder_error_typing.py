@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, patch
 from litellm.exceptions import RateLimitError
 import pytest
 
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.tenant_scope import current_tenant_id
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.tenant_scope import current_tenant_id
 
 pytestmark = pytest.mark.usefixtures("cleared_request_context")
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.usefixtures("cleared_request_context")
 @pytest.fixture(autouse=True)
 def _patch_resolve_tenant_model():
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+        "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
         new_callable=AsyncMock,
         return_value=None,
     ):
@@ -35,15 +35,15 @@ def _patch_resolve_tenant_model():
 def _patch_embedder_credentials_and_dispatch():
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "fixture-openai-key"})),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
+            "agentflow_core.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
             new=AsyncMock(return_value=SimpleNamespace(rate_card=object())),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -62,18 +62,18 @@ async def test_embed_documents_surfaces_typed_litellm_rate_limit_error(admitted_
     """A provider rate-limit on the document-embedding path must propagate as
     the typed litellm ``RateLimitError`` (not a flattened ``RuntimeError``) so
     ``retry_manager`` backoff engages."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("error-typing-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),
@@ -87,18 +87,18 @@ async def test_embed_documents_surfaces_typed_litellm_rate_limit_error(admitted_
 
 async def test_embed_query_surfaces_typed_litellm_rate_limit_error(admitted_budget_context):
     """Same guarantee on the single-query embedding path (search hot path)."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("error-typing-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),
@@ -111,18 +111,18 @@ async def test_embed_query_surfaces_typed_litellm_rate_limit_error(admitted_budg
 
 async def test_embed_queries_surfaces_typed_litellm_rate_limit_error(admitted_budget_context):
     """Same guarantee on the batched query path introduced on main."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("error-typing-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_rate_limit_error()),

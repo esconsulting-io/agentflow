@@ -5,8 +5,8 @@ from alembic.script import ScriptDirectory
 import pytest
 
 from agentflow_core._migration_imports import migration_imports
-from framework.database.migration_plan import _target_script_directory
-from framework.extensions.migrations import (
+from agentflow_core.database.migration_plan import _target_script_directory
+from agentflow_core.extensions.migrations import (
     ExtensionMigrationError,
     PendingRevision,
     build_migration_plan,
@@ -233,7 +233,7 @@ def test_maintenance_schema_is_removed_by_a_forward_revision() -> None:
 
     assert cleanup.down_revision == "0224_scoped_knowledge_base_ownership"
 
-    from framework.database.migration_models import LLMUsageEvent, TenantConfigModel
+    from agentflow_core.database.migration_models import LLMUsageEvent, TenantConfigModel
 
     assert "maintenance_monthly_budget_usd" not in TenantConfigModel.__table__.c
     assert "llm_usage_events_named_workload_month_idx" not in {index.name for index in LLMUsageEvent.__table__.indexes}

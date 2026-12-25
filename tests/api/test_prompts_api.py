@@ -17,44 +17,44 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.api_errors import ApiError
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core.agents._turn_tools_mixin import TurnTools
+from agentflow_core.agents.agent import Agent
+import agentflow_core.agents.configuration_service as agent_configuration_service
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     agent_assignment_routes,
     prompts as prompts_endpoints,
 )
-from app.middleware.auth import get_current_user
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents._turn_tools_mixin import TurnTools
-from framework.agents.agent import Agent
-import framework.agents.configuration_service as agent_configuration_service
-from framework.agents.sub_agent import SubAgent
-from framework.artifacts import Artifact
-from framework.context.document_rendering import AttachedDocument
-from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
-from framework.database.base import PromptBlockData
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_context import RuntimeContext
-from framework.extensions import RequestUserProfile
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory.recall import MemoryRecallMatch
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.models.tool_data import ToolData
-from framework.personalization import extract_personalization
-from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
-import framework.prompts.catalog_projection as catalog_projection
-from framework.prompts.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
-from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.settings.reader import DEFAULT_SETTINGS
-from framework.utils.prompt_validation import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.artifacts import Artifact
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.context.document_rendering import AttachedDocument
+from agentflow_core.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from agentflow_core.database.base import PromptBlockData
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.extensions import RequestUserProfile
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory.recall import MemoryRecallMatch
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.personalization import extract_personalization
+from agentflow_core.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
+import agentflow_core.prompts.catalog_projection as catalog_projection
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
+from agentflow_core.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.settings.reader import DEFAULT_SETTINGS
+from agentflow_core.utils.prompt_validation import (
     validate_prompt_block_ids,
 )
-from framework.utils.settings_merge import merge_settings_objects
+from agentflow_core.utils.settings_merge import merge_settings_objects
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
@@ -328,7 +328,7 @@ class InMemoryPromptConfigService:
 
 @pytest.fixture
 def prompt_api_harness(app_dependency_overrides, monkeypatch):
-    from framework.knowledge import knowledge_base_scope_service
+    from agentflow_core.knowledge import knowledge_base_scope_service
 
     monkeypatch.setattr(
         knowledge_base_scope_service, "runtime_visible_knowledge_base_scope", AsyncMock(side_effect=lambda ids: ids)
@@ -345,9 +345,9 @@ def prompt_api_harness(app_dependency_overrides, monkeypatch):
             return RuntimeResourceCatalog(skills=[], artifacts=[])
         return selected
 
-    monkeypatch.setattr("framework.runtime_resources.composition.runtime_resource_catalog", compose_resources)
-    monkeypatch.setattr("app.endpoints.prompts.runtime_resource_catalog", compose_resources)
-    monkeypatch.setattr("app.candidate_config.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr("agentflow_core.runtime_resources.composition.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr("agentflow_core.app.endpoints.prompts.runtime_resource_catalog", compose_resources)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.runtime_resource_catalog", compose_resources)
     monkeypatch.setattr(prompts_endpoints.ToolService, "list_tools_by_names", AsyncMock(return_value=[]))
     settings_service = InMemorySettingsService()
     prompt_config_service = InMemoryPromptConfigService()
@@ -1069,7 +1069,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
 
 
 async def test_saved_full_preview_uses_real_assembler_for_each_invocation_mode(prompt_api_harness, monkeypatch):
-    from framework.context.tool_context import get_personalization
+    from agentflow_core.context.tool_context import get_personalization
 
     class RecordingAgent(Agent):
         last_preview_context: RuntimeContext | None = None
@@ -1153,7 +1153,7 @@ async def test_full_prompt_preview_can_render_one_dynamic_block_without_saved_co
 
 
 async def test_full_prompt_preview_maps_invalid_saved_composition_to_conflict(prompt_api_harness, monkeypatch):
-    from framework.prompts.db_blocks import build_registered_prompt_blocks as real_build_registered_prompt_blocks
+    from agentflow_core.prompts.db_blocks import build_registered_prompt_blocks as real_build_registered_prompt_blocks
 
     agent_id = prompt_api_harness["agent_id"]
 
@@ -1296,9 +1296,9 @@ async def test_prospective_full_preview_renders_create_draft_in_requested_order(
 async def test_full_preview_renders_staged_resource_assignments(
     prompt_api_harness, monkeypatch, request, preview_kind, invocation_mode
 ):
-    from framework.context.tool_context import get_skills, get_tools
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
-    from framework.prompts.db_blocks import build_registered_prompt_blocks
+    from agentflow_core.context.tool_context import get_skills, get_tools
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.db_blocks import build_registered_prompt_blocks
 
     saved_resource_reads = []
 
@@ -1693,9 +1693,9 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 async def test_full_prompt_preview_routes_database_defined_dynamic_block(
     prompt_api_harness, monkeypatch, message, subagent
 ):
-    from framework.agents.sub_agent import SubAgent
-    from framework.prompts.catalog import build_agent_prompt_block_catalog as real_build_agent_prompt_block_catalog
-    from framework.prompts.runtime_blocks import route_configured_registered_prompt_blocks as real_route_configured
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog as real_build_agent_prompt_block_catalog
+    from agentflow_core.prompts.runtime_blocks import route_configured_registered_prompt_blocks as real_route_configured
 
     agent_id = prompt_api_harness["subagent_id" if subagent else "agent_id"]
     saved = (SubAgent if subagent else Agent)(name="PromptAgent", memory_policy=MemoryPolicy())
@@ -1737,7 +1737,7 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(
 
 
 async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(prompt_api_harness, monkeypatch):
-    from framework.context.tool_context import get_artifacts, get_knowledge_bases, get_skills
+    from agentflow_core.context.tool_context import get_artifacts, get_knowledge_bases, get_skills
 
     agent_id = prompt_api_harness["agent_id"]
     observed: dict[str, Any] = {}
@@ -1785,7 +1785,7 @@ async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(p
 
 
 async def test_full_prompt_preview_empty_catalog_scopes_are_authoritative(prompt_api_harness, monkeypatch):
-    from framework.context.tool_context import (
+    from agentflow_core.context.tool_context import (
         get_artifacts,
         get_knowledge_bases,
         get_skills,
@@ -2188,7 +2188,7 @@ async def test_full_prompt_preview_maps_unprojectable_draft_composition_to_422(p
 async def test_saved_full_preview_uses_draft_identity_preferences_and_blocks_without_publishing(
     prompt_api_harness, monkeypatch, subagent
 ):
-    from framework.agents.sub_agent import SubAgent
+    from agentflow_core.agents.sub_agent import SubAgent
 
     saved = (SubAgent if subagent else Agent)(name="SavedAgent", voice="neutral", style="balanced", verbosity="medium")
     saved._db_agent_id = prompt_api_harness["subagent_id" if subagent else "agent_id"]

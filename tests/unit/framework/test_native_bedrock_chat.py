@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.billing.provider_billing_identity import platform_billing_identity
-from framework.llm.providers.bedrock import BedrockChatAdapter
-from framework.llm.providers.chat import ChatRequest
-from framework.llm.providers.errors import ProviderConnectionError, ProviderRateLimitError, ProviderTransportError
-from framework.llm.providers.selection import chat_adapter_for_model
+from agentflow_core.billing.provider_billing_identity import platform_billing_identity
+from agentflow_core.llm.providers.bedrock import BedrockChatAdapter
+from agentflow_core.llm.providers.chat import ChatRequest
+from agentflow_core.llm.providers.errors import ProviderConnectionError, ProviderRateLimitError, ProviderTransportError
+from agentflow_core.llm.providers.selection import chat_adapter_for_model
 from tests.fixtures.bedrock_events import bedrock_event_frame as _frame
 
 _MODEL = "bedrock/us.anthropic.claude-fixture-v1:0"
@@ -245,7 +245,7 @@ async def test_stream_preserves_signed_thinking_tool_fragments_and_final_exact_u
     assert chunks[-1].billing_evidence.original_usage == _RAW_USAGE
     assert chunks[-1].service_tier == "priority"
 
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     usage = await LiteLLMService.__new__(LiteLLMService)._extract_stream_usage_tokens(
         response_metadata={},
@@ -316,7 +316,7 @@ async def test_closing_unconsumed_stream_releases_http_response_and_keeps_shared
 
 @pytest.mark.asyncio
 async def test_platform_billing_identity_and_dispatch_use_identical_frozen_aws_credentials(monkeypatch):
-    from framework.tenant_models import tenant_llm_service
+    from agentflow_core.tenant_models import tenant_llm_service
 
     components = {
         "auth_mode": "aws_default_chain",

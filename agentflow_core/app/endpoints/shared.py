@@ -1,0 +1,1890 @@
+"""Shared components for agent endpoints."""
+
+from collections.abc import Callable, Mapping
+import json
+import re
+from typing import Annotated, Any, Literal, Self, cast
+import uuid
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    StrictStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails
+
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_catalog import shared_registry as agent_registry_provider
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_chat_error_classifier import (
+    classification_from_error_info,
+    enrich_error_info,
+    error_part_content,
+    error_part_extra_metadata,
+)
+from agentflow_core.agent_request_options import (
+    AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
+    AGENT_REQUEST_MESSAGE_MAX_CHARS,
+    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+    SELECTED_TOOLS_FIELD_DESCRIPTION,
+    ToolApprovalPoliciesRequest,
+    validate_exact_non_empty_string,
+    validate_selected_tools as _validate_selected_tools,
+    validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
+    validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
+)
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import (
+    MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
+    is_tenant_admin_principal,
+    principal_has_scope,
+)
+from agentflow_core.approvals.tool_pre_authorization import ToolPreAuthorization
+from agentflow_core.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
+    CustomArtifactAuthoringContext,
+)
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversations.conversation_records import count_rendered_conversations
+from agentflow_core.database.base import (
+    CONVERSATION_GRANT_ACCESS_ORDER,
+    CONVERSATION_ORIGIN_ID_MAX_CHARS,
+    CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
+    CONVERSATION_ORIGIN_TYPES,
+    EXPERIMENT_ORIGIN_TYPE,
+    TEAMS_THREAD_ORIGIN_TYPE,
+    validate_conversation_grant_values,
+)
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.completion_callback import validate_callback_url as _validate_callback_url
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import AgentInvocationMode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.dependency_metadata import normalize_tool_integration_dependencies
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.llm.model_registry import (
+    SupportedModelId,
+    is_provider_qualified_catalog_model_id,
+    temperature_range_error,
+    validate_model_response_format,
+)
+from agentflow_core.llm.reasoning import (
+    ReasoningConfig,
+)
+from agentflow_core.memory.recall import (
+    MemoryRecallMatch,
+    build_archival_memory_block,
+    build_archival_recall_items,
+    build_archival_recall_metadata,
+)
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.mention_resolvers.agentflow_output import (
+    ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
+    parse_agentflow_artifact_ref,
+)
+from agentflow_core.models.agent_runtime_settings import AgentRuntimeSettings
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
+from agentflow_core.prompts.catalog import PromptBlockCatalogItem
+from agentflow_core.prompts.user_templates import PromptTemplateInput
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from agentflow_core.utils.inline_prompt_block import (
+    PROMPT_BLOCK_BODY_MAX_CHARS,
+    PROMPT_BLOCK_NAME_MAX_CHARS,
+    InlinePromptBlock,
+)
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_validation import (
+    validate_prompt_block_ids,
+    validate_prompt_block_name,
+    validate_prompt_block_placement,
+    validate_prompt_tags,
+)
+
+logger = get_logger()
+
+# Grant sources are lifecycle owners for rows in ``conversation_grants``. The
+# conversation_access policy sync is allowed to reconcile only rows tagged with
+# these sources, preserving owner grants and manual direct shares.
+CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE = "conversation_access_visibility"
+CONVERSATION_ACCESS_SHARE_GRANT_SOURCE = "conversation_access_share"
+CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES = frozenset(
+    {
+        CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
+        CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
+    }
+)
+
+# One machine-readable conflict vocabulary shared across the agent endpoints.
+# Every distinguishable 409 carries its code in the ``X-AgentFlow-Error-Code``
+# header AND — when the detail is a JSON object — in an ``error_code`` field, so
+# both header-reading and JSON/SSE clients branch on the same token instead of
+# brittle prose matching.
+ERROR_CODE_SEQ_RESERVATION_EXHAUSTED = "conversation_seq_reservation_exhausted"
+ERROR_CODE_DUPLICATE_IN_FLIGHT = "duplicate_in_flight"
+ERROR_CODE_ALREADY_PROCESSED = "already_processed"
+ERROR_CODE_CONVERSATION_AGENT_MISMATCH = "conversation_agent_mismatch"
+ERROR_CODE_READ_ONLY_CONVERSATION = "read_only_conversation"
+ERROR_CODE_TURN_IN_FLIGHT = "turn_in_flight"
+ERROR_CODE_ROOT_TURN_BUSY = "root_turn_busy"
+
+
+def conflict_error(
+    *,
+    error_code: str,
+    message: str,
+    extra: Mapping[str, object] | None = None,
+) -> ApiError:
+    """Build a 409 carrying ``error_code`` in both the header and JSON detail.
+
+    The JSON ``detail`` is an object so SSE/JSON clients read ``error_code``
+    (and any ``extra`` fields, e.g. an active run reference) directly, while
+    header-only clients read ``X-AgentFlow-Error-Code`` — one token, two
+    surfaces.
+    """
+    detail: dict[str, Any] = {"error_code": error_code, "message": message}
+    if extra:
+        detail.update(extra)
+    return ApiError(409, ErrorCode(error_code), message, detail, legacy_detail=detail)
+
+
+REQUEST_ID_LIST_MAX_ITEMS = 50
+CALL_ID_MAX_LENGTH = 200
+CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
+CONTEXT_REFS_MAX_ITEMS = 25
+CONTEXT_REF_MAX_FIELDS = 12
+CONTEXT_REF_SHORT_FIELD_MAX_CHARS = 64
+CONTEXT_REF_FIELD_MAX_CHARS = 255
+SESSION_CONTEXT_MAX_BYTES = 20_000
+SESSION_CONTEXT_MAX_DEPTH = 6
+SESSION_CONTEXT_MAX_ITEMS = 100
+SESSION_CONTEXT_MAX_STRING_CHARS = 4_000
+SESSION_CONTEXT_MAX_KEY_CHARS = 128
+PROMPT_BLOCK_MAX_ITEMS = 25
+PROMPT_BLOCK_TOTAL_MAX_BYTES = 320_000
+ORIGIN_METADATA_MAX_BYTES = 20_000
+TOOL_ARGUMENTS_MAX_BYTES = 50_000
+# Floor on the per-run HMAC key. Not a strength estimate — callers are expected
+# to send high-entropy random values — but short enough secrets usually mean a
+# placeholder or a fixed string shared across runs, and both defeat the point of
+# signing per run.
+CALLBACK_SECRET_MIN_CHARS = 32
+TOOL_SCHEMA_MAX_BYTES = 50_000
+TOOL_FUNCTION_CODE_MAX_CHARS = 50_000
+TOOL_TEXT_MAX_CHARS = 4_000
+JSON_MAX_DEPTH = 6
+JSON_MAX_ITEMS = 200
+JSON_MAX_STRING_CHARS = 8_000
+REASONING_SUMMARY_VALUES = frozenset({"auto", "concise", "detailed"})
+
+
+def _validate_optional_id_list(
+    v: list[str] | None,
+    field_name: str,
+    *,
+    max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
+) -> list[str] | None:
+    if v is None:
+        return None
+    if len(v) > max_items:
+        raise ValueError(f"'{field_name}' cannot contain more than {max_items} entries")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for raw in v:
+        if not isinstance(raw, str):
+            raise ValueError(f"'{field_name}' entries must be strings")
+        if not raw:
+            raise ValueError(f"'{field_name}' cannot contain empty values")
+        if raw != raw.strip():
+            raise ValueError(f"'{field_name}' entries cannot include leading or trailing whitespace")
+        if len(raw) > CONTEXT_REF_FIELD_MAX_CHARS:
+            raise ValueError(f"'{field_name}' entries cannot exceed {CONTEXT_REF_FIELD_MAX_CHARS} characters")
+        if raw in seen:
+            raise ValueError(f"'{field_name}' contains duplicate value {raw!r}")
+        seen.add(raw)
+        validated.append(raw)
+    return validated
+
+
+def _validate_attachment_id_list(v: list[str] | None) -> list[str] | None:
+    """Apply the single user-visible attachment quota to every request surface."""
+    validated = _validate_optional_id_list(v, "attachment_ids", max_items=MAX_ATTACHMENT_FILE_COUNT)
+    for attachment_id in validated or []:
+        try:
+            validate_attachment_file_id(attachment_id)
+        except ValueError as exc:
+            raise ValueError("'attachment_ids' entries must be canonical UUIDs") from exc
+    return validated
+
+
+def validate_resource_uuid_ids(
+    value: list[str] | None,
+    field_name: str,
+    *,
+    max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
+) -> list[str] | None:
+    """Validate an exact list of canonical, unique resource UUIDs."""
+    validated = _validate_optional_id_list(value, field_name, max_items=max_items)
+    for resource_id in validated or []:
+        try:
+            parsed = uuid.UUID(resource_id)
+        except ValueError as exc:
+            raise ValueError(f"'{field_name}' entries must be canonical UUIDs") from exc
+        if resource_id != str(parsed):
+            raise ValueError(f"'{field_name}' entries must be canonical UUIDs")
+    return validated
+
+
+def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[str] | None:
+    if v is None:
+        return None
+    return validate_sandbox_network_allowlist(v, field_name=field_name)
+
+
+def _validate_optional_call_id(value: str | None) -> str | None:
+    value = validate_exact_non_empty_string(value, "call_id", required=False)
+    if value is None:
+        return None
+    if len(value) > CALL_ID_MAX_LENGTH:
+        raise ValueError(f"'call_id' cannot exceed {CALL_ID_MAX_LENGTH} characters")
+    if not CALL_ID_PATTERN.fullmatch(value):
+        raise ValueError("'call_id' may only contain letters, numbers, underscores, hyphens, periods, and colons")
+    return value
+
+
+def _validate_context_refs(v: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    if v is None:
+        return None
+    if len(v) > CONTEXT_REFS_MAX_ITEMS:
+        raise ValueError(f"'context_refs' cannot contain more than {CONTEXT_REFS_MAX_ITEMS} entries")
+
+    validated: list[dict[str, Any]] = []
+    required_keys = {"ref_system", "ref_type", "ref_id"}
+    optional_keys = {"relationship", "label", "metadata"}
+    allowed_keys = required_keys | optional_keys
+    for index, ref in enumerate(v):
+        if not isinstance(ref, dict):
+            raise ValueError("'context_refs' entries must be objects")
+        if len(ref) > CONTEXT_REF_MAX_FIELDS:
+            raise ValueError(f"'context_refs[{index}]' cannot contain more than {CONTEXT_REF_MAX_FIELDS} fields")
+        unknown = set(ref) - allowed_keys
+        if unknown:
+            raise ValueError(f"'context_refs[{index}]' contains unsupported keys: {sorted(unknown)}")
+        missing = required_keys - set(ref)
+        if missing:
+            raise ValueError(f"'context_refs[{index}]' is missing required keys: {sorted(missing)}")
+
+        validated_ref: dict[str, Any] = {
+            "ref_system": _validate_context_ref_string(ref["ref_system"], "ref_system"),
+            "ref_type": _validate_context_ref_string(ref["ref_type"], "ref_type"),
+            "ref_id": _validate_context_ref_string(ref["ref_id"], "ref_id"),
+        }
+        if (validated_ref["ref_system"], validated_ref["ref_type"]) == ("agentflow", AGENTFLOW_ARTIFACT_REF_TYPE):
+            parse_agentflow_artifact_ref(validated_ref["ref_id"])
+        if (validated_ref["ref_system"], validated_ref["ref_type"]) == (SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE):
+            parse_slack_thread_ref_id(validated_ref["ref_id"])
+
+        metadata = _validate_json_object(ref.get("metadata"), f"context_refs[{index}].metadata", 4_000) or {}
+        for key in ("relationship", "label"):
+            if key in ref:
+                validated_ref[key] = _validate_context_ref_string(ref[key], key)
+        if metadata:
+            validated_ref["metadata"] = metadata
+        validated.append(validated_ref)
+    return validated
+
+
+def _validate_context_ref_string(value: Any, key: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"'context_refs.{key}' must be a string")
+    if not value:
+        raise ValueError(f"'context_refs.{key}' cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"'context_refs.{key}' cannot include leading or trailing whitespace")
+    max_chars = (
+        CONTEXT_REF_SHORT_FIELD_MAX_CHARS
+        if key in {"ref_system", "ref_type", "relationship"}
+        else CONTEXT_REF_FIELD_MAX_CHARS
+    )
+    if len(value) > max_chars:
+        raise ValueError(f"'context_refs.{key}' cannot exceed {max_chars} characters")
+    return value
+
+
+def _validate_origin_string(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"'{field_name}' must be a string")
+    if not value:
+        raise ValueError(f"'{field_name}' cannot be empty")
+    if value != value.strip():
+        raise ValueError(f"'{field_name}' cannot include leading or trailing whitespace")
+    max_chars = CONVERSATION_ORIGIN_TYPE_MAX_CHARS if field_name == "origin_type" else CONVERSATION_ORIGIN_ID_MAX_CHARS
+    if len(value) > max_chars:
+        raise ValueError(f"'{field_name}' cannot exceed {max_chars} characters")
+    return value
+
+
+class ConversationAccessShare(BaseModel):
+    """High-level direct user share accepted from workflow/API callers.
+
+    Owner is intentionally absent here: ownership is created with the
+    conversation and used for access checks, but callers may only share viewer
+    or editor access.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    access_level: Literal["viewer", "editor"]
+
+    @field_validator("user_id")
+    @classmethod
+    def validate_user_id(cls, v: str) -> str:
+        _, grantee_id, _ = validate_conversation_grant_values("user", v, "viewer")
+        return grantee_id
+
+
+class ConversationAccessPolicy(BaseModel):
+    """High-level conversation visibility policy translated into grants at the API boundary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    visibility: Literal["private", "tenant"] = "private"
+    shares: list[ConversationAccessShare] = Field(default_factory=list)
+
+    @field_validator("shares")
+    @classmethod
+    def validate_shares(cls, v: list[ConversationAccessShare]) -> list[ConversationAccessShare]:
+        if len(v) > CONTEXT_REFS_MAX_ITEMS:
+            raise ValueError(f"'conversation_access.shares' cannot contain more than {CONTEXT_REFS_MAX_ITEMS} entries")
+        return v
+
+
+def conversation_access_policy_to_grants(
+    policy: ConversationAccessPolicy | None,
+    *,
+    tenant_grant_source: str,
+    share_grant_source: str,
+) -> list[dict[str, str]]:
+    """Translate high-level visibility/shares into canonical conversation grant rows."""
+    if policy is None:
+        return []
+
+    grants: list[dict[str, str]] = []
+    if policy.visibility == "tenant":
+        grants.append(
+            {
+                "grantee_type": "tenant",
+                "grantee_id": "*",
+                "access_level": "viewer",
+                "grant_source": tenant_grant_source,
+            }
+        )
+
+    user_shares: dict[str, str] = {}
+    for share in policy.shares:
+        existing_level = user_shares.get(share.user_id)
+        if (
+            existing_level is None
+            or CONVERSATION_GRANT_ACCESS_ORDER[share.access_level] > CONVERSATION_GRANT_ACCESS_ORDER[existing_level]
+        ):
+            user_shares[share.user_id] = share.access_level
+
+    for user_id, access_level in user_shares.items():
+        grants.append(
+            {
+                "grantee_type": "user",
+                "grantee_id": user_id,
+                "access_level": access_level,
+                "grant_source": share_grant_source,
+            }
+        )
+
+    return grants
+
+
+def _validate_session_context(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    if v is None:
+        return None
+    _validate_json_payload_value(
+        v,
+        path="session_context",
+        max_depth=SESSION_CONTEXT_MAX_DEPTH,
+        max_items=SESSION_CONTEXT_MAX_ITEMS,
+        max_string_chars=SESSION_CONTEXT_MAX_STRING_CHARS,
+    )
+    try:
+        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'session_context' must be JSON-serializable") from exc
+    if len(encoded.encode("utf-8")) > SESSION_CONTEXT_MAX_BYTES:
+        raise ValueError(f"'session_context' cannot exceed {SESSION_CONTEXT_MAX_BYTES} bytes")
+    return v
+
+
+def _validate_json_payload_value(
+    value: Any,
+    *,
+    path: str,
+    max_depth: int,
+    max_items: int,
+    max_string_chars: int,
+    depth: int = 0,
+) -> None:
+    if depth > max_depth:
+        raise ValueError(f"'{path}' cannot be nested deeper than {max_depth} levels")
+    if isinstance(value, dict):
+        if len(value) > max_items:
+            raise ValueError(f"'{path}' cannot contain more than {max_items} keys")
+        for raw_key, child in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError(f"'{path}' keys must be strings")
+            if not raw_key:
+                raise ValueError(f"'{path}' cannot contain empty keys")
+            if raw_key != raw_key.strip():
+                raise ValueError(f"'{path}' keys cannot include leading or trailing whitespace")
+            if len(raw_key) > SESSION_CONTEXT_MAX_KEY_CHARS:
+                raise ValueError(f"'{path}' keys cannot exceed {SESSION_CONTEXT_MAX_KEY_CHARS} characters")
+            _validate_json_payload_value(
+                child,
+                path=f"{path}.{raw_key}",
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string_chars=max_string_chars,
+                depth=depth + 1,
+            )
+        return
+    if isinstance(value, list):
+        if len(value) > max_items:
+            raise ValueError(f"'{path}' cannot contain more than {max_items} items")
+        for index, child in enumerate(value):
+            _validate_json_payload_value(
+                child,
+                path=f"{path}[{index}]",
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string_chars=max_string_chars,
+                depth=depth + 1,
+            )
+        return
+    if isinstance(value, str):
+        if len(value) > max_string_chars:
+            raise ValueError(f"'{path}' strings cannot exceed {max_string_chars} characters")
+        return
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    raise ValueError(f"'{path}' values must be JSON primitives, objects, or arrays")
+
+
+def _validate_json_object(v: dict[str, Any] | None, field_name: str, max_bytes: int) -> dict[str, Any] | None:
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        raise ValueError(f"'{field_name}' must be an object")
+    return _validate_json_payload(v, field_name, max_bytes)
+
+
+def _validate_origin_metadata(v: dict[str, Any] | None) -> dict[str, Any] | None:
+    value = _validate_json_object(v, "origin_metadata", ORIGIN_METADATA_MAX_BYTES)
+    if value is not None and CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY in value:
+        try:
+            CustomArtifactAuthoringContext.model_validate(value[CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY])
+        except ValidationError as exc:
+            line_errors: list[InitErrorDetails] = []
+            for error in exc.errors():
+                details = InitErrorDetails(
+                    type=error["type"],
+                    loc=(CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, *error["loc"]),
+                    input=error["input"],
+                )
+                if "ctx" in error:
+                    details["ctx"] = error["ctx"]
+                line_errors.append(details)
+            raise ValidationError.from_exception_data(exc.title, line_errors) from exc
+    return value
+
+
+def _validate_prompt_blocks_payload(v: list[Any] | None) -> list[Any] | None:
+    if v is None:
+        return None
+    if len(v) > PROMPT_BLOCK_MAX_ITEMS:
+        raise ValueError(f"'prompt_blocks' cannot contain more than {PROMPT_BLOCK_MAX_ITEMS} entries")
+    try:
+        encoded = json.dumps(
+            [block.model_dump() for block in v],
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("'prompt_blocks' must be JSON-serializable") from exc
+    if len(encoded.encode("utf-8")) > PROMPT_BLOCK_TOTAL_MAX_BYTES:
+        raise ValueError(f"'prompt_blocks' cannot exceed {PROMPT_BLOCK_TOTAL_MAX_BYTES} bytes")
+    return v
+
+
+def _validate_json_payload(v: Any, field_name: str, max_bytes: int) -> Any:
+    if v is None:
+        return None
+    _validate_json_payload_value(
+        v,
+        path=field_name,
+        max_depth=JSON_MAX_DEPTH,
+        max_items=JSON_MAX_ITEMS,
+        max_string_chars=JSON_MAX_STRING_CHARS,
+    )
+    try:
+        encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"'{field_name}' must be JSON-serializable") from exc
+    if len(encoded.encode("utf-8")) > max_bytes:
+        raise ValueError(f"'{field_name}' cannot exceed {max_bytes} bytes")
+    return v
+
+
+def _validate_integration_dependencies(
+    v: list[dict[str, Any]] | None,
+    field_name: str,
+) -> list[dict[str, Any]] | None:
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        raise ValueError(f"'{field_name}' must be a list")
+    _validate_json_payload(v, field_name, TOOL_SCHEMA_MAX_BYTES)
+    try:
+        normalized = normalize_tool_integration_dependencies(v, owner_label=f"'{field_name}'")
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from exc
+    return integration_dependencies_to_dicts(normalized, include_runtime_only=True)
+
+
+def _normalize_request_integration_dependencies(
+    value: list[dict[str, Any]] | None,
+    *,
+    field_name: str,
+) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    if not value:
+        return []
+    coerced: list[dict[str, Any]] = []
+    for entry in value:
+        if isinstance(entry, dict):
+            coerced.append(entry)
+        elif callable(model_dump := getattr(entry, "model_dump", None)):
+            coerced.append(cast(dict[str, Any], model_dump()))  # duck-typed Pydantic entry; getattr is untyped
+        else:
+            raise ValueError(f"'{field_name}' entries must be objects")
+    first = coerced[0]
+    if "integration_id" in first:
+        return [IntegrationDependencyRequest.model_validate(entry).model_dump() for entry in coerced]
+    return _validate_integration_dependencies(coerced, field_name)
+
+
+def _uses_toolkit_integration_dependencies(deps: list[dict[str, Any]] | None) -> bool:
+    if not deps:
+        return False
+    first = deps[0]
+    return isinstance(first, dict) and "integration_id" in first
+
+
+# =============================================================================
+# PYDANTIC MODELS
+# =============================================================================
+
+
+# -- Common response models --------------------------------------------------
+
+
+class MessageResponse(BaseModel):
+    """Response containing a simple message string."""
+
+    message: str
+
+
+class SuccessResponse(BaseModel):
+    """Response confirming a boolean success status."""
+
+    success: bool
+
+
+class DeleteResponse(BaseModel):
+    """Response confirming deletion of a resource by id."""
+
+    deleted: bool
+    id: str
+
+
+# -- Domain models -----------------------------------------------------------
+
+
+def _resolve_agent_db_id(agent: Any, fallback_id: str) -> str:
+    """Resolve an agent's DB id, falling back to the URL path id when missing.
+
+    Sub-agents loaded via ``require_sub_agent`` typically have ``_db_agent_id``
+    populated; in-memory test fixtures may not. The fallback keeps recall and
+    persistence keys stable for fixtures that omit a DB id.
+    """
+    db_agent_id = getattr(agent, "_db_agent_id", None)
+    if db_agent_id is None:
+        return fallback_id
+    if not isinstance(db_agent_id, str) or not db_agent_id or db_agent_id != db_agent_id.strip():
+        raise ApiError(
+            500, ErrorCode.AGENT_DATABASE_ID_INVALID, "Agent database id must be a non-empty canonical string."
+        )
+    return db_agent_id
+
+
+def require_conversation_agent_scope(conversation: Any, expected_agent_id: str) -> None:
+    """Require an existing conversation to belong to the expected agent."""
+    conversation_agent_id = getattr(conversation, "agent_id", None)
+    if not isinstance(conversation_agent_id, str) or not conversation_agent_id:
+        raise conflict_error(
+            error_code=ERROR_CODE_CONVERSATION_AGENT_MISMATCH,
+            message=f"Conversation {conversation.id} is not associated with an agent",
+            extra={"conversation_id": conversation.id, "expected_agent_id": expected_agent_id},
+        )
+    if conversation_agent_id == expected_agent_id:
+        return
+    raise conflict_error(
+        error_code=ERROR_CODE_CONVERSATION_AGENT_MISMATCH,
+        message=f"Conversation {conversation.id} belongs to agent {conversation_agent_id}",
+        extra={
+            "conversation_id": conversation.id,
+            "expected_agent_id": expected_agent_id,
+            "actual_agent_id": conversation_agent_id,
+        },
+    )
+
+
+def _add_memory_recall_to_turn(
+    archival_matches: list[MemoryRecallMatch] | None,
+    conversation_recall_body: str | None,
+    prompt_reminders: list[str],
+    user_turn_metadata: dict[str, Any] | None,
+    *,
+    recall_owner_user_id: str,
+) -> dict[str, Any] | None:
+    """Add recalled memory to the agent prompt and persisted user-turn metadata.
+
+    The conversation count comes from the rendered prompt body rather than the
+    larger candidate set fetched before history reconstruction.
+    """
+    # Local imports avoid potential cycles between app.endpoints.shared and
+    # the framework/tools modules during application bootstrap.
+
+    if archival_matches:
+        recall_items = build_archival_recall_items(archival_matches)
+        archival_memory_block = build_archival_memory_block(recall_items)
+        assert archival_memory_block is not None
+        prompt_reminders.append(archival_memory_block)
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        archival_recall_metadata = build_archival_recall_metadata(
+            recall_items,
+            owner_user_id=recall_owner_user_id,
+        )
+        assert archival_recall_metadata is not None
+        user_turn_metadata.update(archival_recall_metadata)
+    if conversation_recall_body:
+        prompt_reminders.append(
+            named_context_block(
+                "past_conversations",
+                data_provenance_disclosure(conversation_recall_body, source="recalled conversation content"),
+            )
+        )
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}
+    return user_turn_metadata
+
+
+async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:
+    if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
+        return True
+    return await is_tenant_admin_principal(
+        current_principal,
+        detail="Tenant admin permission required to submit system prompt blocks.",
+    )
+
+
+async def prompt_block_payloads_for_principal(
+    blocks: list[InlinePromptBlock] | None,
+    *,
+    current_principal: AuthenticatedPrincipal,
+) -> list[InlinePromptBlock]:
+    """Return the request-time prompt blocks to render, with safe system-role downgrading."""
+    if not blocks:
+        return []
+    allow_system = await _principal_can_submit_system_prompt_blocks(current_principal)
+    payloads: list[InlinePromptBlock] = []
+    for block in blocks:
+        if not block.enabled:
+            continue
+        if not allow_system and block.message == "system":
+            tags = block.tags if "untrusted_request" in block.tags else [*block.tags, "untrusted_request"]
+            block = block.model_copy(update={"message": "user", "scope": "turn", "mode": "real_time", "tags": tags})
+        payloads.append(block)
+    return payloads
+
+
+class ModelChatConfigurationChangeRequest(BaseModel):
+    """One exact model/reasoning configuration transition applied by a turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["model"]
+    from_id: SupportedModelId
+    to_id: SupportedModelId
+    from_reasoning: ReasoningConfig | None = None
+    to_reasoning: ReasoningConfig | None = None
+
+    @property
+    def resolved_from_reasoning(self) -> ReasoningConfig:
+        return self.from_reasoning if self.from_reasoning is not None else ReasoningConfig(mode="omitted")
+
+    @property
+    def resolved_to_reasoning(self) -> ReasoningConfig:
+        return self.to_reasoning if self.to_reasoning is not None else ReasoningConfig(mode="omitted")
+
+    @model_validator(mode="after")
+    def validate_changed_configuration(self) -> "ModelChatConfigurationChangeRequest":
+        supplied = bool({"from_reasoning", "to_reasoning"} & self.model_fields_set)
+        if supplied and (self.from_reasoning is None or self.to_reasoning is None):
+            raise ValueError("model chat configuration change requires a complete from/to reasoning pair")
+        if self.from_id == self.to_id and self.resolved_from_reasoning == self.resolved_to_reasoning:
+            raise ValueError("model chat configuration change must change model or reasoning effort")
+        return self
+
+
+class RootAgentChatConfigurationChangeRequest(BaseModel):
+    """One exact root-agent transition applied by a turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["root_agent"]
+    from_id: str
+    to_id: str
+
+    @field_validator("from_id", "to_id")
+    @classmethod
+    def validate_exact_ids(cls, value: str, info: ValidationInfo) -> str:
+        validated = validate_exact_non_empty_string(
+            value,
+            info.field_name or "chat_configuration_change_id",
+            required=True,
+        )
+        assert validated is not None
+        return validated
+
+    @model_validator(mode="after")
+    def validate_distinct_targets(self) -> "RootAgentChatConfigurationChangeRequest":
+        if self.from_id == self.to_id:
+            raise ValueError("'from_id' and 'to_id' must differ")
+        return self
+
+
+ChatConfigurationChangeRequest = Annotated[
+    ModelChatConfigurationChangeRequest | RootAgentChatConfigurationChangeRequest,
+    Field(discriminator="kind"),
+]
+
+
+def _validate_recorded_model_id(model: str) -> str:
+    if not is_provider_qualified_catalog_model_id(model):
+        raise ValueError(f"Recorded model {model!r} must be a provider-qualified model id")
+    return model
+
+
+RecordedModelId = Annotated[str, AfterValidator(_validate_recorded_model_id)]
+
+
+class RecordedAgentRuntimeOverrides(AgentRuntimeSettings):
+    """Per-run agent behavior as a finished run recorded it.
+
+    ``model`` is the provider-qualified id the run used, whether or not the
+    current catalog still carries it, so recorded runs stay readable.
+    """
+
+    model: RecordedModelId | None = None
+    reasoning: ReasoningConfig | None = None
+
+
+class AgentRuntimeOverrides(RecordedAgentRuntimeOverrides):
+    """Per-run agent behavior that any chat surface may override."""
+
+    model: SupportedModelId | None = None
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self) -> Self:
+        if self.model is not None:
+            validate_model_response_format(self.model, self.response_format)
+        return self
+
+
+class ChatResponseVariant(BaseModel):
+    """One variant of a multi-response (compare) turn.
+
+    A variant overrides only what makes it distinct; anything left unset falls
+    back to the turn's own overrides and then the agent default. An empty
+    object is therefore a legitimate "same as the turn" variant, which is what
+    a compare picker left untouched should send — never an empty-string model.
+    Reasoning is chosen per model, so a variant on a different model states its
+    own ``reasoning`` rather than taking the turn's.
+    """
+
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    model: SupportedModelId | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    reasoning: ReasoningConfig | None = None
+
+
+def _validate_client_session_context(value: dict[str, Any]) -> dict[str, Any]:
+    if "artifact_viewer_id" in value:
+        viewer_id = value["artifact_viewer_id"]
+        if not isinstance(viewer_id, str) or str(uuid.UUID(viewer_id)) != viewer_id:
+            raise ValueError("artifact_viewer_id must be an exact UUID")
+    return value
+
+
+def _validate_client_timezone(value: str) -> str:
+    return validate_timezone(value, field_name="client_timezone")
+
+
+ClientSessionContext = Annotated[dict[str, Any], AfterValidator(_validate_client_session_context)]
+ClientTimezone = Annotated[StrictStr, AfterValidator(_validate_client_timezone)]
+
+
+class BaseAgentRequest(AgentRuntimeOverrides):
+    """Clean request model with file attachment support."""
+
+    # Hard-breaking: reject unknown fields at the API boundary.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    # Server-only: set by in-process callers whose client cannot answer approval or question prompts mid-turn
+    # (agent MCP ``ask_agent``). A private attribute, so no JSON body can set it.
+    _non_interactive_client: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def validate_requested_temperature(self) -> Self:
+        pairs = [(self.model, self.temperature)]
+        for variant in self.response_variants or ():
+            pairs.append(
+                (variant.model or self.model, self.temperature if variant.temperature is None else variant.temperature)
+            )
+        for model, temperature in pairs:
+            if model is not None and temperature is not None and (error := temperature_range_error(model, temperature)):
+                raise ValueError(error)
+        return self
+
+    message: str = Field(..., max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
+    title: str | None = Field(default=None, max_length=255)
+    # Continuation token: when present the server looks up the existing row
+    # (404 if missing) and never treats this as a create. Omit for new threads;
+    # the server returns the generated id in the response.
+    conversation_id: str | None = None
+    message_id: str
+    call_id: str | None = None
+    # Explicit protocol opt-in. Ordinary informational call_id traffic does
+    # not consult the durable cancellation ledger.
+    durable_cancellation: StrictBool = False
+    durable_cancellation_scope_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    # Conversation origin columns. These are promoted out of metadata JSON so
+    # the UI/API can filter, share, and back-link chats without custom DB logic.
+    origin_type: str | None = None
+    origin_id: str | None = None
+    origin_metadata: dict[str, Any] | None = None
+    conversation_access: ConversationAccessPolicy | None = None
+
+    # Per-turn provenance: True when this turn was machine-initiated (an
+    # autonomous workflow-node kickoff or a scheduled task) rather than typed
+    # by a human. Drives sleep-time memory-write suppression for this turn
+    # only; it does not affect auto-titling or conversation visibility, which
+    # key off the conversation's origin type. When unset, the server falls
+    # back to inferring it from the origin type (see execution.py).
+    automated: bool | None = None
+
+    # Where to deliver this turn's terminal outcome, for callers that do not
+    # hold the request open. Without it an automated caller has to poll the
+    # dedup replay to find out whether the run finished, which means choosing a
+    # polling budget and treating its expiry as an outcome. With it the caller
+    # can stop watching the clock entirely.
+    #
+    # ``callback_secret`` keys the HMAC over the delivered body so the receiver
+    # can prove the callback came from this run rather than from anyone who
+    # learned the URL. Both are write-only: they are never echoed in a response
+    # or persisted anywhere a conversation reader can reach.
+    callback_url: str | None = None
+    callback_secret: str | None = None
+
+    # File attachments
+    attachment_ids: list[str] | None = None  # List of file IDs from upload
+
+    # Knowledge base integration
+    knowledge_bases: list[str] | None = None  # KB scope for tools
+
+    # Skills override (allowlist; narrows agent's effective skill catalog for this run)
+    skills: list[str] | None = None
+
+    # Artifacts override (allowlist; narrows agent's effective artifact catalog for this run)
+    artifacts: list[str] | None = None
+
+    # Request-time prompt context from the SDK/client, persisted as hidden model input with the turn.
+    prompt_blocks: list[InlinePromptBlock] | None = None
+    prompt_block_removals: list[str] | None = None
+
+    # Unified context references, e.g. [{"ref_system": "crm", "ref_type": "account", "ref_id": "001xxx"}]
+    context_refs: list[dict[str, Any]] | None = None
+
+    # Execution control
+    stream: bool = True
+    structured_preview: bool = Field(
+        default=False,
+        strict=True,
+        description="Opt into provisional JSON fragments on a single streaming chat. "
+        "Only the final response is validated.",
+    )
+
+    @model_validator(mode="after")
+    def validate_structured_preview(self) -> Self:
+        if self.structured_preview and (
+            not self.stream
+            or not self.response_format
+            or self.response_variants
+            or isinstance(self, SubAgentCallRequest)
+        ):
+            raise ValueError("structured_preview requires a single streaming agent chat with response_format")
+        return self
+
+    verbose: bool = False
+    # Opt into detailed debug capture for this turn: phase-trace rows and the
+    # ``debug_capture`` marker that exposes context-usage detail. Off by default.
+    # LLM request snapshots are independent of this flag (``LLM_REQUEST_SNAPSHOT_ENABLED``).
+    debug: StrictBool = False
+
+    # Selector changes applied by this turn. These are persisted as durable,
+    # timeline-visible system events but are explicitly excluded from LLM
+    # history. The backend validates each target against the actual turn.
+    chat_configuration_changes: list[ChatConfigurationChangeRequest] | None = Field(
+        default=None,
+        max_length=2,
+    )
+
+    # Compare variants. When set, the turn runs one completion per entry from
+    # one prepared history — same user part, same checkpoint — each with its own
+    # root_call_id and variant_index. Entries carry their own model/temperature
+    # so the variants can actually differ; that per-variant override is the
+    # point of compare, not an extra. ``None`` means the ordinary single
+    # completion. The length bound is enforced rather than clamped: each entry
+    # multiplies both token spend and tool side effects, so an out-of-range
+    # list is a client bug and must not be repaired into a billable run.
+    response_variants: list[ChatResponseVariant] | None = Field(default=None, min_length=2, max_length=3)
+
+    # Fine-grained generation overrides
+    max_turns: int | None = None
+    voice: str | None = None
+    style: str | None = None
+    verbosity: str | None = None
+
+    # Vision options
+    image_detail: Literal["low", "high", "auto"] = "auto"
+
+    # Reasoning parameters (for GPT-5, o1, etc.)
+    tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None
+
+    selected_tools: list[str] | None = Field(default=None, description=SELECTED_TOOLS_FIELD_DESCRIPTION)
+    tool_approval_policies: ToolApprovalPoliciesRequest | None = None
+    # Automation owner's grants for approval-gated tools (trusted workflow runs only).
+    tool_pre_authorizations: list[ToolPreAuthorization] | None = None
+
+    # Client context
+    client_timezone: ClientTimezone | None = None  # IANA timezone, e.g. "America/New_York"
+    session_context: ClientSessionContext | None = None  # Namespaced client context (page, selection, etc.)
+
+    # Regenerate marker. When set to a persisted user-message part id, the
+    # chat endpoint marks every active conversation part at or above that
+    # message's seq as ``replaced_at = NOW()`` before persisting the new
+    # turn. Active-view readers filter out replaced rows so the UI shows
+    # only the newest attempt; cost / metric data is unaffected.
+    regenerate_after_user_part_id: str | None = None
+    # Failed-turn retry. Re-runs the caller's latest failed root turn
+    # under its original ``conversation_id``/``message_id``: the persisted user
+    # message is reused, the failed run stays failed, and a new run answers it.
+    # Explicit execution inputs must equal the accepted request; current authorized
+    # server configuration may change. Transport fields may differ. Completed
+    # turns reject explicit retry with 409; ordinary deduplication still replays.
+    retry_failed_turn: StrictBool = False
+
+    @field_validator("message")
+    @classmethod
+    def validate_required_message_string(cls, v: str) -> str:
+        """Preserve substantive source text; keep context-only messages empty."""
+        return v if v.strip() else ""
+
+    @field_validator("message_id")
+    @classmethod
+    def validate_required_client_id(cls, v: str, info):
+        """Reject malformed required client-owned IDs without repairing them."""
+        return validate_exact_non_empty_string(v, info.field_name, required=True)
+
+    @field_validator("title")
+    @classmethod
+    def validate_optional_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("'title' must be a string")
+        normalized = v.strip()
+        return normalized or None
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_optional_conversation_id(cls, v: str | None):
+        """Reject malformed conversation_id while allowing None for new threads."""
+        return validate_exact_non_empty_string(v, "conversation_id", required=False)
+
+    @field_validator("call_id")
+    @classmethod
+    def validate_optional_call_id(cls, v: str | None):
+        return _validate_optional_call_id(v)
+
+    @model_validator(mode="after")
+    def validate_durable_cancellation(self) -> "BaseAgentRequest":
+        if self.durable_cancellation:
+            if self.call_id is None:
+                raise ValueError("durable_cancellation requires an exact call_id")
+            if self.durable_cancellation_scope_id is None:
+                raise ValueError("durable_cancellation requires its prepared server scope_id")
+            if self.response_variants is not None:
+                raise ValueError("durable_cancellation requires one root execution; response_variants is unsupported")
+        elif self.durable_cancellation_scope_id is not None:
+            raise ValueError("durable_cancellation_scope_id requires durable_cancellation=true")
+        return self
+
+    @field_validator("regenerate_after_user_part_id")
+    @classmethod
+    def validate_regenerate_after_user_part_id(cls, v: str | None):
+        return validate_exact_non_empty_string(v, "regenerate_after_user_part_id", required=False)
+
+    @field_validator("origin_type", "origin_id")
+    @classmethod
+    def validate_optional_origin_strings(cls, v: str | None, info):
+        """Validate optional origin identifiers while rejecting blanks."""
+        return _validate_origin_string(v, info.field_name)
+
+    @field_validator("origin_type")
+    @classmethod
+    def validate_origin_type(cls, v: str | None):
+        if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == TEAMS_THREAD_ORIGIN_TYPE:
+            raise ValueError("'teams_thread' origin is reserved for the Teams integration.")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
+        return v
+
+    @field_validator("origin_metadata")
+    @classmethod
+    def validate_origin_metadata(cls, v: JsonObject | None):
+        return _validate_origin_metadata(v)
+
+    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts", "prompt_block_removals")
+    @classmethod
+    def validate_optional_id_lists(cls, v: list[str] | None, info):
+        """Validate optional ID lists to avoid blank values crossing boundaries."""
+        if info.field_name == "attachment_ids":
+            return _validate_attachment_id_list(v)
+        return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("chat_configuration_changes")
+    @classmethod
+    def validate_chat_configuration_change_kinds(
+        cls,
+        value: list[ChatConfigurationChangeRequest] | None,
+    ) -> list[ChatConfigurationChangeRequest] | None:
+        if value is None:
+            return None
+        kinds = [change.kind for change in value]
+        if len(kinds) != len(set(kinds)):
+            raise ValueError("'chat_configuration_changes' cannot contain duplicate kinds")
+        return value
+
+    @field_validator("selected_tools")
+    @classmethod
+    def validate_tool_filter_lists(cls, v: list[str] | None, info):
+        return _validate_selected_tools(v, info.field_name)
+
+    @field_validator("tool_approval_policies")
+    @classmethod
+    def validate_tool_approval_policy_size(cls, v: ToolApprovalPoliciesRequest | None):
+        return _validate_tool_approval_policy_size(v)
+
+    @field_validator("context_refs")
+    @classmethod
+    def validate_context_refs(cls, v: list[JsonObject] | None):
+        """Bound per-turn entity resolution fan-out and prompt-visible field sizes."""
+        return _validate_context_refs(v)
+
+    @field_validator("prompt_blocks")
+    @classmethod
+    def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
+        return _validate_prompt_blocks_payload(v)
+
+    @field_validator("session_context")
+    @classmethod
+    def validate_session_context(cls, v: ClientSessionContext | None):
+        """Keep client-provided page/selection context bounded before prompt rendering."""
+        return _validate_session_context(v)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_override(cls, value: str | None) -> str | None:
+        return validate_verbosity(value) if value is not None else None
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_override(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_override(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
+
+    @field_validator("reasoning_summary")
+    @classmethod
+    def validate_reasoning_summary_override(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in REASONING_SUMMARY_VALUES:
+            raise ValueError(f"'reasoning_summary' must be one of: {', '.join(sorted(REASONING_SUMMARY_VALUES))}")
+        return value
+
+    @field_validator("tool_choice")
+    @classmethod
+    def validate_tool_choice_override(
+        cls, value: Literal["auto", "required"] | JsonObject | None
+    ) -> Literal["auto", "required"] | JsonObject | None:
+        if value is None or (isinstance(value, str) and value in {"auto", "required"}):
+            return value
+        if not isinstance(value, dict):
+            raise ValueError("'tool_choice' must be 'auto', 'required', or a function choice object")
+        function = value.get("function")
+        if value.get("type") != "function" or not isinstance(function, dict):
+            raise ValueError("'tool_choice' function choice must use {'type':'function','function':{'name': ...}}")
+        name = function.get("name")
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise ValueError("'tool_choice.function.name' must be a non-empty exact string")
+        return value
+
+    @model_validator(mode="after")
+    def validate_turn_control(self) -> "BaseAgentRequest":
+        if self.regenerate_after_user_part_id is not None and self.conversation_id is None and self.origin_id is None:
+            raise ValueError("'regenerate_after_user_part_id' requires 'conversation_id' or an 'origin_id'")
+        if not self.retry_failed_turn:
+            return self
+        if self.conversation_id is None:
+            raise ValueError("'retry_failed_turn' requires the failed turn's 'conversation_id'")
+        if self.regenerate_after_user_part_id is not None:
+            raise ValueError("'retry_failed_turn' cannot be combined with 'regenerate_after_user_part_id'")
+        if self.response_variants is not None:
+            raise ValueError("'retry_failed_turn' cannot be combined with 'response_variants'")
+        return self
+
+    @model_validator(mode="after")
+    def validate_message_or_context_present(self) -> "BaseAgentRequest":
+        if self.message:
+            return self
+        if self.attachment_ids or self.knowledge_bases or self.context_refs:
+            return self
+        raise ValueError("'message' cannot be empty without attachments, knowledge bases, or context references")
+
+    @model_validator(mode="after")
+    def validate_tool_approval_policies_match_selected_tools(self) -> "BaseAgentRequest":
+        _validate_tool_approval_policy_selection(
+            selected_tools=self.selected_tools,
+            tool_approval_policies=self.tool_approval_policies,
+        )
+        return self
+
+    @model_validator(mode="after")
+    def validate_completion_callback(self) -> "BaseAgentRequest":
+        """Reject a half-configured callback rather than silently downgrading it.
+
+        A URL without a secret would be delivered unsigned, leaving the receiver
+        no way to distinguish a real completion from anyone who guessed the
+        endpoint — and a caller that parks on an unauthenticated callback is
+        exactly the caller that cannot afford to be woken by a forgery. A secret
+        without a URL is a caller that believes it configured delivery and will
+        wait for something that is never sent. Both are better discovered here
+        than hours later.
+        """
+        if (self.callback_url is None) != (self.callback_secret is None):
+            raise ValueError("'callback_url' and 'callback_secret' must be provided together")
+        if self.callback_url is None or self.callback_secret is None:  # set together, checked above
+            return self
+        for field_name in ("callback_url", "callback_secret"):
+            validate_exact_non_empty_string(getattr(self, field_name), field_name, required=True)
+        if len(self.callback_secret) < CALLBACK_SECRET_MIN_CHARS:
+            raise ValueError(f"'callback_secret' must be at least {CALLBACK_SECRET_MIN_CHARS} characters")
+        # Only the buffered path registers a callback. Accepting the field on a
+        # surface that silently drops it is the worst outcome available: the
+        # caller believes delivery is configured and waits out its whole
+        # deadline for something that was never going to be sent.
+        if self.stream:
+            raise ValueError("'callback_url' is only supported on non-streaming requests")
+        _validate_callback_url(self.callback_url)
+        return self
+
+
+class ToolCallRequest(BaseModel):
+    """Request model for calling tools directly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    arguments: dict[str, Any]
+    conversation_id: str | None = None
+    message_id: str | None = None
+    idempotency_key: str | None = None
+    origin_type: str | None = None
+    origin_id: str | None = None
+    origin_metadata: dict[str, Any] | None = None
+    automated: bool | None = None
+    tool_approval_policies: ToolApprovalPoliciesRequest | None = None
+    stream: bool = True
+    # Opt into detailed debug capture for this turn: phase-trace rows and the
+    # ``debug_capture`` marker. Off by default. LLM request snapshots are
+    # independent of this flag (``LLM_REQUEST_SNAPSHOT_ENABLED``).
+    debug: StrictBool = False
+
+    @field_validator("conversation_id", "message_id", "idempotency_key")
+    @classmethod
+    def validate_optional_ids(cls, v: str | None, info):
+        """Reject malformed IDs while allowing direct one-shot calls."""
+        return validate_exact_non_empty_string(v, info.field_name, required=False)
+
+    @field_validator("arguments")
+    @classmethod
+    def validate_arguments(cls, v: JsonObject):
+        normalized = _validate_json_object(v, "arguments", TOOL_ARGUMENTS_MAX_BYTES)
+        return normalized or {}
+
+    @field_validator("origin_type", "origin_id")
+    @classmethod
+    def validate_optional_origin_strings(cls, v: str | None, info):
+        return _validate_origin_string(v, info.field_name)
+
+    @field_validator("origin_type")
+    @classmethod
+    def validate_origin_type(cls, v: str | None):
+        if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == TEAMS_THREAD_ORIGIN_TYPE:
+            raise ValueError("'teams_thread' origin is reserved for the Teams integration.")
+        if v == EXPERIMENT_ORIGIN_TYPE:
+            raise ValueError("'experiment' origin is reserved for internal experiments.")
+        return v
+
+    @field_validator("origin_metadata")
+    @classmethod
+    def validate_origin_metadata(cls, v: JsonObject | None):
+        return _validate_origin_metadata(v)
+
+    @field_validator("tool_approval_policies")
+    @classmethod
+    def validate_tool_approval_policy_size(cls, v: ToolApprovalPoliciesRequest | None):
+        return _validate_tool_approval_policy_size(v)
+
+
+class SubAgentCallRequest(BaseAgentRequest):
+    """Request model for calling sub-agents directly."""
+
+    # Hard-breaking: reject unknown fields like `additional_context`
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
+
+    # Per-run response preference overrides for this sub-agent call. These do
+    # not come from user chat settings; they layer over the sub-agent's own
+    # configured defaults for this invocation only.
+    voice: str | None = None
+    style: str | None = None
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_override(cls, value: str | None) -> str | None:
+        return validate_voice(value) if value is not None else None
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_override(cls, value: str | None) -> str | None:
+        return validate_style(value) if value is not None else None
+
+    @field_validator("response_variants")
+    @classmethod
+    def reject_response_variants(cls, value: list[ChatResponseVariant] | None) -> None:
+        """Compare variants are a chat-surface feature.
+
+        A direct sub-agent call returns exactly one result to its caller, so
+        there is nowhere to put variants 2..N. Reject rather than silently
+        ignoring the field, which would bill one completion while the client
+        believes it asked for several.
+        """
+        if value is not None:
+            raise ValueError("'response_variants' is not supported for sub-agent calls")
+        return None
+
+    @field_validator("callback_url", "callback_secret")
+    @classmethod
+    def reject_completion_callback(cls, value: str | None, info: ValidationInfo) -> None:
+        """Completion callbacks are wired on the chat surface only.
+
+        These fields are inherited from ``BaseAgentRequest``, and this endpoint
+        never registers them — it would accept the pair, validate it, start a
+        run, and deliver nothing, leaving a caller that parked on the callback
+        waiting out its whole deadline. That silent drop is strictly worse than
+        a 422, so reject here until the surface actually registers one.
+        """
+        if value is not None:
+            raise ValueError(f"'{info.field_name}' is not supported for sub-agent calls")
+        return None
+
+
+class IntegrationDependencyRequest(BaseModel):
+    """Integration dependency declared for a customer tool."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    integration_id: str = Field(..., min_length=1, max_length=128)
+    mode: Literal["required", "optional", "runtime_only"]
+
+
+# =============================================================================
+# PROMPT CONFIGURATION MODELS
+# =============================================================================
+
+
+class PromptBlockCreateMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["create"]
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
+    block_type: Literal["static", "dynamic"]
+    body: str = Field(max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
+    description: str = Field(max_length=1024)
+    message: Literal["system", "user"]
+    mode: Literal["cached", "real_time"]
+    scope: Literal["conversation", "turn"]
+    tags: list[str]
+    order: int | None = Field(default=None, strict=True)
+    available: bool = True
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_mutation_body(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Prompt block body cannot be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def validate_mutation_tags(cls, value: list[str]) -> list[str]:
+        return validate_prompt_tags(value)
+
+    @model_validator(mode="after")
+    def validate_mutation_placement(self) -> "PromptBlockCreateMutation":
+        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.block_id)
+        if self.block_type == "static" and self.message != "system":
+            raise ValueError("Static literal blocks must use the system message lane")
+        if self.block_type == "static" and self.scope != "conversation":
+            raise ValueError("Static literal blocks must use conversation scope")
+        return self
+
+
+class PromptBlockUpdateMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["update"]
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
+    expected_revision: int | None = Field(default=None, ge=1, strict=True)
+    body: str | None = Field(default=None, max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
+    description: str | None = Field(default=None, max_length=1024)
+    message: Literal["system", "user"] | None = None
+    mode: Literal["cached", "real_time"] | None = None
+    scope: Literal["conversation", "turn"] | None = None
+    tags: list[str] | None = None
+    order: int | None = Field(default=None, strict=True)
+    available: bool | None = None
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_optional_mutation_body(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Prompt block body cannot be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def validate_mutation_tags(cls, value: list[str] | None) -> list[str] | None:
+        return validate_prompt_tags(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_mutation_placement(self) -> "PromptBlockUpdateMutation":
+        if all(
+            value is None
+            for value in (
+                self.body,
+                self.description,
+                self.message,
+                self.mode,
+                self.scope,
+                self.tags,
+                self.order,
+                self.available,
+            )
+        ):
+            raise ValueError("Prompt block update must change at least one field")
+        if self.scope is not None or self.message is not None:
+            if self.scope is None or self.message is None:
+                raise ValueError("Prompt block update must provide scope and message together")
+            validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.block_id)
+        return self
+
+
+class PromptBlockResetMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["reset"]
+    block_id: str = Field(max_length=PROMPT_BLOCK_NAME_MAX_CHARS)
+    expected_revision: int = Field(ge=1, strict=True)
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+
+PromptBlockMutation = Annotated[
+    PromptBlockCreateMutation | PromptBlockUpdateMutation | PromptBlockResetMutation,
+    Field(discriminator="action"),
+]
+
+
+class PromptConfigurationDraft(BaseModel):
+    """Unpublished Prompt Builder composition: the ordered prompt block ids and the block mutations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt_block_ids: list[str] = Field(max_length=PROMPT_BLOCK_MAX_ITEMS)
+    block_mutations: list[PromptBlockMutation] = Field(default_factory=list, max_length=PROMPT_BLOCK_MAX_ITEMS)
+
+    @field_validator("prompt_block_ids", mode="before")
+    @classmethod
+    def validate_prompt_block_id_list(cls, value: Any, info: ValidationInfo) -> list[str]:
+        return validate_prompt_block_ids(value, field_name=cast(str, info.field_name))
+
+    @field_validator("block_mutations")
+    @classmethod
+    def validate_unique_block_mutations(cls, value: list[PromptBlockMutation]) -> list[PromptBlockMutation]:
+        block_ids = [mutation.block_id for mutation in value]
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("block_mutations contains duplicate block ids")
+        return value
+
+
+class AgentPromptBlocksUpdateRequest(PromptConfigurationDraft):
+    """``PUT /agents/{agent_id}/prompt-blocks``: the whole ordered composition, published atomically.
+
+    ``expected_revision`` locks the agent's composition and ``expected_catalog_revision`` the catalog the client
+    composed against.
+    """
+
+    expected_revision: int = Field(ge=1, strict=True)
+    expected_catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
+
+
+class AgentPromptPreviewDefinition(BaseModel):
+    """Exact editor definition used only for a read-only prompt preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_type: Literal["agent", "sub_agent"] = "agent"
+    name: str = Field(max_length=255)
+    description: str
+    voice: str
+    style: str
+    verbosity: str
+    memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
+    tool_ids: list[str] = Field(default_factory=list)
+    knowledge_base_ids: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    artifact_type_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("voice")
+    @classmethod
+    def validate_voice_setting(cls, value: str) -> str:
+        return validate_voice(value)
+
+    @field_validator("style")
+    @classmethod
+    def validate_style_setting(cls, value: str) -> str:
+        return validate_style(value)
+
+    @field_validator("verbosity")
+    @classmethod
+    def validate_verbosity_setting(cls, value: str) -> str:
+        return validate_verbosity(value)
+
+    @field_validator("tool_ids")
+    @classmethod
+    def validate_tool_ids(cls, value: list[str]) -> list[str]:
+        return (
+            validate_resource_uuid_ids(
+                value,
+                "tool_ids",
+                max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+            )
+            or []
+        )
+
+    @field_validator("knowledge_base_ids", "skill_ids", "artifact_type_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        maximum = (
+            AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS
+            if info.field_name == "artifact_type_ids"
+            else REQUEST_ID_LIST_MAX_ITEMS
+        )
+        return validate_resource_uuid_ids(value, cast(str, info.field_name), max_items=maximum) or []
+
+
+class SystemPromptPreviewRequest(BaseModel):
+    """Request model for previewing the full system prompt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent_draft: AgentPromptPreviewDefinition | None = None
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
+    attachment_ids: list[str] | None = None
+    knowledge_bases: list[str] | None = None
+    skills: list[str] | None = None
+    artifacts: list[str] | None = None
+    context_refs: list[dict[str, Any]] | None = None
+    model: SupportedModelId | None = None
+    image_detail: Literal["low", "high", "auto"] = "auto"
+    client_timezone: ClientTimezone | None = None
+    session_context: ClientSessionContext | None = None
+    memory_policy: MemoryPolicy | None = None
+    prompt_blocks: list[InlinePromptBlock] | None = None
+    prompt_config: PromptConfigurationDraft | None = None
+    invocation_mode: AgentInvocationMode = AgentInvocationMode.DIRECT
+    token_count_mode: Literal["local", "provider"] = "local"
+
+    @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
+    @classmethod
+    def validate_optional_id_lists(cls, v: list[str] | None, info):
+        if info.field_name == "attachment_ids":
+            return _validate_attachment_id_list(v)
+        return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("context_refs")
+    @classmethod
+    def validate_context_refs(cls, v: list[JsonObject] | None):
+        return _validate_context_refs(v)
+
+    @field_validator("prompt_blocks")
+    @classmethod
+    def validate_prompt_blocks(cls, v: list[InlinePromptBlock] | None):
+        return _validate_prompt_blocks_payload(v)
+
+    @field_validator("session_context")
+    @classmethod
+    def validate_session_context(cls, v: ClientSessionContext | None):
+        return _validate_session_context(v)
+
+
+class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
+    """Full prompt preview for a not-yet-persisted agent definition."""
+
+    invocation_mode: AgentInvocationMode
+    prompt_config: PromptConfigurationDraft
+    message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
+    client_timezone: ClientTimezone | None = None
+    token_count_mode: Literal["local", "provider"] = "local"
+
+    @model_validator(mode="after")
+    def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":
+        if any(mutation.action != "create" for mutation in self.prompt_config.block_mutations):
+            raise ValueError("Prospective prompt preview accepts create mutations only")
+        return self
+
+
+class RenderedPromptBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    body: str
+
+
+class AssignedPromptBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    label: str
+
+
+class UnavailablePromptSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section: Literal["tools", "skills", "artifacts", "knowledge_bases", "sub_agents"]
+    reason: str
+
+
+class SystemPromptPreviewResponse(BaseModel):
+    """Response model for the outbound LLM prompt preview."""
+
+    system_prompt: str
+    messages: list[dict[str, Any]]
+    tokens_estimated: int
+    token_count_method: Literal["local_estimate", "provider_estimate"] = "local_estimate"
+    token_count_model: str | None = None
+    provider_token_count_available: bool = False
+    assigned_blocks: list[AssignedPromptBlock]
+    rendered_blocks: list[RenderedPromptBlock]
+    invocation_mode: AgentInvocationMode
+    unavailable_sections: list[UnavailablePromptSection]
+
+
+class PromptBlockCatalog(BaseModel):
+    """The prompt blocks an agent can compose, with the template inputs their bodies may use."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    blocks: list[PromptBlockCatalogItem]
+    available_categories: list[str]
+    available_inputs: list[PromptTemplateInput]
+    catalog_revision: str = Field(
+        min_length=64,
+        max_length=64,
+        pattern="^[0-9a-f]{64}$",
+        description="Digest of the catalog; a composition publish names it as expected_catalog_revision.",
+    )
+
+
+class AgentPromptBlocksResponse(PromptBlockCatalog):
+    """An agent's ordered prompt-block composition and the catalog it was read against, in one consistent read."""
+
+    prompt_block_ids: list[str] = Field(description="The agent's assigned prompt blocks, in render order.")
+    effective_prompt_block_ids: list[str] = Field(
+        description="The assigned blocks that render for this agent, in render order."
+    )
+    revision: int = Field(ge=1, description="Composition revision; a publish names it as expected_revision.")
+    configuration_source: Literal["system", "user"]
+    last_updated: str
+
+
+# =============================================================================
+# HELPER FUNCTIONS
+# =============================================================================
+
+
+def set_agent_registry(registry):
+    """Set the agent registry reference. Called during application startup."""
+    agent_registry_provider.set_agent_registry(registry)
+
+
+def get_agent_registry():
+    """Get the agent registry."""
+    return agent_registry_provider.get_agent_registry()
+
+
+async def invalidate_agent_resource_runtime_cache(
+    agent_id: str,
+    *,
+    tools: bool,
+    operation: str,
+) -> None:
+    """Invalidate the agent tree and tenant tool state after resource changes."""
+    await invalidate_runtime_caches_after_commit(
+        agent_id,
+        tools=tools,
+        operation=operation,
+        tool_state=tool_registry,
+        registry_factory=get_agent_registry,
+    )
+
+
+async def invalidate_tenant_runtime_caches(*, tools: bool, operation: str) -> None:
+    """Best-effort invalidation of every cached agent tree (and optionally tenant tool state)
+    after a committed tenant-wide catalog mutation."""
+    await invalidate_runtime_caches_after_commit(
+        tools=tools,
+        operation=operation,
+        tool_state=tool_registry,
+        registry_factory=get_agent_registry,
+    )
+
+
+async def invalidate_agent_runtime_cache(
+    operation: str,
+    *,
+    registry_factory: Callable[[], Any] | None = None,
+    raise_on_failure: bool = True,
+) -> None:
+    """Invalidate cached agent trees after an integration mutation."""
+    try:
+        registry = (registry_factory or get_agent_registry)()
+        await registry.invalidate_cache()
+    except Exception as exc:  # noqa: BLE001 - the mutation already committed; expose a safe failure.
+        logger_method = logger.error if raise_on_failure else logger.warning
+        logger_method(
+            f"Integration mutation committed but agent cache invalidation failed after {operation}: "
+            f"{redact_text(str(exc), max_chars=500)}",
+            event="integration.agent_cache_invalidation_failed",
+            data={"operation": operation},
+            exc_info=True,
+        )
+        if not raise_on_failure:
+            return
+        raise ApiError(
+            500,
+            ErrorCode.INTEGRATION_CACHE_INVALIDATION_FAILED,
+            "Integration mutation committed but agent cache invalidation failed",
+        ) from exc
+
+
+async def get_agent_by_id(agent_id: str) -> Agent:
+    """Get agent by ID or raise HTTPException."""
+    try:
+        validated_agent_id = validate_exact_non_empty_string(agent_id, "agent_id", required=True)
+    except ValueError:
+        raise ApiError(400, ErrorCode.AGENT_ID_REQUIRED, "Agent ID is required") from None
+    assert validated_agent_id is not None
+
+    registry = get_agent_registry()
+
+    agent = await registry.get_agent_by_id(validated_agent_id)
+    if not agent:
+        raise ApiError(404, ErrorCode.AGENT_NOT_FOUND, f"Agent with ID '{validated_agent_id}' not found")
+
+    if not agent_is_accessible(agent.name, get_auth_principal()):
+        raise ApiError(403, ErrorCode.AGENT_ADMIN_REQUIRED, "Tenant admin permission required for this agent.")
+    return agent
+
+
+async def get_sub_agent_by_id(agent: Agent, subagent_id: str):
+    """
+    Get sub-agent by ID from parent agent, returning None if missing.
+
+    Use this when the caller needs to branch on existence (e.g. "assign
+    tool if the sub-agent exists"). For endpoints that must 404 on a
+    missing sub-agent, use `require_sub_agent` instead.
+
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+
+    Returns:
+        Sub-agent instance or None if not found
+    """
+    try:
+        validated_subagent_id = validate_exact_non_empty_string(subagent_id, "subagent_id", required=True)
+    except ValueError:
+        raise ApiError(400, ErrorCode.SUB_AGENT_ID_REQUIRED, "Sub-agent ID is required") from None
+    assert validated_subagent_id is not None
+
+    # Database-driven architecture: use async lazy loading
+    return await agent.get_sub_agent(validated_subagent_id)
+
+
+async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
+    """
+    Get sub-agent by ID from parent agent, raising HTTP 404 if missing.
+
+    Canonical helper for sub-agent endpoints that must fail with a
+    consistent 404 response when the sub-agent cannot be resolved.
+
+    Args:
+        agent: Parent agent instance
+        subagent_id: Sub-agent ID (UUID) or name
+
+    Returns:
+        Sub-agent instance.
+
+    Raises:
+        HTTPException(400) if `subagent_id` is empty/whitespace.
+        HTTPException(404) if no sub-agent matches.
+    """
+    sub_agent = await get_sub_agent_by_id(agent, subagent_id)
+    if sub_agent is None:
+        raise ApiError(404, ErrorCode.SUB_AGENT_NOT_FOUND, f"Sub-agent '{subagent_id}' not found")
+    return cast(SubAgent, sub_agent)
+
+
+async def _persist_error_assistant_message(
+    conversation_id: str,
+    error_type: str,
+    error_message: str,
+    error_info: dict[str, Any] | None = None,
+    *,
+    root_call_id: str,
+) -> None:
+    """Persist an error assistant message so it survives page refresh."""
+    safe_error_type = redact_text(error_type, max_chars=256)
+    safe_error_message = redact_text(error_message)
+    classified_error_info = error_info or enrich_error_info(
+        {
+            "error_type": safe_error_type,
+            "error_message": safe_error_message,
+        }
+    )
+    try:
+        error_seq = await conversation_part_store.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+        await ExecutionService.record_agent_text_segment(
+            conversation_id=conversation_id,
+            call_id=root_call_id,
+            parent_call_id=None,
+            root_call_id=root_call_id,
+            content=error_part_content(safe_error_type),
+            seq=error_seq,
+            # Root endpoint failures carry no structured extras beyond the
+            # top-level diagnostics, so no nested ``error_info`` is persisted.
+            extra_metadata=error_part_extra_metadata(
+                error_type=safe_error_type,
+                error_message=safe_error_message,
+                classification=classification_from_error_info(classified_error_info),
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
+        runtime_events.log_chat_error_persist_failed(logger, conversation_id, redact_text(str(e)), exc_info=True)

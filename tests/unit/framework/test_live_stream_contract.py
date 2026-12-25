@@ -4,9 +4,9 @@ from pathlib import Path
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.progress import ArtifactProgress, ArtifactResultDelta
-from framework.live_content import get_live_stream_content_type, validate_live_stream_content_type
-from framework.tools.progress import ToolProgress, ToolResultDelta
+from agentflow_core.artifacts.progress import ArtifactProgress, ArtifactResultDelta
+from agentflow_core.live_content import get_live_stream_content_type, validate_live_stream_content_type
+from agentflow_core.tools.progress import ToolProgress, ToolResultDelta
 
 ENVIRONMENT_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "live_stream_contract.json"
 

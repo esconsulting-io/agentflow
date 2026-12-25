@@ -4,16 +4,16 @@ import uuid
 import litellm
 import pytest
 
-from framework.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
-from framework.context.attached_document import attached_document
-from framework.context.document_rendering import AttachedDocument
-from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
-from framework.context.turn_input import (
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context.document_rendering import AttachedDocument
+from agentflow_core.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from agentflow_core.context.turn_input import (
     build_turn_input_artifact,
     defer_next_attached_document,
     extract_turn_input_content,
 )
-from framework.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
 
 
 def _attachment(
@@ -324,7 +324,7 @@ def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():
 
 @pytest.mark.asyncio
 async def test_fit_preserves_recent_small_files_and_skips_nonshrinking_retrieval_notices():
-    from framework.agents.context_window import fit_attachment_context
+    from agentflow_core.agents.context_window import fit_attachment_context
 
     def file(body):
         return {

@@ -1,0 +1,1488 @@
+"""Slack Agent integration persistence and OAuth helpers.
+
+This module intentionally talks to Slack's product APIs directly for native
+AgentFlow Slack app installs. When no native install is available, it can also
+consume the shared integration-grant availability contract so users do not have
+to reconnect Slack in AgentFlow after connecting it in another participating
+platform.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+import contextlib
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode, urlsplit
+import uuid
+
+import httpx
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError, ProgrammingError
+
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import settings
+from agentflow_core.database import slack_event_receipts as event_receipts
+from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import (
+    Agent,
+    SlackBot,
+    SlackEventReceipt,
+    SlackInstallation,
+    SlackThreadBinding,
+    SlackUserLink,
+)
+from agentflow_core.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
+from agentflow_core.models.slack_provisioning import PROVISIONING_KEY, SlackProvisioningStatus
+from agentflow_core.oauth.flow_states import consume_flow_state, new_flow_state
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.grant_requirements import (
+    SharedIntegrationGrantRequirement,
+    register_shared_integration_requirement,
+)
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.security.redaction import exception_log_data, redact_value
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = get_logger()
+
+SLACK_OAUTH_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize"
+SLACK_OAUTH_ACCESS_URL = "https://slack.com/api/oauth.v2.access"
+SLACK_AUTH_TEST_URL = "https://slack.com/api/auth.test"
+SLACK_OAUTH_STATE_TTL_SECONDS = 10 * 60
+SLACK_APP_INTEGRATION_ID = "slack_agent"
+DEFAULT_SLACK_BOT_ID = uuid.uuid5(uuid.NAMESPACE_URL, "agentflow:slack:default")
+SLACK_SHARED_PROVIDER_ID = "slack"
+register_shared_integration_requirement(
+    SharedIntegrationGrantRequirement(
+        provider_id=SLACK_SHARED_PROVIDER_ID,
+        capabilities=INTEGRATION_SPECS[SLACK_APP_INTEGRATION_ID].capabilities,
+    )
+)
+SLACK_CLIENT_ID_FIELD = "client_id"
+SLACK_CLIENT_SECRET_FIELD = "client_secret"
+SLACK_SIGNING_SECRET_FIELD = "signing_secret"
+SLACK_APP_TOKEN_FIELD = "app_token"
+_SLACK_APP_REQUIRED_FIELDS = (
+    SLACK_CLIENT_ID_FIELD,
+    SLACK_CLIENT_SECRET_FIELD,
+    SLACK_SIGNING_SECRET_FIELD,
+)
+_LOCAL_HTTP_REDIRECT_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_UNSET = object()
+
+
+class SlackIntegrationError(RuntimeError):
+    """Base error for Slack integration operations."""
+
+
+class SlackOAuthRedirectUriError(ValueError):
+    """Raised when a supplied Slack OAuth redirect URI is not allowed."""
+
+
+class SlackAppNotConfiguredError(ValueError):
+    """Raised when a tenant has not configured the optional native Slack app."""
+
+
+class SlackInstallationNotFoundError(SlackIntegrationError):
+    """Raised when the tenant has no matching Slack workspace installation."""
+
+
+class SlackInstallationDisabledError(SlackIntegrationError):
+    """Raised when a Slack workspace installation exists but is disabled."""
+
+
+class SlackUserLinkAssignmentConflictError(SlackIntegrationError):
+    """Raised when an admin link would violate one-to-one workspace ownership."""
+
+
+@dataclass(frozen=True)
+class SlackInstallationTokens:
+    """Decrypted Slack tokens for direct Slack API calls."""
+
+    bot_token: str
+    user_token: str | None = None
+
+
+@dataclass(frozen=True)
+class SlackAppSettings:
+    """Tenant-owned Slack app configuration status.
+
+    Secret values stay write-only. ``client_id`` is returned because Slack
+    treats it as an app identifier and admins need to verify which app is wired.
+    """
+
+    client_id: str | None
+    client_id_configured: bool
+    client_secret_configured: bool
+    signing_secret_configured: bool
+    app_token_configured: bool
+    client_secret_last_four: str | None
+    signing_secret_last_four: str | None
+    app_token_last_four: str | None
+    last_tested_at: datetime | None
+    last_test_error: str | None
+    agent_id: str | None = None
+    bot_scopes: tuple[str, ...] = ()
+    is_active: bool = False
+    provisioning: SlackProvisioningStatus | None = None
+
+
+@dataclass(frozen=True)
+class SlackAppCredentials:
+    """Decrypted tenant Slack app credentials for OAuth and HTTP verification."""
+
+    client_id: str
+    client_secret: str
+    signing_secret: str
+    app_token: str | None = None
+
+
+@dataclass(frozen=True)
+class SlackInstallationTestResult:
+    """Result of validating a saved Slack workspace token against Slack."""
+
+    slack_team_id: str
+    ok: bool
+    tested_at: datetime
+    team: str | None = None
+    team_id: str | None = None
+    user_id: str | None = None
+    bot_id: str | None = None
+    error: str | None = None
+
+
+def _normalize_non_empty(value: str, *, field_name: str, max_length: int | None = None) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} is required")
+    normalized = value.strip()
+    if max_length is not None and len(normalized) > max_length:
+        raise ValueError(f"{field_name} cannot exceed {max_length} characters")
+    return normalized
+
+
+def _normalize_optional(value: str | None, *, max_length: int | None = None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        return None
+    if max_length is not None and len(normalized) > max_length:
+        raise ValueError(f"Value cannot exceed {max_length} characters")
+    return normalized
+
+
+def _normalize_email(email: str | None) -> str | None:
+    if not isinstance(email, str):
+        return None
+    normalized = email.strip().lower()
+    return normalized or None
+
+
+def _resolve_oauth_redirect_uri(redirect_uri: str | None) -> str | None:
+    normalized = _normalize_optional(redirect_uri, max_length=2048)
+    if normalized is None:
+        return None
+    try:
+        parsed = urlsplit(normalized)
+    except ValueError as exc:
+        raise SlackOAuthRedirectUriError("redirect_uri must be a valid URL") from exc
+    if parsed.scheme not in {"http", "https"}:
+        raise SlackOAuthRedirectUriError("redirect_uri must use http or https")
+    if not parsed.hostname:
+        raise SlackOAuthRedirectUriError("redirect_uri must include a host")
+    if parsed.username or parsed.password:
+        raise SlackOAuthRedirectUriError("redirect_uri must not include credentials")
+    if parsed.fragment:
+        raise SlackOAuthRedirectUriError("redirect_uri must not include a fragment")
+    if parsed.scheme == "http" and parsed.hostname.lower() not in _LOCAL_HTTP_REDIRECT_HOSTS:
+        raise SlackOAuthRedirectUriError("redirect_uri must use https; http is allowed only for localhost")
+    return normalized
+
+
+def _normalize_scopes(scopes: str | Iterable[str] | None) -> list[str]:
+    if scopes is None:
+        return []
+    parts = scopes.replace(",", " ").split() if isinstance(scopes, str) else [str(scope) for scope in scopes]
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for scope in parts:
+        cleaned = scope.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        normalized.append(cleaned)
+    return normalized
+
+
+def _token_fingerprint(token: str | None) -> str | None:
+    normalized = _normalize_optional(token)
+    if normalized is None:
+        return None
+    return credential_fingerprint(normalized)
+
+
+def _token_last_four(token: str | None) -> str | None:
+    normalized = _normalize_optional(token)
+    if normalized is None:
+        return None
+    return normalized[-4:]
+
+
+def _credential_metadata(value: str) -> tuple[str, str]:
+    stripped = _normalize_non_empty(value, field_name="credential")
+    return stripped[-4:], credential_fingerprint(stripped)
+
+
+def _credentials_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    return {}
+
+
+def _metadata_last_four(metadata: dict[str, Any], field_id: str) -> str | None:
+    field_metadata = metadata.get(field_id)
+    if not isinstance(field_metadata, dict):
+        return None
+    last_four = field_metadata.get("last_four")
+    return last_four if isinstance(last_four, str) and last_four else None
+
+
+_SENSITIVE_RESPONSE_KEYS = frozenset(
+    {
+        "access_token",
+        "bot_access_token",
+        "refresh_token",
+        "token",
+        "url",
+        "configuration_url",
+    }
+)
+
+
+def _sanitize_slack_metadata(value: Any) -> Any:
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        for key, item in value.items():
+            if str(key).lower() in _SENSITIVE_RESPONSE_KEYS:
+                continue
+            sanitized[key] = _sanitize_slack_metadata(item)
+        return sanitized
+    if isinstance(value, list):
+        return [_sanitize_slack_metadata(item) for item in value]
+    return value
+
+
+def _slack_api_error_message(payload: dict[str, Any], *, default: str = "Slack API request failed") -> str:
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    return default
+
+
+class SlackIntegrationService:
+    """Tenant-scoped Slack installation, identity, and event persistence."""
+
+    def __init__(self, *, bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> None:
+        self.bot_id = bot_id
+        self._encryption = None
+
+    async def list_bots(self, *, tenant_id: str, session: AsyncSession | None = None) -> list[SlackBot]:
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as read_session:
+            rows = await read_session.execute(sa.select(SlackBot).order_by(SlackBot.name, SlackBot.id))
+            return list(rows.scalars())
+
+    async def require_bot(self, *, tenant_id: str, session: AsyncSession | None = None) -> SlackBot:
+        async with self._database_for_tenant(tenant_id) as db, session_scope(db, session) as read_session:
+            bot = await read_session.get(SlackBot, self.bot_id)
+            if bot is None:
+                raise SlackAppNotConfiguredError("Slack bot not found.")
+            return bot
+
+    async def save_bot(
+        self,
+        *,
+        tenant_id: str,
+        agent_id: str,
+        name: str,
+        commands: list[str],
+        bot_scopes: list[str],
+        is_active: bool,
+        updated_by_user_id: str,
+        session: AsyncSession | None = None,
+    ) -> SlackBot:
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            agent = await session.get(Agent, agent_id)
+            if agent is None or not agent.is_live:
+                raise ValueError("Select an active agent in this tenant.")
+            bot = await session.get(SlackBot, self.bot_id, with_for_update=True)
+            required_scopes = [scope for scope in bot_scopes if scope != "commands" or commands]
+            if commands and "commands" not in required_scopes:
+                required_scopes.append("commands")
+            if bot is None:
+                bot = SlackBot(id=self.bot_id, created_by_user_id=updated_by_user_id)
+                session.add(bot)
+            elif (bot.name, bot.commands, bot.bot_scopes) != (name, commands, required_scopes):
+                metadata = _credentials_dict(bot.credentials_metadata)
+                if PROVISIONING_KEY in metadata:
+                    provisioning = SlackProvisioningStatus.model_validate(metadata[PROVISIONING_KEY])
+                    if provisioning.stage == "creating":
+                        raise ValueError("Slack app creation is in progress; wait before editing its configuration.")
+                    if provisioning.stage == "configured":
+                        metadata[PROVISIONING_KEY] = provisioning.model_copy(update={"stage": "created"}).model_dump()
+                        bot.credentials_metadata = metadata
+            bot.agent_id = agent_id
+            bot.name = name
+            bot.commands = commands
+            bot.bot_scopes = required_scopes
+            bot.is_active = is_active
+            bot.updated_by_user_id = updated_by_user_id
+            await session.flush()
+            await session.refresh(bot)
+            return bot
+
+    def _get_encryption(self):
+        if self._encryption is None:
+            try:
+                self._encryption = get_encryption_service()
+            except ValueError as exc:
+                logger.warning(
+                    "Encryption service not available for Slack installation storage",
+                    event="slack_integration.encryption_unavailable",
+                    data=exception_log_data(exc),
+                )
+                raise ValueError(
+                    "ENCRYPTION_KEY environment variable must be set to store Slack installation tokens."
+                ) from exc
+        return self._encryption
+
+    @contextlib.asynccontextmanager
+    async def _database_for_tenant(self, tenant_id: str):
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        async with tenant_context(tenant):
+            yield await get_database()
+
+    def _encrypt_token(self, token: str | None) -> str | None:
+        normalized = _normalize_optional(token)
+        if normalized is None:
+            return None
+        return self._get_encryption().encrypt(normalized)
+
+    def _decrypt_token(self, encrypted_token: str | None, *, field_name: str) -> str | None:
+        if not encrypted_token:
+            return None
+        try:
+            token = self._get_encryption().decrypt(encrypted_token).strip()
+        except ValueError as exc:
+            raise RuntimeError(f"Slack {field_name} could not be decrypted.") from exc
+        if not token:
+            raise RuntimeError(f"Slack {field_name} decrypted to an empty value.")
+        return token
+
+    async def get_app_settings(self, *, tenant_id: str, session: AsyncSession | None = None) -> SlackAppSettings:
+        row = await self._get_slack_app_row(tenant_id, session=session)
+        if row is None:
+            return SlackAppSettings(
+                client_id=None,
+                client_id_configured=False,
+                client_secret_configured=False,
+                signing_secret_configured=False,
+                app_token_configured=False,
+                client_secret_last_four=None,
+                signing_secret_last_four=None,
+                app_token_last_four=None,
+                last_tested_at=None,
+                last_test_error=None,
+            )
+
+        encrypted_credentials = _credentials_dict(row.encrypted_credentials)
+        metadata = _credentials_dict(row.credentials_metadata)
+        client_id = self._decrypt_integration_field(
+            encrypted_credentials.get(SLACK_CLIENT_ID_FIELD),
+            field_name=SLACK_CLIENT_ID_FIELD,
+        )
+        return SlackAppSettings(
+            client_id=client_id,
+            client_id_configured=SLACK_CLIENT_ID_FIELD in encrypted_credentials,
+            client_secret_configured=SLACK_CLIENT_SECRET_FIELD in encrypted_credentials,
+            signing_secret_configured=SLACK_SIGNING_SECRET_FIELD in encrypted_credentials,
+            app_token_configured=SLACK_APP_TOKEN_FIELD in encrypted_credentials,
+            client_secret_last_four=_metadata_last_four(metadata, SLACK_CLIENT_SECRET_FIELD),
+            signing_secret_last_four=_metadata_last_four(metadata, SLACK_SIGNING_SECRET_FIELD),
+            app_token_last_four=_metadata_last_four(metadata, SLACK_APP_TOKEN_FIELD),
+            last_tested_at=row.last_tested_at,
+            last_test_error=row.last_test_error,
+            agent_id=str(row.agent_id),
+            bot_scopes=tuple(row.bot_scopes),
+            is_active=bool(row.is_active),
+            provisioning=(
+                SlackProvisioningStatus.model_validate(metadata[PROVISIONING_KEY])
+                if PROVISIONING_KEY in metadata
+                else None
+            ),
+        )
+
+    async def save_app_settings(
+        self,
+        *,
+        tenant_id: str,
+        updated_by_user_id: str,
+        client_id: str | None | object = _UNSET,
+        client_secret: str | None | object = _UNSET,
+        signing_secret: str | None | object = _UNSET,
+        app_token: str | None | object = _UNSET,
+        session: AsyncSession | None = None,
+    ) -> SlackAppSettings:
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        updated_by = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
+        updates = {
+            SLACK_CLIENT_ID_FIELD: client_id,
+            SLACK_CLIENT_SECRET_FIELD: client_secret,
+            SLACK_SIGNING_SECRET_FIELD: signing_secret,
+            SLACK_APP_TOKEN_FIELD: app_token,
+        }
+
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as write_session:
+            result = await write_session.execute(
+                sa.select(SlackBot)
+                .where(
+                    sa.and_(
+                        SlackBot.id == self.bot_id,
+                    )
+                )
+                .with_for_update()
+            )
+            row = result.scalar_one_or_none()
+            encrypted_credentials = _credentials_dict(row.encrypted_credentials if row is not None else {})
+            metadata = _credentials_dict(row.credentials_metadata if row is not None else {})
+
+            if any(value is not _UNSET for value in updates.values()):
+                # Explicit credential edits take ownership away from automatic app provisioning.
+                metadata.pop(PROVISIONING_KEY, None)
+
+            for field_id, raw_value in updates.items():
+                if raw_value is _UNSET:
+                    continue
+                if raw_value is None:
+                    encrypted_credentials.pop(field_id, None)
+                    metadata.pop(field_id, None)
+                    continue
+                if not isinstance(raw_value, str):
+                    raise ValueError(f"{field_id} must be a string or null")
+                value = _normalize_non_empty(
+                    raw_value,
+                    field_name=field_id,
+                    max_length=4096 if field_id != SLACK_CLIENT_ID_FIELD else 255,
+                )
+                encrypted_credentials[field_id] = self._get_encryption().encrypt(value)
+                last_four, fingerprint = _credential_metadata(value)
+                metadata[field_id] = {"last_four": last_four, "fingerprint": fingerprint}
+
+            if row is None:
+                if self.bot_id != DEFAULT_SLACK_BOT_ID:
+                    raise SlackAppNotConfiguredError("Create the Slack bot binding before saving credentials.")
+                row = SlackBot(
+                    id=self.bot_id,
+                    agent_id=(
+                        await write_session.execute(sa.select(Agent.id).where(Agent.name == MAIN_AGENT_NAME))
+                    ).scalar_one(),
+                    name="Default Slack bot",
+                    bot_scopes=_normalize_scopes(settings.SLACK_BOT_SCOPES),
+                    encrypted_credentials=encrypted_credentials,
+                    credentials_metadata=metadata,
+                    is_active=True,
+                    created_by_user_id=updated_by,
+                    updated_by_user_id=updated_by,
+                )
+                write_session.add(row)
+            else:
+                row.encrypted_credentials = encrypted_credentials
+                row.credentials_metadata = metadata
+                row.updated_by_user_id = updated_by
+            try:
+                await write_session.flush()
+            except IntegrityError as exc:
+                if constraint_name(exc) != "uq_slack_bots_client":
+                    raise
+                raise ValueError("This Slack application already belongs to another bot binding.") from exc
+
+        return await self.get_app_settings(tenant_id=tenant, session=session)
+
+    async def get_app_credentials(self, *, tenant_id: str) -> SlackAppCredentials:
+        row = await self._get_slack_app_row(tenant_id)
+        if row is None:
+            raise SlackAppNotConfiguredError("Slack app credentials are not configured for this tenant.")
+        encrypted_credentials = _credentials_dict(row.encrypted_credentials)
+        missing = [field_id for field_id in _SLACK_APP_REQUIRED_FIELDS if field_id not in encrypted_credentials]
+        if missing:
+            raise SlackAppNotConfiguredError("Slack app credentials are not configured for this tenant.")
+
+        client_id = self._decrypt_required_integration_field(encrypted_credentials, SLACK_CLIENT_ID_FIELD)
+        client_secret = self._decrypt_required_integration_field(encrypted_credentials, SLACK_CLIENT_SECRET_FIELD)
+        signing_secret = self._decrypt_required_integration_field(encrypted_credentials, SLACK_SIGNING_SECRET_FIELD)
+        app_token = self._decrypt_integration_field(
+            encrypted_credentials.get(SLACK_APP_TOKEN_FIELD),
+            field_name=SLACK_APP_TOKEN_FIELD,
+        )
+        return SlackAppCredentials(
+            client_id=client_id,
+            client_secret=client_secret,
+            signing_secret=signing_secret,
+            app_token=app_token,
+        )
+
+    async def get_app_signing_secret(self, *, tenant_id: str) -> str | None:
+        row = await self._get_slack_app_row(tenant_id)
+        if row is None:
+            return None
+        encrypted_credentials = _credentials_dict(row.encrypted_credentials)
+        return self._decrypt_integration_field(
+            encrypted_credentials.get(SLACK_SIGNING_SECRET_FIELD),
+            field_name=SLACK_SIGNING_SECRET_FIELD,
+        )
+
+    async def build_oauth_authorize_url(self, *, tenant_id: str, state: str, redirect_uri: str | None = None) -> str:
+        app_credentials = await self.get_app_credentials(tenant_id=tenant_id)
+        bot = await self.require_bot(tenant_id=tenant_id)
+        scopes = ",".join(bot.bot_scopes) if bool(bot.bot_scopes) else _normalize_optional(settings.SLACK_BOT_SCOPES)
+        if scopes is None:
+            raise ValueError("SLACK_BOT_SCOPES must include the bot scopes requested from Slack.")
+
+        params: dict[str, str] = {
+            "client_id": app_credentials.client_id,
+            "scope": scopes,
+            "state": _normalize_non_empty(state, field_name="state", max_length=512),
+        }
+        resolved_redirect_uri = _resolve_oauth_redirect_uri(redirect_uri)
+        if resolved_redirect_uri:
+            params["redirect_uri"] = resolved_redirect_uri
+        user_scopes = _normalize_optional(settings.SLACK_USER_SCOPES)
+        if user_scopes:
+            requested_user_scopes = {scope.strip() for scope in user_scopes.split(",")}
+            conflicting_scopes = requested_user_scopes & {"openid", "profile", "email"}
+            if conflicting_scopes:
+                raise ValueError(
+                    "Sign in with Slack scopes must use the separate Slack user-linking OpenID Connect flow."
+                )
+            params["user_scope"] = user_scopes
+        return f"{SLACK_OAUTH_AUTHORIZE_URL}?{urlencode(params)}"
+
+    async def create_oauth_state(
+        self,
+        *,
+        tenant_id: str,
+        admin_user_id: str,
+        redirect_uri: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> str:
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        admin = _normalize_non_empty(admin_user_id, field_name="admin_user_id", max_length=255)
+        now = utc_now_aware()
+        expires_at = now + timedelta(seconds=SLACK_OAUTH_STATE_TTL_SECONDS)
+
+        async with self._database_for_tenant(tenant) as db:
+            # Each attempt is its own transaction: a state collision rolls it back.
+            for attempt in range(3):
+                state = new_slack_oauth_state()
+                try:
+                    async with write_scope(db, session) as write_session:
+                        if attempt == 0 and await write_session.get(SlackBot, self.bot_id) is None:
+                            raise SlackAppNotConfiguredError("Slack bot not found.")
+                        write_session.add(
+                            new_flow_state(
+                                kind="slack_install",
+                                state=state,
+                                bot_id=self.bot_id,
+                                user_id=admin,
+                                redirect_uri=_resolve_oauth_redirect_uri(redirect_uri),
+                                expires_at=expires_at,
+                                created_at=now,
+                            )
+                        )
+                        await write_session.flush()
+                    return state
+                except IntegrityError:
+                    if session is not None:  # The caller's transaction is aborted; it cannot retry here.
+                        raise
+            raise RuntimeError("Could not create a unique Slack OAuth state.")
+
+    async def consume_oauth_state(
+        self,
+        *,
+        tenant_id: str,
+        admin_user_id: str,
+        state: str,
+        redirect_uri: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> None:
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        admin = _normalize_non_empty(admin_user_id, field_name="admin_user_id", max_length=255)
+        normalized_state = _normalize_non_empty(state, field_name="state", max_length=512)
+        expected_redirect_uri = _resolve_oauth_redirect_uri(redirect_uri)
+        now = utc_now_aware()
+
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
+            consumed = await consume_flow_state(
+                session,
+                kind="slack_install",
+                state=normalized_state,
+                now=now,
+                # The state row lives in the tenant's own database (`_database_for_tenant`), so the tenant is bound.
+                bound_to={
+                    "bot_id": self.bot_id,
+                    "user_id": admin,
+                    "redirect_uri": expected_redirect_uri,
+                },
+            )
+            if consumed is None:
+                raise ValueError("Invalid or expired Slack OAuth state.")
+
+    async def exchange_oauth_code(
+        self,
+        *,
+        tenant_id: str,
+        code: str,
+        installed_by_user_id: str,
+        redirect_uri: str | None = None,
+    ) -> SlackInstallation:
+        app_credentials = await self.get_app_credentials(tenant_id=tenant_id)
+
+        payload: dict[str, str] = {
+            "client_id": app_credentials.client_id,
+            "client_secret": app_credentials.client_secret,
+            "code": _normalize_non_empty(code, field_name="code", max_length=1024),
+        }
+        resolved_redirect_uri = _resolve_oauth_redirect_uri(redirect_uri)
+        if resolved_redirect_uri:
+            payload["redirect_uri"] = resolved_redirect_uri
+
+        try:
+            async with create_http_client(timeout=15) as client:
+                response = await client.post(SLACK_OAUTH_ACCESS_URL, data=payload)
+                response.raise_for_status()
+                response_payload = response.json()
+        except httpx.HTTPError as exc:
+            raise SlackIntegrationError("Slack OAuth exchange request failed.") from exc
+        except ValueError as exc:
+            raise SlackIntegrationError("Slack OAuth exchange returned a malformed response.") from exc
+        if not isinstance(response_payload, dict):
+            raise SlackIntegrationError("Slack OAuth exchange returned a malformed response.")
+        if response_payload.get("ok") is not True:
+            raise SlackIntegrationError(
+                _slack_api_error_message(response_payload, default="Slack OAuth exchange failed")
+            )
+
+        return await self.save_installation_from_oauth_response(
+            tenant_id=tenant_id,
+            oauth_response=response_payload,
+            installed_by_user_id=installed_by_user_id,
+        )
+
+    async def save_installation_from_oauth_response(
+        self,
+        *,
+        tenant_id: str,
+        oauth_response: JsonObject,
+        installed_by_user_id: str,
+    ) -> SlackInstallation:
+        team = oauth_response.get("team")
+        enterprise = oauth_response.get("enterprise")
+        authed_user = oauth_response.get("authed_user")
+        return await self.save_installation(
+            tenant_id=tenant_id,
+            slack_team_id=(team or {}).get("id") if isinstance(team, dict) else None,
+            slack_team_name=(team or {}).get("name") if isinstance(team, dict) else None,
+            slack_enterprise_id=(enterprise or {}).get("id") if isinstance(enterprise, dict) else None,
+            slack_enterprise_name=(enterprise or {}).get("name") if isinstance(enterprise, dict) else None,
+            app_id=oauth_response.get("app_id"),
+            bot_user_id=oauth_response.get("bot_user_id"),
+            bot_token=oauth_response.get("access_token"),
+            user_token=(authed_user or {}).get("access_token") if isinstance(authed_user, dict) else None,
+            bot_scopes=oauth_response.get("scope"),
+            user_scopes=(authed_user or {}).get("scope") if isinstance(authed_user, dict) else None,
+            installed_by_slack_user_id=(authed_user or {}).get("id") if isinstance(authed_user, dict) else None,
+            installed_by_user_id=installed_by_user_id,
+            incoming_webhook=oauth_response.get("incoming_webhook"),
+            response_metadata=redact_value(oauth_response),
+        )
+
+    async def save_installation(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str | None,
+        bot_token: str | None,
+        installed_by_user_id: str,
+        slack_team_name: str | None = None,
+        slack_enterprise_id: str | None = None,
+        slack_enterprise_name: str | None = None,
+        app_id: str | None = None,
+        bot_user_id: str | None = None,
+        user_token: str | None = None,
+        bot_scopes: str | Iterable[str] | None = None,
+        user_scopes: str | Iterable[str] | None = None,
+        installed_by_slack_user_id: str | None = None,
+        incoming_webhook: JsonObject | None = None,
+        response_metadata: JsonObject | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackInstallation:
+        team_id = _normalize_non_empty(slack_team_id or "", field_name="slack_team_id", max_length=64)
+        encrypted_bot_token = self._encrypt_token(bot_token)
+        if encrypted_bot_token is None:
+            raise ValueError("bot_token is required")
+        encrypted_user_token = self._encrypt_token(user_token)
+
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            result = await session.execute(
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
+            )
+            installation = result.scalar_one_or_none()
+
+            if installation is None:
+                installation = SlackInstallation(
+                    bot_id=self.bot_id,
+                    slack_team_id=team_id,
+                    created_at=utc_now_aware(),
+                )
+                session.add(installation)
+
+            installation.slack_team_name = _normalize_optional(slack_team_name, max_length=255)
+            installation.slack_enterprise_id = _normalize_optional(slack_enterprise_id, max_length=64)
+            installation.slack_enterprise_name = _normalize_optional(slack_enterprise_name, max_length=255)
+            installation.app_id = _normalize_optional(app_id, max_length=64)
+            installation.bot_user_id = _normalize_optional(bot_user_id, max_length=64)
+            installation.installed_by_slack_user_id = _normalize_optional(installed_by_slack_user_id, max_length=64)
+            installation.installed_by_user_id = _normalize_non_empty(
+                installed_by_user_id,
+                field_name="installed_by_user_id",
+                max_length=255,
+            )
+            installation.encrypted_bot_token = encrypted_bot_token
+            installation.encrypted_user_token = encrypted_user_token
+            installation.bot_token_fingerprint = _token_fingerprint(bot_token)
+            installation.bot_token_last_four = _token_last_four(bot_token)
+            installation.user_token_fingerprint = _token_fingerprint(user_token)
+            installation.user_token_last_four = _token_last_four(user_token)
+            installation.bot_scopes = _normalize_scopes(bot_scopes)
+            installation.user_scopes = _normalize_scopes(user_scopes)
+            installation.incoming_webhook = (
+                _sanitize_slack_metadata(incoming_webhook) if isinstance(incoming_webhook, dict) else None
+            )
+            installation.response_metadata = (
+                _sanitize_slack_metadata(response_metadata) if isinstance(response_metadata, dict) else {}
+            )
+            installation.archived_at = None
+            installation.updated_at = utc_now_aware()
+
+            await session.flush()
+            await session.refresh(installation)
+            return installation
+
+    async def _get_slack_app_row(self, tenant_id: str, *, session: AsyncSession | None = None) -> SlackBot | None:
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        async with self._database_for_tenant(tenant) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
+                        sa.select(SlackBot).where(
+                            sa.and_(
+                                SlackBot.id == self.bot_id,
+                            )
+                        )
+                    )
+                    return result.scalar_one_or_none()
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    logger.debug(f"slack_bots table not found. No Slack app settings for {tenant}.")
+                    return None
+                raise
+
+    def _decrypt_required_integration_field(self, encrypted_credentials: dict[str, Any], field_id: str) -> str:
+        value = self._decrypt_integration_field(encrypted_credentials.get(field_id), field_name=field_id)
+        if value is None:
+            raise ValueError("Slack app credentials are not configured for this tenant.")
+        return value
+
+    def _decrypt_integration_field(self, encrypted_value: Any, *, field_name: str) -> str | None:
+        if encrypted_value is None:
+            return None
+        if not isinstance(encrypted_value, str) or not encrypted_value:
+            raise RuntimeError(f"Slack app credential {field_name} is malformed.")
+        try:
+            value = self._get_encryption().decrypt(encrypted_value).strip()
+        except ValueError as exc:
+            raise RuntimeError(f"Slack app credential {field_name} could not be decrypted.") from exc
+        if not value:
+            raise RuntimeError(f"Slack app credential {field_name} decrypted to an empty value.")
+        return value
+
+    async def list_installations(
+        self, *, tenant_id: str, include_disabled: bool = False, session: AsyncSession | None = None
+    ) -> list[SlackInstallation]:
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    query = (
+                        sa.select(SlackInstallation)
+                        .where(SlackInstallation.bot_id == self.bot_id)
+                        .order_by(SlackInstallation.updated_at.desc())
+                    )
+                    if not include_disabled:
+                        query = query.where(SlackInstallation.live())
+                    result = await read_session.execute(query)
+                    return list(result.scalars().all())
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return []
+                raise
+
+    async def get_installation(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        include_disabled: bool = False,
+        session: AsyncSession | None = None,
+    ) -> SlackInstallation | None:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    query = (
+                        sa.select(SlackInstallation)
+                        .where(SlackInstallation.bot_id == self.bot_id)
+                        .where(SlackInstallation.slack_team_id == team_id)
+                    )
+                    if not include_disabled:
+                        query = query.where(SlackInstallation.live())
+                    result = await read_session.execute(query)
+                    return result.scalar_one_or_none()
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return None
+                raise
+
+    async def require_enabled_installation(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> SlackInstallation:
+        bot = await self.require_bot(tenant_id=tenant_id, session=session)
+        if not bool(bot.is_active):
+            raise SlackInstallationDisabledError("Slack bot is disabled.")
+        installation = await self.get_installation(
+            tenant_id=tenant_id,
+            slack_team_id=slack_team_id,
+            include_disabled=True,
+            session=session,
+        )
+        if installation is None:
+            raise SlackInstallationNotFoundError(f"Slack workspace {slack_team_id!r} is not installed.")
+        if installation.archived_at is not None:
+            raise SlackInstallationDisabledError(f"Slack workspace {slack_team_id!r} is disabled.")
+        return installation
+
+    def _decrypt_installation_tokens(
+        self,
+        *,
+        slack_team_id: str,
+        encrypted_bot_token: str | None,
+        encrypted_user_token: str | None,
+    ) -> SlackInstallationTokens:
+        bot_token = self._decrypt_token(encrypted_bot_token, field_name="bot token")
+        if bot_token is None:
+            raise RuntimeError(f"Slack workspace {slack_team_id!r} is missing its bot token.")
+        return SlackInstallationTokens(
+            bot_token=bot_token,
+            user_token=self._decrypt_token(encrypted_user_token, field_name="user token"),
+        )
+
+    async def get_installation_tokens(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> SlackInstallationTokens:
+        installation = await self.require_enabled_installation(
+            tenant_id=tenant_id, slack_team_id=slack_team_id, session=session
+        )
+        return self._decrypt_installation_tokens(
+            slack_team_id=slack_team_id,
+            encrypted_bot_token=installation.encrypted_bot_token,
+            encrypted_user_token=installation.encrypted_user_token,
+        )
+
+    async def get_enabled_installation_tokens_by_team(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_ids: Iterable[str],
+        session: AsyncSession | None = None,
+    ) -> dict[str, SlackInstallationTokens]:
+        team_ids = sorted(
+            {_normalize_non_empty(team_id, field_name="slack_team_id", max_length=64) for team_id in slack_team_ids}
+        )
+        if not team_ids:
+            return {}
+
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
+                        sa.select(
+                            SlackInstallation.slack_team_id,
+                            SlackInstallation.live().label("live"),
+                            SlackInstallation.encrypted_bot_token,
+                            SlackInstallation.encrypted_user_token,
+                        )
+                        .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
+                        .where(
+                            SlackBot.is_active,
+                            SlackInstallation.bot_id == self.bot_id,
+                            SlackInstallation.slack_team_id.in_(team_ids),
+                        )
+                    )
+                    installations_by_team = {row.slack_team_id: row for row in result.all()}
+            except ProgrammingError as exc:
+                if session is not None or sqlstate(exc) != PG_UNDEFINED_TABLE:
+                    raise
+                installations_by_team = {}
+
+        for team_id in team_ids:
+            installation = installations_by_team.get(team_id)
+            if installation is None:
+                raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
+            if not installation.live:
+                raise SlackInstallationDisabledError(f"Slack workspace {team_id!r} is disabled.")
+
+        return {
+            team_id: self._decrypt_installation_tokens(
+                slack_team_id=team_id,
+                encrypted_bot_token=installations_by_team[team_id].encrypted_bot_token,
+                encrypted_user_token=installations_by_team[team_id].encrypted_user_token,
+            )
+            for team_id in team_ids
+        }
+
+    async def set_installation_enabled(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        is_enabled: bool,
+        session: AsyncSession | None = None,
+    ) -> SlackInstallation:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            result = await session.execute(
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
+            )
+            installation = result.scalar_one_or_none()
+            if installation is None:
+                raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
+            installation.archived_at = None if is_enabled else utc_now_aware()
+            installation.updated_at = utc_now_aware()
+            await session.flush()
+            await session.refresh(installation)
+            return installation
+
+    async def revoke_installation(
+        self, *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+    ) -> None:
+        """Remove a Slack workspace installation and its encrypted tokens."""
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            result = await session.execute(
+                sa.select(SlackInstallation)
+                .where(SlackInstallation.bot_id == self.bot_id)
+                .where(SlackInstallation.slack_team_id == team_id)
+            )
+            installation = result.scalar_one_or_none()
+            if installation is None:
+                raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
+            await session.delete(installation)
+
+    async def upsert_user_link(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_user_id: str,
+        principal_id: str,
+        email: str | None,
+        display_name: str | None = None,
+        linked_by_user_id: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackUserLink:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        user_id = _normalize_non_empty(slack_user_id, field_name="slack_user_id", max_length=64)
+        normalized_principal_id = _normalize_non_empty(principal_id, field_name="principal_id", max_length=255)
+        try:
+            principal = parse_canonical_principal_id(normalized_principal_id)
+        except ValueError as exc:
+            raise ValueError("principal_id must be a canonical AgentFlow principal ID") from exc
+        if principal.kind != "human":
+            raise ValueError("principal_id must identify a human principal")
+        normalized_email = _normalize_email(email)
+
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            try:
+                link = await bind_workspace_identity(
+                    session,
+                    team_id=team_id,
+                    slack_user_id=user_id,
+                    principal_id=normalized_principal_id,
+                    linked_by=_normalize_optional(linked_by_user_id, max_length=255),
+                    refresh_profile=True,
+                    email=normalized_email,
+                    display_name=_normalize_optional(display_name, max_length=255),
+                )
+            except WorkspaceIdentityConflict as exc:
+                raise SlackUserLinkAssignmentConflictError(
+                    "The Slack user or principal is already linked to another identity in this workspace."
+                ) from exc
+            return link
+
+    async def deactivate_user_link(
+        self,
+        *,
+        tenant_id: str,
+        link_id: uuid.UUID,
+        updated_by_user_id: str,
+        session: AsyncSession | None = None,
+    ) -> bool:
+        """Deactivate a workspace link accessible through this bot's installations."""
+        actor = _normalize_non_empty(updated_by_user_id, field_name="updated_by_user_id", max_length=255)
+        now = utc_now_aware()
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            result = await session.execute(
+                sa.update(SlackUserLink)
+                .where(
+                    SlackUserLink.id == link_id,
+                    SlackUserLink.slack_team_id.in_(
+                        sa.select(SlackInstallation.slack_team_id).where(SlackInstallation.bot_id == self.bot_id)
+                    ),
+                )
+                .values(
+                    # Unlinking an already unlinked row keeps when it was first archived.
+                    archived_at=sa.func.coalesce(SlackUserLink.__table__.c.archived_at, now),
+                    linked_by_user_id=actor,
+                    updated_at=now,
+                )
+                .returning(SlackUserLink.id)
+            )
+            matched = result.scalar_one_or_none() is not None
+            return matched
+
+    async def find_user_link_by_slack_user(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_user_id: str,
+        session: AsyncSession | None = None,
+    ) -> SlackUserLink | None:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        user_id = _normalize_non_empty(slack_user_id, field_name="slack_user_id", max_length=64)
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    result = await read_session.execute(
+                        sa.select(SlackUserLink).where(
+                            SlackUserLink.slack_team_id == team_id,
+                            SlackUserLink.slack_user_id == user_id,
+                            SlackUserLink.live(),
+                        )
+                    )
+                    return result.scalar_one_or_none()
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return None
+                raise
+
+    async def list_user_links(
+        self, *, tenant_id: str, slack_team_id: str | None = None, session: AsyncSession | None = None
+    ) -> list[SlackUserLink]:
+        team_id = None
+        if slack_team_id is not None:
+            team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    query = sa.select(SlackUserLink).where(SlackUserLink.live())
+                    if team_id is not None:
+                        query = query.where(SlackUserLink.slack_team_id == team_id)
+                    query = query.order_by(SlackUserLink.updated_at.desc())
+                    result = await read_session.execute(query)
+                    return list(result.scalars().all())
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return []
+                raise
+
+    async def record_event_receipt(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_event_id: str,
+        slack_event_type: str | None = None,
+        payload: JsonObject | None = None,
+        session: AsyncSession | None = None,
+    ) -> tuple[SlackEventReceipt, bool]:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
+        event_type = _normalize_optional(slack_event_type, max_length=128)
+
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            result = await event_receipts.claim_receipt(
+                session,
+                bot_id=self.bot_id,
+                team_id=team_id,
+                event_id=event_id,
+                event_type=event_type,
+                payload=payload if payload is not None else {},
+            )
+            return result
+
+    async def mark_event_receipt(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_event_id: str,
+        processing_status: str,
+        error_info: JsonObject | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackEventReceipt | None:
+        event_receipts.validate_processing_status(processing_status)
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        event_id = _normalize_non_empty(slack_event_id, field_name="slack_event_id", max_length=255)
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            receipt = await event_receipts.mark_receipt(
+                session,
+                bot_id=self.bot_id,
+                team_id=team_id,
+                event_id=event_id,
+                status=processing_status,
+                error_info=error_info,
+            )
+            return receipt
+
+    async def get_latest_event_receipt(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str | None = None,
+        processing_status: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackEventReceipt | None:
+        if processing_status is not None:
+            event_receipts.validate_processing_status(processing_status)
+        team_id = None
+        if slack_team_id is not None:
+            team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    return await event_receipts.latest_receipt(
+                        read_session, bot_id=self.bot_id, team_id=team_id, status=processing_status
+                    )
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return None
+                raise
+
+    async def record_app_test_result(
+        self,
+        *,
+        tenant_id: str,
+        tested_at: datetime,
+        error: str | None,
+        session: AsyncSession | None = None,
+    ) -> None:
+        tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+        async with self._database_for_tenant(tenant) as db, write_scope(db, session) as session:
+            result = await session.execute(
+                sa.select(SlackBot).where(
+                    sa.and_(
+                        SlackBot.id == self.bot_id,
+                    )
+                )
+            )
+            row = result.scalar_one_or_none()
+            if row is None:
+                return
+            row.last_tested_at = tested_at
+            row.last_test_error = str(redact_value(error)) if error else None
+
+    async def test_installation_connection(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+    ) -> SlackInstallationTestResult:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        tested_at = utc_now_aware()
+        try:
+            tokens = await self.get_installation_tokens(tenant_id=tenant_id, slack_team_id=team_id)
+        except SlackIntegrationError:
+            raise
+        except RuntimeError as exc:
+            error = str(exc)
+            await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=error)
+            return SlackInstallationTestResult(slack_team_id=team_id, ok=False, tested_at=tested_at, error=error)
+
+        response_payload: Any
+        try:
+            async with create_http_client(timeout=15) as client:
+                response = await client.post(
+                    SLACK_AUTH_TEST_URL,
+                    headers={"Authorization": f"Bearer {tokens.bot_token}"},
+                )
+                response.raise_for_status()
+                response_payload = response.json()
+        except httpx.HTTPError:
+            error = "Slack auth.test request failed."
+            await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=error)
+            return SlackInstallationTestResult(slack_team_id=team_id, ok=False, tested_at=tested_at, error=error)
+        except ValueError:
+            error = "Slack auth.test returned a malformed response."
+            await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=error)
+            return SlackInstallationTestResult(slack_team_id=team_id, ok=False, tested_at=tested_at, error=error)
+
+        if not isinstance(response_payload, dict):
+            error = "Slack auth.test returned a malformed response."
+            await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=error)
+            return SlackInstallationTestResult(slack_team_id=team_id, ok=False, tested_at=tested_at, error=error)
+
+        if response_payload.get("ok") is not True:
+            error = _slack_api_error_message(response_payload)
+            await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=error)
+            return SlackInstallationTestResult(slack_team_id=team_id, ok=False, tested_at=tested_at, error=error)
+
+        await self.record_app_test_result(tenant_id=tenant_id, tested_at=tested_at, error=None)
+        return SlackInstallationTestResult(
+            slack_team_id=team_id,
+            ok=True,
+            tested_at=tested_at,
+            team=response_payload.get("team") if isinstance(response_payload.get("team"), str) else None,
+            team_id=response_payload.get("team_id") if isinstance(response_payload.get("team_id"), str) else None,
+            user_id=response_payload.get("user_id") if isinstance(response_payload.get("user_id"), str) else None,
+            bot_id=response_payload.get("bot_id") if isinstance(response_payload.get("bot_id"), str) else None,
+        )
+
+    async def get_thread_binding(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_channel_id: str,
+        slack_thread_ts: str,
+        include_archived: bool = False,
+        session: AsyncSession | None = None,
+    ) -> SlackThreadBinding | None:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
+        thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with session_scope(db, session) as read_session:
+                    query = (
+                        sa.select(SlackThreadBinding)
+                        .where(SlackThreadBinding.bot_id == self.bot_id)
+                        .where(
+                            SlackThreadBinding.slack_team_id == team_id,
+                            SlackThreadBinding.slack_channel_id == channel_id,
+                            SlackThreadBinding.slack_thread_ts == thread_ts,
+                        )
+                    )
+                    if not include_archived:
+                        query = query.where(SlackThreadBinding.archived_at.is_(None))
+                    result = await read_session.execute(query)
+                    return result.scalar_one_or_none()
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return None
+                raise
+
+    async def create_thread_binding(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_channel_id: str,
+        slack_thread_ts: str,
+        conversation_id: str,
+        created_by_slack_user_id: str | None = None,
+        created_by_user_id: str | None = None,
+        extra_metadata: JsonObject | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackThreadBinding:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
+        thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
+        normalized_conversation_id = _normalize_non_empty(conversation_id, field_name="conversation_id", max_length=255)
+
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, session) as session:
+            binding = SlackThreadBinding(
+                bot_id=self.bot_id,
+                slack_team_id=team_id,
+                slack_channel_id=channel_id,
+                slack_thread_ts=thread_ts,
+                conversation_id=normalized_conversation_id,
+                created_by_slack_user_id=_normalize_optional(created_by_slack_user_id, max_length=64),
+                created_by_user_id=_normalize_optional(created_by_user_id, max_length=255),
+                extra_metadata=extra_metadata or {},
+            )
+            session.add(binding)
+            await session.flush()
+            await session.refresh(binding)
+            return binding
+
+    async def get_or_create_thread_binding(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_channel_id: str,
+        slack_thread_ts: str,
+        conversation_id: str,
+        created_by_slack_user_id: str | None = None,
+        created_by_user_id: str | None = None,
+        extra_metadata: JsonObject | None = None,
+    ) -> tuple[SlackThreadBinding, bool]:
+        existing = await self.get_thread_binding(
+            tenant_id=tenant_id,
+            slack_team_id=slack_team_id,
+            slack_channel_id=slack_channel_id,
+            slack_thread_ts=slack_thread_ts,
+        )
+        if existing is not None:
+            return existing, False
+        try:
+            return (
+                await self.create_thread_binding(
+                    tenant_id=tenant_id,
+                    slack_team_id=slack_team_id,
+                    slack_channel_id=slack_channel_id,
+                    slack_thread_ts=slack_thread_ts,
+                    conversation_id=conversation_id,
+                    created_by_slack_user_id=created_by_slack_user_id,
+                    created_by_user_id=created_by_user_id,
+                    extra_metadata=extra_metadata,
+                ),
+                True,
+            )
+        except IntegrityError:
+            existing_after_race = await self.get_thread_binding(
+                tenant_id=tenant_id,
+                slack_team_id=slack_team_id,
+                slack_channel_id=slack_channel_id,
+                slack_thread_ts=slack_thread_ts,
+            )
+            if existing_after_race is None:
+                raise
+            return existing_after_race, False
+
+    async def update_thread_binding_metadata(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_id: str,
+        slack_channel_id: str,
+        slack_thread_ts: str,
+        extra_metadata: JsonObject,
+        last_slack_message_ts: str | None = None,
+        session: AsyncSession | None = None,
+    ) -> SlackThreadBinding | None:
+        team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+        channel_id = _normalize_non_empty(slack_channel_id, field_name="slack_channel_id", max_length=64)
+        thread_ts = _normalize_non_empty(slack_thread_ts, field_name="slack_thread_ts", max_length=64)
+        metadata_patch = json_object_arg(extra_metadata, "extra_metadata")
+        normalized_last_message_ts = _normalize_optional(last_slack_message_ts, max_length=64)
+
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with write_scope(db, session) as write_session:
+                    result = await write_session.execute(
+                        sa.select(SlackThreadBinding)
+                        .where(SlackThreadBinding.bot_id == self.bot_id)
+                        .where(
+                            SlackThreadBinding.slack_team_id == team_id,
+                            SlackThreadBinding.slack_channel_id == channel_id,
+                            SlackThreadBinding.slack_thread_ts == thread_ts,
+                            SlackThreadBinding.archived_at.is_(None),
+                        )
+                        .with_for_update()
+                    )
+                    binding = result.scalar_one_or_none()
+                    if binding is None:
+                        return None
+                    existing_metadata = binding.extra_metadata if isinstance(binding.extra_metadata, dict) else {}
+                    binding.extra_metadata = {**existing_metadata, **metadata_patch}
+                    if normalized_last_message_ts is not None:
+                        binding.last_slack_message_ts = normalized_last_message_ts
+                    await write_session.flush()
+                    await write_session.refresh(binding)
+                    return binding
+            except ProgrammingError as exc:
+                if session is None and sqlstate(exc) == PG_UNDEFINED_TABLE:
+                    return None
+                raise
+
+
+@lru_cache(maxsize=256)
+def get_slack_integration_service(bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID) -> SlackIntegrationService:
+    return SlackIntegrationService(bot_id=bot_id)
+
+
+async def resolve_workspace_slack_bot_id(
+    *, tenant_id: str, slack_team_id: str, session: AsyncSession | None = None
+) -> uuid.UUID:
+    """The active bot whose enabled installation serves a workspace for human self-linking.
+
+    User links are keyed by workspace, not bot, so every app installed in the
+    workspace verifies the same Slack identity. The earliest installation is
+    chosen so repeated link attempts present one app consistently.
+    """
+    tenant = _normalize_non_empty(tenant_id, field_name="tenant_id", max_length=255)
+    team_id = _normalize_non_empty(slack_team_id, field_name="slack_team_id", max_length=64)
+    async with tenant_context(tenant):
+        db = await get_database()
+        async with session_scope(db, session) as read_session:
+            bot_id = (
+                await read_session.execute(
+                    sa.select(SlackInstallation.bot_id)
+                    .join(SlackBot, SlackBot.id == SlackInstallation.bot_id)
+                    .where(
+                        SlackInstallation.slack_team_id == team_id,
+                        SlackInstallation.live(),
+                        SlackBot.is_active,
+                    )
+                    .order_by(SlackInstallation.created_at, SlackInstallation.bot_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+    if bot_id is None:
+        raise SlackInstallationNotFoundError(
+            f"Slack workspace {team_id!r} has no enabled installation of an active Slack bot."
+        )
+    return bot_id
+
+
+def new_slack_oauth_state() -> str:
+    return f"slack_{uuid.uuid4().hex}"

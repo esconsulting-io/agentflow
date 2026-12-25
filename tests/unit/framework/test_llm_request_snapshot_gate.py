@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.request_snapshots import llm_request_snapshot_service as snapshot_service
+from agentflow_core.request_snapshots import llm_request_snapshot_service as snapshot_service
 
 
 @pytest.mark.parametrize(

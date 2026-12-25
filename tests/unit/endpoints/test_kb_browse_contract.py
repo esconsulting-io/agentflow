@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import browse
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import browse
 
 
 async def test_browse_content_preserves_source_and_viewer_locator(monkeypatch: pytest.MonkeyPatch) -> None:

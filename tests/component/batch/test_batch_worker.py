@@ -10,22 +10,22 @@ from uuid import UUID
 
 import pytest
 
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
-from framework.batch.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
-from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
-from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION
-from framework.batch.job_store import SubmittedProviderJobClaim
-from framework.batch.provider_batches import ProviderBatchError
-from framework.budget.providers import tenant_budget_context
-from framework.evals import run_job as evaluation_run_job
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
-from framework.observability.metrics import MetricsClient
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+from agentflow_core.batch.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
+from agentflow_core.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
+from agentflow_core.batch.goal_timer_jobs import GOAL_TIMER_OPERATION
+from agentflow_core.batch.job_store import SubmittedProviderJobClaim
+from agentflow_core.batch.provider_batches import ProviderBatchError
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.evals import run_job as evaluation_run_job
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import (
     BatchJobWorker,
     _request_payload_from_job,
     batch_worker_poll_interval_seconds,
@@ -118,8 +118,8 @@ def test_batch_worker_forwards_only_the_persisted_runtime_scope_snapshot() -> No
 async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_validation(monkeypatch):
     from pydantic import ValidationError
 
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.slack.turn_job import SlackTurnJob
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.slack.turn_job import SlackTurnJob
 
     worker = BatchJobWorker(tenant="tenant_a")
     request = SlackTurnJob(
@@ -168,12 +168,12 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
         await operation
 
     with (
-        patch("framework.slack.jobs.mark_processing", new=AsyncMock(return_value=object())),
-        patch("framework.slack.turn_job.get_slack_integration_service", return_value=slack_links),
-        patch("framework.slack.jobs.get_slack_http_dispatcher", return_value=slack_dispatcher),
-        patch("framework.slack.jobs.run_with_processing_lease", new=AsyncMock(side_effect=run_operation)),
-        patch("framework.slack.jobs.mark_failed", new=AsyncMock()),
-        patch("framework.slack.jobs.mark_completed", new=AsyncMock()),
+        patch("agentflow_core.slack.jobs.mark_processing", new=AsyncMock(return_value=object())),
+        patch("agentflow_core.slack.turn_job.get_slack_integration_service", return_value=slack_links),
+        patch("agentflow_core.slack.jobs.get_slack_http_dispatcher", return_value=slack_dispatcher),
+        patch("agentflow_core.slack.jobs.run_with_processing_lease", new=AsyncMock(side_effect=run_operation)),
+        patch("agentflow_core.slack.jobs.mark_failed", new=AsyncMock()),
+        patch("agentflow_core.slack.jobs.mark_completed", new=AsyncMock()),
     ):
         await worker._process_job(job)
         await dispatched["awaitable_factory"]()
@@ -189,19 +189,19 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope(recovered):
 
     with (
         patch(
-            "framework.workers.batch_worker.recover_stale_batch_jobs",
+            "agentflow_core.workers.batch_worker.recover_stale_batch_jobs",
             new=AsyncMock(return_value=recovered[0]),
         ) as recover_batch_mock,
         patch(
-            "framework.workers.batch_worker.recover_stale_async_jobs",
+            "agentflow_core.workers.batch_worker.recover_stale_async_jobs",
             new=AsyncMock(return_value=recovered[1]),
         ) as recover_async_mock,
         patch(
-            "framework.workers.batch_worker.claim_submitted_provider_jobs",
+            "agentflow_core.workers.batch_worker.claim_submitted_provider_jobs",
             new=AsyncMock(return_value=[]),
         ) as claim_submitted_provider_jobs_mock,
         patch(
-            "framework.workers.batch_worker.get_pending_jobs",
+            "agentflow_core.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_pending_jobs_mock,
         _recorded_metrics() as metrics,
@@ -235,11 +235,11 @@ async def test_batch_worker_dispatches_pending_jobs_and_records_queue_age(oldest
         call_order.append("process_job")
 
     with (
-        patch("framework.workers.batch_worker.recover_stale_batch_jobs", new=AsyncMock(return_value=0)),
-        patch("framework.workers.batch_worker.recover_stale_async_jobs", new=AsyncMock(return_value=0)),
-        patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
-        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=pending)),
-        patch("framework.workers.batch_worker.utc_now_aware", return_value=now),
+        patch("agentflow_core.workers.batch_worker.recover_stale_batch_jobs", new=AsyncMock(return_value=0)),
+        patch("agentflow_core.workers.batch_worker.recover_stale_async_jobs", new=AsyncMock(return_value=0)),
+        patch("agentflow_core.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=pending)),
+        patch("agentflow_core.workers.batch_worker.utc_now_aware", return_value=now),
         _recorded_metrics() as metrics,
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
@@ -272,7 +272,7 @@ async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
     }
 
     with (
-        patch("framework.workers.agent_lab_recommendation_jobs.process_agent_lab_recommendation_job") as process,
+        patch("agentflow_core.workers.agent_lab_recommendation_jobs.process_agent_lab_recommendation_job") as process,
         patch.object(worker, "_dispatch_background_job", return_value=True) as dispatch,
     ):
         await worker._process_job(job)
@@ -302,15 +302,15 @@ async def test_batch_worker_continues_after_provider_poll_failure():
 
     with (
         patch(
-            "framework.workers.batch_worker.recover_stale_batch_jobs",
+            "agentflow_core.workers.batch_worker.recover_stale_batch_jobs",
             new=AsyncMock(return_value=0),
         ),
         patch(
-            "framework.workers.batch_worker.recover_stale_async_jobs",
+            "agentflow_core.workers.batch_worker.recover_stale_async_jobs",
             new=AsyncMock(return_value=0),
         ),
         patch(
-            "framework.workers.batch_worker.claim_submitted_provider_jobs",
+            "agentflow_core.workers.batch_worker.claim_submitted_provider_jobs",
             new=AsyncMock(return_value=submitted_claims),
         ),
         patch.object(
@@ -319,7 +319,7 @@ async def test_batch_worker_continues_after_provider_poll_failure():
             new=AsyncMock(side_effect=[RuntimeError("poll failed"), None]),
         ) as poll_provider_mock,
         patch(
-            "framework.workers.batch_worker.get_pending_jobs",
+            "agentflow_core.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_pending_jobs_mock,
     ):
@@ -341,11 +341,11 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
 
     with (
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(side_effect=ProviderBatchError("dispatch failed")),
         ),
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(return_value=True),
         ) as fail_queued_mock,
     ):
@@ -365,7 +365,7 @@ async def test_batch_worker_dispatches_goal_continuation_from_metadata_config():
         "idempotency_key": "wake_1",
     }
 
-    with patch("framework.workers.batch_worker.process_async_job", new=AsyncMock()) as process_async_mock:
+    with patch("agentflow_core.workers.batch_worker.process_async_job", new=AsyncMock()) as process_async_mock:
         await worker._process_job(
             {
                 "id": "job_goal_1",
@@ -395,10 +395,10 @@ async def test_batch_worker_logs_when_recovery_mark_failed_raises():
     worker = BatchJobWorker(tenant="tenant_a")
     with (
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(side_effect=RuntimeError("write failed")),
         ) as fail_queued_mock,
-        patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
+        patch("agentflow_core.workers.batch_worker.logger.error") as logger_error_mock,
         patch.object(MetricsClient, "increment") as metrics_increment_mock,
     ):
         await worker._mark_dispatch_failed("job_123", "dispatch failed", 0, None)
@@ -415,10 +415,10 @@ async def test_batch_worker_does_not_fail_a_newer_queued_generation():
     worker = BatchJobWorker(tenant="tenant_a")
     with (
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(return_value=False),
         ) as fail_queued_mock,
-        patch("framework.workers.batch_worker.logger.info") as logger_info,
+        patch("agentflow_core.workers.batch_worker.logger.info") as logger_info,
     ):
         await worker._mark_dispatch_failed("job_123", "stale failure", 4, None)
 
@@ -438,10 +438,10 @@ async def test_batch_worker_marks_registry_unavailable_dispatch_failure():
 
     with (
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(return_value=True),
         ) as fail_queued_mock,
-        patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
+        patch("agentflow_core.workers.batch_worker.logger.error") as logger_error_mock,
     ):
         await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable, 0, None)
 
@@ -462,7 +462,7 @@ async def test_batch_worker_dispatches_completion_without_blocking_other_tenant_
         else:
             other_ran.set()
 
-    monkeypatch.setattr("framework.workers.batch_worker.process_batch_job", process_completion)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.process_batch_job", process_completion)
     job = {
         "id": "slow",
         "claim_generation": 0,
@@ -484,7 +484,7 @@ async def test_batch_worker_dispatches_completion_job_without_an_operation(monke
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
     process_completion = AsyncMock()
-    monkeypatch.setattr("framework.workers.batch_worker.process_batch_job", process_completion)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.process_batch_job", process_completion)
     job = {
         "id": "upload",
         "claim_generation": 0,
@@ -513,11 +513,11 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(return_value=None),
         ) as process_async_mock,
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(return_value=None),
         ) as process_batch_mock,
     ):
@@ -550,7 +550,7 @@ async def test_batch_worker_dispatches_kb_index_jobs_with_bounded_background_own
     }
 
     with patch(
-        "framework.workers.batch_worker.process_kb_index_job",
+        "agentflow_core.workers.batch_worker.process_kb_index_job",
         new=AsyncMock(return_value=None),
     ) as process_index_mock:
         await worker._process_job(job)
@@ -582,11 +582,11 @@ async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(return_value=None),
         ) as process_async_mock,
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(return_value=None),
         ) as process_batch_mock,
     ):
@@ -624,11 +624,11 @@ async def test_batch_worker_dispatches_goal_progress_jobs_to_async_processor():
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(return_value=None),
         ) as process_async_mock,
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(return_value=None),
         ) as process_batch_mock,
     ):
@@ -669,11 +669,11 @@ async def test_batch_worker_dispatches_goal_timers_to_async_processor():
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(return_value=None),
         ) as process_async_mock,
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(return_value=None),
         ) as process_batch_mock,
     ):
@@ -709,11 +709,11 @@ async def test_batch_worker_dispatches_artifact_goal_jobs_to_artifact_goal_proce
 
     with (
         patch(
-            "framework.workers.batch_worker.process_artifact_goal_follow_up_job",
+            "agentflow_core.workers.batch_worker.process_artifact_goal_follow_up_job",
             new=AsyncMock(return_value=None),
         ) as process_artifact_goal_mock,
         patch(
-            "framework.workers.batch_worker.process_batch_job",
+            "agentflow_core.workers.batch_worker.process_batch_job",
             new=AsyncMock(return_value=None),
         ) as process_batch_mock,
     ):
@@ -745,7 +745,7 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(
                 side_effect=AgentRegistryUnavailable(
                     "agent lookup failed",
@@ -755,7 +755,7 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
             ),
         ),
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(return_value=True),
         ) as fail_queued,
     ):
@@ -779,14 +779,14 @@ async def test_batch_worker_terminalizes_unhandled_failure_before_processor_clai
 
     with (
         patch(
-            "framework.workers.batch_worker.process_async_job",
+            "agentflow_core.workers.batch_worker.process_async_job",
             new=AsyncMock(side_effect=RuntimeError("budget admission failed")),
         ),
         patch(
-            "framework.workers.batch_worker.fail_queued_job_if_generation",
+            "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
             new=AsyncMock(return_value=True),
         ) as fail_queued,
-        patch("framework.workers.batch_worker.logger.error") as logger_error,
+        patch("agentflow_core.workers.batch_worker.logger.error") as logger_error,
     ):
         await worker._process_job(job)
         await worker._async_job_tasks["job_async_123"]
@@ -817,7 +817,7 @@ async def test_batch_worker_defers_async_job_when_process_capacity_is_full():
     }
 
     with patch(
-        "framework.workers.batch_worker.process_async_job",
+        "agentflow_core.workers.batch_worker.process_async_job",
         new=AsyncMock(return_value=None),
     ) as process_async_mock:
         await worker._process_job(job)
@@ -839,7 +839,7 @@ async def test_batch_worker_shutdown_cancels_background_tasks(monkeypatch):
         expired.append(kwargs)
         return True
 
-    monkeypatch.setattr("framework.workers.batch_worker.expire_stopped_dispatch_claim", expire_stopped)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.expire_stopped_dispatch_claim", expire_stopped)
 
     async def _never_finishes(**_kwargs):
         nonlocal producer_closed
@@ -856,7 +856,7 @@ async def test_batch_worker_shutdown_cancels_background_tasks(monkeypatch):
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
     }
-    with patch("framework.workers.batch_worker.process_async_job", new=_never_finishes):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", new=_never_finishes):
         await worker._process_job(job)
         await started.wait()
         task = worker._async_job_tasks["job_async_123"]
@@ -924,7 +924,7 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
     monkeypatch.setattr(EvaluationRunService, "fail_run", fail_run_mock)
 
     with patch(
-        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
         new=AsyncMock(),
     ) as fail_queued_mock:
         await worker._process_job(job)
@@ -974,15 +974,15 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
 async def test_goal_claim_failure_reaches_worker_and_terminalizes_exact_queued_generation(
     monkeypatch, processor_name, arguments
 ):
-    from framework.workers import agent_jobs as processor
+    from agentflow_core.workers import agent_jobs as processor
 
     failure = ValueError("invalid persisted claim configuration")
-    from framework.batch import internal_wake_jobs
+    from agentflow_core.batch import internal_wake_jobs
 
     arguments = {"user_id": "user_1", **arguments, "tenant_id": "tenant_a"}
     monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=failure))
     terminalize = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.workers.batch_worker.fail_queued_job_if_generation", terminalize)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.fail_queued_job_if_generation", terminalize)
     worker = BatchJobWorker(tenant="tenant_a")
     await worker._run_background_job(
         "goal-preclaim",
@@ -1002,7 +1002,7 @@ async def test_shutdown_deadline_keeps_claim_until_cancelled_producer_finishes(m
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=BatchJobBackgroundCapacity(1))
     started, finish = asyncio.Event(), asyncio.Event()
     expire = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.workers.batch_worker.expire_stopped_dispatch_claim", expire)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.expire_stopped_dispatch_claim", expire)
 
     async def producer():
         started.set()
@@ -1026,7 +1026,7 @@ async def test_shutdown_deadline_keeps_claim_until_cancelled_producer_finishes(m
 
 
 async def test_capacity_blocked_deferral_retains_a_cancellable_cooldown(monkeypatch):
-    from framework.database.errors import DatabaseBusyError
+    from agentflow_core.database.errors import DatabaseBusyError
 
     failure = DatabaseBusyError(scope="registry", retry_after_seconds=3)
     defer = AsyncMock(side_effect=failure)
@@ -1038,9 +1038,9 @@ async def test_capacity_blocked_deferral_retains_a_cancellable_cooldown(monkeypa
         cooldown_started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr("framework.workers.batch_worker.defer_queued_job_if_generation", defer)
-    monkeypatch.setattr("framework.workers.batch_worker.fail_queued_job_if_generation", terminalize)
-    monkeypatch.setattr("framework.workers.batch_worker.asyncio.sleep", cooldown)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.defer_queued_job_if_generation", defer)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.fail_queued_job_if_generation", terminalize)
+    monkeypatch.setattr("agentflow_core.workers.batch_worker.asyncio.sleep", cooldown)
     worker = BatchJobWorker(tenant="tenant_a")
     task = asyncio.create_task(
         worker._run_background_job("wake", "child_message_wake", AsyncMock(side_effect=failure), 7, None)

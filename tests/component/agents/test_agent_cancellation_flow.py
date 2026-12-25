@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import (
+from agentflow_core.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
     RuntimeContextInvariants,
@@ -14,16 +14,16 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import Agent
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.cancellation import OperationCancelled
-from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 
 pytestmark = [
@@ -324,7 +324,7 @@ class _RaisingExecutor:
 
 @pytest.mark.parametrize("failed_write", [None, "text", "reasoning"])
 async def test_pre_tool_transcript_is_required_before_tool_dispatch(monkeypatch, failed_write):
-    from framework.agents import turn_loop, turn_response
+    from agentflow_core.agents import turn_loop, turn_response
 
     agent = Agent(name="RequiredPersistAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
@@ -474,8 +474,8 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
 async def test_silent_model_stop_survives_agent_trace_teardown_without_another_turn(monkeypatch):
     from types import SimpleNamespace
 
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.llm.litellm_service import LiteLLMService
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     started = asyncio.Event()
     receipt = asyncio.Event()

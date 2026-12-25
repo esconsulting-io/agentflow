@@ -5,12 +5,16 @@ from __future__ import annotations
 from typing import Any, Literal
 import uuid
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import _build_tenant_database_url, resolved_tenant_name, tenant_asyncpg_connection
-from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, PGVectorDB, search_chunks
-from framework.knowledge.vectordb.reads import chunk_metadata
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import (
+    _build_tenant_database_url,
+    resolved_tenant_name,
+    tenant_asyncpg_connection,
+)
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.vectordb.pgvector_db import ChunkSearchTarget, PGVectorDB, search_chunks
+from agentflow_core.knowledge.vectordb.reads import chunk_metadata
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

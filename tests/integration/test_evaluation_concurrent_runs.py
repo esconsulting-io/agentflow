@@ -9,17 +9,21 @@ from uuid import uuid4
 
 import pytest
 
-from app.agent_chat_execution import execute_agent_chat
-from app.endpoints import agents as agents_endpoint, conversations as conversations_endpoint, evals as evals_endpoint
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import get_current_principal, get_current_user
-from config import settings as config
-from framework.database import admission_retry, connection
-from framework.database.admission_retry import retrying_database_admission
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.tenant_registry import background_admission_limit
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.app.agent_chat_execution import execute_agent_chat
+from agentflow_core.app.endpoints import (
+    agents as agents_endpoint,
+    conversations as conversations_endpoint,
+    evals as evals_endpoint,
+)
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.config import settings as config
+from agentflow_core.database import admission_retry, connection
+from agentflow_core.database.admission_retry import retrying_database_admission
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.tenant_registry import background_admission_limit
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.integration.test_evaluation_bulk_actions import _Harness, evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
 

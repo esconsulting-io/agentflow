@@ -1,4 +1,5 @@
-"""CFG-2/env-bool-parse: an environment value parsed as a boolean outside the one dialect in config/env_types.py."""
+"""CFG-2/env-bool-parse: an environment value parsed as a boolean outside the one dialect in
+agentflow_core/config/env_types.py."""
 
 from __future__ import annotations
 
@@ -63,17 +64,18 @@ def check(file: SourceFile):
 
 RULE = Rule(
     id="CFG-2/env-bool-parse",
-    title="environment value parsed as a boolean outside config/env_types.py",
+    title="environment value parsed as a boolean outside agentflow_core/config/env_types.py",
     detector=Visitor(check),
     mode="block",
     waivers="none",
-    scope=PRODUCTION.but(exclude=["config/env_types.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/config/env_types.py"]),
     fix=(
         "Declare the flag once and use the one dialect: a `StrictEnvBool` field on `Settings` "
-        "(`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` from config/env_types.py for "
+        "(`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` "
+        "from agentflow_core/config/env_types.py for "
         "a value read at call time. Unknown values raise instead of silently meaning false."
     ),
-    example="config/env_types.py:35",
+    example="agentflow_core/config/env_types.py:35",
     rationale=(
         "Each hand-written truthy set accepts a different spelling, and the ones that compare with `== 'true'` turn "
         "every typo into false, so a deployment can believe a switch is on while it is off."

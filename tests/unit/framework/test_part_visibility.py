@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from framework.database.base import is_user_visible_part
+from agentflow_core.database.base import is_user_visible_part
 
 
 @pytest.mark.parametrize(

@@ -19,8 +19,8 @@ from typing import Any
 
 import pytest
 
-from framework.observability import tracing
-from framework.observability._noop import NOOP_SPAN
+from agentflow_core.observability import tracing
+from agentflow_core.observability._noop import NOOP_SPAN
 
 
 class _RecordingSpan:

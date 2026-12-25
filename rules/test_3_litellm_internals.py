@@ -1,4 +1,4 @@
-"""TEST-3/litellm-internals: a test patches inside framework.llm.litellm_service instead of faking the provider."""
+"""TEST-3/litellm-internals: a test patches inside agentflow_core.llm.litellm_service instead of faking the provider."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def check(file: SourceFile):
 
 RULE = Rule(
     id="TEST-3/litellm-internals",
-    title="test patch target inside framework.llm.litellm_service",
+    title="test patch target inside agentflow_core.llm.litellm_service",
     detector=Visitor(check),
     mode="block",
     scope=TEST_FILES,

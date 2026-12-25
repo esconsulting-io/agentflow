@@ -1,4 +1,4 @@
-from framework.utils.redis_pool import RedisClientLimits, build_redis_client, get_blocking_redis, get_shared_redis
+from agentflow_core.utils.redis_pool import RedisClientLimits, build_redis_client, get_blocking_redis, get_shared_redis
 
 
 async def shared():

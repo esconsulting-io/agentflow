@@ -78,7 +78,7 @@ def check_untyped_param(file: SourceFile):
 
 
 _FIX = (
-    "Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; "
+    "Type it as agentflow_core.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; "
     "compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine)."
 )
 _RATIONALE = (
@@ -94,7 +94,7 @@ RULES = [
         fixtures="sec_5_principal_getattr",
         scope=PRODUCTION,
         fix=_FIX,
-        example="framework/execution/scoped_runtime.py:69",
+        example="agentflow_core/execution/scoped_runtime.py:69",
         rationale=_RATIONALE,
     ),
     Rule(
@@ -107,7 +107,7 @@ RULES = [
         },
         scope=PRODUCTION,
         fix=_FIX,
-        example="framework/execution/scoped_runtime.py:69",
+        example="agentflow_core/execution/scoped_runtime.py:69",
         rationale=_RATIONALE,
     ),
 ]

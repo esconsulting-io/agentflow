@@ -5,27 +5,27 @@ import uuid
 
 import pytest
 
-from framework.approval_config import ApprovalConfig
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.models.approval_models import (
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
     ApprovalResponse,
     ApprovalStatus,
 )
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.models.tool_data import ToolData
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 # Mark all tests in this module
@@ -65,7 +65,7 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
             ),
         )
 
-    monkeypatch.setattr("framework.tools.tool.handle_executable_approval_workflow", malformed_approval_workflow)
+    monkeypatch.setattr("agentflow_core.tools.tool.handle_executable_approval_workflow", malformed_approval_workflow)
 
     events = [
         event
@@ -154,7 +154,7 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
 
 
 async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
-    from framework.tools import executable_approval
+    from agentflow_core.tools import executable_approval
 
     monkeypatch.setattr(executable_approval, "APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
     t = _approval_calc_tool()
@@ -456,7 +456,7 @@ async def test_human_response_rejects_backend_owned_status():
 
 async def test_tool_runtime_scope_is_released_while_waiting_for_approval(monkeypatch):
     """ContextVar tokens must not span the approval wait (cross-Context reset bug)."""
-    import framework.tools.tool as tool_mod
+    import agentflow_core.tools.tool as tool_mod
 
     depth = {"n": 0}
     real_scope = tool_mod.tool_runtime_scope

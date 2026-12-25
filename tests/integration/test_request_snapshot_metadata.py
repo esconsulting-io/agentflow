@@ -29,33 +29,33 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints import (
+from agentflow_core import request_capture as snapshot_service
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints import (
     agent_lab,
     agent_lab_evaluations,
     agent_lab_evidence,
     agent_lab_session_state,
     conversations as conversation_endpoints,
 )
-from config.settings import settings
-from framework import request_capture as snapshot_service
-from framework.artifacts.json_contract import canonical_json_bytes
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.outbox_service import drain_outbox
-from framework.request_capture import (
+from agentflow_core.artifacts.json_contract import canonical_json_bytes
+from agentflow_core.config.settings import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.request_capture import (
     SNAPSHOT_FORMAT_MANIFEST,
     SNAPSHOT_FORMAT_WHOLE_BLOBS,
     _redacted_canonical_bytes,
     _sha256,
     record_llm_request_snapshot,
 )
-from framework.request_snapshots.llm_request_snapshot_service import (
+from agentflow_core.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (
@@ -202,7 +202,7 @@ async def test_trace_describes_both_storage_formats_exactly_without_reading_cont
 
     db = await get_database()
     with monkeypatch.context() as patched, _statements(db.engine) as statements:
-        patched.setattr("framework.conversations.history_rebuilder.rebuild", no_rebuild)
+        patched.setattr("agentflow_core.conversations.history_rebuilder.rebuild", no_rebuild)
         trace = await get_conversation_trace(conversation_id)
 
     snapshot_reads = [statement for statement in statements if "llm_request_snapshots" in statement]

@@ -101,7 +101,7 @@ def test_readiness_reports_503_when_the_database_is_unreachable() -> None:
         "PYTHON_DOTENV_DISABLED": "1",
     }
     process = subprocess.Popen(
-        ["uv", "run", "--no-sync", "uvicorn", "main:app", "--fd", str(serving.fileno())],
+        ["uv", "run", "--no-sync", "uvicorn", "agentflow_core.main:app", "--fd", str(serving.fileno())],
         pass_fds=[serving.fileno()],
         cwd=os.environ["E2E_APP_DIR"],
         env=env,

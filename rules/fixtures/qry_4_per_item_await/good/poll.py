@@ -1,4 +1,4 @@
-# path: app/endpoints/stop.py
+# path: agentflow_core/app/endpoints/stop.py
 import asyncio
 
 

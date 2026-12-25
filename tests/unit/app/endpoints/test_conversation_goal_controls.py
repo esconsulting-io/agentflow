@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Request
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import cancellation, conversation_goals, conversation_views, conversations
-from app.schemas.goals import GoalActionRequest
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.budget.providers import tenant_budget_context
-from framework.goals.feature_policy import GoalFeatureDisabledError
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import cancellation, conversation_goals, conversation_views, conversations
+from agentflow_core.app.schemas.goals import GoalActionRequest
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.goals.feature_policy import GoalFeatureDisabledError
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

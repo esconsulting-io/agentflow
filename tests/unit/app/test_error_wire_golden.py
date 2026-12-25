@@ -15,10 +15,10 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 import pytest
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.streaming.event_json import create_error_event
-from main import app
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.main import app
+from agentflow_core.streaming.event_json import create_error_event
 
 _GOLDEN_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "error_wire"
 _UPDATE = os.environ.get("AGENTFLOW_UPDATE_ERROR_GOLDENS") == "1"

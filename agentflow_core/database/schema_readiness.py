@@ -1,0 +1,97 @@
+"""Migration evidence for single databases and installations with a tenant fleet."""
+
+from collections.abc import Mapping
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.exc import ProgrammingError
+
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import production_like_environment
+from agentflow_core.database.errors import TenantSchemaNotReady
+from agentflow_core.database.lineage import lineage_query
+from agentflow_core.database.migration_plan import MigrationPlan, build_migration_plan
+from agentflow_core.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
+
+logger = get_logger()
+
+
+def uses_fleet_readiness() -> bool:
+
+    return not envvars.TENANT.get("").strip() and (
+        any(
+            envvars.read_env(key)
+            for key in (
+                envvars.TENANT_NAMES.name,
+                envvars.TENANT_DATABASES.name,
+                envvars.DB_HEALTHCHECK_DATABASE.name,
+                envvars.AGENTFLOW_TENANT_DISCOVERY_PROVIDER.name,
+            )
+        )
+        or production_like_environment()
+    )
+
+
+def current_lineages(plan: MigrationPlan, applied: Mapping[str, object]) -> bool:
+    for target in plan.targets:
+        head = applied.get(target.target_id)
+        if not isinstance(head, str) or not head or (head != target.head and head in target.known_revisions):
+            logger.warning(
+                "Applied migration heads do not match the running code",
+                event="readiness.migrations_mismatch",
+                data={"lineage": target.target_id, "required_head": target.head, "applied_head": head},
+            )
+            return False
+    return True
+
+
+async def database_migrations_current(session: Any, plan: MigrationPlan) -> bool:
+    rows = (await session.execute(sa.text(lineage_query(plan)))).fetchall()
+    applied: dict[str, str] = {}
+    for index, version in ((row.target_index, row.version_num) for row in rows):
+        lineage = plan.targets[index].target_id
+        if lineage in applied:
+            return False
+        applied[lineage] = version
+    return current_lineages(plan, applied)
+
+
+async def fleet_lineages_current(
+    session: Any, plan: MigrationPlan, roster: list[str] | None, excluded: set[str]
+) -> bool:
+    """Check membership and migration heads in one catalog read. None selects the whole fleet."""
+    explicit = roster is not None
+    rows = (
+        await session.execute(
+            # allow[QRY-5/formatted-sql:module-constant]: literal CATALOG_QUERY constant; datname binds
+            sa.text(CATALOG_QUERY + " AND (NOT :explicit OR d.datname=ANY(CAST(:roster AS text[])))"),
+            {"explicit": explicit, "roster": roster or []},
+        )
+    ).all()
+    if not explicit:
+        rows = [(name, config, comment) for name, config, comment in rows if name not in excluded]
+    try:
+        members = [read_catalog(name, settings, comment).membership for name, settings, comment in rows]
+    except TenantCatalogError:
+        return False
+    present = {member.tenant for member in members if member is not None}
+    if not present or (roster is not None and set(roster) != present):
+        return False
+    return all(current_lineages(plan, member.heads) for member in members if member is not None)
+
+
+async def require_tenant_schema(database: Any) -> None:
+    """Check the selected database once before publishing its pool to fleet workers."""
+    if not uses_fleet_readiness():
+        return
+    try:
+        async with session_scope(database, None) as session:
+            if await database_migrations_current(session, build_migration_plan()):
+                return
+    except ProgrammingError as exc:
+        if getattr(exc.orig, "sqlstate", None) not in {"42P01", "3F000"}:
+            raise
+        raise TenantSchemaNotReady("Tenant migration lineage is missing") from exc
+    raise TenantSchemaNotReady("Tenant migration is pending")

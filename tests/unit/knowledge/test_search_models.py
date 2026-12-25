@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.search_models import SearchParams
 
 
 @pytest.mark.parametrize("threshold", [-0.1, 1.1, float("nan"), float("inf"), -float("inf"), True, "0.5"])

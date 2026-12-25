@@ -8,13 +8,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import build_internal_proxy_principal
-from framework.database.base import ConversationPartData, ConversationPartType, MemoryData
-from framework.maintenance_progress import PendingMaintenance
-from framework.memory import sleep_time
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
-from framework.memory.prompt_memory import MemoryScopePartition
-from framework.memory.sleep_time import (
+from agentflow_core.context.tool_context import build_internal_proxy_principal
+from agentflow_core.database.base import ConversationPartData, ConversationPartType, MemoryData
+from agentflow_core.maintenance_progress import PendingMaintenance
+from agentflow_core.memory import sleep_time
+from agentflow_core.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from agentflow_core.memory.prompt_memory import MemoryScopePartition
+from agentflow_core.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
     _build_memory_operation_schema,
     _format_current_memories,
@@ -26,12 +26,12 @@ from framework.memory.sleep_time import (
     _scope_tag,
     schedule_memory_creation,
 )
-from framework.model_requests.response_formats import (
+from agentflow_core.model_requests.response_formats import (
     JsonSchemaResponseValidationError,
     validate_json_schema_response,
     validate_strict_json_schema_response_format,
 )
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
@@ -234,8 +234,8 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     monkeypatch.setattr(sleep_time, "count_local_tokens", lambda *, text, **_kwargs: len(text))
     embed_mock = AsyncMock(return_value=[0.1, 0.2])
     select_mock = AsyncMock(return_value=[])
-    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", embed_mock)
-    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", select_mock)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.embed_memory_query", embed_mock)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.select_archival_candidates", select_mock)
 
     dispatches = []
     await sleep_time._select_archival_candidates(
@@ -257,7 +257,7 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
 
 
 def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
-    monkeypatch.setattr("framework.memory.sleep_time.count_local_tokens", lambda **_kwargs: 0)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.count_local_tokens", lambda **_kwargs: 0)
 
     with pytest.raises(RuntimeError, match="token counting is unavailable"):
         sleep_time._count_transcript_tokens("important transcript")
@@ -285,7 +285,7 @@ def test_scope_tag_values():
 
 @pytest.mark.asyncio
 async def test_resolve_agent_label_returns_name_from_db(monkeypatch):
-    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.AgentDefinitionStore", lambda db: db)
     db = SimpleNamespace(get_agent=AsyncMock(return_value=SimpleNamespace(name="EmailsAgent")))
     label = await _resolve_agent_label(db, "agent-123")
     assert label == "EmailsAgent"
@@ -294,7 +294,7 @@ async def test_resolve_agent_label_returns_name_from_db(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_resolve_agent_label_falls_back_when_missing(monkeypatch):
-    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.AgentDefinitionStore", lambda db: db)
     db = SimpleNamespace(get_agent=AsyncMock(return_value=None))
     assert await _resolve_agent_label(db, "agent-missing") == "agent-missing"
 
@@ -500,9 +500,9 @@ async def _review_llm_operations(monkeypatch, operations, memories, *, active_ag
     outcomes = []
     llm_mock = AsyncMock(return_value=_llm_response({"operations": operations}))
     _set_memory_learning(monkeypatch, True)
-    monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", apply_mock)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.apply_memory_operations", apply_mock)
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda _name: SimpleNamespace(create_chat_completion=llm_mock),
     )
     await sleep_time._run_sleep_time_creation(
@@ -712,7 +712,7 @@ def _patch_sleep_time_runtime(
 
     from uuid import uuid4
 
-    from framework.maintenance_progress import MaintenanceClaim
+    from agentflow_core.maintenance_progress import MaintenanceClaim
 
     wiki_progress = {}
 
@@ -758,11 +758,11 @@ def _patch_sleep_time_runtime(
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", AsyncMock())
     monkeypatch.setattr(sleep_time, "validate_memory_embedding_pricing", AsyncMock())
     monkeypatch.setattr(
-        "framework.memory.sleep_time.build_internal_proxy_principal",
+        "agentflow_core.memory.sleep_time.build_internal_proxy_principal",
         lambda **_kwargs: object(),
     )
-    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_current_tenant", lambda *_args: None)
 
 
 @pytest.mark.asyncio
@@ -772,7 +772,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     _last_creation_seq["conv-paused"] = 3
     schedule_memory_creation("conv-paused", "u1", "tenant-1")
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", False)
-    with patch("framework.memory.sleep_time.get_database", new_callable=AsyncMock) as get_db:
+    with patch("agentflow_core.memory.sleep_time.get_database", new_callable=AsyncMock) as get_db:
         await captured.pop()
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert captured == []
@@ -785,7 +785,7 @@ async def test_containment_stops_event_and_queued_work_without_consuming_progres
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(2, start_seq=4)))
     memory = AsyncMock()
     monkeypatch.setattr(sleep_time, "review_memory", memory)
-    with patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
         schedule_memory_creation("conv-paused", "u1", "tenant-1")
         assert len(captured) == 1
         await captured.pop()
@@ -808,7 +808,7 @@ async def test_missing_pricing_blocks_tenant_without_paid_wiki_or_continuation(m
     failing_call.side_effect = sleep_time.ModelPricingMissingError("openai/text-embedding-3-small")
 
     with (
-        patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
+        patch("agentflow_core.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
         patch.object(sleep_time.logger, "error") as log_error,
     ):
         schedule_memory_creation("conv-pricing", "u1", "tenant-1")
@@ -841,9 +841,9 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
     llm.create_chat_completion.side_effect = completed_provider_call
     _install_no_archival_candidates(monkeypatch)
     with (
-        patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
-        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
-        patch("framework.utils.service_registry.ServiceRegistry.get", return_value=llm),
+        patch("agentflow_core.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get", return_value=llm),
     ):
         schedule_memory_creation("conv-in-flight", "u1", "tenant-1")
         await captured.pop()
@@ -854,7 +854,7 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
 
 @pytest.mark.asyncio
 async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeypatch):
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
     captured: list = []
     bound_context: dict = {}
@@ -875,16 +875,16 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
     def _capture_context(**kwargs):
         bound_context.update(kwargs)
 
-    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", _capture_context)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_full_context", _capture_context)
     monkeypatch.setattr(
-        "framework.memory.sleep_time.build_internal_proxy_principal",
+        "agentflow_core.memory.sleep_time.build_internal_proxy_principal",
         build_internal_proxy_principal,
     )
 
     async def _fake_get_db():
         return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         sleep_time.schedule_maintenance_recovery(
             "tenant-1",
             [
@@ -924,8 +924,8 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
 async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activity(
     monkeypatch, explicit_snapshot, token_use, expected_reenrollment
 ):
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
 
     flags: list[bool] = []
     captured = []
@@ -942,7 +942,7 @@ async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activi
     )
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured, reenrollment_flags=flags)
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr("framework.memory.sleep_time.get_auth_principal", lambda: principal)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.get_auth_principal", lambda: principal)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
     if explicit_snapshot:
         sleep_time.schedule_maintenance_recovery(
@@ -958,7 +958,7 @@ async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activi
         )
     else:
         schedule_memory_creation("conv-legacy", actor.user_id, "tenant-1")
-    with patch("framework.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=AsyncMock(return_value=fake_db)):
         await captured.pop()
 
     assert flags == [expected_reenrollment, expected_reenrollment]
@@ -1000,11 +1000,11 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     )
 
     with (
-        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
-        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
+        patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(),
-        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.memory.sleep_time.apply_memory_operations", new=apply_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1063,11 +1063,11 @@ async def _drive_user_consolidation(
         return fake_db
 
     with (
-        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
-        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         _no_archival_candidates(),
-        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.memory.sleep_time.apply_memory_operations", new=apply_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_single_add_llm())
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1129,11 +1129,11 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
     apply_mock = AsyncMock()
     llm_mock = AsyncMock(return_value=_llm_response({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}))
     with (
-        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
-        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         _no_archival_candidates(),
-        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.memory.sleep_time.apply_memory_operations", new=apply_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
@@ -1145,8 +1145,8 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
-    monkeypatch.setattr("framework.memory.sleep_time.AgentDefinitionStore", lambda db: db)
-    from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.AgentDefinitionStore", lambda db: db)
+    from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []
     observed_attribution: list[tuple[str, str | None, str | None]] = []
@@ -1205,11 +1205,11 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
 
     candidates_mock = AsyncMock(side_effect=_candidates)
     with (
-        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
-        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
+        patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(on_embed=candidates_mock) as select_candidates,
-        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.memory.sleep_time.apply_memory_operations", new=apply_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         set_agent_id("leaked-id")
@@ -1254,8 +1254,8 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     ("Unattributed") without explicit attribution. It is MainAgent's user-scope
     work, so the call must run under the MainAgent attribution binding (name =
     MAIN_AGENT_NAME, id cleared so a name-only row merges via the rollup)."""
-    from config.agent_identity import MAIN_AGENT_NAME
-    from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+    from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
@@ -1282,10 +1282,10 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
     list_mock = AsyncMock(return_value=[])
 
     with (
-        patch("framework.memory.sleep_time.get_database", new=_fake_get_db),
-        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
+        patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db),
+        patch("agentflow_core.memory.sleep_time.list_core_memories", new=list_mock),
         _no_archival_candidates(on_embed=_candidates),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
         # A stale binding from prior work must not survive into the memory row.
@@ -1375,7 +1375,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
     async def _fake_get_db():
         return fake_db
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-suppressed-wiki", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1392,7 +1392,7 @@ async def test_explicit_memory_suppression_still_invokes_wiki_curation(monkeypat
 async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(monkeypatch):
     from uuid import uuid4
 
-    from framework.maintenance_progress import MaintenanceClaim
+    from agentflow_core.maintenance_progress import MaintenanceClaim
 
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
@@ -1422,7 +1422,7 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     async def _fake_get_db():
         return fake_db
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-disabled", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1449,7 +1449,7 @@ async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypa
 
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-error", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1478,7 +1478,7 @@ async def test_memory_failure_still_runs_wiki_with_separate_outcomes(monkeypatch
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1514,7 +1514,7 @@ async def test_wiki_failure_does_not_change_successful_memory_outcome(monkeypatc
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_failure)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-wiki-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1550,7 +1550,7 @@ async def test_memory_preparation_failure_does_not_block_wiki(monkeypatch):
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", _wiki_success)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-preparation-failure", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1583,7 +1583,7 @@ async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkey
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation(conversation_id, "u1", "tenant-1", agent_id=None)
         await captured[0]
 
@@ -1606,7 +1606,7 @@ async def test_memory_cancellation_propagates_without_starting_wiki(monkeypatch)
     monkeypatch.setattr(sleep_time, "review_memory", memory_mock)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_mock)
 
-    with patch("framework.memory.sleep_time.get_database", new=_fake_get_db):
+    with patch("agentflow_core.memory.sleep_time.get_database", new=_fake_get_db):
         schedule_memory_creation("conv-memory-cancelled", "u1", "tenant-1", agent_id=None)
         with pytest.raises(asyncio.CancelledError):
             await captured[0]

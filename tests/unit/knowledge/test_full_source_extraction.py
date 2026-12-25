@@ -5,8 +5,8 @@ from pathlib import Path
 from fastapi import UploadFile
 import pytest
 
-from framework.knowledge.sources.file import extract_file_bytes
-from framework.knowledge.upload_staging import UploadValidationError, validate_single_file
+from agentflow_core.knowledge.sources.file import extract_file_bytes
+from agentflow_core.knowledge.upload_staging import UploadValidationError, validate_single_file
 
 
 @pytest.mark.parametrize("filename", ["legacy.doc", "legacy.ppt"])
@@ -23,8 +23,8 @@ async def test_structured_source_temp_file_is_removed_when_parser_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from framework.knowledge import upload_staging
-    from framework.knowledge.sources import file as file_source
+    from agentflow_core.knowledge import upload_staging
+    from agentflow_core.knowledge.sources import file as file_source
 
     temp_path = tmp_path / "failed-source.pdf"
 
@@ -52,7 +52,7 @@ async def test_temp_file_write_failure_closes_descriptor_and_removes_partial_fil
 ) -> None:
     import tempfile
 
-    from framework.knowledge import upload_staging
+    from agentflow_core.knowledge import upload_staging
 
     temp_path = tmp_path / "partial-source.pdf"
     real_mkstemp = tempfile.mkstemp

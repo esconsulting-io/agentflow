@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-from framework.database.migration_models import SlackOAuthState
+from agentflow_core.database.migration_models import SlackOAuthState
 
 INSERT = "INSERT INTO llm_usage_events (id, tenant_name) VALUES (:id, :tenant_name)"
 CURRENT = "SELECT 1 FROM budget_operations WHERE current_database() = :tenant"

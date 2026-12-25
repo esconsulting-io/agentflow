@@ -22,11 +22,11 @@ from typing import Any
 
 import pytest
 
-import framework.agents.conversation_memory as conv_memory
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.conversations.eviction_stubs import _build_stub
-from framework.conversations.history_rebuilder import stamp_user_message
-from framework.model_requests.message_seq import SEQ_KEY
+import agentflow_core.agents.conversation_memory as conv_memory
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.conversations.eviction_stubs import _build_stub
+from agentflow_core.conversations.history_rebuilder import stamp_user_message
+from agentflow_core.model_requests.message_seq import SEQ_KEY
 
 ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 OPENAI_MODEL = "openai/gpt-5.4"
@@ -201,7 +201,7 @@ def tokenizer_calls(monkeypatch):
         return original(model=model, messages=messages, text=text, tools=tools)
 
     monkeypatch.setattr(conv_memory, "count_local_tokens", counting)
-    monkeypatch.setattr("framework.message_tokens.count_local_tokens", counting)
+    monkeypatch.setattr("agentflow_core.message_tokens.count_local_tokens", counting)
     return log
 
 
@@ -331,11 +331,11 @@ async def test_native_replay_tokens_evict_oversized_tool_turn_and_recount_warm_m
 
     import litellm
 
-    from framework.agents.memory_checkpoint import SummaryRequest
-    from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
-    from framework.llm.memory_config import MemoryConfig
-    from framework.llm.reasoning import ReasoningReplayScope, reasoning_provenance
-    from framework.llm.usage_helpers import count_local_tokens
+    from agentflow_core.agents.memory_checkpoint import SummaryRequest
+    from agentflow_core.conversations.history_rebuilder import build_sub_agent_scoped_history
+    from agentflow_core.llm.memory_config import MemoryConfig
+    from agentflow_core.llm.reasoning import ReasoningReplayScope, reasoning_provenance
+    from agentflow_core.llm.usage_helpers import count_local_tokens
     from tests.unit.framework.test_conversation_memory_compaction import _FakeLLMService
     from tests.unit.framework.test_sub_agent_scoped_history_rebuild import (
         _tool_request_part,

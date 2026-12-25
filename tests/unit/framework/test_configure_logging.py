@@ -8,7 +8,7 @@ from io import StringIO
 import json
 import logging
 
-from framework.observability.enhanced_logger import EnhancedJSONFormatter, configure_logging
+from agentflow_core.observability.enhanced_logger import EnhancedJSONFormatter, configure_logging
 
 
 @contextmanager

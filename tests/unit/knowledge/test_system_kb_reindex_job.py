@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import system_kb_reindex_job as reindex_job
-from framework.knowledge.system_kbs import SystemKBCatalogBusy
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.batch import system_kb_reindex_job as reindex_job
+from agentflow_core.knowledge.system_kbs import SystemKBCatalogBusy
+from agentflow_core.workers.batch_worker import BatchJobWorker
 
 TENANT_ID = "tenant-system-kb"
 
@@ -370,7 +370,7 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
     monkeypatch.setattr(reindex_job, "mark_failed", mark_failed)
     fail_queued_job = AsyncMock(return_value=False)
     monkeypatch.setattr(
-        "framework.workers.batch_worker.fail_queued_job_if_generation",
+        "agentflow_core.workers.batch_worker.fail_queued_job_if_generation",
         fail_queued_job,
     )
     worker = BatchJobWorker(tenant=TENANT_ID)

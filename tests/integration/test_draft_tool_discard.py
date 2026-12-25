@@ -6,14 +6,14 @@ import os
 
 import pytest
 
-from framework.artifacts.artifact_review_markers import review_marker_id
-from framework.artifacts.artifact_service import ArtifactService
-from framework.context.tool_context import get_auth_principal
-from framework.database.base import ConversationData
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.conversation_store import ConversationStore
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.artifacts.artifact_review_markers import review_marker_id
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 from tests.utils.real_data_factory import RealTestDataFactory
 

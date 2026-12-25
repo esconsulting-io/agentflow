@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import pytest
 
-from framework.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.providers import tenant_budget_context
-from framework.cancellation import _cancel_key, active_calls, queue_call_cancellation
-from framework.database.connection import get_database
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.models import GoalCreate
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.cancellation import _cancel_key, active_calls, queue_call_cancellation
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.models import GoalCreate
+from agentflow_core.utils.redis_pool import get_shared_redis
 from tests.integration.test_background_completion_coalescing import make_runnable
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs
 from tests.integration.test_internal_wake_jobs import job_row

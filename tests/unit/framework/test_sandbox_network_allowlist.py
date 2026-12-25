@@ -3,8 +3,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest
-from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from agentflow_core.app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest
+from agentflow_core.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 
 
 @pytest.mark.parametrize(

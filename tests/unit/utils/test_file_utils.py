@@ -8,9 +8,9 @@ import zipfile
 from fastapi import UploadFile
 import pytest
 
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.upload_staging import (
+from agentflow_core.knowledge.chunking import ChunkingOverrides
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.upload_staging import (
     UploadValidationError,
     _save_uploaded_file,
     cleanup_kb_data,
@@ -18,7 +18,7 @@ from framework.knowledge.upload_staging import (
     resolve_kb_upload_dir,
     validate_single_file,
 )
-from framework.knowledge_errors import ZipExtractionError
+from agentflow_core.knowledge_errors import ZipExtractionError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -65,7 +65,7 @@ async def test_source_zip_extraction_skips_unextractable_members(tmp_path: Path)
     assert archive_path.exists()
     await kb.close()
     # A mistaken ordinary text upload retains the archive error's public type/detail/status across the worker.
-    from framework.document_parsing.native_parser import extract_native_source_zip
+    from agentflow_core.document_parsing.native_parser import extract_native_source_zip
 
     not_archive = tmp_path / "not-archive.zip"
     not_archive.write_text("This is an ordinary text file.")
@@ -94,7 +94,7 @@ async def test_cancelled_source_zip_removes_partial_outputs_while_source_remains
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr("framework.document_parsing.native_parser.communicate_bounded", pending_worker)
+    monkeypatch.setattr("agentflow_core.document_parsing.native_parser.communicate_bounded", pending_worker)
     task = asyncio.create_task(source._extract_zip_files(source.paths))
     await asyncio.wait_for(started.wait(), timeout=2)
     task.cancel()

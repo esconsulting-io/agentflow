@@ -8,11 +8,11 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
-from framework.artifacts.defaults import artifact_id_for
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.agents.new_agent_template import default_artifact_ids_for_new_agents
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
 
 pytestmark = [
     pytest.mark.integration,

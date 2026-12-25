@@ -4,9 +4,9 @@ from collections.abc import Iterator
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.database.connection import set_current_tenant
-from framework.tools.registry import tool_registry
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.tools.registry import tool_registry
 from tests.fixtures.connections import connection_environment, connection_provider, fake_provider  # noqa: F401
 from tests.fixtures.prerequisites import session_tenant
 

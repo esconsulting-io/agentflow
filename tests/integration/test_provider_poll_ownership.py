@@ -10,9 +10,9 @@ import os
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     ProviderPollOwnership,
     checkpoint_provider_batch_submission_intent,
     claim_submitted_provider_jobs,
@@ -24,20 +24,20 @@ from framework.batch.job_store import (
     release_provider_poll_lease,
     verify_provider_poll_ownership,
 )
-from framework.batch.models import CompletionRequest
-from framework.batch.processor import (
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.processor import (
     _admit_provider_batch_attempt,
     _record_provider_batch_usage_event,
 )
-from framework.batch.provider_batch_pricing import _serialize_provider_charge_plan
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_database
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.job_admission import JobMetadata
-from framework.llm.billing import usage_recording
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.batch.provider_batch_pricing import _serialize_provider_charge_plan
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("funded_processing_tenant")]

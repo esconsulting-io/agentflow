@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactWriter
-from framework.tools.draft import ToolDraftValidationUnavailableError
-from framework.tools.sandbox.registration import resolve_sandbox_tool_registration
-from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware, ArtifactWriter
+from agentflow_core.tools.draft import ToolDraftValidationUnavailableError
+from agentflow_core.tools.sandbox.registration import resolve_sandbox_tool_registration
+from agentflow_core.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 from tests.fixtures.process_settings import configure_process_settings
 
@@ -93,7 +93,7 @@ async def test_invalid_generation_never_becomes_a_reviewable_draft(
     calculator, draft_artifact_storage, failure, monkeypatch
 ):
     warning = Mock()
-    monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
+    monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.logger.warning", warning)
     rows, created, updated = draft_artifact_storage
     if failure == "wrapper":
         calculator["function_code"] = "export function calculate_discount(args) { return args; }"

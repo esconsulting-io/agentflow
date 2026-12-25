@@ -1,0 +1,100 @@
+"""
+Core Models
+
+Internal models used throughout the framework for tool/agent execution.
+These are NOT exposed via the API - see api_models.py for API contracts.
+"""
+
+from datetime import datetime
+from typing import Any
+import uuid
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from agentflow_core.exceptions import ErrorInfo
+from agentflow_core.execution_contract import ExecutionType
+
+
+# === CORE MESSAGE MODELS ===
+class BaseAgentInfo(BaseModel):
+    """Base model for agent information.
+
+    ``display_name`` is the server-resolved human-readable name (tenant
+    override → decorator label → humanized class name). Clients render it
+    verbatim — no client-side precedence logic. See
+    :mod:`framework.utils.display_name` for resolution rules.
+    """
+
+    name: str
+    display_name: str | None = None  # Resolved by the server; non-null in API responses.
+    description: str | None = None
+    icon: str | None = None
+    icon_color: str | None = None  # Icon color (e.g., blue, red, green)
+    sub_agent_count: int = 0
+
+
+# === REQUEST/RESPONSE MODELS ===
+
+
+class ToolRequest(BaseModel):
+    """Request to a tool."""
+
+    name: str
+    arguments: dict[str, Any]
+    call_id: str = Field(default_factory=lambda: f"call_{uuid.uuid4().hex[:8]}")
+    parent_call_id: str | None = None
+    call_depth: int | None = 0
+    timestamp: datetime | None = Field(default_factory=datetime.now)
+    conversation_id: str | None = None
+
+
+class ToolResponse(BaseModel):
+    """Response from a tool."""
+
+    name: str
+    call_id: str
+    result: Any | None = None
+    error: ErrorInfo | None = None
+    execution_type: ExecutionType = ExecutionType.TOOL
+    timestamp: datetime = Field(default_factory=datetime.now)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+# === LLM PARAMETER MODELS ===
+class LLMParams(BaseModel):
+    """Configuration for direct LLM service requests."""
+
+    model: str = Field(description="The model identifier to use")
+    temperature: float | None = Field(
+        default=None, ge=0.0, le=2.0, description="Sampling temperature; omitted from the request when unset"
+    )
+    messages: list[dict] = Field(description="List of message objects for the conversation")
+    stream: bool = Field(default=False, description="Whether to stream the response")
+    tools: list[dict] | None = Field(default=None, description="List of tool definitions available to the model")
+    tool_choice: str = Field(default="auto", description="How the model should handle tool calls")
+    response_format: dict[str, Any] | None = Field(default=None, description="Format specification for the response")
+
+    # Pydantic v2 config (replaces class Config)
+    model_config = ConfigDict(extra="allow")
+
+    @classmethod
+    def from_config(cls, config: dict, messages: list[dict], stream: bool = False) -> "LLMParams":
+        """Create LLMParams from config dict and messages.
+
+        Args:
+            config: Configuration dictionary containing model settings
+            messages: List of message objects for the conversation
+            stream: Whether to stream the response
+
+        Returns:
+            LLMParams instance with validated configuration
+        """
+        return cls(
+            model=config["model"],
+            temperature=config.get("temperature"),
+            messages=messages,
+            stream=stream,
+            tools=config.get("tools"),
+            tool_choice=config.get("tool_choice", "auto"),
+            response_format=config.get("response_format"),
+        )

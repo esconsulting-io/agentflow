@@ -5,12 +5,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, func, update
 
-from framework.credential_binding import secret_associated_data
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import LLMConfigurationModel
-from framework.llm import model_dispatch
-from framework.tenant_models import tenant_llm_service
-from framework.utils.encryption import EncryptionService
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import LLMConfigurationModel
+from agentflow_core.llm import model_dispatch
+from agentflow_core.tenant_models import tenant_llm_service
+from agentflow_core.utils.encryption import EncryptionService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

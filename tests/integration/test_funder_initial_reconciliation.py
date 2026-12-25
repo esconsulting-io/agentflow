@@ -14,14 +14,14 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
-from config import settings as config
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.funder_runtime import load_runtime_fence
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.providers import tenant_budget_context
-from framework.llm import litellm_service as llm
-from framework.llm.providers import litellm_transport
-from framework.workers import funder_recovery_worker as worker
+from agentflow_core.budget.funder_delivery import fence_from_row
+from agentflow_core.budget.funder_runtime import load_runtime_fence
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config import settings as config
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.workers import funder_recovery_worker as worker
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
 from tests.integration.test_funder_enrollment import enrollment_stack, historical_event
@@ -30,7 +30,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
-    from framework.database.connection import get_current_tenant, tenant_context
+    from agentflow_core.database.connection import get_current_tenant, tenant_context
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with (
@@ -72,10 +72,10 @@ async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
 @pytest.mark.usefixtures("restored_budget_contributions")
 @pytest.mark.parametrize("historical_spend", ["0", "0.63000001"])
 async def test_worker_initializes_missing_registered_policy_before_enrollment(monkeypatch, historical_spend):
-    from framework.budget import contributions as registry
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+    from agentflow_core.budget import contributions as registry
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template = "extension-" + uuid.uuid4().hex
@@ -83,7 +83,7 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
     registry.register_budget_policy_template_default(template, BudgetPolicyDocument(monthly_cap_usd="137"))
     from unittest.mock import AsyncMock
 
-    from framework.budget import funder_enrollment
+    from agentflow_core.budget import funder_enrollment
 
     monkeypatch.setattr(funder_enrollment, "resolve_budget_primary_context", AsyncMock(return_value=context))
     async with enrollment_stack(monkeypatch, opening_ledger=False) as (sessions, database, _, fixture_fence, authority):
@@ -121,10 +121,10 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
 
 @pytest.mark.parametrize("delivered", [False, True])
 async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, delivered):
-    from framework.budget.funder_policy_changes import deliver_due_policy_changes
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import append_budget_policy_version_in_session
-    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+    from agentflow_core.budget.funder_policy_changes import deliver_due_policy_changes
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_store import append_budget_policy_version_in_session
+    from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
@@ -151,7 +151,7 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
             before = await session.scalar(sa.text("SELECT to_jsonb(a) FROM funder_authorities a"))
             assert before["policy_digest"] != policy.digest
         assert await reconcile_missing_tenant_budget(sessions, authority) == "existing"
-        from framework.budget.initialization_status import inspect_budget_initialization
+        from agentflow_core.budget.initialization_status import inspect_budget_initialization
 
         status = await inspect_budget_initialization(
             sessions,
@@ -173,8 +173,8 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
 
 @pytest.mark.parametrize("mismatch", ["cap", "policy", "retired", "shard", "override", "scope"])
 async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypatch, mismatch):
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -205,8 +205,8 @@ async def test_existing_enrollment_still_rejects_real_identity_mismatch(monkeypa
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("legacy_phase", ["dispatchable", "unknown", "settled"])
 async def test_worker_initializes_existing_spend_then_recovers_without_reset(monkeypatch, interrupted, legacy_phase):
-    from framework.budget import funder_rebuild
-    from framework.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
+    from agentflow_core.budget import funder_rebuild
+    from agentflow_core.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
     from tests.integration.test_durable_attempt_evidence import record
     from tests.integration.test_funder_admission import prepared
 
@@ -329,20 +329,23 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import budget
-    from framework.budget import funder_runtime
-    from framework.budget.contributed_context import resolve_budget_primary_context
-    from framework.budget.contributions import (
+    from agentflow_core.app.endpoints import budget
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.budget.contributed_context import resolve_budget_primary_context
+    from agentflow_core.budget.contributions import (
         register_budget_policy_template_default,
         register_budget_primary_context_provider,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
-    from framework.plugins.budget_context import BudgetContext, BudgetSubject
-    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_store import (
+        append_budget_policy_version_in_session,
+        ensure_budget_policy_in_session,
+    )
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+    from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.integration.test_funder_first_use import dispatch
 

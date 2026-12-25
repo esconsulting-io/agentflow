@@ -10,8 +10,8 @@ from sqlalchemy import event, text
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framework.catalog.execution_guard import execution_guard
-from framework.database.catalog_locks import acquire_locks
+from agentflow_core.catalog.execution_guard import execution_guard
+from agentflow_core.database.catalog_locks import acquire_locks
 
 pytestmark = [
     pytest.mark.integration,
@@ -136,8 +136,8 @@ async def test_parallel_same_agent_guards_reserve_pool_capacity_for_tool_queries
 
     try:
         with (
-            patch("framework.database.connection.get_database", AsyncMock(return_value=database)),
-            patch("framework.catalog.execution_guard.require_active_agent_tools", AsyncMock()),
+            patch("agentflow_core.database.connection.get_database", AsyncMock(return_value=database)),
+            patch("agentflow_core.catalog.execution_guard.require_active_agent_tools", AsyncMock()),
         ):
             tool_tasks = [asyncio.create_task(guarded_tool(f"tool-{index}")) for index in range(4)]
             results = await asyncio.wait_for(asyncio.gather(*tool_tasks), timeout=5)

@@ -9,8 +9,12 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from framework.utils.rate_limit import _RATE_LIMIT_INCREMENT_SCRIPT, exceeded_request_limit, increment_window_counter
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.utils.rate_limit import (
+    _RATE_LIMIT_INCREMENT_SCRIPT,
+    exceeded_request_limit,
+    increment_window_counter,
+)
+from agentflow_core.utils.redis_scripts import get_redis_script
 from tests.fixtures.prerequisites import require_binary
 
 pytestmark = pytest.mark.integration

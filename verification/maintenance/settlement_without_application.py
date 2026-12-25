@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.maintenance_progress import ClaimEvidence, ParkedClaim
+from agentflow_core.maintenance_progress import ClaimEvidence, ParkedClaim
 
 
 def classify_parked_claim(claim: ParkedClaim, evidence: ClaimEvidence) -> str:

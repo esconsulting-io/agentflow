@@ -13,11 +13,11 @@ import uuid
 
 import pytest
 
-from framework.mcp.credentials import McpCredentialRecord
-from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.workers import mcp_token_refresh_worker
+from agentflow_core.mcp.credentials import McpCredentialRecord
+from agentflow_core.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.workers import mcp_token_refresh_worker
 
 
 def _server(server_id: str, **overrides: Any) -> McpServerRecord:

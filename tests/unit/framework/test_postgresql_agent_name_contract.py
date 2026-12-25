@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database._postgresql_helpers import (
+from agentflow_core.database._postgresql_helpers import (
     _escape_like_pattern,
     _validate_agent_name,
     _validate_optional_scope_filter,
     _validate_positive_query_limit,
 )
-from framework.database.base import DatabaseConfig
-from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.execution_metric_store import ExecutionMetricStore
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 def test_validate_agent_name_preserves_exact_valid_name() -> None:

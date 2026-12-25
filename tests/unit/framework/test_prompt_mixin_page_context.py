@@ -27,20 +27,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents import _prompt_mixin as prompt_mixin_module
-from framework.agents._prompt_mixin import PromptMixin
-from framework.context.system_context import PromptPart
-from framework.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
-from framework.database.base import PromptBlockDefinition
-from framework.execution.request_preparation import build_request_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
-from framework.execution_contract import ExecutionType
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
-import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
-from framework.prompts.runtime_blocks import (
+from agentflow_core.agents import _prompt_mixin as prompt_mixin_module
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.context.system_context import PromptPart
+from agentflow_core.context.tool_context import clear_context, get_memory_enabled, get_memory_policy, set_memory_policy
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.execution.request_preparation import build_request_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
+import agentflow_core.prompts  # noqa: F401 - trigger prompt block discovery
+from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from agentflow_core.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
     route_registered_prompt_blocks,
@@ -80,7 +80,7 @@ def _serve_tenant_prompt_block_rows(
     monkeypatch: pytest.MonkeyPatch, rows: list[PromptBlockDefinition]
 ) -> list[tuple[str | None, dict[str, object]]]:
     """Serve ``rows`` from the tenant database and record each agent filter applied to them on load."""
-    from framework.prompts import db_blocks
+    from agentflow_core.prompts import db_blocks
 
     loads: list[tuple[str | None, dict[str, object]]] = []
     filter_rows = db_blocks.filter_db_prompt_blocks_for_agent
@@ -554,7 +554,7 @@ async def _stub_builder() -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("origin_type", [None, "experiment"], ids=["ordinary", "judge"])
 async def test_prepare_request_context_filters_configurable_session_blocks_from_snapshot(origin_type):
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -640,7 +640,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_module, "ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+    monkeypatch.setattr("agentflow_core.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
     host = _MixinHost()
     host.name = MAIN_AGENT_NAME
@@ -669,16 +669,17 @@ async def test_prepare_request_context_build_timeout_fails_the_request_that_rend
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_module, "CONTEXT_BLOCKS_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+    monkeypatch.setattr("agentflow_core.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
     monkeypatch.setattr(
-        "framework.agents.conversation_system_prompts.load_conversation_system_prompt", AsyncMock(return_value=None)
+        "agentflow_core.agents.conversation_system_prompts.load_conversation_system_prompt",
+        AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", AsyncMock(return_value={}))
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "framework.agents.conversation_system_prompts.core_memory_withdrawal_revision",
+        "agentflow_core.agents.conversation_system_prompts.core_memory_withdrawal_revision",
         AsyncMock(return_value="no-withdrawals"),
     )
-    monkeypatch.setattr("framework.prompts.db_blocks.load_db_prompt_blocks", AsyncMock(return_value=[]))
+    monkeypatch.setattr("agentflow_core.prompts.db_blocks.load_db_prompt_blocks", AsyncMock(return_value=[]))
     host = _MixinHost()
     host.name = MAIN_AGENT_NAME
     request_context = RuntimeContext(
@@ -797,7 +798,7 @@ async def test_prepare_request_context_preserves_delegated_child_memory():
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_omitted_dynamic_ids_disables_configurable_session_blocks():
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -844,7 +845,7 @@ async def test_prepare_request_context_omitted_dynamic_ids_disables_configurable
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_uses_context_defaults_when_no_prompt_config_exists():
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -891,7 +892,7 @@ async def test_prepare_request_context_uses_context_defaults_when_no_prompt_conf
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix():
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -930,7 +931,7 @@ async def test_prepare_request_context_routes_turn_prompt_blocks_to_user_prefix(
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_override():
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -978,7 +979,7 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overrides(monkeypatch):
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     async def _child_builder() -> str:
         return "child context"
@@ -1032,7 +1033,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
 async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides(
     monkeypatch, snapshot_loaded, invocation_mode
 ):
-    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -1079,8 +1080,8 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
 
 @pytest.mark.asyncio
 async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrides():
-    from framework.agents.sub_agent import SubAgent
-    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
 
     snapshot = dict(prompt_block_registry._blocks)
     try:
@@ -1130,7 +1131,7 @@ async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrid
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_override(monkeypatch):
-    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
 
     snapshot = dict(prompt_block_registry._blocks)
     try:

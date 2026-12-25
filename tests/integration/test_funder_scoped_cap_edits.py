@@ -9,19 +9,19 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.budget import funder_runtime
-from framework.budget.contributions import (
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ensure_budget_policy_in_session
-from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.budget.funder_delivery import fence_from_row
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
+from agentflow_core.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, ScopedConfigOverrideModel
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
 from tests.integration.test_funder_recovery import enroll, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -68,7 +68,7 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
                 return None
 
             monkeypatch.setattr(
-                "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
+                "agentflow_core.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,
             )
             monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)

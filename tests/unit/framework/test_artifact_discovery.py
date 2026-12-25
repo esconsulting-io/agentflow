@@ -18,7 +18,7 @@ import sys
 
 import pytest
 
-from framework import content_paths
+from agentflow_core import content_paths
 
 
 def _spy_on_logger_warnings(monkeypatch, module) -> list[str]:
@@ -44,16 +44,16 @@ def isolated_registries():
     The @artifact decorator mutates global state; each test needs a clean slate
     so stray registrations don't leak between cases.
     """
-    from framework.artifacts import defaults
-    from framework.artifacts.defaults import _DEFAULTS
-    from framework.artifacts.specs import (
+    from agentflow_core.artifacts import defaults
+    from agentflow_core.artifacts.defaults import _DEFAULTS
+    from agentflow_core.artifacts.specs import (
         _CONTENT_SCHEMAS,
         _EVENT_ACTIONS,
         _EVENT_FOLLOW_UP_ACTIONS,
         _EVENT_SCHEMAS,
         _STATE_SCHEMAS,
     )
-    from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+    from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
     saved_summarizers = dict(_SUMMARIZERS)
     saved_strict = set(_STRICT_TYPES)
@@ -65,7 +65,9 @@ def isolated_registries():
     saved_content_schemas = dict(_CONTENT_SCHEMAS)
     saved_state_schemas = dict(_STATE_SCHEMAS)
     saved_discovered_modules = {
-        name: mod for name, mod in sys.modules.items() if name.startswith("framework.artifacts._discovered.")
+        name: mod
+        for name, mod in sys.modules.items()
+        if name.startswith(("framework.artifacts._discovered.", "agentflow_core.artifacts._discovered."))
     }
 
     yield
@@ -88,7 +90,10 @@ def isolated_registries():
     _STATE_SCHEMAS.clear()
     _STATE_SCHEMAS.update(saved_state_schemas)
     for name in list(sys.modules):
-        if name.startswith("framework.artifacts._discovered.") and name not in saved_discovered_modules:
+        if (
+            name.startswith(("framework.artifacts._discovered.", "agentflow_core.artifacts._discovered."))
+            and name not in saved_discovered_modules
+        ):
             del sys.modules[name]
 
 
@@ -106,9 +111,9 @@ def _write_artifact_py(dir_path: Path, body: str) -> Path:
 
 class TestArtifactDecorator:
     def test_registers_to_all_three_stores(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
-        from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
         @artifact(description="Test fixture artifact.", name="test_decorator_basic", label="Test")
         def summarize(content):
@@ -120,8 +125,8 @@ class TestArtifactDecorator:
         assert "test_decorator_basic" in _DEFAULTS
 
     def test_docstring_becomes_teaching_body(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         # The common docstring shape: first line inline with opening ``"""``,
         # later lines indented to match the source. The decorator must strip
@@ -142,8 +147,8 @@ class TestArtifactDecorator:
         assert "Required: x." in default.body
 
     def test_authored_type_needs_a_teaching_body(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         with pytest.raises(ValueError, match="teaching body is empty"):
 
@@ -161,8 +166,8 @@ class TestArtifactDecorator:
         assert "test_empty_doc" not in _DEFAULTS
 
     def test_metadata_kwargs_propagate(self, isolated_registries):
-        from framework.artifacts import StateAction, artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import StateAction, artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         @artifact(
             name="test_metadata",
@@ -196,7 +201,7 @@ class TestArtifactDecorator:
         """description is the Level-1 catalog summary — it must be supplied
         explicitly and fail loudly, never silently fall back to the label.
         Omitting it entirely is a required-keyword TypeError from Python."""
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(TypeError, match="description"):
 
@@ -207,13 +212,13 @@ class TestArtifactDecorator:
 
     @pytest.mark.parametrize("legacy_keyword", ["artifact_type", "type"])
     def test_legacy_identifier_keywords_are_rejected(self, isolated_registries, legacy_keyword):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(TypeError, match="unexpected keyword argument"):
             artifact(**{legacy_keyword: "legacy_name", "label": "Legacy", "description": "Fixture."})
 
     def test_blank_description_is_rejected(self, isolated_registries):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(ValueError, match="requires a non-empty description"):
 
@@ -223,8 +228,8 @@ class TestArtifactDecorator:
                 return {}
 
     def test_artifact_accepts_single_agent_default(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         @artifact(
             description="Test fixture artifact.",
@@ -239,8 +244,8 @@ class TestArtifactDecorator:
         assert _DEFAULTS["test_agent_single_name"].default_agents == ["MainAgent"]
 
     def test_artifact_keeps_explicit_empty_agent_list(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         @artifact(description="Test fixture artifact.", name="test_agent_opt_out", label="Test", agent=[])
         def summarize(content):
@@ -250,8 +255,8 @@ class TestArtifactDecorator:
         assert _DEFAULTS["test_agent_opt_out"].default_agents == []
 
     def test_artifact_accepts_specialist_only_defaults(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.defaults import _DEFAULTS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.defaults import _DEFAULTS
 
         @artifact(
             description="Test fixture artifact.",
@@ -266,7 +271,7 @@ class TestArtifactDecorator:
         assert _DEFAULTS["test_agent_specific"].default_agents == ["RecordsAgent"]
 
     def test_artifact_rejects_malformed_agent_defaults(self, isolated_registries):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(ValueError, match="canonical agent name"):
 
@@ -293,7 +298,7 @@ class TestArtifactDecorator:
                 return {}
 
     def test_duplicate_type_raises(self, isolated_registries):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         @artifact(description="Test fixture artifact.", name="test_dup", label="Test")
         def first(content):
@@ -308,8 +313,8 @@ class TestArtifactDecorator:
                 return {}
 
     def test_reregistering_same_function_is_noop(self, isolated_registries):
-        from framework.artifacts import artifact
-        from framework.artifacts.summarizers import _SUMMARIZERS
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.summarizers import _SUMMARIZERS
 
         def summarize(content):
             """Fixture tag contract."""
@@ -336,7 +341,7 @@ class TestArtifactDecorator:
         ],
     )
     def test_type_validation_rejects_invalid_names(self, isolated_registries, bad_type: str):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(ValueError):
             artifact(
@@ -344,7 +349,7 @@ class TestArtifactDecorator:
             )  # rejected at decorator call, before fn is seen
 
     def test_empty_label_rejected(self, isolated_registries):
-        from framework.artifacts import artifact
+        from agentflow_core.artifacts import artifact
 
         with pytest.raises(ValueError, match="non-empty label"):
             artifact(description="Test fixture artifact.", name="ok_name", label="")
@@ -374,7 +379,7 @@ def summarize(content, _type):
             encoding="utf-8",
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         with pytest.raises(ValueError, match="exactly one place"):
             load_artifact_defaults(root=tmp_path)
@@ -400,7 +405,7 @@ def summarize(content, _type):
 ''',
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         defaults = load_artifact_defaults(root=tmp_path)
         fixture = next(d for d in defaults if d.name == "doconly_type")
@@ -419,7 +424,7 @@ def summarize(content, _type):
 """,
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         defaults = load_artifact_defaults(root=tmp_path)
         fixture = next(d for d in defaults if d.name == "empty_type")
@@ -433,14 +438,14 @@ def summarize(content, _type):
 
 class TestGetSummarizerStrict:
     def test_strict_type_with_no_summarizer_raises(self, isolated_registries):
-        from framework.artifacts.summarizers import _STRICT_TYPES, get_summarizer
+        from agentflow_core.artifacts.summarizers import _STRICT_TYPES, get_summarizer
 
         _STRICT_TYPES.add("ghost_type")
         with pytest.raises(KeyError, match="declared strict"):
             get_summarizer("ghost_type")
 
     def test_unknown_non_strict_type_warns_and_passthrough(self, isolated_registries, monkeypatch):
-        from framework.artifacts import summarizers
+        from agentflow_core.artifacts import summarizers
 
         warnings = _spy_on_logger_warnings(monkeypatch, summarizers)
 
@@ -451,7 +456,7 @@ class TestGetSummarizerStrict:
         assert any("No summarizer registered" in m for m in warnings)
 
     def test_none_name_returns_passthrough(self):
-        from framework.artifacts.summarizers import get_summarizer
+        from agentflow_core.artifacts.summarizers import get_summarizer
 
         fn = get_summarizer(None)
         assert fn({"a": 1}) == {"title": "Artifact content", "preview": {"a": "1"}}
@@ -459,7 +464,7 @@ class TestGetSummarizerStrict:
     def test_registered_type_wins_over_strict(self, isolated_registries):
         # Type in both _SUMMARIZERS and _STRICT_TYPES → the summarizer wins;
         # no KeyError.
-        from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, get_summarizer
+        from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, get_summarizer
 
         def summarize(content):
             return {"ok": True}
@@ -481,9 +486,9 @@ class TestRegisterCachedToolArtifact:
     def test_register_cached_tool_writes_registry(self, isolated_registries):
         # register_cached_tool wires the tool name to the same summarizer
         # used by @artifact, so one ARTIFACT.py declares both concerns.
-        from framework.artifacts import artifact
-        from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
-        from framework.tools.result_summarizers import _REGISTRY, TTL_CRM, register_cached_tool
+        from agentflow_core.artifacts import artifact
+        from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+        from agentflow_core.tools.result_summarizers import _REGISTRY, TTL_CRM, register_cached_tool
 
         @artifact(description="Test fixture artifact.", name="cache_ref_fixture", label="Cache Ref Fixture")
         def summarize(content):
@@ -502,7 +507,7 @@ class TestRegisterCachedToolArtifact:
             _REGISTRY.pop("get_cache_ref_fixture", None)
 
     def test_register_cached_tool_rejects_duplicate(self, isolated_registries):
-        from framework.tools.result_summarizers import _REGISTRY, register_cached_tool
+        from agentflow_core.tools.result_summarizers import _REGISTRY, register_cached_tool
 
         def summarize(content):
             return {}
@@ -536,9 +541,9 @@ class TestFilesystemDiscovery:
     def test_invalid_packaged_view_stops_discovery(
         self, isolated_registries, monkeypatch, tmp_path, view, example, error
     ):
-        from framework.artifacts.defaults import load_artifact_defaults
-        from framework.content_sources.registry import LoadedExtension, extension_registry
-        from framework.extensions import AgentFlowExtension
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.content_sources.registry import LoadedExtension, extension_registry
+        from agentflow_core.extensions import AgentFlowExtension
 
         extension = AgentFlowExtension(id="card-pack", version="1.0.0", content_root=tmp_path)
         monkeypatch.setattr(extension_registry, "list", lambda: (LoadedExtension("cards", extension),))
@@ -566,8 +571,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
-        from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
         defaults = load_artifact_defaults(root=tmp_path)
         names = {d.name for d in defaults}
@@ -594,8 +599,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
-        from framework.artifacts.summarizers import _SUMMARIZERS
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.summarizers import _SUMMARIZERS
 
         load_artifact_defaults(root=tmp_path)
         assert "should_not_register" not in _SUMMARIZERS
@@ -603,7 +608,7 @@ def summarize(content):
     def test_missing_artifact_py_raises(self, isolated_registries, tmp_path: Path):
         (tmp_path / "no_py_file").mkdir()
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         with pytest.raises(ValueError, match="Missing ARTIFACT.py"):
             load_artifact_defaults(root=tmp_path)
@@ -611,7 +616,7 @@ def summarize(content):
     def test_import_failure_raises(self, isolated_registries, tmp_path: Path):
         _write_artifact_py(tmp_path / "broken", "raise RuntimeError('boom')")
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         with pytest.raises(RuntimeError, match="boom"):
             load_artifact_defaults(root=tmp_path)
@@ -630,8 +635,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         first = load_artifact_defaults(root=tmp_path)
@@ -647,7 +652,7 @@ def summarize(content):
     def test_misnamed_artifact_can_be_corrected_without_leaving_a_phantom_type(
         self, isolated_registries, tmp_path: Path
     ):
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         source = _write_artifact_py(
             tmp_path / "renamed_folder",
@@ -671,7 +676,7 @@ def summarize(content):
         assert "wrong_name" not in types
 
     def test_nonexistent_root_returns_list_without_raising(self, isolated_registries, tmp_path: Path):
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         # Point at a dir that doesn't exist — walker should just skip and
         # return whatever's already in _DEFAULTS without raising.
@@ -690,8 +695,8 @@ class TestExternalRootsUnion:
     def test_distinct_extension_artifact_sources_fail_instead_of_dropping_the_second(
         self, isolated_registries, monkeypatch, tmp_path
     ):
-        from framework.artifacts import defaults
-        from framework.content_sources import ContentCollisionError
+        from agentflow_core.artifacts import defaults
+        from agentflow_core.content_sources import ContentCollisionError
 
         roots = [tmp_path / "first", tmp_path / "second"]
         for root, label in zip(roots, ("First", "Second"), strict=True):
@@ -731,7 +736,7 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
@@ -758,8 +763,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
 
         # Pretend the framework root already registered ``shadowed_type``.
         _DEFAULTS["shadowed_type"] = ArtifactDefault(
@@ -793,8 +798,8 @@ def summarize(content):
         happened to collide with a framework entry had their code dropped
         with zero log trail.
         """
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import _DEFAULTS, ArtifactDefault, load_artifact_defaults
 
         # Seed ``shadowed_type`` as if framework already registered it.
         _DEFAULTS["shadowed_type"] = ArtifactDefault(
@@ -854,8 +859,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: [base_root])
         monkeypatch.setattr(artifact_defaults_module, "default_artifacts_root", lambda: framework_root)
@@ -884,8 +889,8 @@ def summarize(content):
 ''',
         )
 
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
         framework_root = tmp_path / "framework" / "artifacts"
         _write_artifact_py(
@@ -909,8 +914,8 @@ def summarize(content):
         assert _DEFAULTS["shadowed_type"].label == "Base Version"
 
     def test_no_external_roots_yields_framework_only(self, isolated_registries, monkeypatch):
-        from framework.artifacts import defaults as artifact_defaults_module
-        from framework.artifacts.defaults import load_artifact_defaults
+        from agentflow_core.artifacts import defaults as artifact_defaults_module
+        from agentflow_core.artifacts.defaults import load_artifact_defaults
 
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
@@ -924,7 +929,7 @@ def summarize(content):
 
 
 def test_core_draft_email_artifact_is_owned_by_main_agent(isolated_registries):
-    from framework.artifacts.defaults import _DEFAULTS, default_artifacts_root, load_artifact_defaults
+    from agentflow_core.artifacts.defaults import _DEFAULTS, default_artifacts_root, load_artifact_defaults
 
     load_artifact_defaults(root=default_artifacts_root())
 
@@ -935,9 +940,9 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
     """Tenant types avoid repeated filesystem scans without hiding new extensions or discovery errors."""
     from dataclasses import replace
 
-    from framework.artifacts import defaults
-    from framework.artifacts.action_metadata import resolve_artifact_action_surface
-    from framework.artifacts.catalog import Artifact
+    from agentflow_core.artifacts import defaults
+    from agentflow_core.artifacts.action_metadata import resolve_artifact_action_surface
+    from agentflow_core.artifacts.catalog import Artifact
 
     framework_root = tmp_path / "framework"
     framework_root.mkdir()

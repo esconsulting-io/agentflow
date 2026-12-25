@@ -16,13 +16,13 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from framework.integrations import probes
-from framework.integrations.probes import (
+from agentflow_core.integrations import probes
+from agentflow_core.integrations.probes import (
     INTEGRATION_PROBES,
     ProbeResult,
     run_integration_probe,
 )
-from framework.provider_catalog.integrations import INTEGRATION_MANIFESTS, IntegrationField, IntegrationManifest
+from agentflow_core.provider_catalog.integrations import INTEGRATION_MANIFESTS, IntegrationField, IntegrationManifest
 
 # A distinctive plaintext credential value. If any of these characters leak into
 # an error message the redaction/classification contract is broken.

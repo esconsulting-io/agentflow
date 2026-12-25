@@ -17,24 +17,24 @@ import httpx2
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.integration_assignments import router as assignment_router
-from app.middleware.auth import get_current_user
-from framework import conversation_part_store
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.integrations.action_requests import parse_action_request_id
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.mcp.service import McpService
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import EventType
-from framework.outbox_service import drain_outbox
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.integration_assignments import router as assignment_router
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.integrations.action_requests import parse_action_request_id
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import EventType
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [
@@ -53,16 +53,16 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     qualification_openrouter_key,
     monkeypatch,
 ):
-    from app.endpoints.mcp_server_oauth import oauth_callback_router, router as oauth_router
-    from config import settings as deployment_settings
-    from config.settings import settings
-    from framework.agents.integration_connected_follow_up import integration_follow_up_call_id
-    from framework.mcp import client as mcp_client, oauth_flow
-    from framework.oauth import protocol as oauth_protocol
-    from framework.utils.encryption import get_encryption_service
-    from framework.workers.agent_jobs import process_artifact_goal_follow_up_job
-    from framework.workers.batch_worker import _request_payload_from_job
-    from scripts.sync_system_catalog import register_runtime_catalog_modules
+    from agentflow_core.agents.integration_connected_follow_up import integration_follow_up_call_id
+    from agentflow_core.app.endpoints.mcp_server_oauth import oauth_callback_router, router as oauth_router
+    from agentflow_core.config import settings as deployment_settings
+    from agentflow_core.config.settings import settings
+    from agentflow_core.mcp import client as mcp_client, oauth_flow
+    from agentflow_core.oauth import protocol as oauth_protocol
+    from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+    from agentflow_core.utils.encryption import get_encryption_service
+    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     monkeypatch.setenv("MCP_OAUTH_STATE_SIGNING_SECRET", "isolated-live-journey-state-key")

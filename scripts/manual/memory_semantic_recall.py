@@ -12,9 +12,9 @@ import asyncio
 import os
 import uuid
 
-from framework.context.tool_context import set_tenant_context
-from framework.database.connection import tenant_context
-from framework.memory.memory_service import create_memory, delete_memory, recall_archival_matches
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.memory.memory_service import create_memory, delete_memory, recall_archival_matches
 
 
 async def main() -> None:

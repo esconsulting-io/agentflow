@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import agent_lab_dispatch as dispatch
-from app.endpoints.shared import BaseAgentRequest
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints import agent_lab_dispatch as dispatch
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData, ConversationPartData
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 @pytest.fixture
 def stored_lane(monkeypatch):
-    from app.agent_lab_sessions import AGENT_LAB_EVENT_KEY, AGENT_LAB_MESSAGE_EVENT
+    from agentflow_core.app.agent_lab_sessions import AGENT_LAB_EVENT_KEY, AGENT_LAB_MESSAGE_EVENT
 
     candidate = {
         "id": "slot",

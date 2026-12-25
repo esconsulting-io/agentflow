@@ -12,28 +12,28 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-import app.endpoints.usage as usage_endpoint
-from app.endpoints.usage import (
+import agentflow_core.app.endpoints.usage as usage_endpoint
+from agentflow_core.app.endpoints.usage import (
     _USAGE_METRICS_QUERY_CONCURRENCY,
     _execute_usage_metric_query_batch,
     _history_since,
     _usage_user_id,
 )
-from app.endpoints.usage_events import _csv_safe_cell
-from app.endpoints.usage_metric_queries import _sub_agent_calls_cte, _tool_call_rows_cte
-from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
-from framework.database import PostgreSQLSessionPool
-from framework.database.connection import set_current_tenant
-from framework.database.errors import DatabaseBusyError
-from framework.database.migration_models import ConversationPart
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.execution_contract import (
+from agentflow_core.app.endpoints.usage_events import _csv_safe_cell
+from agentflow_core.app.endpoints.usage_metric_queries import _sub_agent_calls_cte, _tool_call_rows_cte
+from agentflow_core.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from agentflow_core.database import PostgreSQLSessionPool
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.slack.identity import slack_bot_identity
-from framework.teams.identity import teams_bot_identity
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.slack.identity import slack_bot_identity
+from agentflow_core.teams.identity import teams_bot_identity
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -567,7 +567,7 @@ async def test_usage_metrics_query_batch_does_not_report_driver_timeout_as_repor
 async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails(
     monkeypatch: pytest.MonkeyPatch, path: str, message: str, busy: bool
 ) -> None:
-    from app.asgi import database_busy_error_handler
+    from agentflow_core.app.asgi import database_busy_error_handler
 
     now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
 

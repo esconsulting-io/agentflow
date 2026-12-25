@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from framework import ToolRuntimeContext, tool
-from framework.budget import get_current_budget_context, tenant_budget_context
-from framework.context.tool_context import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.budget import get_current_budget_context, tenant_budget_context
+from agentflow_core.context.tool_context import (
     clear_context,
     ensure_request_cache,
     get_conversation_id,
@@ -16,15 +16,15 @@ from framework.context.tool_context import (
     is_interactive_client,
     set_interactive_client,
 )
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.exceptions import MalformedSchemaError
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.observability.usage_context import get_agent_id
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
-from framework.tools.tool import Tool
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.exceptions import MalformedSchemaError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
+from agentflow_core.tools.tool import Tool
 
 
 @pytest.mark.parametrize("entrypoint", ["decorator", "constructor"])
@@ -425,9 +425,9 @@ async def test_tool_run_rejects_retired_agent_runtime_fields(field_name: str, fi
 
 
 async def test_installation_policy_blocks_existing_tool_before_side_effects():
-    from framework.exceptions import ToolExecutionError
-    from framework.extensions import register_catalog_exposure_policy, register_tool_runtime_policy
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.exceptions import ToolExecutionError
+    from agentflow_core.extensions import register_catalog_exposure_policy, register_tool_runtime_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     calls = []
 

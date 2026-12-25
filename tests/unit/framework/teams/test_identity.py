@@ -6,11 +6,11 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
-from framework.domain_errors import DomainOperationError
-from framework.identity.principal import DelegatedActor
-from framework.security import url_safety
-from framework.teams import identity
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.identity.principal import DelegatedActor
+from agentflow_core.security import url_safety
+from agentflow_core.teams import identity
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 ISSUER = "https://customer.okta.test/oauth2/default"

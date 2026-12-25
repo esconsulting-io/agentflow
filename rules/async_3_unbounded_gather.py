@@ -11,7 +11,7 @@ The gather is bounded, and not flagged, when its function (or any function it is
 enters one (``async with sem``), or when the comprehension calls a function of this module that enters one. A name
 the rule cannot trace inside the function (a parameter, ``list(self._tasks)``) is not flagged: draining tasks someone
 else owns is not a fan-out, and neither is a teardown that gathers the tasks it just cancelled
-(``for t in X: t.cancel()``). ``framework/utils/async_tasks.py`` owns ``bounded_gather`` and is exempt.
+(``for t in X: t.cancel()``). ``agentflow_core/utils/async_tasks.py`` owns ``bounded_gather`` and is exempt.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import re
 from rules._ast import call_name
 from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
-_HELPER = "framework/utils/async_tasks.py"
+_HELPER = "agentflow_core/utils/async_tasks.py"
 _SEMAPHORE_NAME = re.compile(r"sem(aphore)?|gate|limiter|slots?|capacity|concurrency", re.IGNORECASE)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -306,12 +306,12 @@ RULE = Rule(
     scope=PRODUCTION.but(exclude=[_HELPER]),
     fix=(
         "Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` "
-        "(framework.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in "
+        "(agentflow_core.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in "
         "`async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate "
         "a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead "
         "(QRY-4): a gather does not fix an N+1."
     ),
-    example="framework/knowledge/multi_kb_search.py:189",
+    example="agentflow_core/knowledge/multi_kb_search.py:189",
     waiver_cases={
         "capped-upstream": (
             "the input is already capped by an admission limit the gather cannot see (claimed job capacity, a "

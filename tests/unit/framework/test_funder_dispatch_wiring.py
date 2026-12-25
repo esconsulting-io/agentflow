@@ -4,8 +4,8 @@ import uuid
 
 import pytest
 
-from framework.llm import litellm_service as llm
-from framework.llm.billing import dispatch_admission
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import dispatch_admission
 
 
 async def test_enabled_dispatch_requires_tenant_before_any_accounting_or_provider_call(monkeypatch):

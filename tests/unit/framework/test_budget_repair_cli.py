@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from framework.budget.operator_repair import InventoryTarget, decode_cursor, encode_cursor
-from scripts import recover_funder_authority as cli
+from agentflow_core.budget.operator_repair import InventoryTarget, decode_cursor, encode_cursor
+from agentflow_core.scripts import recover_funder_authority as cli
 
 
 @pytest.mark.parametrize(
@@ -52,7 +52,7 @@ def test_inventory_does_not_require_operator_mutation_fields():
 
 
 def test_context_file_rejects_hidden_normalization(tmp_path):
-    from framework.budget.operator_repair import load_context_file
+    from agentflow_core.budget.operator_repair import load_context_file
 
     path = tmp_path / "context.json"
     path.write_text(
@@ -77,8 +77,8 @@ def test_context_file_rejects_hidden_normalization(tmp_path):
 def test_cli_structured_exit_contract_redacts_failures(monkeypatch, capsys, kind, expected, code):
     import uuid
 
-    from framework.budget.funder_rebuild import RebuildPending
-    from framework.budget.operator_repair import RepairRefused
+    from agentflow_core.budget.funder_rebuild import RebuildPending
+    from agentflow_core.budget.operator_repair import RepairRefused
 
     args = cli.parse_args(
         [
@@ -137,7 +137,7 @@ def test_inventory_rejects_mutation_options_and_invalid_bounds(extra):
 
 
 def test_context_file_rejects_duplicate_identity_fields(tmp_path):
-    from framework.budget.operator_repair import load_context_file
+    from agentflow_core.budget.operator_repair import load_context_file
 
     path = tmp_path / "duplicate.json"
     path.write_text(
@@ -151,14 +151,14 @@ def test_context_file_rejects_duplicate_identity_fields(tmp_path):
 async def test_wrong_environment_refuses_before_extension_or_database_work(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
 
-    from config import settings as config
-    from framework.budget.operator_repair import RepairRefused
+    from agentflow_core.budget.operator_repair import RepairRefused
+    from agentflow_core.config import settings as config
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "actual")
     database = AsyncMock(side_effect=AssertionError("must not open database"))
     extensions = MagicMock(side_effect=AssertionError("must not load extensions"))
     monkeypatch.setattr(cli, "get_database", database)
-    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", extensions)
+    monkeypatch.setattr("agentflow_core.extensions.loader.load_configured_extensions", extensions)
     args = cli.parse_args(["inventory", "--tenant", "tenant", "--environment", "other", "--period", "2026-10-01"])
     with pytest.raises(RepairRefused, match="target_binding_mismatch"):
         await cli.run(args)

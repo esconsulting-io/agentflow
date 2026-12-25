@@ -2,11 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts.audit_kb_binding_canonicalization import _AUDIT_SQL, resolve_tenants_for_audit
+from agentflow_core.scripts.audit_kb_binding_canonicalization import _AUDIT_SQL, resolve_tenants_for_audit
 
 
 def test_binding_preflight_reports_conflicts_before_migration() -> None:
-    assert "default_transaction_read_only" in Path("scripts/audit_kb_binding_canonicalization.py").read_text()
+    assert (
+        "default_transaction_read_only"
+        in Path("agentflow_core/scripts/audit_kb_binding_canonicalization.py").read_text()
+    )
     assert "policy_variant_count > 1" in _AUDIT_SQL
     assert "mergeable_duplicate_count" in _AUDIT_SQL
     assert "orphan_bindings" in _AUDIT_SQL

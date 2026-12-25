@@ -15,16 +15,16 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_start_service as execution_module
-from app.endpoints import chat_configuration_events
-from framework.agent_lab.conversations import (
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.app import agent_start_service as execution_module
+from agentflow_core.app.endpoints import chat_configuration_events
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -1094,7 +1094,7 @@ async def test_existing_historical_agent_lab_lane_cannot_be_reused_for_execution
     )
     monkeypatch.setattr(execution_module.ConversationService, "get_conversation", AsyncMock(return_value=lane))
     monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
-    monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
+    monkeypatch.setattr("agentflow_core.app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
 
     with pytest.raises(HTTPException) as exc:
         await execution_module.resolve_or_create_conversation(

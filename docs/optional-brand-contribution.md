@@ -1,6 +1,6 @@
 # Optional Brand contribution
 
-Brand remains in the Core wheel as the first-party `framework.first_party.brand`
+Brand remains in the Core wheel as the first-party `agentflow_core.first_party.brand`
 contribution. Install `agentflow-backend[brand]` for its website extraction dependencies.
 The default composition selects Brand and Model Council; an explicit
 `AGENTFLOW_FIRST_PARTY_MODULES` selection controls which are loaded. An empty selection
@@ -36,7 +36,7 @@ active grants. It does not enroll an unassigned agent or reactivate a user-disab
 grant. This uses the existing skill catalog and resource convergence; no migration
 or second registry is involved.
 
-An independent base or customer static `skills/brand/SKILL.md` is ordinary skill
+An independent base or customer static `agentflow_core/bundled/skills/brand/SKILL.md` is ordinary skill
 content and remains available when the first-party Brand descriptor is absent.
 Profile changes do not overwrite it, and name alone does not mark it as managed.
 A `.j2` skill needs the selected Brand renderer and extra; unsupported templated

@@ -26,10 +26,10 @@ tool job an admin started, is treated as a member's.
 
 ## What a limited member can do
 
-- **Routes.** Only those listed in `app/chat_only_access.py`: chat, their own conversations, attachments, answering
+- **Routes.** Only those listed in `agentflow_core/app/chat_only_access.py`: chat, their own conversations, attachments, answering
   questions and approvals, and reading what the chat screen shows. Everything else answers 403 `chat_only_member`, including routes of
   extensions and routes added later.
-- **Tools.** Bundled tools listed in `framework/tools/chat_only.py`, which stay inside the conversation. Other bundled
+- **Tools.** Bundled tools listed in `agentflow_core/tools/chat_only.py`, which stay inside the conversation. Other bundled
   tools and all extension tools are neither offered to the model nor run; that includes web search, page fetching,
   memory, wiki and settings changes, goals and file export. Custom, toolkit and MCP tools run on the agents an admin
   assigned them to, so assign only tools that are safe for anyone holding the login.

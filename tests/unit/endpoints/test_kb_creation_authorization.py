@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases import create_from_files, create_from_url
-from framework.database.connection import set_current_tenant
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints.knowledge_bases import create_from_files, create_from_url
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

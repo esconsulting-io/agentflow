@@ -21,19 +21,19 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.tool_executor import ToolExecutor
-from framework.artifacts import compute_artifact_preview
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.models.executable import ExecutionContext
-from framework.tools.registry import tool_registry
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.artifacts import compute_artifact_preview
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys

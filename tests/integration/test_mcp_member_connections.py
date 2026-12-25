@@ -6,14 +6,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints.mcp_connections import list_mcp_connections
-from framework.agents.mcp_user_connections import list_user_connections
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database, set_current_tenant
-from framework.database.migration_models import Agent
-from framework.mcp.service import McpService
-from framework.tools.tool_service import ToolService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.agents.mcp_user_connections import list_user_connections
+from agentflow_core.app.endpoints.mcp_connections import list_mcp_connections
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.mcp.service import McpService
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -103,8 +103,8 @@ async def test_member_list_is_secret_free_user_scoped_and_constant_query(monkeyp
             for row in listed
         ]
         assert "secret" not in str(serialized)
-        from agents.eval_improver_agent import EvalImproverAgent
-        from framework.agents.agent_factory import AgentFactory
+        from agentflow_core.agents.agent_factory import AgentFactory
+        from agentflow_core.bundled.agents.eval_improver_agent import EvalImproverAgent
         from tests.fixtures.admin_only_agent import declare_admin_only
 
         with monkeypatch.context() as restricted:

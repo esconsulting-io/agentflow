@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import conversation_read_scope as reads, scope_selection
-from framework.database.connection import set_current_tenant
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeDirectoryError, ScopeOption, ScopePath, ScopeRef
+from agentflow_core.app.endpoints import conversation_read_scope as reads, scope_selection
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import ScopeDirectoryError, ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -261,7 +261,7 @@ async def test_invalid_expansion(context, monkeypatch, failure):
     ],
 )
 async def test_personal_scope_selection_and_partition(context, monkeypatch, provider, kind, allowed):
-    from framework.execution import runtime_partition as runtime
+    from agentflow_core.execution import runtime_partition as runtime
 
     principal, _, _ = context
     resolver = provider()
@@ -287,7 +287,7 @@ async def test_personal_scope_selection_and_partition(context, monkeypatch, prov
 
 @pytest.mark.parametrize("answer", [False, True, PermissionError(), RuntimeError()])
 async def test_personal_policy_must_succeed_even_at_legacy_level(context, monkeypatch, answer):
-    from framework.execution import runtime_partition as runtime
+    from agentflow_core.execution import runtime_partition as runtime
 
     principal, resolver, _ = context
     path = ScopePath(segments=(_option("account", "a"),))

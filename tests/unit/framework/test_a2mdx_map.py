@@ -2,10 +2,10 @@
 
 import pytest
 
-from framework.artifacts import Artifact
-from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_component_data
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.artifacts.writer import _validate_custom_content
+from agentflow_core.artifacts import Artifact
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_component_data
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.artifacts.writer import _validate_custom_content
 
 SOURCE = '@surface locations catalog=basic\n@root\n<Map id="map" title="Delivery locations" markers="{{/places}}" />'
 POINT = {"lat": 45.5019, "lng": -73.5674, "label": "Café, Québec"}
@@ -90,7 +90,7 @@ def test_map_rejects_unknown_or_dynamic_basemaps(basemap: str) -> None:
 
 
 def test_map_details_validate_every_point_and_collect_nested_authorized_images() -> None:
-    from framework.artifacts.custom_renderer import a2mdx_asset_references, validate_custom_artifact_runtime_data
+    from agentflow_core.artifacts.custom_renderer import a2mdx_asset_references, validate_custom_artifact_runtime_data
 
     source = SOURCE.replace(
         " />",
@@ -142,7 +142,7 @@ def test_map_details_cannot_nest_maps_or_escape_their_data_scope() -> None:
 
 
 def test_map_country_values_preserve_zero_missing_and_runtime_row_changes() -> None:
-    from framework.artifacts.custom_renderer import validate_custom_artifact_runtime_data
+    from agentflow_core.artifacts.custom_renderer import validate_custom_artifact_runtime_data
 
     source = SOURCE.replace(" />", ' regions="{{/countries}}" region_label="Bookings" />')
     example = {"places": [], "countries": [{"country": "CAN", "value": 0}, {"country": "FRA", "value": None}]}

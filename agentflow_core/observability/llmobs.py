@@ -1,0 +1,513 @@
+"""Safe wrappers around the backend's LLM observability (Datadog LLM Observability's API today).
+
+These helpers degrade to no-ops when the backend has no LLM trace signal: no backend, the ``[datadog]``
+extra missing, ``AGENTFLOW_LLM_TRACING_ENABLED=false``, or ``DD_LLMOBS_ENABLED`` unset. The rest of the codebase can
+call them unconditionally without paying a failure penalty in local/dev environments.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from dataclasses import dataclass
+import hashlib
+import json
+from typing import Any
+
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
+from agentflow_core.observability._noop import NOOP_SPAN
+from agentflow_core.observability.backend import observability_backend
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import suppress_telemetry_errors
+from agentflow_core.security.redaction import redact_text, redact_value
+
+logger = get_logger()
+_NOOP_SPAN = NOOP_SPAN
+
+# Cached at module import — these env vars don't change during process lifetime.
+_DD_ML_APP_ENV = (envvars.DD_LLMOBS_ML_APP.get() or "").strip() or None
+_DD_SERVICE_ENV = (envvars.DD_SERVICE.get() or "").strip() or None
+
+
+# Read through ``settings`` so this stays in lockstep with the Pydantic
+# ``DD_LLMOBS_CAPTURE_CONTENT: bool`` field — Pydantic accepts a wider
+# truthy set (e.g. ``"t"``, ``"y"``, ``"on"``, ``"YES"``) than a local
+# in-set check would, so deferring to Pydantic keeps the flag's
+# interpretation identical across the app. The import is inline rather
+# than top-level so the observability module stays importable from
+# settings.py without circularity risk. Re-evaluate on every call so
+# ``monkeypatch.setattr(settings, ...)`` in tests (and any future
+# runtime reconfiguration) takes effect.
+def _resolve_capture_content() -> bool:
+
+    return bool(settings.DD_LLMOBS_CAPTURE_CONTENT)
+
+
+def resolve_ml_app(fallback: str | None = None, *, use_service_fallback: bool = True) -> str | None:
+    """Return the ml_app name for LLMObs spans.
+
+    Resolution is ``DD_LLMOBS_ML_APP`` → ``DD_SERVICE`` → caller's ``fallback``.
+    The ``DD_SERVICE`` step matches the value ``LLMObs.enable()`` uses (in
+    prod, Dockerfile/docker-compose set ``DD_SERVICE=agentflow``), so spans
+    line up with the runtime ml_app dimension instead of fragmenting it.
+
+    Call sites that want strict env-only behavior (e.g. litellm_service.py
+    passing ``None`` when ``DD_LLMOBS_ML_APP`` is unset) pass
+    ``use_service_fallback=False``.
+
+    Returns ``None`` when no source is set — LLMObs span creation treats
+    that as disabled and skips its work.
+    """
+    if use_service_fallback:
+        return _DD_ML_APP_ENV or _DD_SERVICE_ENV or fallback
+    return _DD_ML_APP_ENV or fallback
+
+
+def llmobs_capture_content_enabled() -> bool:
+    """Return true when raw prompt/tool content may be sent to LLMObs."""
+    return _resolve_capture_content()
+
+
+def llmobs_active() -> bool:
+    """Return true when Datadog LLMObs can consume per-call payloads."""
+    return _load_llmobs() is not None
+
+
+def _load_llmobs() -> Any | None:
+    """The backend's LLM observability API object, or None when LLM traces are off."""
+    return observability_backend().llm_observability
+
+
+def _filter_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in kwargs.items() if value is not None}
+
+
+def _enter_context_manager(factory: Any, kwargs: dict[str, Any], default_span: Any = _NOOP_SPAN):
+    """Enter a Datadog context manager, or return a no-op span on failure."""
+    try:
+        cm = factory(**_filter_kwargs(kwargs))
+        span = cm.__enter__()
+        return cm, span
+    except Exception:  # noqa: BLE001 — best-effort; ddtrace raises internal types
+        logger.debug("LLMObs span could not start", exc_info=True)
+        return contextlib.nullcontext(default_span), default_span
+
+
+@dataclass(slots=True)
+class LLMObsSpanHandle:
+    """Small wrapper around a managed LLM span."""
+
+    span: Any
+    _context_manager: Any
+    active: bool = True
+
+    def annotate(
+        self,
+        *,
+        input_data: Any | None = None,
+        output_data: Any | None = None,
+        metadata: dict[str, Any] | None = None,
+        metrics: dict[str, float] | None = None,
+        tags: dict[str, Any] | None = None,
+    ) -> None:
+        annotate_llmobs_span(
+            span=self.span,
+            input_data=input_data,
+            output_data=output_data,
+            metadata=metadata,
+            metrics=metrics,
+            tags=tags,
+        )
+
+    def close(self, exc_info: tuple[Any, Any, Any] | None = None) -> None:
+        if not self.active:
+            return
+        self.active = False
+        if exc_info is None:
+            exc_info = (None, None, None)
+        with contextlib.suppress(Exception):
+            self._context_manager.__exit__(*exc_info)
+
+
+def start_llm_span(
+    *,
+    name: str = "llm",
+    ml_app: str | None = None,
+    model_name: str | None = None,
+    model_provider: str | None = None,
+    input_data: Any | None = None,
+    output_data: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    metrics: dict[str, float] | None = None,
+    tags: dict[str, Any] | None = None,
+) -> LLMObsSpanHandle:
+    """Start a Datadog LLM span, or return a no-op span handle."""
+    llmobs = _load_llmobs()
+    if llmobs is None:
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    factory = getattr(llmobs, "llm", None)
+    if not callable(factory):
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    # ``LLMObs.llm()`` accepts only span identity; payload fields are
+    # annotations. Passing them to the factory raises ``TypeError``, which
+    # ``_enter_context_manager`` turns into a no-op span, so no framework LLM
+    # span was ever exported.
+    cm, span = _enter_context_manager(
+        factory,
+        {"name": name, "ml_app": ml_app, "model_name": model_name, "model_provider": model_provider},
+    )
+    handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
+    if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
+        handle.annotate(
+            input_data=input_data,
+            output_data=output_data,
+            metadata=metadata,
+            metrics=metrics,
+            tags=tags,
+        )
+    return handle
+
+
+@contextlib.contextmanager
+def annotation_context(
+    *,
+    prompt: dict[str, Any] | None = None,
+    tags: dict[str, Any] | None = None,
+) -> Any:
+    """Best-effort Datadog annotation context used for prompt tracking."""
+    llmobs = _load_llmobs()
+    if llmobs is None:
+        yield None
+        return
+
+    factory = getattr(llmobs, "annotation_context", None)
+    if not callable(factory):
+        yield None
+        return
+
+    cm, _span = _enter_context_manager(factory, {"prompt": prompt, "tags": tags})
+    with cm:
+        yield _span
+
+
+def finish_llm_span(handle: LLMObsSpanHandle | None, exc_info: tuple[Any, Any, Any] | None = None) -> None:
+    """Finish a managed LLM span handle."""
+    if handle is None:
+        return
+    handle.close(exc_info=exc_info)
+
+
+def start_llmobs_span(
+    kind: str,
+    *,
+    name: str,
+    ml_app: str | None = None,
+    session_id: str | None = None,
+    input_data: Any | None = None,
+    output_data: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    metrics: dict[str, float] | None = None,
+    tags: dict[str, Any] | None = None,
+) -> LLMObsSpanHandle:
+    """Start a Datadog LLMObs span for an arbitrary span kind.
+
+    Pass ``kind`` as one of ddtrace's LLMObs span factories — ``workflow``,
+    ``tool``, ``agent``, ``retrieval``, etc. ``start_llm_span`` is the
+    sibling specialisation pinned to ``kind="llm"`` with model-name +
+    model-provider metadata.
+
+    Returns a no-op handle when ddtrace is unavailable, not enabled, or
+    the requested ``kind`` factory doesn't exist on the installed
+    version.
+    """
+    llmobs = _load_llmobs()
+    if llmobs is None:
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    factory = getattr(llmobs, kind, None)
+    if not callable(factory):
+        return LLMObsSpanHandle(span=_NOOP_SPAN, _context_manager=contextlib.nullcontext(_NOOP_SPAN), active=False)
+
+    cm, span = _enter_context_manager(factory, {"name": name, "ml_app": ml_app, "session_id": session_id})
+    handle = LLMObsSpanHandle(span=span, _context_manager=cm, active=True)
+    if any(value is not None for value in (input_data, output_data, metadata, metrics, tags)):
+        annotate_llmobs_span(
+            span=span,
+            input_data=input_data,
+            output_data=output_data,
+            metadata=metadata,
+            metrics=metrics,
+            tags=tags,
+        )
+    return handle
+
+
+def annotate_llmobs_span(
+    *,
+    span: Any | None = None,
+    input_data: Any | None = None,
+    output_data: Any | None = None,
+    metadata: dict[str, Any] | None = None,
+    metrics: dict[str, float] | None = None,
+    tags: dict[str, Any] | None = None,
+) -> None:
+    """Annotate a Datadog LLMObs span, or no-op when unavailable.
+
+    Works for any span kind — ``llm`` from ``start_llm_span`` and
+    ``workflow`` / ``tool`` / ``agent`` / ``retrieval`` from
+    ``start_llmobs_span``. Falls back to direct ``span.set_tags`` /
+    ``span.set_metric`` calls when LLMObs isn't loaded or the
+    ``LLMObs.annotate`` call raises.
+    """
+    llmobs = _load_llmobs()
+    if llmobs is not None:
+        annotate = getattr(llmobs, "annotate", None)
+        if callable(annotate):
+            capture = (input_data is not None or output_data is not None) and llmobs_capture_content_enabled()
+            kwargs = {
+                "span": span,
+                "input_data": redact_value(input_data) if capture else None,
+                "output_data": redact_value(output_data) if capture else None,
+                "metadata": metadata,
+                "metrics": metrics,
+                "tags": tags,
+            }
+            with contextlib.suppress(Exception):  # noqa: BLE001 — best-effort; ddtrace raises internal types
+                annotate(**_filter_kwargs(kwargs))
+                return
+
+    if span is None:
+        return
+    if (metadata or tags) and hasattr(span, "set_tags"):
+        merged: dict[str, Any] = {}
+        if metadata:
+            merged.update({f"metadata.{key}": value for key, value in metadata.items()})
+        if tags:
+            merged.update(tags)
+        span.set_tags(merged)
+    if metrics and hasattr(span, "set_metric"):
+        for key, value in metrics.items():
+            span.set_metric(key, float(value))
+
+
+def mark_llmobs_span_error(
+    *,
+    span: Any | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    """Mark a native Datadog LLMObs span as an application failure.
+
+    LLMObs derives its serialized ``status`` from the underlying ddtrace
+    span's ``error`` flag. Application failures are often represented by an
+    emitted terminal event or a result object, so there is no exception for
+    the context manager to observe at close time. Set the flag explicitly and
+    attach bounded, redacted diagnostics without manufacturing an exception
+    (and therefore without recording a raw traceback).
+    """
+    if span is None or span is _NOOP_SPAN:
+        return
+
+    with suppress_telemetry_errors(operation="llmobs.mark_span_error"):
+        span.error = 1
+        error_tags: dict[str, str] = {}
+        if error_type:
+            error_tags["error.type"] = redact_text(str(error_type), max_chars=256)
+        if error_message:
+            error_tags["error.message"] = redact_text(str(error_message))
+        if error_tags:
+            span.set_tags(error_tags)
+
+
+def build_prompt_metadata(
+    *,
+    messages: list[dict[str, Any]],
+    model: str,
+    stream: bool,
+    tool_choice: str | dict[str, Any] | None,
+    tool_count: int,
+    reasoning_effort: str | None,
+    reasoning_summary: str | None,
+    operation: str = "create_response",
+) -> dict[str, Any]:
+    """Build prompt/version metadata for LLM prompt tracking."""
+    system_messages = []
+    for message in messages:
+        role = message.get("role")
+        role_value = role.value if role is not None and hasattr(role, "value") else str(role)
+        if role_value != "system":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            if llmobs_capture_content_enabled():
+                system_messages.append(redact_value(content.strip(), max_string=4096))
+            else:
+                system_messages.append(f"<redacted system message chars={len(content)}>")
+
+    prompt_template = {
+        "system_messages": system_messages,
+        "model": model,
+        "stream": stream,
+        "tool_choice": tool_choice or "auto",
+        "tool_count": tool_count,
+        "reasoning_effort": reasoning_effort,
+        "reasoning_summary": reasoning_summary,
+    }
+    template_text = json.dumps(prompt_template, sort_keys=True, ensure_ascii=False)
+    version = hashlib.sha256(template_text.encode("utf-8")).hexdigest()[:12]
+    return {
+        "id": f"agentflow.litellm_service.{operation}",
+        "chat_template": template_text,
+        "version": f"sha256:{version}",
+        "variables": {
+            "model": model,
+            "stream": stream,
+            "tool_choice": tool_choice or "auto",
+            "tool_count": tool_count,
+            "reasoning_effort": reasoning_effort,
+            "reasoning_summary": reasoning_summary,
+        },
+    }
+
+
+def build_input_data(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert chat messages into LLMObs input annotations."""
+    capture_content = llmobs_capture_content_enabled()
+    input_data: list[dict[str, Any]] = []
+    for message in messages:
+        role = message.get("role")
+        role_value = role.value if role is not None and hasattr(role, "value") else str(role)
+        entry: dict[str, Any] = {"role": role_value}
+
+        content = message.get("content")
+        if content is not None:
+            if capture_content:
+                entry["content"] = redact_value(content)
+            else:
+                entry["content_redacted"] = True
+                entry["content_chars"] = len(str(content))
+
+        reasoning_content = message.get("reasoning_content")
+        if isinstance(reasoning_content, str) and reasoning_content.strip():
+            if capture_content:
+                entry["reasoning_content"] = redact_value(reasoning_content)
+            else:
+                entry["reasoning_content_redacted"] = True
+                entry["reasoning_content_chars"] = len(reasoning_content)
+
+        if role_value == "assistant":
+            tool_calls = message.get("tool_calls")
+            if isinstance(tool_calls, list) and tool_calls:
+                entry["tool_calls"] = [
+                    {
+                        "name": (tool_call.get("function") or {}).get("name"),
+                        **(
+                            {"arguments": redact_value((tool_call.get("function") or {}).get("arguments"))}
+                            if capture_content
+                            else {"arguments_redacted": True}
+                        ),
+                        "tool_id": tool_call.get("id"),
+                        "type": tool_call.get("type"),
+                    }
+                    for tool_call in tool_calls
+                    if isinstance(tool_call, dict)
+                ]
+        elif role_value == "tool":
+            tool_call_id = message.get("tool_call_id")
+            if isinstance(tool_call_id, str) and tool_call_id.strip():
+                entry["tool_results"] = [
+                    {
+                        **(
+                            {"result": redact_value(content if content is not None else "")}
+                            if capture_content
+                            else {"result_redacted": True, "result_chars": len(str(content or ""))}
+                        ),
+                        "name": message.get("name"),
+                        "tool_id": tool_call_id.strip(),
+                        "type": "function",
+                    }
+                ]
+        input_data.append(entry)
+    return input_data
+
+
+def build_output_data(
+    *,
+    content: str | None,
+    reasoning_summary: str | None,
+    tool_calls: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Convert the final assistant output into LLMObs output annotations."""
+    capture_content = llmobs_capture_content_enabled()
+    output: list[dict[str, Any]] = []
+
+    if content is not None or tool_calls:
+        entry: dict[str, Any] = {
+            "role": "assistant",
+        }
+        if capture_content:
+            entry["content"] = redact_value(content or "")
+        else:
+            entry["content_redacted"] = True
+            entry["content_chars"] = len(content or "")
+        if tool_calls:
+            entry["tool_calls"] = [
+                {
+                    "name": (tool_call.get("function") or {}).get("name"),
+                    **(
+                        {"arguments": redact_value((tool_call.get("function") or {}).get("arguments"))}
+                        if capture_content
+                        else {"arguments_redacted": True}
+                    ),
+                    "tool_id": tool_call.get("id"),
+                    "type": tool_call.get("type"),
+                }
+                for tool_call in tool_calls
+                if isinstance(tool_call, dict)
+            ]
+        output.append(entry)
+
+    if reasoning_summary:
+        entry = {"role": "assistant", "metadata": {"content_type": "reasoning"}}
+        if capture_content:
+            entry["content"] = redact_value(reasoning_summary)
+        else:
+            entry["content_redacted"] = True
+            entry["content_chars"] = len(reasoning_summary)
+        output.append(entry)
+
+    return output
+
+
+def build_metrics(
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    reasoning_tokens: int,
+    total_cost: float | None,
+    input_cost: float | None = None,
+    output_cost: float | None = None,
+    time_to_first_token: float | None = None,
+) -> dict[str, float]:
+    """Build a compact metrics payload for Datadog LLMObs annotations.
+
+    ``reasoning_tokens`` is the provider-reported share of ``output_tokens``
+    spent on hidden reasoning; it is reported, never added to the total.
+    """
+    metrics: dict[str, float] = {
+        "input_tokens": float(input_tokens),
+        "output_tokens": float(output_tokens),
+        "total_tokens": float(input_tokens + output_tokens),
+        "reasoning_tokens": float(reasoning_tokens),
+    }
+    if time_to_first_token is not None:
+        metrics["time_to_first_token"] = float(time_to_first_token)
+    if total_cost is not None:
+        metrics["total_cost"] = float(total_cost)
+    if input_cost is not None:
+        metrics["input_cost"] = float(input_cost)
+    if output_cost is not None:
+        metrics["output_cost"] = float(output_cost)
+    return metrics

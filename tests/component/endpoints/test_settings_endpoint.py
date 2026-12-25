@@ -9,11 +9,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import settings as settings_endpoint
-from framework.content_sources.registry import ExtensionRegistry, LoadedExtension
-from framework.extensions import AgentFlowExtension
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.settings.settings_service import SettingsService
+from agentflow_core.app.endpoints import settings as settings_endpoint
+from agentflow_core.content_sources.registry import ExtensionRegistry, LoadedExtension
+from agentflow_core.extensions import AgentFlowExtension
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.settings.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 SELECTED_CHAT_AGENT_ID = str(uuid4())

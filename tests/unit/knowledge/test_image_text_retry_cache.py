@@ -12,19 +12,19 @@ from botocore.exceptions import ClientError
 from PIL import Image, ImageDraw
 import pytest
 
-from framework.document_parsing.image_text_policy import (
+from agentflow_core.document_parsing.image_text_policy import (
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import image_text_cache as cache_module
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.image_text_cache import ImageTextCache
-from framework.storage.s3_service import S3Service
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.knowledge.chunking import ChunkingOverrides
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources import image_text_cache as cache_module
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.sources.image_text_cache import ImageTextCache
+from agentflow_core.storage.s3_service import S3Service
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.pdf_documents import Page, Picture, build_pdf
 
 pytestmark = [pytest.mark.asyncio]
@@ -72,7 +72,7 @@ class StorageClient:
 def storage(monkeypatch):
     client = StorageClient()
     # These cache contracts own S3 conditional writes; PostgreSQL fencing has real integration coverage.
-    monkeypatch.setattr("framework.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
     def service(tenant):
         store = S3Service(tenant)

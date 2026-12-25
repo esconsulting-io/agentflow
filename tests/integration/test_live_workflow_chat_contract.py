@@ -42,31 +42,31 @@ import httpx
 import pytest
 import uvicorn
 
-from app.endpoints import conversations as conversations_endpoint, execution as execution_routes
-from app.endpoints.shared import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import bind_response_root
+from agentflow_core.app.endpoints import conversations as conversations_endpoint, execution as execution_routes
+from agentflow_core.app.endpoints.shared import (
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
     ConversationAccessPolicy,
     conversation_access_policy_to_grants,
 )
-from framework import conversation_part_store
-from framework.agents.response_write_fences import bind_response_root
-from framework.artifacts.artifact_service import ArtifactService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs import agent_chat_runtime
-from framework.context.tool_context import get_auth_principal, set_auth_principal
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_store import ConversationStore
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentConfig
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
@@ -551,8 +551,8 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     work starts. The owner-allowed path is asserted at the access-check seam
     (an allowed POST would execute a full LLM run).
     """
-    from app.endpoints import shared as shared_endpoint
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.app.endpoints import shared as shared_endpoint
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
 
     db = await get_database()
     main_agent_row = await AgentDefinitionStore(db).get_agent_by_name("MainAgent")

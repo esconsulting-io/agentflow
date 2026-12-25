@@ -1,7 +1,7 @@
 # path: tests/unit/framework/test_example.py
 from unittest.mock import patch
 
-from framework.agents import executable
+from agentflow_core.agents import executable
 
 
 class _LocalFake:
@@ -9,7 +9,7 @@ class _LocalFake:
 
 
 def test_public_and_non_production_targets(monkeypatch):
-    with patch("framework.agents.executable.persist"):
+    with patch("agentflow_core.agents.executable.persist"):
         pass
     with patch("tests.helpers._fake_clock"):
         pass

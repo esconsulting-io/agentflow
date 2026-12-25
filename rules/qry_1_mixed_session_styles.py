@@ -14,10 +14,10 @@ RULE = Rule(
         # The session machinery opens raw sessions by design; db_session.py defines session_scope/write_scope and
         # connection.py defines tenant_session_scope/tenant_write_scope.
         exclude=[
-            "framework/database/connection.py",
-            "framework/database/tenant_registry.py",
-            "framework/utils/db_session.py",
-            "framework/database/bounded_transaction.py",
+            "agentflow_core/database/connection.py",
+            "agentflow_core/database/tenant_registry.py",
+            "agentflow_core/utils/db_session.py",
+            "agentflow_core/database/bounded_transaction.py",
         ]
     ),
     fix=(
@@ -25,6 +25,6 @@ RULE = Rule(
         "`tenant_write_scope`, every data-access function takes `session` and opens through those helpers (reads "
         "through `session_scope`, writes through `write_scope`); raw opens stay only in boundary functions."
     ),
-    example="framework/utils/db_session.py:1",
+    example="agentflow_core/utils/db_session.py:1",
     rationale=("A half-converted module reads as converted while some of its functions still take their own checkout."),
 )

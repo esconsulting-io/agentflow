@@ -9,11 +9,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.approvals import approval_statistics
-from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable, load_approval_statistics
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.base import ArtifactData
-from framework.database.migration_models import ArtifactInstance
+from agentflow_core.approvals import approval_statistics
+from agentflow_core.approvals.approval_statistics import ApprovalStatisticsUnavailable, load_approval_statistics
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.migration_models import ArtifactInstance
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

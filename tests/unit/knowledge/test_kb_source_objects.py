@@ -7,13 +7,13 @@ from typing import Any
 from botocore.exceptions import ClientError
 import pytest
 
-from framework.knowledge.kb_source_objects import (
+from agentflow_core.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.storage.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
+from agentflow_core.storage.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
 
 
 class _SourceStore:

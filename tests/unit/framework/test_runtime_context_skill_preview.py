@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_context import RuntimeContext
 
 
 def test_untrusted_skill_preview_is_rejected() -> None:

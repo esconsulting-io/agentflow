@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.context import tool_context
-from framework.database import connection
-from framework.tenant_scope import CURRENT_TENANT
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.context import tool_context
+from agentflow_core.database import connection
+from agentflow_core.tenant_scope import CURRENT_TENANT
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ async def test_forced_title_waits_for_inflight_generation_then_replaces_it(monke
 
 
 async def test_same_conversation_id_in_different_tenants_never_shares_title_generation(monkeypatch):
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     service = ConversationTitleService()
     started = {tenant: asyncio.Event() for tenant in ("tenant-a", "tenant-b")}

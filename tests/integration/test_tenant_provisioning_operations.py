@@ -7,13 +7,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import tenant_provisioning as endpoint
-from app.endpoints.tenant_provisioning import internal_router, router
-from app.middleware.auth import get_current_principal
-from config.settings import settings
-from framework.database import tenant_provisioning_jobs as jobs
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.tenant_provisioning_state import ProvisioningBusy
+from agentflow_core.app.endpoints import tenant_provisioning as endpoint
+from agentflow_core.app.endpoints.tenant_provisioning import internal_router, router
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.config.settings import settings
+from agentflow_core.database import tenant_provisioning_jobs as jobs
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_provisioning_state import ProvisioningBusy
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

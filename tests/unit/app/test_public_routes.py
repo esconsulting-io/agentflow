@@ -1,6 +1,6 @@
 import pytest
 
-from app.middleware.public_routes import public_docs_enabled
+from agentflow_core.app.middleware.public_routes import public_docs_enabled
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
@@ -37,12 +37,13 @@ def test_public_docs_can_be_enabled_explicitly_in_production(monkeypatch):
 def test_customer_and_operator_routes_require_a_verified_principal():
     """Every API operation, at any path, must declare authentication or explicitly own an alternate trust boundary.
 
-    Extension routes are held to the same rule when they mount (framework/extensions/api_routes.py, rulebook SEC-2).
+    Extension routes are held to the same rule when they mount
+    (agentflow_core/extensions/api_routes.py, rulebook SEC-2).
     """
     from fastapi.routing import APIRoute
 
-    from app.asgi import app
-    from app.middleware.auth import get_current_principal, get_current_user
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 
     alternate = {
         ("GET", "/"),  # Liveness banner; no tenant data.
@@ -84,8 +85,8 @@ def test_agent_mcp_server_routes_own_their_oauth_trust_boundary():
     """
     from fastapi.routing import APIRoute
 
-    from app.mcp_server.oauth.routes import router as oauth_router
-    from app.mcp_server.routes import router as mcp_router
+    from agentflow_core.app.mcp_server.oauth.routes import router as oauth_router
+    from agentflow_core.app.mcp_server.routes import router as mcp_router
 
     own_trust_boundary = {
         ("GET", "/.well-known/oauth-protected-resource/mcp/x/{public_id}"),  # RFC 9728 public metadata.

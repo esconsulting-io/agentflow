@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from config.tenant_database import TenantDatabaseRegistrySettings
-from framework.database.base import DatabaseConfig
-from framework.database.connection_budget import (
+from agentflow_core.config.tenant_database import TenantDatabaseRegistrySettings
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.connection_budget import (
     check_connection_ceiling,
     connection_footprint,
     replace_deployment_table,

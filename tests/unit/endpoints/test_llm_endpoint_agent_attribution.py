@@ -20,14 +20,14 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-import app.endpoints.llm as llm_endpoint
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.context.tool_context import clear_context
-from framework.llm.model_registry import ResponsesAPIRequiredError
-from framework.llm.reasoning import ReasoningNotSupportedError
-from framework.usage_attribution import resolve_usage_agent_id
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+import agentflow_core.app.endpoints.llm as llm_endpoint
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.llm.model_registry import ResponsesAPIRequiredError
+from agentflow_core.llm.reasoning import ReasoningNotSupportedError
+from agentflow_core.usage_attribution import resolve_usage_agent_id
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -38,7 +38,7 @@ def _isolate_endpoint_state(monkeypatch: pytest.MonkeyPatch):
     async def _acquire_sse_slot(**_kwargs: object):
         return Mock()
 
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _acquire_sse_slot)
     clear_context()
     yield
     clear_context()

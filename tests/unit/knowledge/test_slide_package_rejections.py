@@ -9,9 +9,9 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from framework.document_parsing.pdf_render import RENDER_WIDTH
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge.sources.slide_package import prepare_render_package
+from agentflow_core.document_parsing.pdf_render import RENDER_WIDTH
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge.sources.slide_package import prepare_render_package
 
 SLIDE_RELS = "ppt/slides/_rels/slide1.xml.rels"
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>'

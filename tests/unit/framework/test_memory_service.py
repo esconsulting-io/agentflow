@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import MemoryBatchResult, MemoryCreateResult, MemoryData, MemoryMutationData
-from framework.memory import memory_service
-from framework.memory.memory_service import MemoryOperation
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.base import MemoryBatchResult, MemoryCreateResult, MemoryData, MemoryMutationData
+from agentflow_core.memory import memory_service
+from agentflow_core.memory.memory_service import MemoryOperation
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -105,7 +105,8 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
     with (
         patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch(
-            "framework.memory.prompt_memory.current_personal_scope_partition", return_value="external:account:athens"
+            "agentflow_core.memory.prompt_memory.current_personal_scope_partition",
+            return_value="external:account:athens",
         ),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):
@@ -157,7 +158,8 @@ async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition()
     with (
         patch.object(memory_service, "get_memory_store", return_value=mock_db),
         patch(
-            "framework.memory.prompt_memory.current_personal_scope_partition", return_value="external:account:athens"
+            "agentflow_core.memory.prompt_memory.current_personal_scope_partition",
+            return_value="external:account:athens",
         ),
         patch.object(memory_service, "invalidate_user_prompt_block_cache"),
     ):

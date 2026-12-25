@@ -18,21 +18,21 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.conversations import conversation_trace_service
-from framework.billing.usage_adjustments import (
+from agentflow_core.app.conversations import conversation_trace_service
+from agentflow_core.billing.usage_adjustments import (
     LlmUsageAdjustment,
     LlmUsageAdjustmentConflict,
     LlmUsageAdjustmentRejected,
     insert_llm_usage_adjustment_in_session,
 )
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import parse_database_url, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import parse_database_url, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt

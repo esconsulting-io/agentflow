@@ -7,16 +7,16 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_lab as lab, agent_lab_evidence, agent_lab_session_state
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database
-from framework.database.migration_models import ConversationRun
-from framework.database.prompt_store import PromptStore
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_lab as lab, agent_lab_evidence, agent_lab_session_state
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ConversationRun
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

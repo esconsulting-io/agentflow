@@ -10,8 +10,8 @@ from alembic.operations import Operations
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

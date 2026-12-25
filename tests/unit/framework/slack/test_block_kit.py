@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from config.settings import settings
-from framework.slack.block_kit import (
+from agentflow_core.config.settings import settings
+from agentflow_core.slack.block_kit import (
     parse_slack_block_kit_payload,
     render_slack_response,
     should_buffer_slack_block_kit_payload_prefix,

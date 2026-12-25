@@ -5,12 +5,12 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import artifacts as artifacts_module
-from app.endpoints.artifacts import ArtifactContentUpdate, PlanStepOp, _apply_plan_ops
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.plans import PlanStepNotFoundError, UserPlanOpError
-from framework.exceptions import OptimisticLockError
-from framework.models.agent_models import PlanOperation
+from agentflow_core.app.endpoints import artifacts as artifacts_module
+from agentflow_core.app.endpoints.artifacts import ArtifactContentUpdate, PlanStepOp, _apply_plan_ops
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.plans import PlanStepNotFoundError, UserPlanOpError
+from agentflow_core.exceptions import OptimisticLockError
+from agentflow_core.models.agent_models import PlanOperation
 
 _USER = SimpleNamespace(user_id="user_1")
 

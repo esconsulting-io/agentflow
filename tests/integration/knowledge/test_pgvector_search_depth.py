@@ -5,10 +5,10 @@ import math
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.base import Document
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget, PGVectorDB, search_chunks
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import ChunkSearchTarget, PGVectorDB, search_chunks
 from tests.fixtures.vector_store import new_knowledge_base_id
 
 pytestmark = [pytest.mark.usefixtures("requires_database")]

@@ -9,10 +9,10 @@ import uuid
 import asyncpg
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from framework.knowledge.vectordb.reads import sample_chunk_metadata
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.knowledge.vectordb.reads import sample_chunk_metadata
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

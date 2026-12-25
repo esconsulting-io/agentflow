@@ -20,21 +20,24 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.context.tool_context import get_runtime_resources, set_tools
-from framework.database.connection import get_database
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.agent_models import AgentConfig
-from framework.observability.usage_context import set_agent_id
-from framework.prompts.errors import PromptBlockEmpty
-from framework.skills.defaults import skill_id_for
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from scripts.sync_system_catalog import register_runtime_catalog_modules
-from tools.internal import load_skill as load_skill_module
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.internal import load_skill as load_skill_module
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.context.tool_context import get_runtime_resources, set_tools
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.observability.usage_context import set_agent_id
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.skills.defaults import skill_id_for
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -95,7 +98,7 @@ async def _bind_runtime(agent_id: str):
 async def _rendered_skill_catalog() -> str:
     # Imported here: a module-level import of the top-level ``prompts`` package shadows
     # ``tests/unit/prompts`` when the whole suite is collected together.
-    from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
+    from agentflow_core.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
 
     try:
         return await available_skills_prompt.render()

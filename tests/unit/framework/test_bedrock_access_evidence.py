@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from botocore.exceptions import ClientError
 import pytest
 
-from framework.llm import provider_model_access as access, tenant_resolution
-from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.llm import provider_model_access as access, tenant_resolution
+from agentflow_core.llm.providers.bedrock_access import BedrockDiscoveredModel
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
 SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
 HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -32,7 +32,7 @@ _UNAVAILABLE_TARGET_ERROR_CODES = {"AccessDeniedException", "ResourceNotFoundExc
     ],
 )
 def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied(error_code):
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     chat = "bedrock/anthropic.claude-sonnet-5-5"
     titan = "bedrock/amazon.titan-embed-text-v2:0"
@@ -149,7 +149,7 @@ async def test_target_evidence_denial_expiry_rotation_and_late_results(monkeypat
 
 
 async def test_bedrock_cached_discovery_does_not_renew_evidence_and_coalesces_callers(monkeypatch) -> None:
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
@@ -185,7 +185,7 @@ async def test_bedrock_cached_discovery_does_not_renew_evidence_and_coalesces_ca
 
 
 async def test_discovery_failure_does_not_cache_denial_and_can_retry() -> None:
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(auth_mode="api_key", aws_region="us-west-2", api_key="test")
@@ -205,7 +205,7 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
     import boto3
     from botocore.stub import Stubber
 
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     available = "bedrock/anthropic.claude-sonnet-5-5"
     unknown_in_region = "bedrock/amazon.titan-embed-text-v2:0"
@@ -242,7 +242,7 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
 
     monkeypatch.setattr("boto3.client", create_client)
     # Stubber serves responses in order, so check the targets one at a time.
-    monkeypatch.setattr("framework.llm.providers.bedrock_access.BEDROCK_FOUNDATION_ACCESS_CONCURRENCY", 1)
+    monkeypatch.setattr("agentflow_core.llm.providers.bedrock_access.BEDROCK_FOUNDATION_ACCESS_CONCURRENCY", 1)
     discovery = BedrockModelDiscovery()
     credentials = BedrockCredentialPayload(
         auth_mode="aws_credentials",
@@ -263,14 +263,14 @@ async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat
 
 
 async def test_profile_inventory_reuses_different_targets_without_renewing_or_crossing_scope(monkeypatch):
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     clock = [100.0]
     monkeypatch.setattr(access.time, "monotonic", lambda: clock[0])
     client = MagicMock()
     # Treat both inference profiles as catalogued models; nothing else is supported.
     monkeypatch.setattr(
-        "framework.llm.providers.bedrock_access.get_model_spec",
+        "agentflow_core.llm.providers.bedrock_access.get_model_spec",
         lambda model: SimpleNamespace(id=model) if model in {SONNET, HAIKU} else None,
     )
     client.list_inference_profiles.return_value = {
@@ -320,7 +320,7 @@ async def test_profile_inventory_reuses_different_targets_without_renewing_or_cr
 async def test_shared_profile_failure_retries_and_waiter_cancellation_does_not_cancel_peer(monkeypatch):
     from threading import Event
 
-    from framework.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
+    from agentflow_core.llm.providers.bedrock_access import BedrockCredentialPayload, BedrockModelDiscovery
 
     entered, release = asyncio.Event(), Event()
     loop = asyncio.get_running_loop()

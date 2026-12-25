@@ -3,6 +3,6 @@
 
 
 def chunker_identity() -> dict[str, str]:
-    from framework.knowledge import chunking  # expect: MIG-5/imports
+    from agentflow_core.knowledge import chunking  # expect: MIG-5/imports
 
     return {"semantic_chunking": chunking.semantic_chunking_fingerprint()}

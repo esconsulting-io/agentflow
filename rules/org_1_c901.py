@@ -15,5 +15,5 @@ RULE = Rule(
         f"Split the function into named helpers (one decision per helper) until complexity is at most "
         f"{MAX_COMPLEXITY}. Behaviour-preserving; add a characterization test first if none covers it."
     ),
-    example="framework/tenant_discovery.py:130",
+    example="agentflow_core/tenant_discovery.py:130",
 )

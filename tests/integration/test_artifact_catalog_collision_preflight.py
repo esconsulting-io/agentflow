@@ -7,15 +7,15 @@ from psycopg import sql
 import pytest
 import sqlalchemy as sa
 
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.database import base as database_base
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.database.errors import TenantSchemaNotReady
-from framework.database.operator import readonly_tenant_connection
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.tenant_discovery import build_tenant_database_url
-from scripts import audit_workload_readiness
-from scripts.audit_artifact_catalog_collisions import audit_catalogs, audit_tenant
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.database import base as database_base
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.database.errors import TenantSchemaNotReady
+from agentflow_core.database.operator import readonly_tenant_connection
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.scripts import audit_workload_readiness
+from agentflow_core.scripts.audit_artifact_catalog_collisions import audit_catalogs, audit_tenant
+from agentflow_core.tenant_discovery import build_tenant_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

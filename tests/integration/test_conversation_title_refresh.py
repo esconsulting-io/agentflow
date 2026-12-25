@@ -11,23 +11,23 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, text
 
-from app import agent_start_service as execution
-from app.conversations import conversation_title_generation as jobs
-from app.endpoints import conversation_streams, conversations
-from app.endpoints.chat_preparation import ChatRunPreparation
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import conversation_title_store as store
-from framework.database.connection import (
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.app import agent_start_service as execution
+from agentflow_core.app.conversations import conversation_title_generation as jobs
+from agentflow_core.app.endpoints import conversation_streams, conversations
+from agentflow_core.app.endpoints.chat_preparation import ChatRunPreparation
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import conversation_title_store as store
+from agentflow_core.database.connection import (
     close_database,
     get_async_session,
     get_current_tenant,
     get_database,
     tenant_context,
 )
-from framework.database.conversation_store import ConversationStore
-from framework.execution.runtime_context import RuntimeContext
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.execution.runtime_context import RuntimeContext
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
 
@@ -52,7 +52,7 @@ async def title_chat(requires_database, monkeypatch):
     service = ConversationTitleService(llm)
     monkeypatch.setattr(jobs, "title_service", service)
     monkeypatch.setattr(
-        "framework.agents.conversation_title_service.get_tenant_llm_service",
+        "agentflow_core.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
             resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini"))
         ),
@@ -228,7 +228,7 @@ async def test_creation_preserves_reusable_caller_metadata(title_chat):
 async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_refresh(title_chat, monkeypatch):
     identity, _, llm, client = title_chat
     monkeypatch.setattr(
-        "framework.agents.conversation_title_service.get_tenant_llm_service",
+        "agentflow_core.agents.conversation_title_service.get_tenant_llm_service",
         lambda: SimpleNamespace(resolve_helper_model=AsyncMock(return_value=None)),
     )
     await jobs.generate_title_background(
@@ -538,8 +538,8 @@ async def test_idle_stream_closes_after_an_abandoned_title_claim_expires(title_c
 async def test_concurrent_snapshot_writes_only_fill_missing_conversation_metadata(owned_tenant):
     import asyncio
 
-    from app.endpoints.chat_preparation import _persist_conversation_start_prompt_snapshots
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.app.endpoints.chat_preparation import _persist_conversation_start_prompt_snapshots
+    from agentflow_core.conversation_management.conversation_service import ConversationService
 
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id("snapshot-owner"), metadata={"source": "retained"}

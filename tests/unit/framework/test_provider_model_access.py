@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from framework.llm import tenant_resolution
-from framework.llm.provider_model_access import (
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.provider_model_access import (
     _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS,
     ProviderCredentialValidationError,
     _access_caches,
@@ -18,8 +18,8 @@ from framework.llm.provider_model_access import (
     _provider_list_probe_result,
     validate_candidate_provider_credentials,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_resolution import resolve_provider_model_access
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_resolution import resolve_provider_model_access
 from tests.fixtures.provider_model_listing import ProviderModelListing
 
 
@@ -98,7 +98,7 @@ async def test_candidate_anthropic_credentials_use_provider_auth_and_verify_requ
             captured.update(url=url, headers=headers)
             return FakeResponse()
 
-    with patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
+    with patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
         await validate_candidate_provider_credentials(
             provider="anthropic",
             api_key="anthropic-key",
@@ -149,7 +149,7 @@ async def test_candidate_cohere_credentials_require_complete_native_inventory(
             super().__init__(transport=httpx.MockTransport(respond), **kwargs)
 
     client = InventoryClient()
-    monkeypatch.setattr("framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: client)
+    monkeypatch.setattr("agentflow_core.llm.provider_model_access.get_provider_metadata_client", lambda _url: client)
     validation = validate_candidate_provider_credentials(
         provider="cohere", api_key="test-cohere-key", model_ids=["cohere/rerank-v4.0-fast"]
     )
@@ -191,7 +191,7 @@ async def test_candidate_openrouter_credentials_require_authenticated_key_endpoi
             return FakeResponse(401, {})
 
     with (
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()),
         pytest.raises(ProviderCredentialValidationError, match="HTTP 401"),
     ):
         await validate_candidate_provider_credentials(
@@ -227,13 +227,13 @@ async def test_fetch_google_provider_model_ids_uses_header_auth() -> None:
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(
                 return_value=type("Creds", (), {"params": {"api_key": "secret-google-key"}})(),
             ),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             return_value=FakeClient(),
         ),
     ):
@@ -271,10 +271,10 @@ async def test_cohere_inventory_uses_platform_key_only_without_tenant_key(monkey
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         with (
             patch(
-                "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+                "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
                 new=AsyncMock(return_value=credentials),
             ),
-            patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=client),
+            patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", return_value=client),
         ):
             ids = await _fetch_provider_model_ids(
                 resolve_credentials=tenant_resolution.resolve_tenant_litellm_credentials,
@@ -323,7 +323,7 @@ async def test_fetch_openrouter_provider_model_ids_uses_only_canonical_extra_hea
         credential_version_id="openrouter-version",
         billing_scope_kind="platform",
     )
-    with patch("framework.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
+    with patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", return_value=FakeClient()):
         result = await _fetch_provider_model_ids(
             tenant_id="tenant-openrouter",
             provider="openrouter",
@@ -362,7 +362,7 @@ async def test_provider_inventory_distinguishes_rejected_credentials_from_unknow
             return FakeResponse()
 
     with patch(
-        "framework.llm.provider_model_access.get_provider_metadata_client",
+        "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
         return_value=FakeClient(),
     ):
         result = await _fetch_provider_model_ids(
@@ -382,10 +382,10 @@ async def test_resolve_provider_model_access_survives_single_provider_probe_fail
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-a",
@@ -412,10 +412,10 @@ async def test_resolve_provider_model_access_preserves_fast_provider_when_anothe
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-partial-timeout",
@@ -448,10 +448,10 @@ async def test_resolve_provider_model_access_fetches_once_per_provider() -> None
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-v1")),
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         access = await resolve_provider_model_access(
             tenant_id="tenant-a",
@@ -470,10 +470,10 @@ async def test_provider_model_access_reuses_fresh_success_for_same_credential_ve
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         first = await resolve_provider_model_access(tenant_id="tenant-cache", model_ids=["openai/gpt-5.5"])
         second = await resolve_provider_model_access(tenant_id="tenant-cache", model_ids=["openai/gpt-5.5"])
@@ -499,11 +499,11 @@ async def test_provider_model_access_single_flights_concurrent_probes() -> None:
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-shared")),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": fetch}).client_for,
         ),
     ):
@@ -540,10 +540,10 @@ async def test_provider_model_access_isolates_tenants_and_credential_rotations()
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             side_effect=resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
 
         async def accessible(tenant: str) -> bool | None:
@@ -567,10 +567,10 @@ async def test_provider_model_access_isolates_platform_and_byo_credential_source
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             resolve_credentials,
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
     ):
         platform = await resolve_provider_model_access(
             tenant_id="tenant-mode",
@@ -601,11 +601,11 @@ async def test_provider_model_access_failure_is_briefly_cached_and_never_hides_m
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-failure")),
         ),
-        patch("framework.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
-        patch("framework.llm.provider_model_access.time.monotonic", side_effect=lambda: now),
+        patch("agentflow_core.llm.provider_model_access.get_provider_metadata_client", listing.client_for),
+        patch("agentflow_core.llm.provider_model_access.time.monotonic", side_effect=lambda: now),
     ):
         first = await resolve_provider_model_access(tenant_id="tenant-failure", model_ids=["openai/gpt-5.5"])
         second = await resolve_provider_model_access(tenant_id="tenant-failure", model_ids=["openai/gpt-5.5"])
@@ -636,11 +636,11 @@ async def test_provider_model_access_caller_cancellation_does_not_leak_or_poison
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-cancel")),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": fetch}).client_for,
         ),
     ):
@@ -685,11 +685,11 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials("credential-task-cancel")),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": fetch}).client_for,
         ),
     ):
@@ -716,8 +716,8 @@ async def test_provider_model_access_probe_cancellation_cleans_inflight_and_allo
 
 @pytest.mark.asyncio
 async def test_inventory_reuses_transport_without_reusing_tenant_auth(monkeypatch):
-    from framework.llm import provider_metadata_http
-    from framework.llm.provider_model_access import _request_provider_model_ids
+    from agentflow_core.llm import provider_metadata_http
+    from agentflow_core.llm.provider_model_access import _request_provider_model_ids
 
     await provider_metadata_http.close_provider_metadata_client()
     requests, clients = [], []
@@ -757,7 +757,7 @@ async def test_inventory_reuses_transport_without_reusing_tenant_auth(monkeypatc
 
 
 async def test_hung_provider_does_not_exhaust_another_providers_inventory_transport(monkeypatch):
-    from framework.llm import provider_metadata_http, provider_model_access
+    from agentflow_core.llm import provider_metadata_http, provider_model_access
 
     release = asyncio.Event()
     hung_connections = 0
@@ -819,7 +819,7 @@ async def test_hung_provider_does_not_exhaust_another_providers_inventory_transp
 @pytest.mark.asyncio
 async def test_openrouter_embedding_decision_and_chat_inventories_are_cached_separately(monkeypatch):
     """The settings picker must not exclude native models because they are absent from /models' chat default."""
-    from framework.llm import provider_model_access as access
+    from agentflow_core.llm import provider_model_access as access
 
     calls = []
 

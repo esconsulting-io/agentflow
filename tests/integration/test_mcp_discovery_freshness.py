@@ -7,13 +7,13 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
-from framework.mcp.service import McpService
-from framework.tools.tool_service import ToolService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.database.connection import get_database
+from agentflow_core.integrations.mcp_projection_refresh import refresh_projection_candidates
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.notifications import McpServiceError, invalidate_notified_catalog
+from agentflow_core.mcp.service import McpService
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

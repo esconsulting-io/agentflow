@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from framework import conversation_part_store
+from agentflow_core import conversation_part_store
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,

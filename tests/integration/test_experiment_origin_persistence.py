@@ -8,11 +8,11 @@ from uuid import uuid4
 
 import pytest
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationData
-from framework.database.connection import parse_database_url
-from framework.database.conversation_store import ConversationStore
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationData
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [
     pytest.mark.integration,

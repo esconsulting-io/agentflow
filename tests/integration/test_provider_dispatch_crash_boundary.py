@@ -26,12 +26,12 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
 )
-from framework.database.connection import get_database
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from tests.fixtures.fast_child import create_fast_child
 
 pytestmark = [

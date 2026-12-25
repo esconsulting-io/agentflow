@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 from pydantic import BaseModel, ConfigDict
 import pytest
 
-from framework.artifacts import defaults, specs, writer as service
-from framework.artifacts.catalog import Artifact
-from framework.artifacts.content_edits import editable_artifact_content
-from framework.database.base import ArtifactData
+from agentflow_core.artifacts import defaults, specs, writer as service
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.artifacts.content_edits import editable_artifact_content
+from agentflow_core.database.base import ArtifactData
 
 
 @pytest.mark.parametrize("llm_authored", [True, False])
@@ -94,7 +94,7 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
 
 @pytest.mark.parametrize("extra_actual", [False, True])
 async def test_forecast_roles_without_bands_reject_missing_or_ambiguous_actual_anchor(extra_actual):
-    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 
     series = [
         {"key": "actual", "label": "Actual", "role": "actual"},
@@ -119,11 +119,11 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     """A saved visual cannot accept forged data/provenance or discard forecast obligations on an edit."""
     from copy import deepcopy
 
-    from framework.artifacts import authored_content
-    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-    from framework.artifacts.specs import normalize_artifact_content
-    from framework.dataset_store import ResolvedDataset
-    from framework.datasets import Dataset, DatasetColumn
+    from agentflow_core.artifacts import authored_content
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from agentflow_core.artifacts.specs import normalize_artifact_content
+    from agentflow_core.dataset_store import ResolvedDataset
+    from agentflow_core.datasets import Dataset, DatasetColumn
 
     rows = [{"date": "2026-11-01", "actual": 2, "forecast": 2, "lo80": 1, "hi80": 4}]
     dataset = ResolvedDataset(
@@ -275,11 +275,11 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
 
 async def test_ref_bound_line_members_snapshot_their_columns_and_keep_the_row_limit(monkeypatch):
     """Member columns are read from the bound dataset, and a chart drawing them is never density-rendered."""
-    from framework.artifacts import authored_content
-    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-    from framework.artifacts.specs import normalize_artifact_content
-    from framework.dataset_store import ResolvedDataset
-    from framework.datasets import Dataset, DatasetColumn
+    from agentflow_core.artifacts import authored_content
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from agentflow_core.artifacts.specs import normalize_artifact_content
+    from agentflow_core.dataset_store import ResolvedDataset
+    from agentflow_core.datasets import Dataset, DatasetColumn
 
     def source(cache_id: str, rows: list[dict]) -> ResolvedDataset:
         return ResolvedDataset(

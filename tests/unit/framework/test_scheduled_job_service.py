@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database import connection
-from framework.workers import scheduled_job_service
-from framework.workers.scheduled_job_catalog import DEFAULT_SCHEDULED_JOBS
+from agentflow_core.database import connection
+from agentflow_core.workers import scheduled_job_service
+from agentflow_core.workers.scheduled_job_catalog import DEFAULT_SCHEDULED_JOBS
 
 _ACTIVE_JOB = DEFAULT_SCHEDULED_JOBS[0]
 _INACTIVE_JOB = DEFAULT_SCHEDULED_JOBS[1]
@@ -173,7 +173,7 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     from pathlib import Path
     import sys
 
-    worker_path = Path(__file__).resolve().parents[3] / "framework" / "workers" / "scheduled_job_worker.py"
+    worker_path = Path(__file__).resolve().parents[3] / "agentflow_core" / "workers" / "scheduled_job_worker.py"
     spec = importlib.util.spec_from_file_location("scheduled_job_worker_drift_under_test", worker_path)
     assert spec is not None and spec.loader is not None
     worker = importlib.util.module_from_spec(spec)

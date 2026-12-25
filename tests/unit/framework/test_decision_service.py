@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.context.usage import LLMUsageContext
-from framework.decisions import service
-from framework.decisions.models import DecisionItem, DecisionRequest
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.decisions import service
+from agentflow_core.decisions.models import DecisionItem, DecisionRequest
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture
 def native_provider(monkeypatch):
-    from framework.llm.providers import openrouter
+    from agentflow_core.llm.providers import openrouter
 
     payload = {
         "id": "decision-provider-1",
@@ -85,7 +85,7 @@ async def test_native_transport_output_and_exact_charge_use_the_same_admitted_op
     ("status", "expected"), [(401, "failed"), (503, "submission_unknown"), (200, "submission_unknown")]
 )
 async def test_only_proven_rejections_release_decision_holds(monkeypatch, native_provider, status, expected):
-    from framework.llm.providers import openrouter
+    from agentflow_core.llm.providers import openrouter
 
     _, _, admit, settle = native_provider
     attempt = object()
@@ -179,8 +179,8 @@ async def test_invalid_served_model_preserves_the_charge_and_explicit_failure(na
 async def test_model_policy_requires_an_enabled_native_model_before_credentials_are_read(monkeypatch):
     from dataclasses import replace
 
-    from framework.context.tool_context import current_auth_principal
-    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
     from tests.fixtures.principals import authenticated_principal_fixture
 
     principal = authenticated_principal_fixture(user_id="decision-policy", tenant_name="test-tenant")

@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
 
 def _input_line(**overrides: object) -> BillableLineItem:

@@ -3,16 +3,16 @@ from typing import Any
 
 import pytest
 
-from framework.database.base import ConversationPartData
-from framework.exceptions import ToolError
-from framework.first_party.builtins import cached_result as cached_result_module
-from framework.first_party.builtins.cached_result import (
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.builtins import cached_result as cached_result_module
+from agentflow_core.first_party.builtins.cached_result import (
     MAX_CACHE_LOOKUP_ID_CHARS,
     MAX_RESULT_PATH_CHARS,
     get_cached_result,
 )
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 @dataclass
@@ -89,7 +89,7 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
             )
 
         monkeypatch.setattr(
-            "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
             _get_artifact,
         )
         return
@@ -109,7 +109,7 @@ def _install_resolved_payload(monkeypatch, *, cache_id: str, payload: dict[str, 
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -146,7 +146,7 @@ async def test_get_cached_result_returns_artifact_content_for_current_conversati
         )
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -180,7 +180,7 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
             )
 
         monkeypatch.setattr(
-            "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+            "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
             _response,
         )
         return
@@ -190,11 +190,11 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
             return None
 
         monkeypatch.setattr(
-            "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+            "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
             _missing,
         )
         monkeypatch.setattr(
-            "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+            "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
             _missing,
         )
         return
@@ -203,7 +203,7 @@ def _install_refetch_failure(monkeypatch, outcome: str) -> None:
         raise RuntimeError("lookup failed")
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _error,
     )
 
@@ -241,7 +241,7 @@ async def test_metrics_failure_never_changes_successful_refetch(monkeypatch):
     def _metrics_failure(*_args, **_kwargs):
         raise RuntimeError("metrics unavailable")
 
-    monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", _metrics_failure)
+    monkeypatch.setattr("agentflow_core.observability.metrics.MetricsClient.get", _metrics_failure)
 
     assert await get_cached_result(
         "call_metrics_down",
@@ -258,7 +258,7 @@ async def test_get_cached_result_rejects_artifact_from_another_conversation(monk
         )
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -275,7 +275,7 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
         )
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -297,7 +297,7 @@ async def test_get_cached_result_framework_rejects_invalid_input_before_body(mon
         raise AssertionError("execution response lookup should not run for invalid IDs")
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _unexpected_response_lookup,
     )
 
@@ -319,7 +319,7 @@ async def test_get_cached_result_rejects_malformed_result_cache_id_before_lookup
         async def get(self, *_args, **_kwargs):
             raise AssertionError("cache lookup should not run for malformed cr_ IDs")
 
-    monkeypatch.setattr("framework.first_party.builtins.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("agentflow_core.first_party.builtins.cached_result.get_result_cache", lambda: _Cache())
 
     with pytest.raises(ToolError, match="cr_<12 lowercase hex characters>"):
         await get_cached_result("cr_not-a-cache-id", runtime=_runtime())
@@ -330,7 +330,7 @@ async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(mon
         raise AssertionError("artifact lookup should not run for malformed art_ IDs")
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
 
@@ -366,11 +366,11 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -414,7 +414,7 @@ async def test_refetching_a_knowledge_base_search_returns_the_model_view(monkeyp
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -448,7 +448,7 @@ async def test_refetching_a_failed_knowledge_base_search_returns_its_error(monke
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -482,11 +482,11 @@ async def test_get_cached_result_raises_retryable_error_for_response_without_out
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -514,7 +514,7 @@ async def test_get_cached_result_exposes_not_ready_through_the_tool_error_envelo
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
 
@@ -553,11 +553,11 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
         raise AssertionError("request lookup should not run after the response row exists")
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -599,11 +599,11 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -636,11 +636,11 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _pending_request,
     )
 
@@ -702,11 +702,11 @@ async def test_get_cached_result_running_request_raises_not_ready_without_waitin
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _running_request,
     )
 
@@ -740,11 +740,11 @@ async def test_get_cached_result_unknown_request_status_raises_not_ready_without
         )
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _missing_response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _unknown_status_request,
     )
 
@@ -794,11 +794,11 @@ async def test_get_cached_result_rechecks_outbox_when_terminal_request_lacks_res
     monkeypatch.setattr(cached_result_module, "OUTBOX_READY_WAIT_SECONDS", 1.0)
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _completed_request,
     )
 
@@ -850,11 +850,11 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
     monkeypatch.setattr(cached_result_module, "capture_conversation_stream_wake_cursor", _capture_cursor)
     monkeypatch.setattr(cached_result_module, "wait_for_conversation_stream_change", _wait_for_change)
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
         _completed_request,
     )
 
@@ -869,10 +869,10 @@ async def test_get_cached_result_waits_for_conversation_change_instead_of_pollin
 async def test_shortened_authored_summary_pages_its_own_saved_view(notes, monkeypatch):
     import json
 
-    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-    from framework.tool_results import result_bounding
-    from framework.tool_results.response_content import format_tool_response_content
-    from framework.tools.result_serialization import tool_result_to_json_string
+    from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+    from agentflow_core.tool_results import result_bounding
+    from agentflow_core.tool_results.response_content import format_tool_response_content
+    from agentflow_core.tools.result_serialization import tool_result_to_json_string
 
     model = "openai/gpt-4o"
     monkeypatch.setattr(result_bounding, "get_model_context_window", lambda _model: 4_000)

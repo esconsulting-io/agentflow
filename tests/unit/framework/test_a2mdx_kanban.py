@@ -5,7 +5,7 @@ import json
 from pydantic import JsonValue
 import pytest
 
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts.custom_renderer import (
     CustomArtifactDefinition,
     validate_custom_artifact_component_data,
     validate_custom_artifact_runtime_data,

@@ -2,8 +2,8 @@
 
 import pytest
 
-from framework.knowledge.chunking import get_document_type_config
-from framework.knowledge.sources.website import WebsiteKnowledgeSource
+from agentflow_core.knowledge.chunking import get_document_type_config
+from agentflow_core.knowledge.sources.website import WebsiteKnowledgeSource
 
 PAGE_URL = "https://example.test/docs"
 
@@ -42,7 +42,7 @@ async def test_chunk_metadata_excludes_fetch_bookkeeping_and_keeps_content_field
 
     monkeypatch.setattr(source, "_crawl_website", crawl)
 
-    from framework.knowledge import enrichment
+    from agentflow_core.knowledge import enrichment
 
     monkeypatch.setattr(enrichment, "EnrichmentProcessor", _StubEnrichmentProcessor)
 

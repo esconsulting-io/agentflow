@@ -11,13 +11,13 @@ import uuid
 
 import pytest
 
-from framework.agents.agent_factory import AgentFactory
-import framework.agents.configuration_service as agent_configuration_service
-from framework.agents.configuration_service import AgentConfigurationService, InvalidToolAssignmentsError
-from framework.agents.sub_agent import SubAgent
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agents.agent_factory import AgentFactory
+import agentflow_core.agents.configuration_service as agent_configuration_service
+from agentflow_core.agents.configuration_service import AgentConfigurationService, InvalidToolAssignmentsError
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.agent_models import AgentConfig
 
 _EMPTY_CREATE_RESOURCES = {
     "tool_ids": [],
@@ -450,7 +450,7 @@ class _FakeDB:
         if agent is None:
             return None
         if admin_settings_update and "llm_config" in updates:
-            from framework.llm.llm_config import apply_llm_config_update
+            from agentflow_core.llm.llm_config import apply_llm_config_update
 
             updates = {**updates, "llm_config": apply_llm_config_update(agent.llm_config, updates["llm_config"])}
         if metadata_patch:
@@ -605,7 +605,7 @@ def _agent(agent_id: str, name: str) -> AgentConfig:
 def fake_database(monkeypatch):
     # Requirement persistence is exercised against PostgreSQL; this fixture owns
     # relationship validation and intentionally has no SQL tool catalog.
-    monkeypatch.setattr("framework.agents.configuration_service.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.configuration_service.AgentDefinitionStore", lambda db: db)
     monkeypatch.setattr(agent_configuration_service, "sync_agent_tool_requirements", AsyncMock(return_value=0))
     previous_tenant = get_current_tenant()
     db = _FakeDB(
@@ -626,13 +626,13 @@ def fake_database(monkeypatch):
     for configured in db.agents.values():
         if configured.is_system_agent:
             monkeypatch.setitem(AgentFactory._implementations, configured.name, SubAgent)
-    monkeypatch.setattr("framework.agents.configuration_service.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.configuration_service.get_database", _get_database)
     monkeypatch.setattr(agent_configuration_service, "GuardrailAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(agent_configuration_service, "AgentCatalogStore", lambda owner: owner)
     monkeypatch.setattr(
         agent_configuration_service, "lock_agent_model_policy_in_session", db.lock_agent_model_policy_in_session
     )
-    monkeypatch.setattr("framework.agents.configuration_service.PromptStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.configuration_service.PromptStore", lambda db: db)
     set_current_tenant("tenant-a")
     try:
         yield db
@@ -854,7 +854,7 @@ async def test_create_agent_activates_initial_tool_assignment_rows(fake_database
     new_tool_id = fake_database.tool_ids["new_tool"]
     invalidate_prompt_block_caches = AsyncMock()
     monkeypatch.setattr(
-        "framework.agents.configuration_service.invalidate_prompt_block_caches",
+        "agentflow_core.agents.configuration_service.invalidate_prompt_block_caches",
         invalidate_prompt_block_caches,
     )
     created = await AgentConfigurationService.create_agent(
@@ -1059,9 +1059,9 @@ async def test_create_parentless_agent_preserves_empty_set(fake_database, monkey
 def test_clone_implementation_guard_preserves_supported_behavior_and_rejects_custom_code(
     monkeypatch, implementation_kind
 ):
-    from agents.main_agent import MainAgent
-    from framework.agents.agent import Agent
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent import Agent
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.bundled.agents.main_agent import MainAgent
 
     class CustomAgent(MainAgent):
         async def custom_behavior(self):

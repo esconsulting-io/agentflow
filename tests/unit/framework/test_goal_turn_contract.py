@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.goal_turn_contract import (
+from agentflow_core.agents.goal_turn_contract import (
     goal_turn_is_declared,
 )
-from framework.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _GOAL_ID = RealTestDataFactory.create_unique_id("goal")
@@ -44,7 +44,7 @@ async def test_non_runnable_goal_states_are_declared(
     monkeypatch: pytest.MonkeyPatch,
     status: str,
 ) -> None:
-    from framework.agents import goal_turn_contract
+    from agentflow_core.agents import goal_turn_contract
 
     monkeypatch.setattr(goal_turn_contract.GoalService, "get_goal", AsyncMock(return_value=_snapshot(status)))
 
@@ -81,7 +81,7 @@ async def test_active_goal_declarations_are_read_from_durable_state(
     metadata: dict[str, object],
     reason: str,
 ) -> None:
-    from framework.agents import goal_turn_contract
+    from agentflow_core.agents import goal_turn_contract
 
     monkeypatch.setattr(
         goal_turn_contract.GoalService,
@@ -111,7 +111,7 @@ async def test_goal_without_future_owner_is_undeclared(
     monkeypatch: pytest.MonkeyPatch,
     status: str,
 ) -> None:
-    from framework.agents import goal_turn_contract
+    from agentflow_core.agents import goal_turn_contract
 
     monkeypatch.setattr(goal_turn_contract.GoalService, "get_goal", AsyncMock(return_value=_snapshot(status)))
     monkeypatch.setattr(goal_turn_contract.GoalService, "has_active_continuation", AsyncMock(return_value=False))

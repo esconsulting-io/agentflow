@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from framework.llm.model_registry import get_code_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.llm.model_registry import get_code_model_spec
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
@@ -27,17 +27,17 @@ from framework.llm.reasoning import (
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SCANNED_PACKAGES = ("app", "framework", "tools")
+_SCANNED_PACKAGES = ("agentflow_core",)
 _DISPATCH_METHODS = {"create_chat_completion", "create_response"}
 
 # The only call sites that legitimately carry no explicit reasoning kwarg: each
 # forwards an already-decided intent rather than originating one.
 _FORWARDING_CALL_SITES = {
     # The agent chat path forwards the caller's own ReasoningConfig via **kwargs.
-    "framework/agents/model_stream.py",
+    "agentflow_core/agents/model_stream.py",
     # create_response falls back to create_chat_completion for non-chainable
     # providers, forwarding the reasoning it already resolved.
-    "framework/llm/litellm_service.py",
+    "agentflow_core/llm/litellm_service.py",
 }
 
 
@@ -101,7 +101,7 @@ def test_background_reasoning_reproduces_the_deleted_global_default(model: str, 
 
 def test_background_reasoning_pin_is_accepted_by_every_code_owned_model() -> None:
     """The pin must never turn a helper call into a dispatch rejection."""
-    from framework.llm import model_registry
+    from agentflow_core.llm import model_registry
 
     rejected: list[str] = []
     for model_id, spec in model_registry._code_model_specs().items():
@@ -118,7 +118,7 @@ def test_background_reasoning_pin_never_buys_a_thinking_budget() -> None:
     Dispatch raises ``max_tokens=100 must exceed reasoning budget 1024`` whenever
     a budget-thinking model resolves to an effort, so the pin must resolve to none.
     """
-    from framework.llm import model_registry
+    from agentflow_core.llm import model_registry
 
     budget_models = {
         model_id: spec
@@ -143,7 +143,7 @@ def test_no_spec_declares_reasoning_through_the_retired_legacy_field() -> None:
     resolves. ModelSpec itself rejects the retired keyword (it is no longer a
     field), and this pins that no source reintroduces it.
     """
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.llm.model_registry import ModelSpec
 
     assert "supported_reasoning_efforts" not in {field.name for field in dataclasses.fields(ModelSpec)}
 
@@ -164,7 +164,7 @@ def test_public_capability_payload_carries_no_inert_fields() -> None:
     ``default_enabled`` / ``source_presence`` had zero readers. Trimmed before
     any client bound to them.
     """
-    from framework.llm.reasoning import reasoning_capability_payload
+    from agentflow_core.llm.reasoning import reasoning_capability_payload
 
     payload = reasoning_capability_payload(get_code_model_spec("anthropic/claude-opus-5").reasoning)
 

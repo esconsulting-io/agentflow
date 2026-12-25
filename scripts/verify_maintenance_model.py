@@ -18,8 +18,8 @@ _TLC = json.loads((_ROOT / "verification/tlc.json").read_text())
 
 
 async def rejected_responses_release() -> bool:
-    from framework.maintenance_progress import MaintenanceClaim
-    from framework.memory import sleep_time
+    from agentflow_core.maintenance_progress import MaintenanceClaim
+    from agentflow_core.memory import sleep_time
 
     calls: list[str] = []
 
@@ -69,8 +69,8 @@ async def rejected_responses_release() -> bool:
 
 
 def write_policy(directory: Path, *, replay_pr_1458: bool) -> None:
-    from framework.maintenance_progress import ClaimEvidence, ParkedClaim, classify_parked_claim
-    from framework.utils.background_retry import MAX_NO_PROGRESS_STREAK
+    from agentflow_core.maintenance_progress import ClaimEvidence, ParkedClaim, classify_parked_claim
+    from agentflow_core.utils.background_retry import MAX_NO_PROGRESS_STREAK
 
     classifier = classify_parked_claim
     if replay_pr_1458:

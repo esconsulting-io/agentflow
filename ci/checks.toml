@@ -23,7 +23,7 @@ exclude = ["*.md", "docs/*", ".cursor/*", "web/*"]
 [scope.quickstart]
 exclude = ["docs/*", ".cursor/*", "web/*"]
 [scope.budget]
-include = ["app/**", "framework/**", "agentflow_core/**", "agents/**", "tools/**", "agentflow_core/migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
+include = ["agentflow_core/**", "agentflow_core/migrations/**", "benchmarks/load/**", "uv.lock", ".github/workflows/load-profiles.yml"]
 [scope.guarded]
 selector = "python3 scripts/mutation_gate.py --guarded-paths"
 [scope.registered]
@@ -65,7 +65,7 @@ ci_job = "typecheck"
 ci_step = "The example extensions import Core only through the public API (LAYER-3 default-deny, the shipped checker)"
 scope = "code"
 services = "none"
-command = "uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension"
+command = "uv run python -m agentflow_core.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension"
 
 [[checks]]
 name = "dead-code"
@@ -347,8 +347,8 @@ ci_step = "Import the app and answer /health"
 scope = "code"
 services = "redis"
 command = '''
-.venv/bin/python -c "import app.asgi"
-.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
+.venv/bin/python -c "import agentflow_core.app.asgi"
+.venv/bin/python -m uvicorn agentflow_core.main:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
 for attempt in $(seq 1 60); do
   if curl -fsS http://127.0.0.1:8000/health; then echo; exit 0; fi
   sleep 2
@@ -358,7 +358,7 @@ exit 1
 '''
 [checks.env]
 AGENTFLOW_ALLOW_NO_DATABASE = "true"
-AGENTFLOW_FIRST_PARTY_MODULES = "framework.first_party.model_council"
+AGENTFLOW_FIRST_PARTY_MODULES = "agentflow_core.first_party.model_council"
 REDIS_URL = "redis://localhost:6379/0"
 DD_TRACE_ENABLED = "true"
 ENVIRONMENT = "test"
@@ -1351,7 +1351,7 @@ ci_step = "Provision the disposable CI tenant"
 name = "tenant"
 command = '''
 uv run alembic upgrade head
-uv run python scripts/sync_system_catalog.py
+uv run python agentflow_core/scripts/sync_system_catalog.py
 uv run python - <<'PY'
 import os
 import psycopg
@@ -1418,7 +1418,7 @@ runner = "linux"
 services = "postgres+redis"
 mode = "changed"
 command = '''
-uv run --locked python -m framework.extensions.check_imports examples/northwind_extension/northwind_extension
+uv run --locked python -m agentflow_core.extensions.check_imports examples/northwind_extension/northwind_extension
 uv run --locked python -m pytest -q tests/integration/test_northwind_extension.py --durations=3
 '''
 [checks.env]

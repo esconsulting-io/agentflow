@@ -5,8 +5,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from config.master_key import master_key_bytes, parse_master_key
-from config.settings import Settings
+from agentflow_core.config.master_key import master_key_bytes, parse_master_key
+from agentflow_core.config.settings import Settings
 
 _KEY = "ab" * 32
 

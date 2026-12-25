@@ -49,7 +49,7 @@ dependencies = [
     "mdit-py-plugins>=0.6.1,<0.7",
     "model2vec==0.8.2",
     # The format-nongpl extra without rfc3987-syntax, which builds a grammar on import (1 s of CPU in each process).
-    # framework/model_requests/response_formats.py checks the "iri" formats instead.
+    # agentflow_core/model_requests/response_formats.py checks the "iri" formats instead.
     "jsonschema>=4.23.0",
     "fqdn>=1.5.1",
     "idna>=3.7",
@@ -115,7 +115,7 @@ Source = "https://github.com/esconsulting-io/agentflow"
 
 [project.optional-dependencies]
 brand = ["extruct>=0.18.0", "tldextract>=5.3.1"]
-# The Datadog observability backend (framework/observability/datadog_backend.py). Without it telemetry is a no-op.
+# The Datadog observability backend (agentflow_core/observability/datadog_backend.py). Without it telemetry is a no-op.
 datadog = [
     "datadog>=0.49.0",
     # CVE-2026-116588 and CVE-2026-116589: query obfuscation and IAST denial of service.
@@ -123,9 +123,9 @@ datadog = [
 ]
 
 [project.scripts]
-agentflow-serve = "framework.cli:serve"
-agentflow-migrate-tenants = "scripts.migrate_tenants:main"
-agentflow-audit-artifact-collisions = "scripts.audit_artifact_catalog_collisions:main"
+agentflow-serve = "agentflow_core.cli:serve"
+agentflow-migrate-tenants = "agentflow_core.scripts.migrate_tenants:main"
+agentflow-audit-artifact-collisions = "agentflow_core.scripts.audit_artifact_catalog_collisions:main"
 
 [tool.uv]
 default-groups = ["dev"]
@@ -182,48 +182,62 @@ constraint-dependencies = [
 
 [tool.setuptools]
 include-package-data = true
-py-modules = ["main"]
+py-modules = ["main",
+    "scripts.activate_catalog_ownership",
+    "scripts.audit_artifact_catalog_collisions",
+    "scripts.audit_kb_binding_canonicalization",
+    "scripts.audit_kb_icon_migration",
+    "scripts.audit_kb_source_objects",
+    "scripts.audit_tenant_labels",
+    "scripts.audit_tenant_migration_heads",
+    "scripts.audit_workload_readiness",
+    "scripts.backfill_kb_extractions",
+    "scripts.backfill_llm_parameters",
+    "scripts.backfill_primary_metrics",
+    "scripts.backfill_principal_display_profiles",
+    "scripts.backfill_usage_summary",
+    "scripts.check_database",
+    "scripts.create_tenant_bucket",
+    "scripts.check_sandbox",
+    "scripts.cleanup_tenant",
+    "scripts.cleanup_test_kbs",
+    "scripts.count_dead_tool_credential_keys",
+    "scripts.db_downgrade",
+    "scripts.db_migrate",
+    "scripts.doctor",
+    "scripts.fetch_pyodide_assets",
+    "scripts.inspect_agent",
+    "scripts.inspect_artifact",
+    "scripts.kb_owner_inventory",
+    "scripts.migrate_tenants",
+    "scripts.prefetch_semantic_model",
+    "scripts.quarantine_legacy_kb_uploads",
+    "scripts.reasoning_effort_inventory",
+    "scripts.reconcile_provider_costs",
+    "scripts.recover_funder_authority",
+    "scripts.recover_kb_purge",
+    "scripts.reindex_system_kbs",
+    "scripts.release_stuck_maintenance_claims",
+    "scripts.report_database_query_telemetry",
+    "scripts.run_reporting_worker",
+    "scripts.run_slack_socket_worker",
+    "scripts.sandbox_credential_inventory",
+    "scripts.sync_system_catalog",
+    "scripts.wipe_conversation_data",
+]
 
 [tool.setuptools.packages.find]
 namespaces = true
 include = [
-    "agentflow_core",
-    "agentflow_core.*",
-    "agents",
-    "app",
-    "app.*",
-    "artifacts",
-    "artifacts.*",
-    "config",
-    "config.*",
-    "connection_providers",
-    "content_packs",
-    "content_packs.*",
-    "eval_datasets",
-    "eval_datasets.*",
-    "eval_environments",
-    "eval_environments.*",
-    "framework",
-    "framework.*",
-    "knowledge_bases",
-    "knowledge_bases.*",
-    "prompts",
-    "prompts.*",
-    "sandbox",
-    "sandbox.*",
-    "scripts",
-    "scripts.*",
-    "skills",
-    "skills.*",
-    "tools",
-    "tools.*",
+    "agentflow_core", "agentflow_core.*", "agents", "app", "artifacts", "config", "connection_providers",
+    "content_packs", "framework", "prompts", "tools",
 ]
-exclude = ["packages", "packages.*", "scripts.sdk", "scripts.sdk.*", "tests*", "scripts.manual", "scripts.manual.*", "web", "web.*"]
 
 [tool.setuptools.package-data]
-config = ["*.json", "*.yaml"]
-content_packs = ["**/*.md", "**/*.yaml", "**/*.j2"]
-eval_datasets = [
+config = ["uvicorn_logging.json"]
+"agentflow_core.config" = ["*.json", "*.yaml"]
+"agentflow_core.bundled.content_packs" = ["**/*.md", "**/*.yaml", "**/*.j2"]
+"agentflow_core.bundled.eval_datasets" = [
     "local/demo_smoke.json",
     "local/goal_behavior.json",
     "local/goal_unattended_self_test.json",
@@ -231,14 +245,23 @@ eval_datasets = [
     "local/bundled_tool_selection.json",
     "local/memory_shorthand.json",
 ]
-eval_environments = ["*/ENVIRONMENT.json"]
-artifacts = ["**/*.md", "**/*.py", "**/VIEW.a2mdx", "**/EXAMPLE.json"]
-knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["**/*.yaml", "**/*.json", "**/*.md", "**/*.j2", "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
+"agentflow_core.bundled.eval_environments" = ["*/ENVIRONMENT.json"]
+"agentflow_core.bundled.artifacts" = ["**/*.md", "**/*.py", "**/VIEW.a2mdx", "**/EXAMPLE.json"]
+"agentflow_core.bundled.knowledge_bases" = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
+agentflow_core = [
+    "artifacts/**/*.json",
+    "first_party/**/*.j2",
+    "guardrails/**/*.md",
+    "llm/**/*.json",
+    "llm/**/*.md",
+    "mcp/**/*.yaml",
+    "prompts/**/*.md",
+    "services/**/*.md",
+    "llm/catalog/PI_LICENSE", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
 "agentflow_core.migrations" = ["**/*.py", "script.py.mako", "versions.lock", "reconciled_history_manifest.json"]
-prompts = ["**/*.md", "**/*.py"]
-skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
-sandbox = ["**/*.ts", "**/*.json", "sugarbun.ref", "pyodide/packages/*.whl", "pyodide/packages/*.zip", "pyodide/packages/NOTICE.md", "pyodide/packages/PYTHON_LICENSE.txt"]
+"agentflow_core.bundled.prompts" = ["**/*.md", "**/*.py"]
+"agentflow_core.bundled.skills" = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
+"agentflow_core.sandbox" = ["**/*.ts", "**/*.json", "sugarbun.ref", "pyodide/packages/*.whl", "pyodide/packages/*.zip", "pyodide/packages/NOTICE.md", "pyodide/packages/PYTHON_LICENSE.txt"]
 
 [dependency-groups]
 dev = [
@@ -351,25 +374,26 @@ ignore = [
 dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 
 [tool.ruff.lint.per-file-ignores]
-"app/endpoints/**/*.py" = ["ARG001"]
-"app/asgi.py" = ["ARG001"]
-"app/agent_start_service.py" = ["ARG001"]
-"framework/prompts/blocks/__init__.py" = ["E402"]
-"framework/plugins/defaults.py" = ["ARG002"]
-"artifacts/**/ARTIFACT.py" = ["E501"]
+"agentflow_core/app/endpoints/**/*.py" = ["ARG001"]
+"agentflow_core/app/asgi.py" = ["ARG001"]
+"agentflow_core/app/agent_start_service.py" = ["ARG001"]
+"agentflow_core/prompts/blocks/__init__.py" = ["E402"]
+"agentflow_core/plugins/defaults.py" = ["ARG002"]
+"agentflow_core/bundled/artifacts/**/ARTIFACT.py" = ["E501"]
 "docs/scripts/**/*.py" = ["E501"]
 "tests/**/*.py" = ["ARG001", "ARG002", "DTZ", "ASYNC110", "ASYNC230", "S101"]
 # SEC-5: no `assert` in request, auth or scope code. Everywhere else S101 is not enforced.
-"!{app/middleware/**,app/mcp_server/**,app/scope_headers.py,app/endpoints/execution_principal.py,app/endpoints/conversation_read_scope.py,framework/identity/**}" = ["S101"]
+"!{agentflow_core/app/middleware/**,agentflow_core/app/mcp_server/**,agentflow_core/app/scope_headers.py,agentflow_core/app/endpoints/execution_principal.py,agentflow_core/app/endpoints/conversation_read_scope.py,agentflow_core/identity/**}" = ["S101"]
 # LAYER-1: only settings and standalone entrypoints load .env files.
-"config/settings.py" = ["TID251"]
+"agentflow_core/config/settings.py" = ["TID251"]
+"agentflow_core/scripts/**/*.py" = ["TID251"]
 "scripts/**/*.py" = ["TID251"]
 "benchmarks/**/*.py" = ["TID251"]
 "agentflow_core/migrations/env.py" = ["TID251"]
 "tests/unit/test_pytest_environment_isolation.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["migrations", "agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
+known-first-party = ["migrations", "artifacts", "scripts", "prompts", "content_packs", "agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
 force-sort-within-sections = true
 combine-as-imports = true
 
@@ -377,7 +401,7 @@ combine-as-imports = true
 ban-relative-imports = "all"
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"dotenv.load_dotenv".msg = "LAYER-1: only config/settings.py and scripts load .env files; read settings instead."
+"dotenv.load_dotenv".msg = "LAYER-1: only agentflow_core/config/settings.py and scripts load .env files; read settings instead."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -402,7 +426,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["agentflow_core", "framework", "app", "tools", "agents", "artifacts", "connection_providers"]
+source = ["agentflow_core"]
 omit = ["*/tests/*", "*/__pycache__/*"]
 # Repo-relative paths, so shard data combines across runners and lcov SF: paths match the diff.
 relative_files = true

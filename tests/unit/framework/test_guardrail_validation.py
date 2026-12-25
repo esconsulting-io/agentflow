@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.guardrails.validation import (
+from agentflow_core.guardrails.validation import (
     validate_guardrail_model_id,
     validate_guardrail_policy,
     validate_guardrail_replacement_message,

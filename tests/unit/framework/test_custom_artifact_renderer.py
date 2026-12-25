@@ -5,8 +5,8 @@ import json
 from pydantic import JsonValue, ValidationError
 import pytest
 
-from framework.artifacts import normalize_artifact_content
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts import normalize_artifact_content
+from agentflow_core.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
     enum_bound_data_keys,
@@ -16,7 +16,7 @@ from framework.artifacts.custom_renderer import (
 
 
 def test_audio_definition_and_runtime_preserve_downloadable_attachment_references() -> None:
-    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+    from agentflow_core.attachments.artifact_refs import collect_file_ids_from_artifact_content
 
     source = '@surface media catalog=basic\n@root\n<Audio id="clip" label="{{/label}}" file="{{/recording}}" />'
     example = {"label": "Café, Québec & 東京", "recording": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}}
@@ -30,7 +30,7 @@ def test_audio_definition_and_runtime_preserve_downloadable_attachment_reference
 
 
 def test_uploaded_image_preserves_authorized_reference_and_exact_alt_on_revision() -> None:
-    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+    from agentflow_core.attachments.artifact_refs import collect_file_ids_from_artifact_content
 
     source = '@surface image catalog=basic\n@root\n<Image id="evidence" file="{{ /photo }}" alt="{{ /alt }}" />'
     example = {"photo": {"file_id": "ad2cdfea-52c1-4c08-9d4c-dbfb0b446a6c"}, "alt": "Café, Québec & 東京"}
@@ -135,7 +135,7 @@ _VIDEO_SOURCE = (
 
 
 def test_video_caption_datasets_accept_empty_and_multiple_tracks_and_retain_authorizable_refs() -> None:
-    from framework.attachments.artifact_refs import collect_file_ids_from_artifact_content
+    from agentflow_core.attachments.artifact_refs import collect_file_ids_from_artifact_content
 
     example = {"clip": {"file_id": _VIDEO_FILE}, "captions": []}
     definition = CustomArtifactDefinition.model_validate(
@@ -836,7 +836,7 @@ def test_draft_content_contract_rejects_legacy_renderer_shape() -> None:
 
 
 def test_draft_summarizer_preserves_legacy_field_count() -> None:
-    from framework.artifacts.summarizers import get_summarizer
+    from agentflow_core.artifacts.summarizers import get_summarizer
 
     summarize = get_summarizer("draft_artifact_renderer")
     summary = summarize(
@@ -1075,7 +1075,7 @@ def test_image_rejects_missing_source_and_unsupported_or_discarded_content(node:
 
 @pytest.mark.parametrize("component", ["Document", "File"])
 def test_document_file_definitions_preserve_references_and_validate_revisions(component: str) -> None:
-    from framework.artifacts.custom_renderer import a2mdx_asset_references
+    from agentflow_core.artifacts.custom_renderer import a2mdx_asset_references
 
     source = (
         f'@surface document catalog=basic\n@root\n<{component} id="file" label="{{{{/label}}}}" file="{{{{/file}}}}" />'
@@ -1265,7 +1265,7 @@ def test_unterminated_binding_cannot_exhaust_the_validation_worker(entry):
     # text without polynomial backtracking while searching for a closing delimiter.
     value = "{{" + " " * 20000
     if entry == "component_value":
-        from framework.artifacts.a2mdx_components import resolve_component_value
+        from agentflow_core.artifacts.a2mdx_components import resolve_component_value
 
         assert resolve_component_value(value, {}) == value
     elif entry == "core_component_value":
@@ -1293,7 +1293,7 @@ def test_malformed_component_tags_cannot_exhaust_validation_worker(root, message
 
 
 def test_bindings_preserve_literal_braces_in_existing_data_keys():
-    from framework.artifacts.a2mdx_components import resolve_component_value
+    from agentflow_core.artifacts.a2mdx_components import resolve_component_value
 
     data = {"external{{id": "record"}
     assert resolve_component_value("{{ /external{{id }}", data) == "record"

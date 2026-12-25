@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.llm.model_registry import get_model_spec
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import chat_model_waterfall
-from framework.tenant_models.tenant_llm_service import TenantLLMService, resolved_agent_llm_config
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, resolved_agent_llm_config
 from tests.fixtures.tenant_model_policy import clear_default_council_models, use_platform_provider_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

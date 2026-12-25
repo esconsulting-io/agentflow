@@ -5,14 +5,14 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 import pytest
 
-from app import agent_chat_execution
-from app.api_errors import ApiError, api_error_handler
-from app.chat_only_access import CHAT_ONLY_ROUTES
-from app.endpoints import admin_scopes
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import dependencies
-from config.settings import settings
-from framework.identity.authorization import principal_is_chat_only
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.chat_only_access import CHAT_ONLY_ROUTES
+from agentflow_core.app.endpoints import admin_scopes
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import dependencies
+from agentflow_core.config.settings import settings
+from agentflow_core.identity.authorization import principal_is_chat_only
 from tests.fixtures.principals import authenticated_principal_fixture
 
 MEMBER = {"user_id": "member", "token_scopes": ("agentflow:conversations",)}
@@ -80,7 +80,7 @@ def test_every_authentication_dependency_refuses_a_route_that_is_not_listed(
 
 def test_every_listed_route_exists() -> None:
     """Fails if a route is renamed without its entry, which would silently refuse it to chat-only members."""
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     routes = {(method, route.path) for route in app.routes if isinstance(route, APIRoute) for method in route.methods}
     assert CHAT_ONLY_ROUTES - routes == set()

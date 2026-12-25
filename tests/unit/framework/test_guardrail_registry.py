@@ -6,14 +6,14 @@ from typing import Any
 
 import pytest
 
-from framework.guardrails.constants import (
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
-from framework.guardrails.definition import GuardrailDefinition, guardrail_id_for
-from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.registry import GuardrailRegistry
+from agentflow_core.guardrails.definition import GuardrailDefinition, guardrail_id_for
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.guardrails.registry import GuardrailRegistry
 
 
 def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:

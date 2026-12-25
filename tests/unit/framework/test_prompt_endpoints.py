@@ -12,20 +12,20 @@ from fastapi import Request
 from pydantic import ValidationError
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import agent_assignment_routes, prompts as prompts_endpoint
-from app.endpoints.shared import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import agent_assignment_routes, prompts as prompts_endpoint
+from agentflow_core.app.endpoints.shared import (
     AgentPromptBlocksUpdateRequest,
     ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
 )
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_context import AgentInvocationMode
-from framework.execution_contract import ExecutionType
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.memory_policy import MemoryPolicy
-from framework.prompts.prompt_config_service import PromptConfigRevisionConflict
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_context import AgentInvocationMode
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.prompts.prompt_config_service import PromptConfigRevisionConflict
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.principal_fakes import principal_namespace
 
@@ -256,7 +256,7 @@ def _saved_state(**runtime_overrides: object) -> SimpleNamespace:
 async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
     monkeypatch: pytest.MonkeyPatch, runtime: dict[str, object], code: str
 ) -> None:
-    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     catalog = [
         SimpleNamespace(
             id="role",
@@ -369,7 +369,7 @@ async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest
 
 
 async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     rendered = ApiError(418, ErrorCode.PROMPT_PREVIEW_FAILED, "Preview reached the selected agent.")
     agent = _agent()
     agent.config = SimpleNamespace(memory_policy=MemoryPolicy())

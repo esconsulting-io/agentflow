@@ -1,7 +1,7 @@
-# path: framework/workers/example_worker.py
+# path: agentflow_core/workers/example_worker.py
 import asyncio
 
-from framework.database.connection import tenant_context
+from agentflow_core.database.connection import tenant_context
 
 
 async def sweep_all(tenant_names, sweep) -> None:

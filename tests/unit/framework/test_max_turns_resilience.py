@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock
 import litellm
 import pytest
 
-from framework.agents import agent as agent_module, turn_diagnostics, turn_loop
-from framework.agents._models import (
+from agentflow_core.agents import agent as agent_module, turn_diagnostics, turn_loop
+from agentflow_core.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
     RuntimeContextInvariants,
@@ -19,26 +19,26 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents._turn_budget_note import (
+from agentflow_core.agents._turn_budget_note import (
     append_turn_budget_note,
     build_turn_budget_note,
     remove_turn_budget_note,
 )
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.cancellation import OperationCancelled
-from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.trace_phases import TracePhase, is_trace_phase_event
-from framework.llm.litellm_service import StreamIdleTimeout
-from framework.llm.providers.errors import ProviderRateLimitError
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import SEQ_KEY, message_seq
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.models.turn_budget import TurnBudget
-from framework.request_capture import _sends_a_window_no_root_rebuild_reproduces
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.trace_phases import TracePhase, is_trace_phase_event
+from agentflow_core.llm.litellm_service import StreamIdleTimeout
+from agentflow_core.llm.providers.errors import ProviderRateLimitError
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import SEQ_KEY, message_seq
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.models.turn_budget import TurnBudget
+from agentflow_core.request_capture import _sends_a_window_no_root_rebuild_reproduces
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps
 
@@ -883,13 +883,13 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
     async def _log_execution_metrics(**_kwargs) -> None:
         return None
 
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", _enqueue_outbox_and_apply)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", _enqueue_outbox_and_apply)
     monkeypatch.setattr(
-        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        "agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state",
         _checkpoint_assistant_message_state,
     )
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.log_execution_metrics",
+        "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
         _log_execution_metrics,
     )
     llm = _ScriptedStreamLLM(
@@ -1839,8 +1839,8 @@ async def test_forced_final_steering_text_matches_invocation_mode(
 @pytest.mark.parametrize("answer", ["Reached 5 of 6; one round remains.", ""])
 async def test_exhausted_child_remains_incomplete_through_background_consumer(monkeypatch, turn_steps, answer):
     """The relay's partial forced answer must never become a successful background result."""
-    from framework.job_control.background_result import background_result_extra_metadata
-    from framework.workers.background_execution import _consume_background_runner_events
+    from agentflow_core.job_control.background_result import background_result_extra_metadata
+    from agentflow_core.workers.background_execution import _consume_background_runner_events
 
     child = SubAgent(
         name="RelayChild",
@@ -2001,7 +2001,7 @@ async def test_closing_forced_final_closes_provider_stream_before_return(monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repeated_violation", [False, True])
 async def test_forced_final_repairs_unresolvable_artifact_once(monkeypatch, turn_steps, repeated_violation):
-    from framework.artifacts.writer import ArtifactPresentationContractError
+    from agentflow_core.artifacts.writer import ArtifactPresentationContractError
 
     agent = Agent(name="ResilientAgent", max_turns=1, llm_config={"model": "openai/gpt-5.4"}, turn_steps=turn_steps)
     context = _context()

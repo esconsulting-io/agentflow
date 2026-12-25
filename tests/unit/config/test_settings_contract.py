@@ -12,7 +12,7 @@ import re
 
 from pydantic import SecretStr
 
-from config.settings import Settings
+from agentflow_core.config.settings import Settings
 
 _BASELINE = json.loads(
     (Path(__file__).parents[3] / "verification" / "settings_contract_baseline.json").read_text(encoding="utf-8")

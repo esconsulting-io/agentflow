@@ -9,10 +9,10 @@ from fastapi import Request
 from fastapi.routing import APIRoute
 import pytest
 
-from app.api_errors import ApiError
-from app.authorization import POLICY_MARKER, declared_policies
-from app.endpoints import mention_types as mention_types_endpoint
-from app.endpoints.mention_types import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import POLICY_MARKER, declared_policies
+from agentflow_core.app.endpoints import mention_types as mention_types_endpoint
+from agentflow_core.app.endpoints.mention_types import (
     MentionDataObjectPreviewRequest,
     MentionTypeCreateRequest,
     MentionTypeUpdateRequest,
@@ -21,17 +21,17 @@ from app.endpoints.mention_types import (
     list_mention_data_objects,
     preview_mention_data_object,
 )
-from framework.extensions.api import mentions as mention_api
-from framework.mention_resolvers.dynamic_mentions import resolve_dynamic_mention_entities
-from framework.mentions import defaults as mention_defaults
-from framework.mentions.catalog import (
+from agentflow_core.extensions.api import mentions as mention_api
+from agentflow_core.mention_resolvers.dynamic_mentions import resolve_dynamic_mention_entities
+from agentflow_core.mentions import defaults as mention_defaults
+from agentflow_core.mentions.catalog import (
     find_mention_type_by_id,
     get_mention_type,
     get_mention_type_by_id,
     list_mention_types,
 )
-from framework.mentions.defaults import get_builtin_mention_definitions
-from framework.mentions.models import (
+from agentflow_core.mentions.defaults import get_builtin_mention_definitions
+from agentflow_core.mentions.models import (
     MENTION_TRIGGER_OPTIONS,
     DataObjectMentionConfig,
     MentionDataObject,
@@ -41,7 +41,7 @@ from framework.mentions.models import (
     MentionOptionHoverField,
     MentionTrigger,
 )
-from framework.mentions.providers import (
+from agentflow_core.mentions.providers import (
     MentionProviderError,
     MentionSearchProvider,
     get_data_object_catalog_provider,
@@ -74,8 +74,8 @@ def isolated_mention_providers():
 
 @pytest.mark.usefixtures("isolated_mention_providers")
 async def test_mention_registration_restores_live_availability_with_provider(monkeypatch):
-    from framework.mentions import providers
-    from framework.provider_catalog.availability_types import IntegrationAvailability
+    from agentflow_core.mentions import providers
+    from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
 
     class SearchProvider(MentionSearchProvider):
         key = "tenant_search"
@@ -106,8 +106,8 @@ async def test_mention_registration_restores_live_availability_with_provider(mon
 
 @pytest.mark.usefixtures("isolated_mention_providers")
 async def test_mention_provider_completion_preserves_the_concrete_adapter_on_conflicting_registration():
-    from framework.mentions import providers
-    from framework.mentions.models import MentionOption
+    from agentflow_core.mentions import providers
+    from agentflow_core.mentions.models import MentionOption
 
     class FixtureProvider(MentionSearchProvider):
         key = "fixture_registry"
@@ -145,8 +145,8 @@ async def test_mention_provider_completion_preserves_the_concrete_adapter_on_con
 
 
 def test_extension_mention_collision_rolls_back_partial_definitions_and_providers(monkeypatch, tmp_path):
-    from framework.content_sources import ContentCollisionError
-    from framework.mentions import providers
+    from agentflow_core.content_sources import ContentCollisionError
+    from agentflow_core.mentions import providers
 
     prefix = """from framework.mentions.defaults import register_mention_definitions, system_mention_definition
 def entry(key, label):
@@ -547,7 +547,7 @@ def test_edit_config_guard_allows_user_created_configurable_mentions(monkeypatch
 
 @pytest.mark.asyncio
 async def test_http_provider_search_maps_configured_json_response(monkeypatch):
-    from framework.mentions import http_provider
+    from agentflow_core.mentions import http_provider
 
     async def fake_assert_url_fetch_allowed(url: str) -> str:
         assert url == "https://tickets.example/search?q=login%20%7Blimit%7D&limit=3"
@@ -611,7 +611,7 @@ async def test_http_provider_search_maps_configured_json_response(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_http_provider_metadata_cannot_override_context_ref_contract(monkeypatch):
-    from framework.mentions import http_provider
+    from agentflow_core.mentions import http_provider
 
     async def fake_assert_url_fetch_allowed(url: str) -> str:
         return url
@@ -665,7 +665,7 @@ async def test_http_provider_metadata_cannot_override_context_ref_contract(monke
 
 @pytest.mark.asyncio
 async def test_http_provider_rejects_non_string_result_identity(monkeypatch):
-    from framework.mentions import http_provider
+    from agentflow_core.mentions import http_provider
 
     async def fake_assert_url_fetch_allowed(url: str) -> str:
         return url
@@ -711,7 +711,7 @@ async def test_dynamic_mention_resolver_hydrates_custom_refs(monkeypatch):
     async def get_test_database():
         return db
 
-    monkeypatch.setattr("framework.mention_resolvers.dynamic_mentions.get_database", get_test_database)
+    monkeypatch.setattr("agentflow_core.mention_resolvers.dynamic_mentions.get_database", get_test_database)
 
     hydrated = await resolve_dynamic_mention_entities(
         [
@@ -747,7 +747,7 @@ async def test_dynamic_mention_resolver_rejects_repaired_structured_refs(monkeyp
     async def get_test_database():
         return db
 
-    monkeypatch.setattr("framework.mention_resolvers.dynamic_mentions.get_database", get_test_database)
+    monkeypatch.setattr("agentflow_core.mention_resolvers.dynamic_mentions.get_database", get_test_database)
 
     hydrated = await resolve_dynamic_mention_entities(
         [
@@ -1021,14 +1021,14 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
         assert kwargs["ref_id"] == "case-1"
         return {"content": "<dynamic_mention_context>case-1</dynamic_mention_context>"}
 
-    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
-        "app.endpoints.mention_types.get_data_object_catalog_provider",
+        "agentflow_core.app.endpoints.mention_types.get_data_object_catalog_provider",
         lambda: SimpleNamespace(key="contoso_data_object"),
     )
-    monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
-    monkeypatch.setattr("app.endpoints.mention_types.hydrate_mention_context", hydrate)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.search_mentions", search)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.hydrate_mention_context", hydrate)
 
     response = await preview_mention_data_object(
         MentionDataObjectPreviewRequest(
@@ -1079,13 +1079,13 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
         _ = (args, kwargs)
         raise MentionProviderError("search_fields contains unsupported field 'missing'")
 
-    monkeypatch.setattr("app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.is_tenant_admin_principal", require_admin)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
-        "app.endpoints.mention_types.get_data_object_catalog_provider",
+        "agentflow_core.app.endpoints.mention_types.get_data_object_catalog_provider",
         lambda: SimpleNamespace(key="contoso_data_object"),
     )
-    monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.search_mentions", search)
 
     with pytest.raises(ApiError) as exc_info:
         await preview_mention_data_object(
@@ -1292,7 +1292,7 @@ async def test_http_mention_hydrates_only_the_requested_record_fields(monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [{}, {"name": None}, {"name": "   "}])
 async def test_http_provider_hydrate_rejects_missing_or_blank_names(monkeypatch, payload):
-    from framework.mentions import http_provider
+    from agentflow_core.mentions import http_provider
 
     async def fake_assert_url_fetch_allowed(url: str) -> str:
         return url
@@ -1423,7 +1423,7 @@ def test_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
 
     definitions_before = mention_defaults.snapshot_mention_definitions()
     monkeypatch.setattr(
-        "framework.mentions.providers.is_mention_provider_registered",
+        "agentflow_core.mentions.providers.is_mention_provider_registered",
         lambda provider_key: provider_key != "missing_provider",
     )
     try:
@@ -1445,7 +1445,7 @@ def test_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
 @pytest.mark.asyncio
 async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(monkeypatch):
     """Badge resolution retains request IDs and never echoes an id back as a name."""
-    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
 
     requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
     provider_id = RealTestDataFactory.create_unique_id("provider-knowledge-base")
@@ -1473,9 +1473,11 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
                 return MentionHydrationResult(id=ref_id, name="   ")
             return None
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
     monkeypatch.setattr(
         mention_types_endpoint.logger,
         "info",
@@ -1534,7 +1536,7 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
 @pytest.mark.asyncio
 async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydrate(monkeypatch):
     """A provider without hydration must not fail the whole batch or invent a name."""
-    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
 
     requested_id = RealTestDataFactory.create_unique_id("knowledge-base")
     diagnostics = []
@@ -1544,9 +1546,11 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
         label = "Knowledge bases"
         description = ""
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _NoHydrate())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
     monkeypatch.setattr(
         mention_types_endpoint.logger,
         "warning",
@@ -1582,7 +1586,7 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
     The request carries only ``type`` and ``id``, so a tenant retargeting a
     drawer applies to transcripts that were already persisted.
     """
-    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
 
     definition = MentionDefinition(
         id="system:support_ticket",
@@ -1607,10 +1611,12 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
         assert include_unavailable is True
         return [definition]
 
-    monkeypatch.setattr("app.endpoints.mention_types.list_mention_types", _list_mention_types)
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.list_mention_types", _list_mention_types)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
 
     response = await resolve_mentions(
         _http_request(),
@@ -1630,7 +1636,7 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
 @pytest.mark.asyncio
 async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monkeypatch):
     """An unavailable badge is not clickable, so it carries no click behavior."""
-    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
 
     class _Provider(MentionSearchProvider):
         key = "knowledge_base"
@@ -1641,9 +1647,11 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
             _ = (definition, ref_id, ref)
             return None
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
 
     response = await resolve_mentions(
         _http_request(),
@@ -1658,7 +1666,7 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
 
 @pytest.mark.asyncio
 async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurrency(monkeypatch):
-    from app.endpoints.mention_types import (
+    from agentflow_core.app.endpoints.mention_types import (
         MENTION_RESOLVE_MAX_CONCURRENCY,
         MentionResolveRef,
         MentionResolveRequest,
@@ -1711,9 +1719,11 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
     async def _get_database():
         return db
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _get_database)
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: provider)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _get_database)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
 
     refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(20)]
     resolution = asyncio.create_task(
@@ -1736,7 +1746,7 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
 
 @pytest.mark.asyncio
 async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
-    from app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, MentionResolveRequest, resolve_mentions
 
     class _Provider(MentionSearchProvider):
         key = "knowledge_base"
@@ -1755,9 +1765,11 @@ async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
             return {ref_id: MentionHydrationResult(id=ref_id, name=f"Knowledge base {ref_id}") for ref_id in ref_ids}
 
     provider = _Provider()
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: provider)
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: provider)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
     refs = [MentionResolveRef(type="knowledge_base", id=f"kb-{index}") for index in range(4)]
 
     response = await resolve_mentions(
@@ -1774,7 +1786,7 @@ async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
 @pytest.mark.asyncio
 async def test_file_mention_search_uses_database_scoped_visibility_before_limiting(monkeypatch):
     """Search must page over visible rows, rather than fetch and re-authorize a larger set."""
-    from framework.mentions.core_providers import FileMentionProvider
+    from agentflow_core.mentions.core_providers import FileMentionProvider
 
     definition = MentionDefinition(id="system:file", key="file", label="File", provider_key="file")
     current_user = human_principal(subject="u1", tenant_name="t1")
@@ -1787,8 +1799,10 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
             {"file_id": "file-2", "original_name": "Also visible.pdf", "file_type": ".pdf"},
         ]
 
-    monkeypatch.setattr("framework.mentions.core_providers.search_attachment_files", _search)
-    monkeypatch.setattr("framework.mentions.core_providers.current_is_tenant_admin", SimpleNamespace(get=lambda: False))
+    monkeypatch.setattr("agentflow_core.mentions.core_providers.search_attachment_files", _search)
+    monkeypatch.setattr(
+        "agentflow_core.mentions.core_providers.current_is_tenant_admin", SimpleNamespace(get=lambda: False)
+    )
 
     options = await FileMentionProvider().search(
         definition,
@@ -1810,8 +1824,8 @@ async def test_file_mention_search_uses_database_scoped_visibility_before_limiti
 @pytest.mark.asyncio
 async def test_every_builtin_mention_type_can_hydrate():
     """A type whose provider cannot hydrate renders every one of its badges unavailable."""
-    from framework.mentions.defaults import get_builtin_mention_definitions
-    from framework.mentions.providers import MentionSearchProvider, get_provider
+    from agentflow_core.mentions.defaults import get_builtin_mention_definitions
+    from agentflow_core.mentions.providers import MentionSearchProvider, get_provider
 
     missing = [
         definition.key
@@ -1824,7 +1838,7 @@ async def test_every_builtin_mention_type_can_hydrate():
 @pytest.mark.asyncio
 async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypatch):
     """Hover rows are read live, so a renamed field updates old transcripts."""
-    from app.endpoints.mention_types import MentionResolveRef, mention_hover
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, mention_hover
 
     definition = MentionDefinition(id="tenant:ticket", key="ticket", label="Ticket", provider_key="ticket_provider")
 
@@ -1840,10 +1854,12 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
     async def _get_mention_type(_db, _key):
         return definition
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
 
     response = await mention_hover(
         _http_request(),
@@ -1858,7 +1874,7 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
 @pytest.mark.asyncio
 async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     """A provider with nothing configured yields no rows rather than an error."""
-    from app.endpoints.mention_types import MentionResolveRef, mention_hover
+    from agentflow_core.app.endpoints.mention_types import MentionResolveRef, mention_hover
 
     definition = MentionDefinition(id="tenant:ticket", key="ticket", label="Ticket", provider_key="ticket_provider")
 
@@ -1870,10 +1886,12 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     async def _get_mention_type(_db, _key):
         return definition
 
-    monkeypatch.setattr("app.endpoints.mention_types.get_mention_type", _get_mention_type)
-    monkeypatch.setattr("app.endpoints.mention_types.get_provider", lambda _key: _Provider())
-    monkeypatch.setattr("app.endpoints.mention_types.get_database", _fake_get_database())
-    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_mention_type", _get_mention_type)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_provider", lambda _key: _Provider())
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.get_database", _fake_get_database())
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.mention_types.set_request_tool_context", _noop_request_tool_context
+    )
 
     response = await mention_hover(
         _http_request(),
@@ -1944,6 +1962,6 @@ async def test_in_memory_id_lookup_matches_the_single_row_id_lookup():
 
 @pytest.fixture(autouse=True)
 def use_mention_store_double(monkeypatch):
-    monkeypatch.setattr("framework.context.entity_resolvers.MentionTypeStore", lambda db: db)
-    monkeypatch.setattr("framework.mentions.catalog.MentionTypeStore", lambda db: db)
-    monkeypatch.setattr("app.endpoints.mention_types.MentionTypeStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.context.entity_resolvers.MentionTypeStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.mentions.catalog.MentionTypeStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mention_types.MentionTypeStore", lambda db: db)

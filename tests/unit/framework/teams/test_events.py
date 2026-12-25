@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from framework.teams.events import normalize_teams_channel_message
+from agentflow_core.teams.events import normalize_teams_channel_message
 
 
 def test_channel_reply_uses_opening_thread_identity_without_requiring_another_mention():

@@ -11,13 +11,13 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.knowledge_bases import files
-from app.middleware.auth import get_current_user
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_database
-from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.knowledge_bases import files
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import KBDocumentModel, KnowledgeBaseModel
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
 

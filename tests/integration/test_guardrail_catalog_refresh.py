@@ -7,11 +7,11 @@ import uuid
 import pytest
 from sqlalchemy import event, text
 
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.definition import GuardrailCadence, GuardrailDefinition
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.definition import GuardrailCadence, GuardrailDefinition
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [

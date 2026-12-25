@@ -1,5 +1,5 @@
-# path: framework/workers/example_worker.py
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+# path: agentflow_core/workers/example_worker.py
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 
 async def run_example_worker(poll, tenant_names) -> None:

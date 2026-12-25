@@ -199,7 +199,7 @@ def teardown(entry: dict[str, Any], ledger: Ledger) -> bool:
         if entry["teardown"] == TEARDOWN_DATABASE:
             # For local servers without object storage: the deprovisioning endpoint always
             # deletes the tenant bucket first and cannot run without storage credentials.
-            from scripts.cleanup_tenant import drop_tenant_database
+            from agentflow_core.scripts.cleanup_tenant import drop_tenant_database
 
             drop_tenant_database(tenant, env={"DATABASE_URL": entry["database_url"]})
         else:

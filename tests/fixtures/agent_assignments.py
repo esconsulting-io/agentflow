@@ -6,10 +6,10 @@ tests that only need the write to land.
 
 from typing import Any
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.models.agent_models import AgentConfig
-from framework.utils.db_session import write_scope
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.utils.db_session import write_scope
 
 
 async def replace_agent_tools(db: PostgreSQLSessionPool, agent_id: str, tool_ids: list[str]) -> None:

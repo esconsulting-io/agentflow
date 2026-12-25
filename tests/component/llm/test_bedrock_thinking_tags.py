@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from framework.llm import model_registry
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm import model_registry
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
 # Recorded text deltas exercise public/reasoning projection and carry no provider usage receipt.
@@ -30,7 +30,7 @@ async def _collect_wrapped_chunks(
     visible_text = ""
     reasoning_text = ""
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),
@@ -102,15 +102,15 @@ async def _run_non_stream_completion_message(message: SimpleNamespace):
     async with httpx.AsyncClient(transport=httpx.MockTransport(complete)) as client:
         with (
             patch.dict(model_registry._CANONICAL_REGISTRY, {model: spec}),
-            patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
-            patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
+            patch("agentflow_core.llm.providers.chat.get_shared_http_client", return_value=client),
+            patch("agentflow_core.llm.providers.litellm_transport.shared_request_client", return_value=None),
             in_memory_tenant_llm(
                 model=model,
                 credentials=ResolvedLiteLLMCredentials(
                     params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"}
                 ),
             ),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             result = await service.create_chat_completion(
                 messages=[{"role": "user", "content": "What classes can I book?"}],
@@ -215,9 +215,9 @@ async def test_bedrock_streaming_reasoning_tags_are_annotated_to_llmobs() -> Non
     service = LiteLLMService()
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=capture_llmobs_output),
-        patch("framework.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span", side_effect=capture_llmobs_output),
+        patch("agentflow_core.observability.llmobs.llmobs_capture_content_enabled", return_value=True),
     ):
         async for _ in service._wrap_stream_with_metrics(
             fake_stream(),
@@ -363,7 +363,7 @@ async def test_bedrock_partial_tag_buffering_does_not_emit_empty_chunks() -> Non
 
     visible_text = ""
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         async for chunk in service._wrap_stream_with_metrics(
             fake_stream(),

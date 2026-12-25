@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.knowledge.multi_kb_search import search_knowledge_bases
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb.pgvector_db import search_chunks
+from agentflow_core.knowledge.multi_kb_search import search_knowledge_bases
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.vectordb.pgvector_db import search_chunks
 
 
 async def test_searching_no_knowledge_bases_returns_no_documents() -> None:

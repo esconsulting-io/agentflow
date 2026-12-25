@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from framework.artifacts.magazine_charts import (
+from agentflow_core.artifacts.magazine_charts import (
     render_bar,
     render_chart,
     render_donut,

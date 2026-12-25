@@ -8,8 +8,8 @@ from typing import Literal
 
 import pytest
 
-from framework import tool
-from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue
+from agentflow_core import tool
+from agentflow_core.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue
 
 
 async def _argument_lock_probe(

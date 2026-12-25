@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from framework.knowledge.metadata_filters import (
+from agentflow_core.knowledge.metadata_filters import (
     compile_metadata_filters,
     matches_metadata_filters,
     validate_metadata_filters,

@@ -8,16 +8,16 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
-from app.endpoints.knowledge_bases.authorization import resolve_history_for_rewrite
-from app.endpoints.knowledge_bases.processors import validate_kb_config
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scope
+from agentflow_core.app.endpoints.knowledge_bases.authorization import resolve_history_for_rewrite
+from agentflow_core.app.endpoints.knowledge_bases.processors import validate_kb_config
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -312,7 +312,7 @@ async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_cac
     source_kb, processing_tenant, monkeypatch
 ):
     """Fails when deleting a KB loads its source, leaves its rows or chunks behind, or keeps cached agent trees."""
-    from app.endpoints.knowledge_bases import delete as delete_endpoint
+    from agentflow_core.app.endpoints.knowledge_bases import delete as delete_endpoint
 
     kb, database = source_kb
     owner = authenticated_principal_fixture(
@@ -325,7 +325,7 @@ async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_cac
 
     monkeypatch.setattr(KnowledgeBase, "initialize", forbidden)
     monkeypatch.setattr(
-        "framework.storage.s3_service.get_s3_service",
+        "agentflow_core.storage.s3_service.get_s3_service",
         lambda _tenant: SimpleNamespace(delete_kb_files=AsyncMock(return_value=0)),
     )
     invalidations: list[dict] = []
@@ -356,7 +356,7 @@ async def test_delete_removes_the_kb_without_initializing_it_and_invalidates_cac
 @pytest.mark.protected_behavior("security-0045")
 async def test_delete_refuses_a_kb_outside_an_empty_governed_runtime_catalog(source_kb, processing_tenant, monkeypatch):
     """Fails when a runtime token whose signed KB catalog is empty can delete a KB its scope owns."""
-    from app.endpoints.knowledge_bases import delete as delete_endpoint
+    from agentflow_core.app.endpoints.knowledge_bases import delete as delete_endpoint
 
     kb, _database = source_kb
     principal = _governed_runtime_principal(processing_tenant, [])
@@ -418,9 +418,9 @@ async def test_chat_turn_kb_authorization_follows_selected_scope_bindings(proces
 
 
 async def test_requestless_turn_preserves_selected_kb_bindings_for_delegated_reads(processing_tenant):
-    from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-    from framework.context.tool_context import current_auth_principal, current_request_cache
-    from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+    from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+    from agentflow_core.context.tool_context import current_auth_principal, current_request_cache
+    from agentflow_core.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
     bound, unbound = _scoped_kb("Bound"), _scoped_kb("Unbound")
     await _agent_with_kbs([bound, unbound], assigned=[bound, unbound])

@@ -3,7 +3,7 @@
 from contextlib import asynccontextmanager
 from typing import Any
 
-from framework.agents import checkpoint_source
+from agentflow_core.agents import checkpoint_source
 
 
 def install_root_checkpoint_boundary(
@@ -13,8 +13,8 @@ def install_root_checkpoint_boundary(
     mock_agent_writer_fence: bool = False,
 ) -> None:
     """Replace PostgreSQL source capture/CAS while retaining live root admission."""
-    from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.database.response_write_fences import WriterIssuer
+    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+    from agentflow_core.database.response_write_fences import WriterIssuer
 
     class _Result:
         def scalar_one(self) -> str:
@@ -38,7 +38,7 @@ def install_root_checkpoint_boundary(
     async def _capture(_session, target):  # noqa: ANN001
         lease = current_root_turn()
         if lease is None:
-            from framework.execution_contract import RootTurnAuthorityLost
+            from agentflow_core.execution_contract import RootTurnAuthorityLost
 
             raise RootTurnAuthorityLost("Test source capture requires admitted root-turn ownership")
         lease.check()
@@ -66,16 +66,16 @@ def install_root_checkpoint_boundary(
         store[kwargs["conversation_id"]] = checkpoint
         return "checkpoint_written"
 
-    monkeypatch.setattr("framework.agents.conversation_memory.tenant_session_scope", _scope)
-    monkeypatch.setattr("framework.database.response_write_fences.capture_current_writer_in_session", _capture)
+    monkeypatch.setattr("agentflow_core.agents.conversation_memory.tenant_session_scope", _scope)
+    monkeypatch.setattr("agentflow_core.database.response_write_fences.capture_current_writer_in_session", _capture)
     if mock_agent_writer_fence:
-        monkeypatch.setattr("framework.agents.agent.tenant_write_scope", _scope)
+        monkeypatch.setattr("agentflow_core.agents.agent.tenant_write_scope", _scope)
 
         async def _capture_fence(*_args, **_kwargs):  # noqa: ANN002, ANN003
             return None
 
         monkeypatch.setattr(
-            "framework.database.response_write_fences.fence_generated_writer_in_session",
+            "agentflow_core.database.response_write_fences.fence_generated_writer_in_session",
             _capture_fence,
         )
     monkeypatch.setattr(

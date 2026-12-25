@@ -10,16 +10,16 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.budget.contributions import (
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.database.connection import tenant_context
-from framework.plugins.budget_context import BudgetSubject
-from framework.scoping.scoped_config_override_service import (
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
     ScopedConfigOverrideService,

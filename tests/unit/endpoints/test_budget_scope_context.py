@@ -10,18 +10,18 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import admin_scopes, budget, execution as execution_routes, scope_selection, usage
-from framework.budget import BudgetContext, BudgetSubject
-from framework.database.connection import get_current_tenant
-from framework.execution.scoped_runtime import runtime_resource_decisions
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.app.endpoints import admin_scopes, budget, execution as execution_routes, scope_selection, usage
+from agentflow_core.budget import BudgetContext, BudgetSubject
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.scoped_runtime import runtime_resource_decisions
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.scoping.scoped_config_effective_service import (
     EffectiveResourceDecision,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -165,7 +165,7 @@ async def test_unselected_admin_scope_keeps_tenant_budget_context() -> None:
 async def test_admin_execution_uses_verified_selected_funder_and_policy(
     monkeypatch, selected_policy_store, resource_count
 ) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -205,7 +205,7 @@ async def test_admin_execution_uses_verified_selected_funder_and_policy(
 async def test_selected_execution_fails_closed_when_policy_cannot_be_loaded(
     monkeypatch, selected_policy_store, missing_policy
 ) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -227,7 +227,7 @@ async def test_selected_execution_fails_closed_when_policy_cannot_be_loaded(
 
 
 async def test_admin_personal_scope_verification_does_not_resolve_budget(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -246,7 +246,7 @@ async def test_admin_personal_scope_verification_does_not_resolve_budget(monkeyp
 
 
 async def test_nonadmin_personal_scope_is_limited_to_signed_account_claim(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -267,7 +267,7 @@ async def test_nonadmin_personal_scope_is_limited_to_signed_account_claim(monkey
 
 
 async def test_nonadmin_personal_scope_rejects_sibling_before_resolution(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
@@ -288,7 +288,7 @@ async def test_nonadmin_personal_scope_rejects_sibling_before_resolution(monkeyp
 
 
 async def test_nonadmin_personal_scope_rejects_matching_id_with_hq_type_before_resolution(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
@@ -309,7 +309,7 @@ async def test_nonadmin_personal_scope_rejects_matching_id_with_hq_type_before_r
 
 
 async def test_admin_personal_scope_rejects_non_account_or_hq_type_before_resolution(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
@@ -324,7 +324,7 @@ async def test_admin_personal_scope_rejects_non_account_or_hq_type_before_resolu
 
 
 async def test_nonadmin_personal_scope_requires_signed_account_claim(monkeypatch) -> None:
-    from app.endpoints import execution_principal
+    from agentflow_core.app.endpoints import execution_principal
 
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _: _Resolver())
@@ -344,7 +344,7 @@ async def test_nonadmin_personal_scope_requires_signed_account_claim(monkeypatch
 
 
 async def test_admin_personal_scope_errors_do_not_use_budget_wording() -> None:
-    from app.endpoints.execution_principal import get_scoped_personal_principal
+    from agentflow_core.app.endpoints.execution_principal import get_scoped_personal_principal
 
     request = Request(
         {
@@ -362,7 +362,7 @@ async def test_admin_personal_scope_errors_do_not_use_budget_wording() -> None:
 
 
 async def test_selected_scope_headers_reject_padded_values_before_provider_lookup(monkeypatch) -> None:
-    from app.endpoints.execution_principal import get_scoped_personal_principal
+    from agentflow_core.app.endpoints.execution_principal import get_scoped_personal_principal
 
     def forbidden_lookup(_provider):
         raise AssertionError("padded scope header reached scope provider")
@@ -392,7 +392,7 @@ async def test_selected_scope_headers_reject_padded_values_before_provider_looku
     ],
 )
 async def test_asserted_scope_path_rejects_noncanonical_segments_before_provider_lookup(monkeypatch, segment) -> None:
-    from app.endpoints.execution_principal import get_scoped_personal_principal
+    from agentflow_core.app.endpoints.execution_principal import get_scoped_personal_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -409,14 +409,14 @@ async def test_asserted_scope_path_rejects_noncanonical_segments_before_provider
 
 
 async def test_execution_without_selection_preserves_principal() -> None:
-    from app.endpoints.execution_principal import get_execution_principal
+    from agentflow_core.app.endpoints.execution_principal import get_execution_principal
 
     principal = _principal()
     assert await get_execution_principal(_request(), principal) is principal
 
 
 async def test_runtime_execution_cannot_replace_sealed_scope() -> None:
-    from app.endpoints.execution_principal import get_execution_principal
+    from agentflow_core.app.endpoints.execution_principal import get_execution_principal
 
     principal = _principal().model_copy(update={"token_use": "runtime_session"})
     with pytest.raises(HTTPException) as exc:
@@ -425,7 +425,7 @@ async def test_runtime_execution_cannot_replace_sealed_scope() -> None:
 
 
 async def test_runtime_personal_scope_cannot_replace_sealed_scope(monkeypatch) -> None:
-    from app.endpoints.execution_principal import get_scoped_personal_principal
+    from agentflow_core.app.endpoints.execution_principal import get_scoped_personal_principal
 
     def forbidden_lookup(_provider):
         raise AssertionError("runtime override reached scope provider")
@@ -453,7 +453,7 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
     )
     monkeypatch.setattr(scope_selection, "resolve_budget_context", AsyncMock(return_value=context))
     execute = AsyncMock(return_value={"accepted": True})
-    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", execute)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.execute_agent_chat", execute)
     app = FastAPI()
     app.include_router(execution_routes.router, prefix="/api/v1")
     app.dependency_overrides[execution_routes.get_current_principal] = _principal
@@ -495,7 +495,7 @@ async def test_nonadmin_cannot_resolve_selected_budget_scope(monkeypatch) -> Non
 )
 @pytest.mark.parametrize("mapped_tenant", ["tenant-a", "tenant-b", None])
 async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entry, mapped_tenant):
-    from framework.identity.plugin_adapter import to_plugin_auth_principal
+    from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
 
     resolver = _Resolver()
     monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
@@ -518,7 +518,7 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
             from datetime import datetime, timezone
             from decimal import Decimal
 
-            from framework.plugins.budget_context import BudgetContext as RuntimeBudgetContext
+            from agentflow_core.plugins.budget_context import BudgetContext as RuntimeBudgetContext
 
             authorized_scopes: list[str] = []
             require_admin = usage.require_tenant_admin_principal
@@ -587,7 +587,7 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
             assert response.json()["scope_key"] == "scope-key"
             return
         if entry == "execution":
-            from app.endpoints.execution_principal import get_execution_principal
+            from agentflow_core.app.endpoints.execution_principal import get_execution_principal
 
             return await get_execution_principal(_request(scope_type="account", scope_id="account-a"), principal)
         if entry == "budget":

@@ -5,7 +5,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.view_models import ViewReceipt
+from agentflow_core.artifacts.view_models import ViewReceipt
 
 
 @pytest.mark.parametrize("status", ["applied", "failed", "unavailable", "superseded"])

@@ -25,18 +25,19 @@ import mcp_types as mcp_types
 import pytest
 from sqlalchemy import text
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context, set_tools
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database, set_current_tenant
-from framework.database.migration_models import Agent
-from framework.mcp import client as mcp_client_module
-from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
-from framework.mcp.service import McpService
-from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
-from framework.models.executable import Event, EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool_service import ToolService
+from agentflow_core.bundled.tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context, set_auth_principal, set_tenant_context, set_tools
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database, set_current_tenant
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.mcp import client as mcp_client_module
+from agentflow_core.mcp.notifications import McpServiceError, invalidate_notified_catalog
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.mcp_docs_server import (
     HANDBOOK_DOC,
@@ -47,7 +48,6 @@ from tests.fixtures.mcp_docs_server import (
     running,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tools.mcp.resource_tools import list_mcp_resources, read_mcp_resource
 
 pytestmark = [
     pytest.mark.integration,
@@ -213,7 +213,7 @@ async def test_connected_server_lists_resources_and_templates_and_reads_exact_ur
     [blob] = binary["contents"]
     assert blob["blob"]
     assert blob["mimeType"] == "image/png"
-    from framework.citations.model_view import model_visible_tool_result
+    from agentflow_core.citations.model_view import model_visible_tool_result
 
     [text_view] = model_visible_tool_result(text, tool_name="read_mcp_resource")["contents"]
     assert text_view == {"uri": "notion://docs/memory", "mimeType": "text/markdown", "text": MEMORY_DOC}
@@ -359,11 +359,11 @@ async def test_query_narrows_a_large_listing_to_matching_resources(monkeypatch) 
 async def test_mcp_assignment_adds_resource_tools_and_removal_cleans_implicit_grants(monkeypatch, requires_database):
     from sqlalchemy import text
 
-    from framework.agents.agent_factory import AgentFactory
-    from framework.bootstrap.tenant_tools import create_tenant_tool_state
-    from framework.database.connection import get_database
-    from framework.database.migration_models import Agent
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.migration_models import Agent
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules()
     db = await get_database()
@@ -437,7 +437,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
 
     from mcp.server.mcpserver.exceptions import ToolError as RemoteToolError
 
-    from framework.tools.tool_service import tool_runtime_from_data
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
 
     docs = docs_server()
     failed = True
@@ -483,7 +483,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
         assert result["type"] == "mcp_tool_result"
         assert result["result"]["structuredContent"] == {"document": "handbook"}
         assert json.loads(result["result"]["content"][0]["text"]) == {"document": "handbook"}
-        from framework.citations.model_view import model_visible_tool_result
+        from agentflow_core.citations.model_view import model_visible_tool_result
 
         model_view = model_visible_tool_result(result, tool_name=tool.name)
         assert model_view["type"] == "mcp_tool_result"
@@ -494,7 +494,7 @@ async def test_server_declared_tool_error_is_recoverable_redacted_and_not_output
 
 
 async def test_resource_list_and_read_share_content_free_request_timeout(monkeypatch):
-    from tools.mcp import resource_tools
+    from agentflow_core.bundled.tools.mcp import resource_tools
 
     docs = docs_server()
     network = McpNetwork(monkeypatch)
@@ -562,7 +562,7 @@ def _memory_transport(server: Server, *, protocol: str, monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("protocol", ["2025-11-25", "2026-07-28"])
 async def test_sdk_progress_reaches_live_tool_before_completion_and_cancellation_closes_request(monkeypatch, protocol):
-    from framework.tools.tool_service import tool_runtime_from_data
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
 
     release = asyncio.Event()
     finished = asyncio.Event()
@@ -650,9 +650,9 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
     from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
     from mcp.shared.subscriptions import ToolsListChanged
 
-    from app.endpoints.mcp_servers import _discovery_response
-    from framework.tools.tool_service import tool_runtime_from_data
-    from framework.workers.mcp_projection_refresh_worker import poll_tenant
+    from agentflow_core.app.endpoints.mcp_servers import _discovery_response
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
+    from agentflow_core.workers.mcp_projection_refresh_worker import poll_tenant
 
     bus = InMemorySubscriptionBus()
     listener = ListenHandler(bus)
@@ -804,7 +804,7 @@ async def test_sdk_catalog_notification_refreshes_without_disabling_unchanged_to
 
 
 async def test_resource_only_server_is_reachable_by_explicit_assignment_without_imported_tools(monkeypatch):
-    from framework.mcp.server_assignment import assign_integration_to_agent
+    from agentflow_core.mcp.server_assignment import assign_integration_to_agent
 
     docs = docs_server()
     network = McpNetwork(monkeypatch)

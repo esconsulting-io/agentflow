@@ -17,29 +17,29 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.api_errors import ApiError
-from app.endpoints.direct_runs import run_tool_directly
-from app.endpoints.shared import ToolCallRequest
-from framework.agent_catalog import shared_registry
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.tool_runtime import build_tool_runtime_context
-from framework.extensions.runtime_session_service import runtime_effective_config_payload
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.executable import EventType
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.tools.tool_service import ToolService
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.direct_runs import run_tool_directly
+from agentflow_core.app.endpoints.shared import ToolCallRequest
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.tool_runtime import build_tool_runtime_context
+from agentflow_core.extensions.runtime_session_service import runtime_effective_config_payload
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.executable import EventType
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, provision_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService

@@ -1,7 +1,7 @@
-from framework.agents.sub_agent import SubAgent
-from framework.artifacts import ProgressPhrase
-from framework.decorators import sub_agent
-from framework.prompts.block_registry import static_block
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.decorators import sub_agent
+from agentflow_core.prompts.block_registry import static_block
 
 SLACK_ROLE = (
     "You are the user's Slack assistant. You read and act in Slack as the user, with exactly their access: public "

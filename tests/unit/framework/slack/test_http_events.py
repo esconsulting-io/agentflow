@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from framework.slack.http_events import (
+from agentflow_core.slack.http_events import (
     SlackHttpRequestError,
     event_callback_team_id,
     interactivity_team_id,

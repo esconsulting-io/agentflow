@@ -44,7 +44,7 @@ The OpenAI project or Anthropic workspace must be dedicated to the selected Agen
 A shared provider account requires an allocation across all its consumers before its invoice can be compared.
 
 ```bash
-uv run python scripts/reconcile_provider_costs.py --tenant TENANT --provider openai \
+uv run python agentflow_core/scripts/reconcile_provider_costs.py --tenant TENANT --provider openai \
     --provider-scope PROJECT_ID --billing-scope-id BILLING_SCOPE_ID --day YYYY-MM-DD
 ```
 

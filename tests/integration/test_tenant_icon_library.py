@@ -8,12 +8,12 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.api_errors import ApiError, api_error_handler
-from app.asgi import icon_reference_error_handler
-from app.endpoints import agents, icons
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.asgi import icon_reference_error_handler
+from agentflow_core.app.endpoints import agents, icons
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context
+from agentflow_core.database.migration_models import (
     Agent,
     AgentDefinitionVersion,
     ArtifactModel,
@@ -27,8 +27,8 @@ from framework.database.migration_models import (
     ToolDefinitionVersion,
     ToolModel,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -236,7 +236,7 @@ async def test_saved_history_retains_pixels_after_current_selection_changes(proc
 
 async def test_library_listing_keeps_pixels_out_and_sql_constant_as_it_grows(processing_tenant):
     """A full picker must not fetch PNG blobs or perform one query per icon."""
-    from framework.database.connection import get_database
+    from agentflow_core.database.connection import get_database
     from tests.fixtures.query_budget import measure_queries
 
     principal = AuthenticatedPrincipal(

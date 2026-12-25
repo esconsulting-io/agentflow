@@ -8,12 +8,12 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.provider_dispatch_attempt import load_provider_dispatch_attempt
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.llm.billing import dispatch_admission
-from framework.models.executable import EventMetadata
-from framework.outbox_service import drain_outbox
+from agentflow_core.budget.provider_dispatch_attempt import load_provider_dispatch_attempt
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.models.executable import EventMetadata
+from agentflow_core.outbox_service import drain_outbox
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 
@@ -36,7 +36,7 @@ async def test_native_dispatch_captures_agent_before_later_context_changes(chat,
         dispatches.append((attempt, kwargs["context"]))
         return attempt
 
-    monkeypatch.setattr("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", arm)
+    monkeypatch.setattr("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", arm)
 
     async def transport(request):
         assert request.url.host == "openrouter.ai"
@@ -62,7 +62,7 @@ async def test_native_dispatch_captures_agent_before_later_context_changes(chat,
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         result = await client.post(
             f"/api/v1/agents/{agent_id}/chat",
             json={

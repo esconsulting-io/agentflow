@@ -334,8 +334,8 @@ def test_changed_tests_follow_catalog_reads_even_when_the_source_was_removed(tmp
     check = "tests/unit/scripts/test_mutation_gate.py"
     (tmp_path / check).parent.mkdir(parents=True)
     (tmp_path / check).write_text("from scripts import mutation_gate\n")
-    assert related_tests(["framework/unrelated.py"], tmp_path) == []
-    assert related_tests(["framework/workers/outbox_handlers.py"], tmp_path) == [check]
+    assert related_tests(["agentflow_core/unrelated.py"], tmp_path) == []
+    assert related_tests(["agentflow_core/workers/outbox_handlers.py"], tmp_path) == [check]
 
 
 @pytest.mark.parametrize("copies", [0, 2])

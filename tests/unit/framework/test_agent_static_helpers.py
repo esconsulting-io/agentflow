@@ -16,15 +16,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.context.message_roles import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.context.message_roles import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     INJECTED_CONTINUATION_KEY,
     MessageRole,
     active_turn_system_message,
 )
-from framework.llm._prompt_cache import _validate_anthropic_ordered_system_messages
-from framework.vision.content_parts import extract_text_from_content
+from agentflow_core.llm._prompt_cache import _validate_anthropic_ordered_system_messages
+from agentflow_core.vision.content_parts import extract_text_from_content
 
 
 def test_active_turn_system_steering_is_allowed_after_current_user():

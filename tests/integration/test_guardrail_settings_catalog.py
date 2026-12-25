@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import event, text
 
-from framework.guardrails import catalog as service
-from framework.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.guardrails import catalog as service
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

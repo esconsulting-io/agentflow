@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock
 from PIL import Image
 import pytest
 
-from framework.document_parsing import native_parser
-from framework.document_parsing.image_text_policy import ImageTextExtractionError, PdfRegionImageTextConfig
-from framework.knowledge.sources import pdf
-from framework.knowledge.sources.image_text import ImageTextResult
+from agentflow_core.document_parsing import native_parser
+from agentflow_core.document_parsing.image_text_policy import ImageTextExtractionError, PdfRegionImageTextConfig
+from agentflow_core.knowledge.sources import pdf
+from agentflow_core.knowledge.sources.image_text import ImageTextResult
 from tests.fixtures.pdf_documents import Page, Picture, Text, build_pdf
 
 pytestmark = [pytest.mark.asyncio]

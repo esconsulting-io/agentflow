@@ -13,10 +13,10 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event
 
-from app.endpoints import execution as execution_routes, shared as shared_endpoint
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.database.connection import get_database
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.app.endpoints import execution as execution_routes, shared as shared_endpoint
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.database.connection import get_database
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_chat_turn_admission import _post
 

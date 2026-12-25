@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from scripts import recover_funder_authority as operator
+from agentflow_core.scripts import recover_funder_authority as operator
 
 
 async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
@@ -17,8 +17,8 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
         assert tuple(tenants()) == ("qa-only",)
 
     worker = AsyncMock(side_effect=financial_worker)
-    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", loaded)
-    monkeypatch.setattr("framework.workers.funder_recovery_worker.run_funder_recovery_worker", worker)
+    monkeypatch.setattr("agentflow_core.extensions.loader.load_configured_extensions", loaded)
+    monkeypatch.setattr("agentflow_core.workers.funder_recovery_worker.run_funder_recovery_worker", worker)
     monkeypatch.setattr(operator, "REDIS_URL", "redis://unused:6379")
     database = AsyncMock(side_effect=AssertionError("operator must not open a generic database lane"))
     monkeypatch.setattr(operator, "get_database", database)
@@ -29,11 +29,11 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
 
 async def test_extension_failure_prevents_worker_start(monkeypatch):
     monkeypatch.setattr(
-        "framework.extensions.loader.load_configured_extensions",
+        "agentflow_core.extensions.loader.load_configured_extensions",
         MagicMock(side_effect=RuntimeError("extension failed")),
     )
     worker = AsyncMock()
-    monkeypatch.setattr("framework.workers.funder_recovery_worker.run_funder_recovery_worker", worker)
+    monkeypatch.setattr("agentflow_core.workers.funder_recovery_worker.run_funder_recovery_worker", worker)
     with pytest.raises(RuntimeError, match="extension failed"):
         await operator.run(Namespace(action="worker", tenant="qa-only"))
     worker.assert_not_awaited()

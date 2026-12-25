@@ -8,8 +8,8 @@ from uuid import uuid4
 
 import pytest
 
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.wiki import (
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.wiki import (
     MAX_WIKI_CURSOR_CHARS,
     MAX_WIKI_PATH_CHARS,
     MAX_WIKI_SEARCH_QUERY_CHARS,
@@ -22,7 +22,7 @@ from framework.wiki import (
     search_wiki,
     upsert_wiki_page,
 )
-from framework.wiki.history_service import (
+from agentflow_core.wiki.history_service import (
     list_wiki_page_history_page,
     list_wiki_trash_page,
     restore_wiki_page_version,

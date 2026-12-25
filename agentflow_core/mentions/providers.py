@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
+from html import escape
+from typing import Any, Protocol, TypedDict, runtime_checkable
+
+from agentflow_core.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
+from agentflow_core.mentions.http_provider import HttpMentionProvider
+from agentflow_core.mentions.models import (
+    MentionDataObject,
+    MentionDefinition,
+    MentionHydrationResult,
+    MentionOption,
+    MentionSearchContext,
+)
+from agentflow_core.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from agentflow_core.mentions.templates import render_mention_template
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import get_integration_manifest, is_integration_provider_id
+
+
+@runtime_checkable
+class MentionDataObjectCatalogProvider(Protocol):
+    """Optional provider capability for installation-owned data-object catalogs."""
+
+    key: str
+
+    async def list_data_objects(self) -> list[MentionDataObject]: ...
+
+
+class MentionSourceUnavailableError(MentionProviderError):
+    """The integration backing a mention provider is not configured for this tenant."""
+
+
+class MentionContext(TypedDict):
+    """Hydrated mention rendered for the LLM context."""
+
+    system: str
+    type: str
+    ref_id: str
+    id: str
+    name: str
+    mention_type_id: str
+    content: str
+
+
+class StaticOptionsMentionProvider(MentionSearchProvider):
+    key = "static"
+    label = "Static options"
+    description = "Simple configured options, useful for previews and test fixtures."
+    config_schema = {
+        "type": "object",
+        "properties": {
+            "options": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["id", "name"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "subtitle": {"type": "string"},
+                        "icon": {"type": "string"},
+                        "icon_color": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                "default": [],
+            }
+        },
+        "additionalProperties": False,
+    }
+
+    def validate_source_config(self, source_config: dict[str, Any]) -> None:
+        unknown_keys = sorted(set(source_config) - {"options"})
+        if unknown_keys:
+            raise MentionProviderError(
+                f"static provider source_config has unsupported keys: {', '.join(unknown_keys)}."
+            )
+        options = source_config.get("options", [])
+        if not isinstance(options, list):
+            raise MentionProviderError("static provider source_config.options must be an array.")
+        for index, item in enumerate(options):
+            if not isinstance(item, dict):
+                raise MentionProviderError(f"static provider source_config.options[{index}] must be an object.")
+            for key in ("id", "name"):
+                value = item.get(key)
+                if not isinstance(value, str) or value != value.strip() or not value:
+                    raise MentionProviderError(
+                        f"static provider source_config.options[{index}].{key} must be a non-empty string."
+                    )
+            for key in ("subtitle", "icon", "icon_color"):
+                value = item.get(key)
+                if value is not None and (not isinstance(value, str) or value != value.strip() or not value):
+                    raise MentionProviderError(
+                        f"static provider source_config.options[{index}].{key} must be a non-empty string."
+                    )
+
+    async def search(
+        self,
+        definition: MentionDefinition,
+        *,
+        query: str,
+        limit: int = 10,
+        context: MentionSearchContext | None = None,
+    ) -> list[MentionOption]:
+        _ = context
+        self.validate_source_config(definition.source_config)
+        options = definition.source_config.get("options", [])
+        normalized_query = query.casefold().strip()
+        results: list[MentionOption] = []
+        for item in options:
+            item_id = item["id"]
+            name = item["name"]
+            haystack = f"{name} {item.get('subtitle') or ''}".casefold()
+            if normalized_query and normalized_query not in haystack:
+                continue
+            results.append(
+                MentionOption(
+                    id=item_id,
+                    name=name,
+                    subtitle=item.get("subtitle"),
+                    icon=item.get("icon") or definition.icon,
+                    icon_color=item.get("icon_color") or definition.icon_color,
+                    metadata={
+                        k: v for k, v in item.items() if k not in {"id", "name", "subtitle", "icon", "icon_color"}
+                    },
+                )
+            )
+            if len(results) >= limit:
+                break
+        return results
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        _ = ref
+        self.validate_source_config(definition.source_config)
+        for item in definition.source_config.get("options", []):
+            if item["id"] == ref_id:
+                return MentionHydrationResult(id=ref_id, name=item["name"], fields=item)
+        return None
+
+
+class PlaceholderMentionProvider(MentionSearchProvider):
+    generic_search_available = False
+    generic_hydration_available = False
+    custom_config_available = False
+
+    def __init__(self, *, key: str, label: str, description: str) -> None:
+        self.key = key
+        self.label = label
+        self.description = description
+
+    async def search(
+        self,
+        definition: MentionDefinition,
+        *,
+        query: str,
+        limit: int = 10,
+        context: MentionSearchContext | None = None,
+    ) -> list[MentionOption]:
+        _ = (definition, query, limit, context)
+        raise MentionProviderError(
+            f"Mention provider '{self.key}' is served by an existing picker or needs a developer adapter."
+        )
+
+    async def hydrate(
+        self,
+        definition: MentionDefinition,
+        *,
+        ref_id: str,
+        ref: dict[str, Any] | None = None,
+    ) -> MentionHydrationResult | None:
+        _ = (definition, ref_id, ref)
+        raise MentionProviderError(
+            f"Mention provider '{self.key}' is served by an existing resolver or needs a developer adapter."
+        )
+
+
+_AvailabilityReader = Callable[[str], Awaitable[IntegrationAvailability]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Registration:
+    provider: MentionSearchProvider
+    availability: _AvailabilityReader | None = None
+
+
+# allow[ASYNC-3/module-global-state:import-time-registry]: filled by core and extension provider registration at startup
+_PROVIDERS: dict[str, _Registration] = {"static": _Registration(StaticOptionsMentionProvider())}
+
+
+def snapshot_mention_providers() -> dict[str, _Registration]:
+    """A copy of the provider registry, to hand back to ``restore_mention_providers``."""
+    return dict(_PROVIDERS)
+
+
+def restore_mention_providers(snapshot: Mapping[str, _Registration]) -> None:
+    """Replace the provider registry with ``snapshot`` (undoes a failed extension import; isolates tests)."""
+    _PROVIDERS.clear()
+    _PROVIDERS.update(snapshot)
+
+
+def is_mention_provider_registered(provider_key: str) -> bool:
+    return provider_key in _PROVIDERS
+
+
+def registered_provider(provider_key: str) -> MentionSearchProvider | None:
+    """The provider registered under ``provider_key``, or ``None`` when a stored type names one no longer shipped."""
+    registration = _PROVIDERS.get(provider_key)
+    return registration.provider if registration is not None else None
+
+
+def register_placeholder_mention_provider(key: str, label: str, description: str) -> None:
+    register_mention_provider(PlaceholderMentionProvider(key=key, label=label, description=description))
+
+
+def register_mention_provider(
+    provider: MentionSearchProvider, *, availability: _AvailabilityReader | None = None
+) -> None:
+    if provider.integration_id is not None and not is_integration_provider_id(provider.integration_id):
+        raise ValueError(
+            f"Mention provider '{provider.key}' references unknown integration id '{provider.integration_id}'."
+        )
+    if provider.integration_id is not None and availability is None:
+        raise ValueError("Integration-backed mention providers require an availability reader")
+    existing = registered_provider(provider.key)
+    if existing is provider:
+        return
+    if isinstance(existing, PlaceholderMentionProvider):
+        if isinstance(provider, PlaceholderMentionProvider):
+            if (existing.label, existing.description) == (provider.label, provider.description):
+                return
+            raise ValueError(f"Mention provider {provider.key!r} has conflicting placeholder definitions")
+        # A concrete adapter may deliberately complete a previously declared placeholder.
+    elif existing is not None:
+        raise ValueError(f"Mention provider {provider.key!r} already has a concrete registered adapter")
+    _PROVIDERS[provider.key] = _Registration(provider, availability)
+
+
+def _register_core_mention_providers() -> None:
+    for provider in (KnowledgeBaseMentionProvider(), FileMentionProvider(), HttpMentionProvider()):
+        register_mention_provider(provider)
+
+
+_register_core_mention_providers()
+
+
+def list_provider_metadata() -> list[dict[str, Any]]:
+    return [
+        {
+            "key": provider.key,
+            "label": provider.label,
+            "description": provider.description,
+            "generic_search_available": provider.generic_search_available,
+            "generic_hydration_available": provider.generic_hydration_available,
+            "custom_config_available": provider.custom_config_available,
+            "config_schema": provider.config_schema,
+            "integration_id": provider.integration_id,
+        }
+        for provider in sorted((entry.provider for entry in _PROVIDERS.values()), key=lambda item: item.label.lower())
+    ]
+
+
+def get_provider(provider_key: str) -> MentionSearchProvider:
+    provider = registered_provider(provider_key)
+    if provider is None:
+        raise MentionProviderError(f"Mention provider '{provider_key}' is not registered.")
+    return provider
+
+
+def get_data_object_catalog_provider() -> MentionDataObjectCatalogProvider:
+    """Return the one configured data-object catalog provider."""
+    providers = [
+        entry.provider for entry in _PROVIDERS.values() if isinstance(entry.provider, MentionDataObjectCatalogProvider)
+    ]
+    if not providers:
+        raise MentionProviderError("No data-object mention catalog provider is registered.")
+    if len(providers) > 1:
+        provider_keys = ", ".join(sorted(provider.key for provider in providers))
+        raise MentionProviderError(f"Multiple data-object mention catalog providers are registered: {provider_keys}.")
+    return providers[0]
+
+
+async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:
+    if provider.integration_id is None:
+        return None
+
+    registration = _PROVIDERS.get(provider.key)
+    if registration is None or registration.provider is not provider or registration.availability is None:
+        raise MentionProviderError(f"Mention provider '{provider.key}' has no registered availability reader.")
+    availability = await registration.availability(provider.integration_id)
+    if availability.configured:
+        return None
+    if availability.reason is not None:
+        return availability.reason
+    integration = get_integration_manifest(provider.integration_id)
+    return f"{integration.display_name} integration is not configured."
+
+
+async def require_mention_provider_available(provider: MentionSearchProvider) -> None:
+    reason = await _mention_provider_unavailable_reason(provider)
+    if reason is not None:
+        raise MentionSourceUnavailableError(reason)
+
+
+async def connected_mention_providers(provider_keys: Iterable[str]) -> set[str]:
+    """The keys among ``provider_keys`` whose provider is registered and whose integration, if any, is configured.
+
+    One integration check per distinct provider, however many mention types share it.
+    """
+    connected: set[str] = set()
+    for provider_key in set(provider_keys):
+        provider = registered_provider(provider_key)
+        if provider is not None and await _mention_provider_unavailable_reason(provider) is None:
+            connected.add(provider_key)
+    return connected
+
+
+async def search_mentions(
+    definition: MentionDefinition,
+    *,
+    query: str,
+    limit: int,
+    context: MentionSearchContext | None = None,
+) -> list[dict[str, Any]]:
+    provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
+    results = await provider.search(definition, query=query, limit=limit, context=context)
+    return [result.model_dump(mode="json") for result in results]
+
+
+async def hydrate_mention_context(
+    definition: MentionDefinition,
+    *,
+    ref_id: str,
+    ref: dict[str, Any] | None = None,
+) -> MentionContext | None:
+    """Hydrate a ref through its provider and render it for the LLM; ``None`` when it is absent or not visible."""
+    provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
+    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref=ref)
+    if hydrated is None:
+        return None
+    fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}
+    template = definition.enrichment_config.get("template")
+    if isinstance(template, str) and template.strip():
+        content = render_mention_template(template, fields, escape_values=True)
+    else:
+        content = "\n".join(
+            f"{escape(str(key))}: {escape(str(value))}"
+            for key, value in fields.items()
+            if key not in {"id", "name"} and value not in (None, "")
+        )
+    return {
+        "system": "dynamic",
+        "type": definition.key,
+        "ref_id": ref_id,
+        "id": hydrated.id,
+        "name": hydrated.name,
+        "mention_type_id": definition.id,
+        "content": hydrated.content or content,
+    }

@@ -22,7 +22,7 @@ stay disabled when the pinned client cannot satisfy their evidence contract.
 ### D1: one pre-request compaction check
 
 Every model request passes one check before it is opened
-(`_ensure_provider_context_budget` in `framework/agents/model_stream.py`). It measures
+(`_ensure_provider_context_budget` in `agentflow_core/agents/model_stream.py`). It measures
 what the request sends — system messages, history as the model receives it, tool
 schemas — plus the reserved output, against `HISTORY_COMPACTION_THRESHOLD_PCT` of
 the active model window. Over it, attachment bodies are deferred first, then
@@ -114,7 +114,7 @@ goal state -- status, summary, criteria, journal, attention, active waits,
 drift flags, and clock-relative timings -- on every goal-mode request, so the
 hoisted `system[]` prefix changed whenever the goal moved. Goal state now
 reaches the model as persisted `<goal_transition>` conversation events, written
-by the goal service at the transition itself (`framework/goals/transition_events.py`),
+by the goal service at the transition itself (`agentflow_core/goals/transition_events.py`),
 which replay as ordinary dated user-role history and never change again. The
 events are edge-triggered: a mutation whose rendered state is byte-identical to
 the state before it persists nothing, so a no-op checkpoint or a journal

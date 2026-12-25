@@ -9,12 +9,12 @@ from typing import Any
 
 import pytest
 
-from config import settings as config_settings
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
-from framework.utils import redis_pool
-from framework.workers.outbox_worker import poll_tenant
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.bootstrap.agent_control_defaults import converge_agent_control_approvals
+from agentflow_core.config import settings as config_settings
+from agentflow_core.utils import redis_pool
+from agentflow_core.workers.outbox_worker import poll_tenant
 from tests.integration.tools.background_children import BackgroundChildren, ProviderCall, ToolUse
 
 pytestmark = [pytest.mark.integration]

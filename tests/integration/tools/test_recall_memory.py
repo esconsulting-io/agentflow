@@ -8,11 +8,11 @@ from typing import Any
 
 import pytest
 
-from framework.memory_policy import MemoryPolicy
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory
+from agentflow_core.memory_policy import MemoryPolicy
 from tests.fixtures.retrieval_metrics import relevance_metrics
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.memory.memory_tools import recall_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -258,8 +258,8 @@ async def test_query_cache_rotation_dispatches_and_accounts_for_new_effective_cr
     """The shared memory embedder reuses only the current payer's vector; real budget admission records misses."""
     from sqlalchemy import text
 
-    from framework.database.connection import get_async_session, tenant_context
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.database.connection import get_async_session, tenant_context
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     await tenant.seed_memory("The heliograph workshop opens beside the northern reservoir.")
     service = get_tenant_llm_service()

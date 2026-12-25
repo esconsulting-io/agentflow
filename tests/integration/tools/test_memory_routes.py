@@ -19,15 +19,15 @@ from httpx import ASGITransport, AsyncClient, Response
 import pytest
 import pytest_asyncio
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import memory
-from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from framework.context.tool_context import clear_context
-from framework.database.connection import tenant_context
-from framework.memory.store import MemoryStore
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import memory
+from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory, save_memory
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.memory.store import MemoryStore
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result
-from tools.memory.memory_tools import recall_memory, save_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -317,8 +317,8 @@ async def test_memory_cursor_preserves_order_deleted_anchor_and_personal_visibil
 async def test_memory_cursor_seek_avoids_deep_offset_scan_with_matching_index(tenant: Tenant):
     from sqlalchemy import event
 
-    from framework.database.connection import get_database
-    from framework.memory.listing import MemoryListPosition
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.memory.listing import MemoryListPosition
 
     await tenant.sql(
         """

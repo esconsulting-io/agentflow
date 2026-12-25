@@ -1,6 +1,6 @@
 import pytest
 
-from framework.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.litellm_service import LiteLLMService
 
 pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
 

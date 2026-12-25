@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from fastapi import UploadFile
 import pytest
 
-from app.endpoints.knowledge_bases import preview
+from agentflow_core.app.endpoints.knowledge_bases import preview
 
 
 async def test_preview_surfaces_extraction_failure_instead_of_silent_empty_chunks() -> None:

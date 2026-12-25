@@ -28,7 +28,7 @@ No schema migration or persisted identity change is introduced. The new `cleanup
 ## Prompt bootstrap contention
 
 `tests/integration/test_bulk_catalog_convergence.py` also protects prompt snapshot convergence.
-Bootstrap reads active eligible agents/configs and prompt catalog rows in one REPEATABLE READ transaction. This
+Bootstrap reads active eligible agentflow_core/bundled/agents/configs and prompt catalog rows in one REPEATABLE READ transaction. This
 nonlocking snapshot is the no-op decision point: already-current agent snapshots do not acquire publication or
 parent-row locks, write revisions, or clear prompt caches. The unchanged path has two SQL reads independent of
 agent count. Definitions, configuration source, selected IDs, availability and every persisted snapshot field

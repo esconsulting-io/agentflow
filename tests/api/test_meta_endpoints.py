@@ -10,23 +10,27 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
-from app.endpoints.shared import set_agent_registry
-from app.middleware.auth import get_current_user
-from app.middleware.public_routes import public_docs_enabled
-from framework.database.connection import set_current_tenant
-from framework.extensions.contributions import (
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints.shared import set_agent_registry
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.middleware.public_routes import public_docs_enabled
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.extensions.contributions import (
     extension_contribution_registry,
     register_platform_model_policy,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_supported_model_ids,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, ResolvedModelPricing, _TenantModelPolicyState
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.tenant_models.model_settings import (
+    SUPPORTED_PROVIDER_IDS,
+    ResolvedModelPricing,
+    _TenantModelPolicyState,
+)
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings
 from tests.fixtures.tenant_model_policy import (
@@ -100,14 +104,14 @@ def client_with_stub_registry(app_dependency_overrides, monkeypatch):
     # fixture that does this — tests/unit/conftest.py does).
     set_agent_registry(_StubRegistry())
     set_current_tenant("contoso")
-    monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
-    from framework.llm.provider_model_access import ProviderModelAccess
+    monkeypatch.setattr("agentflow_core.app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
 
     async def allow_provider_access(*, model_ids, **_kwargs):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
-    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", allow_provider_access)
-    monkeypatch.setattr("app.endpoints.agents.list_agent_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr("agentflow_core.llm.tenant_resolution.resolve_provider_model_access", allow_provider_access)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agents.list_agent_catalog", AsyncMock(return_value=[]))
     app_dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -140,7 +144,7 @@ async def test_models_annotates_provider_access_without_removing_models(
     client_with_stub_registry,
     monkeypatch,
 ):
-    from framework.llm.provider_model_access import ProviderModelAccess
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
 
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -164,7 +168,7 @@ async def test_models_annotates_provider_access_without_removing_models(
             "xai/grok-4.3": ProviderModelAccess(accessible=False, reason="credential rejected"),
         }
     )
-    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("agentflow_core.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
 
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/models")
@@ -192,7 +196,7 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
     monkeypatch,
     register_model_specs,
 ):
-    from framework.llm.provider_model_access import ProviderModelAccess
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
 
     profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
     register_model_specs(
@@ -224,7 +228,7 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
         raising=False,
     )
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={profile_id: ProviderModelAccess(accessible=True)}),
     )
 
@@ -244,7 +248,7 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
     monkeypatch,
     register_model_specs,
 ):
-    from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
+    from agentflow_core.llm.providers.bedrock_access import BedrockModelDiscoveryError
 
     profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
     register_model_specs(
@@ -291,7 +295,7 @@ async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
     client_with_stub_registry,
     monkeypatch,
 ):
-    from framework.llm.provider_model_access import ProviderModelAccess
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
 
     sonnet_id = "bedrock/us.anthropic.claude-sonnet-4-6"
     haiku_id = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
@@ -334,7 +338,7 @@ async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
             raising=False,
         )
         monkeypatch.setattr(
-            "framework.llm.tenant_resolution.resolve_provider_model_access",
+            "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
             AsyncMock(return_value={model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}),
         )
 
@@ -402,7 +406,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
             ),
         ]
     )
-    monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: service)
+    monkeypatch.setattr("agentflow_core.app.endpoints.meta.get_tenant_llm_service", lambda: service)
 
     async with client_with_stub_registry as client:
         before_write = await client.get("/api/v1/models")

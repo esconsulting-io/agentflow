@@ -1,7 +1,7 @@
 import pytest
 
-from framework.goals import GOAL_STATE_TOOL_NAMES
-from framework.tool_catalog import (
+from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
+from agentflow_core.tool_catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     KB_CAPABILITY_TOOL_NAMES,
     MCP_RESOURCE_TOOL_NAMES,
@@ -49,8 +49,8 @@ def test_new_agent_defaults_leave_requirements_to_agent_configuration() -> None:
 
 
 def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> None:
-    import agents.tool_defaults as tool_defaults
-    from framework.extensions.contributions import extension_contribution_registry
+    import agentflow_core.bundled.agents.tool_defaults as tool_defaults
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     snapshot = extension_contribution_registry.snapshot()
     try:
@@ -63,7 +63,7 @@ def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> Non
 
 
 def test_extension_defaults_are_validated_after_agents_and_tools_are_composed() -> None:
-    from framework.extensions.contributions import ExtensionContributionError, ExtensionContributionRegistry
+    from agentflow_core.extensions.contributions import ExtensionContributionError, ExtensionContributionRegistry
 
     registry = ExtensionContributionRegistry()
     registry.register_agent_tool_defaults("DemoAgent", {"known_tool", "missing_tool"})

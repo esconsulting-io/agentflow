@@ -1,7 +1,7 @@
 # path: tests/unit/test_example.py
 import os
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 
 async def test_admin_route(api_client, admin_principal):

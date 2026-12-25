@@ -24,15 +24,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents import tool_dispatch
-import framework.agents.tool_executor as tool_executor_module
-from framework.agents.tool_executor import ToolExecutor
-from framework.execution_contract import ExecutionType
-from framework.llm.memory_config import MemoryConfig
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents import tool_dispatch
+import agentflow_core.agents.tool_executor as tool_executor_module
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 
 @pytest.fixture(autouse=True)

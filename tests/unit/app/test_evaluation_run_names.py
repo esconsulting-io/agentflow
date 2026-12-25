@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.evals import EvaluationRunCreateRequest
+from agentflow_core.app.endpoints.evals import EvaluationRunCreateRequest
 
 
 @pytest.mark.parametrize("name", ["", " \t\n", "a" * 161, 42])

@@ -13,21 +13,21 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework import conversation_part_store
-from framework.agents import message_queue
-from framework.chat_runs import agent_chat_runtime
-from framework.chat_runs.agent_chat_runtime import record_conversation_run_event_markers
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import retained_run_cancellation
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_store import ConversationStore
-from framework.database.job_control import job_identity
-from framework.database.tenant_registry import TenantDatabaseRegistrySettings
-from framework.execution.run_writes import conversation_run_store
-from framework.job_admission import JobMetadata
-from framework.models.executable import Event, EventType
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import conversation_part_store
+from agentflow_core.agents import message_queue
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.chat_runs.agent_chat_runtime import record_conversation_run_event_markers
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import retained_run_cancellation
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistrySettings
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -257,20 +257,20 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
     from fastapi import HTTPException
 
-    from app import sub_agent_start_service
-    from app.endpoints import direct_runs
-    from app.endpoints.shared import SubAgentCallRequest
-    from framework.agent_catalog import shared_registry
-    from framework.batch.client_request_cancellation import prepare_client_request_scope
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.cancellation import wait_for_call_inactive
-    from framework.context.tool_context import get_auth_principal, set_auth_principal
-    from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.execution.root_turn_leases import release_root_turn
-    from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-    from framework.execution.runtime_partition import bound_scope_partition
-    from framework.execution_contract import RootTurnAuthorityLost
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.agent_catalog import shared_registry
+    from agentflow_core.app import sub_agent_start_service
+    from agentflow_core.app.endpoints import direct_runs
+    from agentflow_core.app.endpoints.shared import SubAgentCallRequest
+    from agentflow_core.batch.client_request_cancellation import prepare_client_request_scope
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.cancellation import wait_for_call_inactive
+    from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+    from agentflow_core.execution.root_turn_leases import release_root_turn
+    from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+    from agentflow_core.execution.runtime_partition import bound_scope_partition
+    from agentflow_core.execution_contract import RootTurnAuthorityLost
+    from agentflow_core.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import authenticated_principal_fixture
 
     state = funded_agent_runtime
@@ -286,21 +286,21 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         from fastapi import FastAPI
         import httpx
 
-        from app import agent_start_service as execution, compare_variant_turns
-        from app.endpoints import conversations as conversations_endpoint
-        from app.endpoints.shared import ChatResponseVariant
-        from framework.agents.response_write_fences import bind_response_root
-        from framework.batch import job_cancellation, job_store
-        from framework.batch.subtree_cancellation import read_subtree_cancellation_results
-        from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
-        from framework.cancellation import cancel_call, deregister_call, is_call_active
-        from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
-        from framework.context.call_registration import register_call
-        from framework.conversations.retained_run_cancellation import stop_retained_run
-        from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
-        from framework.execution.recording import ExecutionService
-        from framework.execution.root_turn import hold_root_turn
-        from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
+        from agentflow_core.agents.response_write_fences import bind_response_root
+        from agentflow_core.app import agent_start_service as execution, compare_variant_turns
+        from agentflow_core.app.endpoints import conversations as conversations_endpoint
+        from agentflow_core.app.endpoints.shared import ChatResponseVariant
+        from agentflow_core.batch import job_cancellation, job_store
+        from agentflow_core.batch.subtree_cancellation import read_subtree_cancellation_results
+        from agentflow_core.batch.subtree_cancellation_job import process_subtree_cancellation_job
+        from agentflow_core.cancellation import cancel_call, deregister_call, is_call_active
+        from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream
+        from agentflow_core.context.call_registration import register_call
+        from agentflow_core.conversations.retained_run_cancellation import stop_retained_run
+        from agentflow_core.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
+        from agentflow_core.execution.recording import ExecutionService
+        from agentflow_core.execution.root_turn import hold_root_turn
+        from agentflow_core.execution.root_turn_authority import bind_root_turn, detached_root_turn
 
         previous_principal = get_auth_principal()
         selector = authenticated_principal_fixture(
@@ -319,7 +319,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         async def finish_recorded_stop(job_id):
             from datetime import datetime, timezone
 
-            from framework.utils.datetime_utils import as_utc_aware
+            from agentflow_core.utils.datetime_utils import as_utc_aware
 
             # An early real dispatch may defer until its actual producer drains.
             # Respect that recorded delay; never edit claim/status/run_after state.
@@ -339,7 +339,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                     if delay > 0:
                         await asyncio.sleep(delay)
                 if legacy_source:
-                    from framework.workers.agent_jobs import process_async_job
+                    from agentflow_core.workers.agent_jobs import process_async_job
 
                     # The batch worker binds the job's tenant; the legacy async job clears its context on exit.
                     async with tenant_context(state.tenant):
@@ -472,7 +472,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
 
                         cancellation_signals = []
                         if compare_outcome == "compare_selected" or legacy_source:
-                            from framework.batch import subtree_cancellation
+                            from agentflow_core.batch import subtree_cancellation
 
                             old_call = RealTestDataFactory.create_unique_id("compare-old-cancelled")
                             old_job = job_identity.sub_agent_async_job_id(owned_conversation.id, old_call)
@@ -549,7 +549,7 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
                                 try:
                                     with monkeypatch.context() as dispatch_profile:
                                         if legacy_source:
-                                            from framework.batch import subtree_cancellation
+                                            from agentflow_core.batch import subtree_cancellation
 
                                             def unavailable_dispatch(*args, **kwargs):
                                                 raise ConnectionError("Postcommit response dispatcher unavailable")

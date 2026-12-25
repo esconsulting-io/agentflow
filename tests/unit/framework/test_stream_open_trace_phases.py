@@ -14,19 +14,19 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.turn_diagnostics import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.turn_diagnostics import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
     _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
 )
-from framework.llm import litellm_service
-from framework.llm.billing import usage_recording
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.llm import litellm_service
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
@@ -193,7 +193,7 @@ async def test_closing_after_model_stream_start_persists_failed_phase(monkeypatc
     context.persist_trace_phases = True
     persisted_events = []
     monkeypatch.setattr(
-        "framework.agents.model_stream.queue_trace_phase_persistence",
+        "agentflow_core.agents.model_stream.queue_trace_phase_persistence",
         lambda _context, event: persisted_events.append(event),
     )
 
@@ -303,7 +303,7 @@ def trace_provider_credentials(monkeypatch, fake_tenant_llm):
         billing_scope_id="trace-provider", credential_version_id="trace-version"
     )
     monkeypatch.setattr(
-        "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
+        "agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
 
@@ -317,7 +317,7 @@ async def test_responses_api_path_records_open_provider_stream_in_its_own_sectio
         yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="resp_1", output=[]))
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.aresponses = AsyncMock(return_value=_fake_stream())
         mock_litellm.num_retries = 3
@@ -398,7 +398,7 @@ async def test_chat_completions_path_records_open_provider_stream_in_its_own_sec
         )
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         import litellm as _real_litellm
 

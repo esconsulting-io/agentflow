@@ -12,29 +12,29 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from app.agent_start_service import _schedule_auto_title_if_needed
-from app.conversations import conversation_title_generation
-from framework.agents import root_agent_follow_up_service
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
-from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, RootTurnLease
-from framework.execution import root_turn
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.execution.run_callback_registry import read_run_callback_for_testing, register_run_callback
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import Event, EventMetadata
-from framework.utils import async_tasks, redis_pool
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.agents import root_agent_follow_up_service
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from agentflow_core.app.agent_start_service import _schedule_auto_title_if_needed
+from agentflow_core.app.conversations import conversation_title_generation
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.conversation_title_store import TITLE_STATE_KEY, TitleState
+from agentflow_core.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, RootTurnLease
+from agentflow_core.execution import root_turn
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.execution.run_callback_registry import read_run_callback_for_testing, register_run_callback
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import Event, EventMetadata
+from agentflow_core.utils import async_tasks, redis_pool
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -57,7 +57,7 @@ async def conversation(processing_tenant):
 
 @pytest.fixture
 async def budget_redis(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     redis_pool.reset_shared_redis()
@@ -94,8 +94,8 @@ async def test_takeover_reaps_dead_owner_run_through_service_settlement(
 ):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
-    from framework.execution import root_turn_leases, run_callback_delivery
-    from framework.security.url_safety import UrlHostResolutionError
+    from agentflow_core.execution import root_turn_leases, run_callback_delivery
+    from agentflow_core.security.url_safety import UrlHostResolutionError
 
     async def unresolved(url):
         raise UrlHostResolutionError(f"Could not resolve {url}")
@@ -276,7 +276,7 @@ async def test_replaced_owner_is_revoked_on_first_renewal(conversation, processi
 
 
 async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conversation, processing_tenant):
-    from framework.execution.recording import ExecutionService
+    from agentflow_core.execution.recording import ExecutionService
 
     go = asyncio.Event()
 
@@ -327,7 +327,7 @@ async def test_released_or_lost_producer_cannot_insert_late_generated_parts(conv
 
 
 def _record_settlement_logs(monkeypatch) -> list[tuple[str, str, str]]:
-    from framework.chat_runs import agent_chat_runtime
+    from agentflow_core.chat_runs import agent_chat_runtime
 
     records: list[tuple[str, str, str]] = []
     for level in ("info", "error"):
@@ -347,7 +347,7 @@ async def test_a_turn_whose_conversation_was_deleted_settles_without_an_error(
     conversation, processing_tenant, monkeypatch, status
 ):
     """Deleting a chat mid-turn ends the turn's authority; settling it is expected, not an incident."""
-    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
+    from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
 
     records = _record_settlement_logs(monkeypatch)
     run_id = await _start_run(conversation, "deleted-mid-turn")
@@ -367,7 +367,7 @@ async def test_a_replaced_owner_failing_its_turn_still_reports_the_lost_authorit
     conversation, processing_tenant, monkeypatch
 ):
     """Losing the lease on a live conversation stays an error, and the run is still settled failed."""
-    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
+    from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
 
     records = _record_settlement_logs(monkeypatch)
     run_id = await _start_run(conversation, "replaced-mid-turn")
@@ -394,11 +394,11 @@ async def test_a_replaced_owner_failing_its_turn_still_reports_the_lost_authorit
 @pytest.mark.parametrize("operation", ["tool_async", "sub_agent_async"])
 async def test_async_job_admission_requires_its_live_root_in_the_insertion_transaction(conversation, operation):
     """A stale root cannot queue paid child work, while independent and exact live-root dispatch still work."""
-    from framework.batch.job_store import create_job, get_status, mark_processing
-    from framework.database.base import ConversationPartData
-    from framework.database.job_control.job_claim import job_claim_scope
-    from framework.execution_contract import build_execution_part_id
-    from framework.job_admission import JobMetadata
+    from agentflow_core.batch.job_store import create_job, get_status, mark_processing
+    from agentflow_core.database.base import ConversationPartData
+    from agentflow_core.database.job_control.job_claim import job_claim_scope
+    from agentflow_core.execution_contract import build_execution_part_id
+    from agentflow_core.job_admission import JobMetadata
 
     run_id = await _start_run(conversation, "async-dispatch")
     grant = await acquire_root_turn(conversation.id, "async-dispatch", run_id=run_id)
@@ -618,7 +618,7 @@ async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
 async def test_hidden_turn_settles_unsuccessful_events_without_acknowledging_receipt(
     conversation, monkeypatch, outcome, expected_status, expected_error
 ):
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
 
     run_id = await _start_run(conversation, "hidden-terminal")
     run = await ConversationService.get_run(run_id)
@@ -683,8 +683,8 @@ async def test_follow_up_settles_its_run_before_releasing_the_turn(conversation,
     observed = status_at_release(run_id)
 
     async def turn(seed: str) -> AgentFollowUpResult:
-        from framework.database.job_control.root_turn_authority import current_root_turn
-        from framework.execution.recording import ExecutionService
+        from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+        from agentflow_core.execution.recording import ExecutionService
 
         assert await _run_status(run_id) == "running"
         lease = current_root_turn()
@@ -786,8 +786,8 @@ class _RecordingSink:
 async def test_turn_whose_finalization_fails_settles_failed_without_success_memory(
     conversation, processing_tenant, monkeypatch
 ):
-    from framework.chat_runs import agent_chat_runtime
-    from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
+    from agentflow_core.chat_runs import agent_chat_runtime
+    from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream
 
     run_id = await _start_run(conversation, "finalization-fails")
     root_call_id = (await ConversationService.get_run(run_id)).root_call_id
@@ -915,9 +915,9 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
     conversation, processing_tenant, terminal_outcome
 ):
     """A terminal provider error survives trailing END in root and delegated persistence paths."""
-    from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
-    from framework.models.executable import Event, EventMetadata
-    from framework.workers.background_execution import _consume_background_runner_events
+    from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream
+    from agentflow_core.models.executable import Event, EventMetadata
+    from agentflow_core.workers.background_execution import _consume_background_runner_events
 
     run_id = await _start_run(conversation, "empty-provider-response")
     root_call_id = (await ConversationService.get_run(run_id)).root_call_id
@@ -999,9 +999,9 @@ async def test_stream_failure_keeps_bounded_redacted_diagnostics_through_run_set
 
 @pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
 async def test_follow_up_without_precreated_run_uses_real_nullable_message_owner(conversation, monkeypatch, background):
-    from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.database.migration_models import EXECUTION_KIND_KEY
-    from framework.execution.recording import ExecutionService
+    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+    from agentflow_core.database.migration_models import EXECUTION_KIND_KEY
+    from agentflow_core.execution.recording import ExecutionService
 
     observed = []
     seed_part_id = RealTestDataFactory.create_unique_id("nullable-seed")

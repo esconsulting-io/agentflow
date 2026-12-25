@@ -13,22 +13,22 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import integrations
-from framework.connections.key_provider import get_key_provider
-from framework.connections.requirements import Connection
-from framework.connections.workspace_keys import (
+from agentflow_core.app.endpoints import integrations
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.connections.workspace_keys import (
     WorkspaceApiKeyUnavailable,
     list_integration_statuses,
     resolve_external_api_key,
     resolve_tenant_workspace_api_key,
 )
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
-from framework.decorators.tool import tool
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.probes import ProbeResult
-from framework.models.executable import EventType
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.decorators.tool import tool
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.probes import ProbeResult
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.workspace_keys import converge_platform_keys, delete_workspace_key, store_workspace_key

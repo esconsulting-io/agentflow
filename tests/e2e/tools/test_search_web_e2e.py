@@ -10,9 +10,9 @@ import html
 
 import pytest
 
+from agentflow_core.bundled.tools.research.search_web import search_web
+from agentflow_core.bundled.tools.research.url_context import get_url_context
 from tests.e2e.tools.chat_timeline import CITE_URL_RE, chat
-from tools.research.search_web import search_web
-from tools.research.url_context import get_url_context
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

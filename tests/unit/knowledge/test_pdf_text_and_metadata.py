@@ -8,8 +8,8 @@ from pypdf import PdfWriter
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date, extract_document_metadata
-from framework.knowledge.sources.pdf import read_pdf
+from agentflow_core.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date, extract_document_metadata
+from agentflow_core.knowledge.sources.pdf import read_pdf
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -67,7 +67,7 @@ async def test_metadata_extractor_reads_pdf_document_properties(tmp_path, monkey
     path = tmp_path / "review.pdf"
     _report(path)
 
-    from framework.utils import pdf_pages
+    from agentflow_core.utils import pdf_pages
 
     def forbid_parent_parse(*_args, **_kwargs):
         raise AssertionError("Document metadata parsing escaped the owned child")

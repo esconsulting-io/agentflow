@@ -8,10 +8,14 @@ from pydantic import ValidationError
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework.citations.kb_search_model_view import build_kb_search_model_view
-from framework.document_parsing.pdf_render import SlideCrop, render_pages
-from framework.document_parsing.slide_archive import DeckManifest, SlideDeck, SlideEvidence
-from framework.vision.slide_selection import build_automatic_slide_context, relevant_slides, retrieved_slide_context
+from agentflow_core.citations.kb_search_model_view import build_kb_search_model_view
+from agentflow_core.document_parsing.pdf_render import SlideCrop, render_pages
+from agentflow_core.document_parsing.slide_archive import DeckManifest, SlideDeck, SlideEvidence
+from agentflow_core.vision.slide_selection import (
+    build_automatic_slide_context,
+    relevant_slides,
+    retrieved_slide_context,
+)
 
 
 def test_question_coverage_and_explicit_positions_beat_repeated_boilerplate():

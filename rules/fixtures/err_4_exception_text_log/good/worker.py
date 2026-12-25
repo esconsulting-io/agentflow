@@ -1,7 +1,7 @@
-# path: framework/workers/example.py
-from framework.domain_errors import DomainOperationError
-from framework.logging import get_logger
-from framework.security.redaction import redact_text
+# path: agentflow_core/workers/example.py
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.logging import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger(__name__)
 

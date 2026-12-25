@@ -8,21 +8,21 @@ from typing import Any
 
 import pytest
 
-from app.endpoints import agents
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.agent_build_snapshot import AgentBuildSnapshot
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.decorators.sub_agent import sub_agent
-from framework.integrations.availability import (
+from agentflow_core.agents.agent_build_snapshot import AgentBuildSnapshot
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.endpoints import agents
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.decorators.sub_agent import sub_agent
+from agentflow_core.integrations.availability import (
     clear_integration_availability_resolvers,
     register_integration_availability_resolver,
 )
-from framework.models.agent_models import AgentConfig
-from framework.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def _canonical_assignment_reader(monkeypatch):
             assignment_policies={agent_id: await db.get_agent_tool_configs(agent_id) for agent_id in ids},
         )
 
-    monkeypatch.setattr("framework.agents.agent_factory.load_agent_build_snapshot", snapshot)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.load_agent_build_snapshot", snapshot)
 
 
 class _Result:
@@ -154,7 +154,7 @@ async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instan
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     parent = await AgentFactory.create_from_db("parent")
 
@@ -193,7 +193,7 @@ async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkey
     async def _get_effective_tools_for_agent(*_args, **_kwargs):
         return []
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
     monkeypatch.setattr(tenant_tools, "get_effective_tools_for_agent", _get_effective_tools_for_agent)
 
     parent = await AgentFactory.create_from_db("parent")
@@ -231,7 +231,7 @@ async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     parent = await AgentFactory.create_from_db("parent")
     child = parent.tool_manager.get_tool_by_id("child")
@@ -286,7 +286,7 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     original_implementations = AgentFactory.list_implementations()
     AgentFactory.register_implementation("ApprovalGateSubAgent", ApprovalGateSubAgent)
@@ -331,7 +331,7 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     original_implementations = AgentFactory.list_implementations()
     AgentFactory.register_implementation("ApprovalTimeoutSubAgent", ApprovalTimeoutSubAgent)
@@ -349,8 +349,8 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
 
 
 async def test_user_created_agent_loads_only_active_persisted_tool_assignments(monkeypatch):
-    from framework.tools.registry import tool_registry
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.tool import Tool
 
     db = _FakeDB()
     db.agents["tool_parent"] = AgentConfig(
@@ -372,7 +372,7 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
     monkeypatch.setattr(tool_registry, "get_tool", lambda name: tools.get(name))
 
     parent = await AgentFactory.create_from_db("tool_parent")
@@ -392,7 +392,7 @@ async def test_user_created_agent_loads_assigned_knowledge_bases(monkeypatch):
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     child = await AgentFactory.create_from_db("child")
 
@@ -409,7 +409,7 @@ async def test_user_created_agent_fails_when_knowledge_base_assignments_cannot_l
         raise ConnectionError("knowledge base assignment lookup failed")
 
     db.get_knowledge_bases = fail_knowledge_base_lookup
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     with pytest.raises(ConnectionError, match="knowledge base assignment lookup failed"):
         await AgentFactory.create_from_db("child")
@@ -440,7 +440,7 @@ async def test_failed_sub_agent_load_aborts_parent_graph(monkeypatch):
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     original_create_from_db = AgentFactory.create_from_db
 
@@ -457,7 +457,7 @@ async def test_failed_sub_agent_load_aborts_parent_graph(monkeypatch):
 
 async def test_manifest_bound_sub_agent_stays_registered_until_integration_gating_enabled(monkeypatch):
     monkeypatch.setattr(
-        "framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+        "agentflow_core.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
         False,
     )
 
@@ -467,7 +467,7 @@ async def test_manifest_bound_sub_agent_stays_registered_until_integration_gatin
         raise AssertionError("integration availability should not be checked before rollout is enabled")
 
     monkeypatch.setattr(
-        "framework.integrations.availability.agent_available_for_integrations",
+        "agentflow_core.integrations.availability.agent_available_for_integrations",
         unexpected_availability_check,
     )
 
@@ -479,7 +479,7 @@ async def test_manifest_bound_sub_agent_stays_registered_until_integration_gatin
 @pytest.mark.parametrize("configured", [False, True], ids=["unavailable", "available"])
 async def test_manifest_bound_sub_agent_registration_follows_integration_availability(monkeypatch, configured):
     monkeypatch.setattr(
-        "framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+        "agentflow_core.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
         True,
     )
     db = _FakeDB()
@@ -514,7 +514,7 @@ async def test_manifest_bound_sub_agent_registration_follows_integration_availab
 
     clear_integration_availability_resolvers()
     register_integration_availability_resolver("slack_agent", slack_availability)
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     try:
         parent = await AgentFactory.create_from_db("parent")
@@ -555,7 +555,7 @@ async def test_name_colliding_sub_agent_aborts_parent_graph(monkeypatch):
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     with pytest.raises(ValueError, match="Name 'DupName' is already registered"):
         await AgentFactory.create_from_db("parent")
@@ -586,7 +586,7 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
     async def _get_database():
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
     build_counts: dict[str, int] = {}
 
@@ -598,7 +598,7 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
             build_counts[config.id] = build_counts.get(config.id, 0) + 1
             super().__init__(config=config, **kwargs)
 
-    monkeypatch.setattr("framework.agents.SubAgent", _CountingSubAgent)
+    monkeypatch.setattr("agentflow_core.agents.SubAgent", _CountingSubAgent)
 
     parent = await AgentFactory.create_from_db("parent")
 
@@ -631,7 +631,7 @@ async def test_cancelled_waiter_does_not_cancel_shared_build_task(monkeypatch):
         await release.wait()
         return db
 
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _slow_get_database)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _slow_get_database)
 
     build_cache = {}
     first = asyncio.create_task(AgentFactory.create_from_db("shared", _build_cache=build_cache))

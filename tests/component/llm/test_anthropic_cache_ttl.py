@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.llm._prompt_cache import (
+from agentflow_core.llm._prompt_cache import (
     AnthropicCacheTtls,
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,

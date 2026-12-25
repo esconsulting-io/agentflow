@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from config.settings import Settings
+from agentflow_core.config.settings import Settings
 
 
 @pytest.mark.parametrize("field", ["AUTH0_ALGORITHMS", "AUTH_SERVICE_ALGORITHMS"])

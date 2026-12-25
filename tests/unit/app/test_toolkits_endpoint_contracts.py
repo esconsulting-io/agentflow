@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.endpoints import shared as shared_module, toolkits as module
-from app.endpoints.toolkits import ToolkitImportRequest, ToolkitValidateRequest, _require_toolkit_admin
-from framework.tools.customer_toolkit_service import (
+from agentflow_core.app.endpoints import shared as shared_module, toolkits as module
+from agentflow_core.app.endpoints.toolkits import ToolkitImportRequest, ToolkitValidateRequest, _require_toolkit_admin
+from agentflow_core.tools.customer_toolkit_service import (
     CustomerToolkitError,
     CustomerToolkitImportResult,
     ImportedToolkitTool,
@@ -80,7 +80,7 @@ def test_toolkit_import_request_carries_one_agent() -> None:
 
 
 async def test_require_toolkit_admin_rejects_when_feature_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", False)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", False)
 
     with pytest.raises(Exception) as exc_info:
         await _require_toolkit_admin(current_user=None)  # type: ignore[arg-type]
@@ -93,7 +93,7 @@ async def test_validate_toolkit_maps_source_errors_to_422(monkeypatch: pytest.Mo
     def fake_preview(_source, *, module_name, filename):
         raise CustomerToolkitError("bad source")
 
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "preview_customer_toolkit_source", fake_preview)
 
     with pytest.raises(Exception) as exc_info:
@@ -137,7 +137,7 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
             assert agent_id is None
             invalidated["registry"] = True
 
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", lambda: FakeRegistry())
@@ -175,7 +175,7 @@ async def test_import_toolkit_survives_invalidation_failures(monkeypatch: pytest
     def unavailable_agent_registry():
         raise RuntimeError("agent registry unavailable")
 
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
     monkeypatch.setattr(module, "import_customer_toolkit", fake_import)
     monkeypatch.setattr(shared_module, "tool_registry", FailingToolRegistry())
     monkeypatch.setattr(shared_module, "get_agent_registry", unavailable_agent_registry)

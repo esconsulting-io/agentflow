@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
-from app.endpoints.knowledge_bases import search
-from app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints.knowledge_bases import search
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]

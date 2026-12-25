@@ -10,8 +10,8 @@ from decimal import Decimal
 
 import pytest
 
-from framework.llm.billing.pricing import PRICING_VERSION, compute_cost
-from framework.llm.model_registry import get_code_model_spec
+from agentflow_core.llm.billing.pricing import PRICING_VERSION, compute_cost
+from agentflow_core.llm.model_registry import get_code_model_spec
 from tests.utils.known_usage_costs import (
     KNOWN_EXPECTED_QUERY_COSTS,
     KNOWN_PRICE_MODEL,

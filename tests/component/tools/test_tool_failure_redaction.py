@@ -11,10 +11,10 @@ import uuid
 
 import pytest
 
-from framework.decorators import tool
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.decorators import tool
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 

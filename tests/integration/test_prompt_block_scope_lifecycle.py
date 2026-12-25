@@ -6,15 +6,15 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import current_auth_principal
-from framework.database.base import PromptBlockReferenced
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, PromptBlock, PromptConfig
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptStore
-from framework.models.agent_models import AgentConfig
-from framework.prompts import db_blocks
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.base import PromptBlockReferenced
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Agent, PromptBlock, PromptConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts import db_blocks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -167,7 +167,7 @@ async def test_deleted_block_is_hidden_from_readers_and_recreating_it_is_live(_l
     """Fails when a block deleted through ``archived_at`` still reaches a reader (get, list, impact, owner scope,
     prompt preparation) or an update, when the legacy ``is_active`` stops following ``archived_at``, or when creating
     the same name again does not yield a live row (CQ-093)."""
-    from framework.database.catalog_origins import read_active_prompt_block_owner_scope
+    from agentflow_core.database.catalog_origins import read_active_prompt_block_owner_scope
 
     database = _legacy_lifecycle_database
     name = f"archived_{uuid4().hex}"

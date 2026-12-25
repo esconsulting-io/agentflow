@@ -10,13 +10,13 @@ from unittest.mock import Mock
 import pytest
 from starlette.responses import StreamingResponse
 
-from app.endpoints.sse_event_shapes import conversation_stream_event
-from framework.context.tool_context import clear_context
-from framework.execution.trace_phases import TracePhase
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.observability import metrics
-from framework.streaming import capacity, event_json, response as sse_response
-from framework.utils import serialization
+from agentflow_core.app.endpoints.sse_event_shapes import conversation_stream_event
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.execution.trace_phases import TracePhase
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.observability import metrics
+from agentflow_core.streaming import capacity, event_json, response as sse_response
+from agentflow_core.utils import serialization
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.sse_capacity import install_sse_capacity
 
@@ -672,7 +672,7 @@ async def test_create_sse_response_releases_slot_when_closed_after_retry_frame(m
 
 @pytest.mark.asyncio
 async def test_create_sse_response_releases_slot_when_metrics_initialization_fails(monkeypatch):
-    from framework.observability import metrics as metrics_mod
+    from agentflow_core.observability import metrics as metrics_mod
 
     semaphore = asyncio.Semaphore(1)
     install_sse_capacity(monkeypatch, semaphore=semaphore)

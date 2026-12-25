@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from framework.budget import (
+from agentflow_core.budget import (
     BudgetContext,
     BudgetGuardrailIdentity,
     BudgetLineageRef,
@@ -12,18 +12,18 @@ from framework.budget import (
     budget_context_scope,
     get_current_budget_context,
 )
-from framework.budget.contributed_context import (
+from agentflow_core.budget.contributed_context import (
     resolve_budget_context,
     resolve_budget_primary_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
-from framework.budget.contributions import (
+from agentflow_core.budget.contributions import (
     get_budget_policy_template_default,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.extensions import (
+from agentflow_core.extensions import (
     BudgetReportingEntitlement,
     register_budget_guardrail_identity_contributor,
     register_budget_policy_template_default,
@@ -31,8 +31,8 @@ from framework.extensions import (
     register_budget_reporting_entitlement_provider,
     register_budget_reporting_subject_label_provider,
 )
-from framework.extensions.contributions import ExtensionContributionError
-from framework.plugins.contracts import AuthPrincipal, ScopeRef
+from agentflow_core.extensions.contributions import ExtensionContributionError
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeRef
 
 
 @pytest.fixture(autouse=True)

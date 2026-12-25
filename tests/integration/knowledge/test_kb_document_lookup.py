@@ -9,8 +9,8 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.kb_document_lookup import lookup_kb_document_reference
 from tests.fixtures.knowledge_bases import stored_config
 
 pytestmark = [
@@ -22,8 +22,8 @@ pytestmark = [
 @pytest.fixture
 async def seeded_kb_document():
     """Seed a knowledge_bases + kb_documents pair, yield the IDs, clean up after."""
-    from framework.database.connection import get_database, set_current_tenant
-    from framework.database.migration_models import KBDocumentModel, KnowledgeBaseModel
+    from agentflow_core.database.connection import get_database, set_current_tenant
+    from agentflow_core.database.migration_models import KBDocumentModel, KnowledgeBaseModel
 
     set_current_tenant(os.environ["TENANT"])
     kb_uuid = uuid.uuid4()
@@ -86,7 +86,7 @@ async def test_lookup_returns_seeded_reference(seeded_kb_document):
     }
     # Exercise website metadata through actual aggregation rather than a fake
     # result row that only checked the SQL's spelling.
-    from framework.database.connection import get_async_session
+    from agentflow_core.database.connection import get_async_session
 
     async with get_async_session() as session:
         await session.execute(
@@ -118,9 +118,9 @@ async def test_lookup_returns_none_for_unknown_document(seeded_kb_document):
 
 @pytest.mark.parametrize("names", [("first.md", "second.md"), (42, 42)])
 async def test_invalid_source_names_do_not_select_an_arbitrary_citation_file(seeded_kb_document, names):
-    from framework.database.connection import get_async_session
-    from framework.database.migration_models import KBDocumentModel
-    from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.database.migration_models import KBDocumentModel
+    from agentflow_core.knowledge.kb_source_objects import KBSourceObjectIntegrityError
 
     fixture = seeded_kb_document
     async with get_async_session() as session:

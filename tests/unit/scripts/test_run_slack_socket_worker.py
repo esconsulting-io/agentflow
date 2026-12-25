@@ -8,9 +8,9 @@ from psycopg import OperationalError
 from psycopg.errors import InvalidPassword
 import pytest
 
-from framework.slack import actions
-from framework.slack.slack_integration_service import SlackAppNotConfiguredError
-from scripts import run_slack_socket_worker
+from agentflow_core.scripts import run_slack_socket_worker
+from agentflow_core.slack import actions
+from agentflow_core.slack.slack_integration_service import SlackAppNotConfiguredError
 
 
 @pytest.fixture
@@ -172,7 +172,7 @@ async def test_run_tenant_socket_worker_passes_tenant_bot_token(monkeypatch):
     assert captured["app_token"] == "xapp-tenant"
     assert captured["bot_token"] == "xoxb-tenant"
 
-    from framework.slack.events import normalize_slack_event
+    from agentflow_core.slack.events import normalize_slack_event
 
     payload = {
         "type": "event_callback",

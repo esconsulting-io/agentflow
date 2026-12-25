@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-from framework.database.migration_models import BatchJob, ConversationRun
+from agentflow_core.database.migration_models import BatchJob, ConversationRun
 
 PENDING = sa.text("SELECT id FROM batch_jobs WHERE metadata->>'operation' = 'x'")  # expect: DATA-3/promoted-jsonb-key
 BY_KEY = sa.text("SELECT id FROM batch_jobs j WHERE j.metadata ->> 'idempotency_key' = :k")  # expect: DATA-3/promoted-jsonb-key

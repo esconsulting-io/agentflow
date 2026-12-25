@@ -6,10 +6,10 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from framework.attachments.ingestion import count_attachment_tokens
-from framework.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
-from framework.image_formats import MAX_IMAGE_SIZE
-from framework.vision.analyzer import VisionAnalysisError
+from agentflow_core.attachments.ingestion import count_attachment_tokens
+from agentflow_core.attachments.parsers import CSVParser, ImageParser, JSONParser, TextParser, get_parser
+from agentflow_core.image_formats import MAX_IMAGE_SIZE
+from agentflow_core.vision.analyzer import VisionAnalysisError
 
 
 async def test_token_counting_uses_the_model_tokenizer():

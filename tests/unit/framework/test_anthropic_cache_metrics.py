@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from framework.llm._prompt_cache import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
+from agentflow_core.llm._prompt_cache import _emit_anthropic_cache_metric, _supports_anthropic_prompt_cache
 
 
 def _cache_event_calls(client: MagicMock) -> list:
@@ -177,7 +177,7 @@ def test_metrics_client_outage_is_swallowed():
     counters) so a DataDog / UDP outage can never surface as an HTTP
     error on the LLM response."""
     with patch(
-        "framework.observability.metrics.MetricsClient.get",
+        "agentflow_core.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
         # All three classifications must be safe.

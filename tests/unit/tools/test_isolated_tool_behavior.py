@@ -4,11 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 
 
 @pytest.mark.parametrize("fixture", ["saved", "missing", "stale"])

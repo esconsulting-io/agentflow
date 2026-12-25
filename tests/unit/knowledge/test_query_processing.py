@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.kb_retrieval_options import query_processing_values
-from framework.knowledge.query_processing import search_queries
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge_errors import SearchError
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.knowledge.kb_retrieval_options import query_processing_values
+from agentflow_core.knowledge.query_processing import search_queries
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge_errors import SearchError
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 

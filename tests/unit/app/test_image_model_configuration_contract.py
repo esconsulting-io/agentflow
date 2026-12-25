@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+from agentflow_core.app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 
 
 @pytest.mark.parametrize(

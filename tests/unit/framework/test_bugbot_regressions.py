@@ -3,14 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.chat_runs import question_manager as question_manager_module
-from framework.execution.executable import Executable
-from framework.execution_contract import ExecutionType
-from framework.models.events import USER_INTERACTION_EVENT_TYPES
-from framework.models.executable import Event, EventType
-from framework.prompts.agent_blocks import get_agent_blocks
-from framework.tools.tool import Tool
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.chat_runs import question_manager as question_manager_module
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.events import USER_INTERACTION_EVENT_TYPES
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.prompts.agent_blocks import get_agent_blocks
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
@@ -71,7 +71,7 @@ def test_approval_escalated_event_type_is_backward_compatible():
 
 
 def test_available_skills_is_dynamic_prompt_block():
-    from framework.prompts.block_registry import prompt_block_registry
+    from agentflow_core.prompts.block_registry import prompt_block_registry
 
     reg = prompt_block_registry.get_block("available_skills")
     assert reg is not None
@@ -150,7 +150,7 @@ def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
     tools and the supplied tenant's loaded user tools so the hydration sweep
     can stub API-created tools registered with ``evictable=True``.
     """
-    from framework.tools.registry import GlobalToolRegistry
+    from agentflow_core.tools.registry import GlobalToolRegistry
 
     registry = GlobalToolRegistry()
 
@@ -190,7 +190,7 @@ def test_global_registry_is_evictable_resolves_global_and_tenant_user_tools():
 
 def test_global_registry_is_evictable_respects_evictable_flag():
     """Tools without ``evictable=True`` must return False even when resolved."""
-    from framework.tools.registry import GlobalToolRegistry
+    from agentflow_core.tools.registry import GlobalToolRegistry
 
     registry = GlobalToolRegistry()
 

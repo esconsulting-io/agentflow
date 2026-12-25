@@ -9,23 +9,23 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.batch.goal_timer_jobs import goal_timer_job_id
-from framework.budget.providers import tenant_budget_context
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import get_user_id, service_principal_context
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalContinuationCreate, GoalCreate
-from framework.workers import goal_workflow_primitives
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.batch.goal_timer_jobs import goal_timer_job_id
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import get_user_id, service_principal_context
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalContinuationCreate, GoalCreate
+from agentflow_core.workers import goal_workflow_primitives
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 @contextmanager
 def _application_clock_skew(monkeypatch, days):
-    from framework.utils import datetime_utils
+    from agentflow_core.utils import datetime_utils
 
     class ClockType(type):
         def __instancecheck__(cls, value):
@@ -185,8 +185,8 @@ async def test_failed_timer_wait_rolls_back_every_intent_and_same_request_can_re
 async def test_interrupted_system_recheck_retries_with_one_job_at_the_persisted_deadline(timer_goal, monkeypatch):
     import asyncio
 
-    from framework.agents.goal_turn_contract import enforce_goal_turn_contract
-    from framework.utils.datetime_utils import as_utc_aware
+    from agentflow_core.agents.goal_turn_contract import enforce_goal_turn_contract
+    from agentflow_core.utils.datetime_utils import as_utc_aware
 
     db, _, initial = timer_goal
     goal_id = initial.goal.id
@@ -220,7 +220,7 @@ async def test_interrupted_system_recheck_retries_with_one_job_at_the_persisted_
 
 async def test_relative_goal_waits_use_database_time_despite_application_clock_skew(timer_goal, monkeypatch):
 
-    from framework.database import clock as database_clock
+    from agentflow_core.database import clock as database_clock
 
     db, owner, initial = timer_goal
     for days in (-1, 1):
@@ -265,7 +265,7 @@ async def test_relative_goal_waits_use_database_time_despite_application_clock_s
 
 async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal, monkeypatch):
 
-    from framework.workers import goal_continuation_reconciliation as reconciliation
+    from agentflow_core.workers import goal_continuation_reconciliation as reconciliation
 
     db, owner, initial = timer_goal
     async with db.async_session_factory() as session:
@@ -321,9 +321,9 @@ async def test_goal_reconciler_due_sets_ignore_application_clock_skew(timer_goal
             )
         import json
 
-        from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
-        from framework.database.migration_models import ConversationMarker
-        from framework.goals.conversation_markers import goal_attention_marker_id
+        from agentflow_core.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
+        from agentflow_core.database.migration_models import ConversationMarker
+        from agentflow_core.goals.conversation_markers import goal_attention_marker_id
 
         expected = {}
         async with db.async_session_factory() as session, session.begin():
@@ -378,13 +378,13 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
     from fastapi.exceptions import RequestValidationError
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import request_validation_error_handler
-    from app.endpoints import conversations
-    from framework.goals.models import GoalDetailsUpdate
+    from agentflow_core.app.api_errors import request_validation_error_handler
+    from agentflow_core.app.endpoints import conversations
+    from agentflow_core.goals.models import GoalDetailsUpdate
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, owner, initial = timer_goal
-    from framework.database.connection import require_resolved_tenant_name
+    from agentflow_core.database.connection import require_resolved_tenant_name
 
     principal = authenticated_principal_fixture(
         user_id=owner,
@@ -393,12 +393,12 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
         # Conversation writes admit a machine principal only with the conversations scope (route policy).
         token_scopes=["agentflow:conversations"],
     )
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.conversation_management.conversation_service import ConversationService
 
     await ConversationService.upsert_grant(
         conversation_id=initial.goal.conversation_id, grantee_type="user", grantee_id=owner, access_level="editor"
     )
-    from framework.models.agent_models import AgentConfig
+    from agentflow_core.models.agent_models import AgentConfig
 
     agent_id = "clock_goal_" + uuid4().hex
     await AgentCatalogStore(db).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
@@ -508,10 +508,10 @@ async def test_deadline_admission_uses_database_future_and_preserves_http_422(ti
 
 
 async def test_daily_goal_budget_uses_database_window_despite_application_clock_skew(timer_goal, monkeypatch):
-    from config import settings
-    from framework.agents.goal_background_run_guard import enforce_goal_background_turn_budget
-    from framework.database import clock as database_clock
-    from framework.database.migration_models import ConversationRun
+    from agentflow_core.agents.goal_background_run_guard import enforce_goal_background_turn_budget
+    from agentflow_core.config import settings
+    from agentflow_core.database import clock as database_clock
+    from agentflow_core.database.migration_models import ConversationRun
 
     db, owner, initial = timer_goal
     now = await database_clock.now_naive()

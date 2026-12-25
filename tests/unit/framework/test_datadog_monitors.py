@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.observability.datadog_monitors import (
+from agentflow_core.observability.datadog_monitors import (
     ALERT_ROUTE_ENV_VAR,
     MANAGED_TAG,
     MonitorTarget,

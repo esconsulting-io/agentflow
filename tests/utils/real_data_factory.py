@@ -4,8 +4,8 @@
 import time
 import uuid
 
-from framework.models.approval_models import ApprovalRequest
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.observability.enhanced_logger import get_logger
 from tests.fixtures.principals import canonical_test_user_id
 
 logger = get_logger()

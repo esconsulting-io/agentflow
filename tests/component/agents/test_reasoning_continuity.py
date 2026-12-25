@@ -10,14 +10,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.endpoints.sse_event_shapes import stream_progress_event
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.turn_response import _is_client_visible_content_delta
-from framework.context.message_roles import MessageRole
-from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.turn_response import _is_client_visible_content_delta
+from agentflow_core.app.endpoints.sse_event_shapes import stream_progress_event
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 from tests.fixtures.session_database import SESSION_TENANT
@@ -138,23 +138,23 @@ def isolated_registry(monkeypatch):
     original = ServiceRegistry._services.copy()
     ServiceRegistry._services.clear()
     monkeypatch.setattr(
-        "framework.prompts.db_blocks.load_db_prompt_blocks",
+        "agentflow_core.prompts.db_blocks.load_db_prompt_blocks",
         AsyncMock(return_value=[]),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.enqueue_outbox_and_apply",
+        "agentflow_core.agents.agent.enqueue_outbox_and_apply",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+        "agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        "agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         AsyncMock(return_value=[]),
     )
     yield
@@ -505,8 +505,8 @@ class TestReasoningContentPassback:
     async def test_reasoning_content_included_in_tool_use_history(self, isolated_registry):
         """When reasoning_content is returned with tool calls, it's included in the
         assistant message appended to conversation_history by ToolExecutor."""
-        from framework.agents.tool_executor import ToolExecutor
-        from framework.tools.tool_manager import ToolManager
+        from agentflow_core.agents.tool_executor import ToolExecutor
+        from agentflow_core.tools.tool_manager import ToolManager
 
         context = ExecutionContext(call_id="test_thinking")
         context.conversation_history = [{"role": "user", "content": "Calculate 5+3"}]
@@ -550,8 +550,8 @@ class TestReasoningContentPassback:
     @pytest.mark.asyncio
     async def test_no_reasoning_content_omitted_from_history(self, isolated_registry):
         """When no reasoning_content is returned, the field is not included."""
-        from framework.agents.tool_executor import ToolExecutor
-        from framework.tools.tool_manager import ToolManager
+        from agentflow_core.agents.tool_executor import ToolExecutor
+        from agentflow_core.tools.tool_manager import ToolManager
 
         context = ExecutionContext(call_id="test_no_thinking")
         context.conversation_history = [{"role": "user", "content": "Do something"}]
@@ -610,23 +610,23 @@ class TestReasoningPersistence:
 
         with (
             patch(
-                "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+                "agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state",
                 new=AsyncMock(),
             ) as mock_begin_assistant_message_state,
             patch(
-                "framework.agents.agent.enqueue_outbox_and_apply",
+                "agentflow_core.agents.agent.enqueue_outbox_and_apply",
                 new=AsyncMock(),
             ) as mock_enqueue_outbox_and_apply,
             patch(
-                "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+                "agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state",
                 new=AsyncMock(return_value=SimpleNamespace(id="durable_text")),
             ) as mock_checkpoint_assistant_message_state,
             patch(
-                "framework.agents.agent.ExecutionService.record_agent_reasoning_segment",
+                "agentflow_core.agents.agent.ExecutionService.record_agent_reasoning_segment",
                 new=AsyncMock(),
             ) as mock_record_agent_reasoning_segment,
             patch(
-                "framework.agents.agent.ExecutionService.log_execution_metrics",
+                "agentflow_core.agents.agent.ExecutionService.log_execution_metrics",
                 new=AsyncMock(),
             ),
         ):

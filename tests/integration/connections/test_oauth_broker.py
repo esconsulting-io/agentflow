@@ -21,15 +21,15 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import connections as connections_endpoints
-from framework.connections import oauth_broker
-from framework.connections.key_provider import ConnectionSecretDecryptionError
-from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
-from framework.connections.store import decrypt_connection_secret, get_connection
-from framework.database.connection import get_database, set_current_tenant
-from framework.provider_catalog.integrations import IntegrationManifest
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import connections as connections_endpoints
+from agentflow_core.connections import oauth_broker
+from agentflow_core.connections.key_provider import ConnectionSecretDecryptionError
+from agentflow_core.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
+from agentflow_core.connections.store import decrypt_connection_secret, get_connection
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.provider_catalog.integrations import IntegrationManifest
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import AUTH_HOST, CALLBACK_URL, CLIENT_ID, COMPLETION_URL, FakeProvider
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture

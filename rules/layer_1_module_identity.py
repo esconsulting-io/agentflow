@@ -7,6 +7,15 @@ from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
 _ROOTS = {pattern.split("/")[0].removesuffix(".py") for pattern in PRODUCTION.include} | {
     "agentflow_core",
+    "framework",
+    "app",
+    "config",
+    "agents",
+    "tools",
+    "artifacts",
+    "connection_providers",
+    "content_packs",
+    "main",
     "migrations",
     "scripts",
 }
@@ -56,7 +65,10 @@ RULE = Rule(
     id="LAYER-1/module-identity",
     title="Runtime module checks depend on literal first-party import names",
     detector=Visitor(check),
-    scope=PRODUCTION.but(include=("scripts/**", "agentflow_core/**")),
+    scope=PRODUCTION.but(
+        include=("scripts/**", "agentflow_core/scripts/**"),
+        exclude=("scripts/move_to_agentflow_core.py", "scripts/check_cold_imports.py"),
+    ),
     fix="Compare module objects or derive names from the imported module's `__name__`.",
-    example="framework/agents/discovery.py",
+    example="agentflow_core/agents/discovery.py",
 )

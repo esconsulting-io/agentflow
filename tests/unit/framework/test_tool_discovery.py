@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from framework.tools.discovery import ToolDiscoveryError, import_tool_modules
+from agentflow_core.tools.discovery import ToolDiscoveryError, import_tool_modules
 
 
 def _remove_modules(module_prefix: str) -> None:

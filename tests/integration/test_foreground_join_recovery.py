@@ -12,7 +12,7 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
@@ -51,26 +51,26 @@ async def test_ordinary_root_recovers_only_its_certified_join(
     tmp_path,
     scenario,  # noqa: F811
 ):
-    from app.job_runtimes import register_app_job_runtimes
-    from config import settings
-    from framework.approval_config import ApprovalConfig
-    from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
-    from framework.budget.funder_runtime import (
+    from agentflow_core.app.job_runtimes import register_app_job_runtimes
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from agentflow_core.budget.funder_runtime import (
         close_funder_runtime,
         load_runtime_fence,
         runtime_authority,
         start_funder_runtime,
     )
-    from framework.budget.user_reconciliation import reconcile_users
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.connection import get_async_session, get_database
-    from framework.database.migration_models import ToolModel
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.tools.registry import tool_registry
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
-    from framework.utils.service_registry import ServiceRegistry
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.budget.user_reconciliation import reconcile_users
+    from agentflow_core.config import settings
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.connection import get_async_session, get_database
+    from agentflow_core.database.migration_models import ToolModel
+    from agentflow_core.llm.litellm_service import LiteLLMService
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool import Tool
+    from agentflow_core.utils.service_registry import ServiceRegistry
+    from agentflow_core.workers.batch_worker import BatchJobWorker
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
     from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -109,7 +109,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         )
     assert await AgentCatalogStore(db).assign_tool_to_agent(agent_id, str(tool.id))
     if scenario == "service-sync":
-        from framework.tools.tool_service import ToolService
+        from agentflow_core.tools.tool_service import ToolService
 
         bundled = await ToolService.get_tool_by_name("get_cached_result")
         assert bundled is not None
@@ -336,7 +336,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             period_start=fence.period_start,
         )
         if scenario != "model_dispatching":
-            from framework.outbox_service import drain_outbox
+            from agentflow_core.outbox_service import drain_outbox
 
             await drain_outbox(100)
             pending = await ConversationService.get_conversation_part(
@@ -348,7 +348,7 @@ async def test_ordinary_root_recovers_only_its_certified_join(
         elif scenario == "availability":
             await AgentCatalogStore(db).update_agent(agent_id, {"available": False})
         elif scenario == "stop":
-            from app.endpoints.cancellation import cancel_conversation_run
+            from agentflow_core.app.endpoints.cancellation import cancel_conversation_run
 
             stopped = await cancel_conversation_run(run.id, current_user=principal)
             assert stopped["status"] == "cancellation_requested"
@@ -359,8 +359,8 @@ async def test_ordinary_root_recovers_only_its_certified_join(
             from fastapi import FastAPI
             import httpx
 
-            from app.endpoints import approval
-            from framework.artifacts.artifact_service import ArtifactService
+            from agentflow_core.app.endpoints import approval
+            from agentflow_core.artifacts.artifact_service import ArtifactService
 
             assert (await ConversationService.get_run(run.id)).status == "waiting_for_user"
             [card] = await ArtifactService.list_approval_requests(conversation_id)

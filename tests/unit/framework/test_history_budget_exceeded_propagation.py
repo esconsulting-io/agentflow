@@ -11,16 +11,16 @@ from types import SimpleNamespace
 import litellm
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.context.message_roles import MessageRole
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import tenant_context
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
-from framework.tools.registry import tool_registry
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.conversation_memory import HistoryBudgetExceeded
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 

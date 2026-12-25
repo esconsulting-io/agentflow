@@ -42,7 +42,7 @@ async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
     raise ``Future attached to a different loop``. Clearing the entry lets
     the next ``get_database(tenant)`` call rebuild on the current loop.
     """
-    from framework.database.connection import _tenant_database_registry
+    from agentflow_core.database.connection import _tenant_database_registry
 
     for name in tenants:
         entry = _tenant_database_registry.detach_for_testing(name)
@@ -61,7 +61,7 @@ async def _evict_null_pool_engines() -> None:
     """
     from sqlalchemy.pool import NullPool
 
-    from framework.database.connection import _tenant_database_registry
+    from agentflow_core.database.connection import _tenant_database_registry
 
     for name, database in list(_tenant_database_registry.instances.items()):
         engine = getattr(database, "engine", None)
@@ -82,7 +82,7 @@ async def _drop_tenant_database(tenant: str) -> None:
     Best-effort: any exception is swallowed so teardown continues for
     sibling tenants.
     """
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
     with contextlib.suppress(Exception):
         await TenantProvisioner().deprovision_tenant(tenant, force=True, deprovision_s3_bucket=False)
@@ -138,7 +138,7 @@ async def _force_null_pool_for_security_tests() -> AsyncIterator[None]:
     _sa_async.create_async_engine = _create_async_engine_null_pool
     # ``framework.database.postgresql`` imported the symbol at module load
     # time, so monkey-patch the qualified reference there too.
-    import framework.database.postgresql as _pg
+    import agentflow_core.database.postgresql as _pg
 
     original_pg_create = _pg.create_async_engine
     _pg.create_async_engine = _create_async_engine_null_pool
@@ -182,8 +182,8 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
             "must locate a server (CI uses pgvector/pgvector:pg16 - see .github/workflows/ci.yml)."
         )
 
-    from framework.database.connection import close_database
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.connection import close_database
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
     tenant_a = _unique_tenant_name("a")
     tenant_b = _unique_tenant_name("b")
@@ -252,11 +252,11 @@ async def asgi_client_as():
     """
     from fastapi import HTTPException
 
-    from app.asgi import app
-    from app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
-    from app.middleware.auth import get_current_principal, get_current_user, get_optional_user
-    from framework.database.connection import set_current_tenant
-    from framework.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.endpoints.shared import get_agent_registry as _peek_registry, set_agent_registry
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user, get_optional_user
+    from agentflow_core.database.connection import set_current_tenant
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
 
     # Endpoints that route through ``get_agent_by_id`` (prompts, management,
     # etc.) rely on a module-level agent registry that ``lifespan`` normally
@@ -272,7 +272,7 @@ async def asgi_client_as():
         registry_was_set = False
 
     if not registry_was_set:
-        from framework.bootstrap.database_registry import DatabaseBackedRegistry
+        from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
 
         set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
 

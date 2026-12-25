@@ -1,14 +1,14 @@
 import pytest
 
-from framework import context_usage
-from framework.context_usage import (
+from agentflow_core import context_usage
+from agentflow_core.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     context_usage_detail_from_metrics,
     public_context_usage_from_metrics,
 )
-from framework.llm import context_snapshot
-from framework.llm.context_snapshot import build_context_usage_snapshot
+from agentflow_core.llm import context_snapshot
+from agentflow_core.llm.context_snapshot import build_context_usage_snapshot
 
 
 def _snapshot_input_tokens(snapshot: dict) -> int:
@@ -325,7 +325,7 @@ def test_build_context_usage_snapshot_preserves_outbound_chat_tool_result_identi
     )
     monkeypatch.setattr(context_snapshot, "get_model_context_window", lambda _model: 200_000)
 
-    from framework.context.message_roles import MessageRole
+    from agentflow_core.context.message_roles import MessageRole
 
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",

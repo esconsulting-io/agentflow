@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
-from framework.database.batched_reaper import ReapResult, reap_in_batches
+from agentflow_core.database.batched_reaper import ReapResult, reap_in_batches
 
 
 def _backlog(rows: int) -> tuple[list[int], Callable[[int], Awaitable[int]]]:

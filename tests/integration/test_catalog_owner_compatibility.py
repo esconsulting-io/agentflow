@@ -7,11 +7,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from framework.artifacts.catalog import get_artifact
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.catalog_ownership import CatalogOwnershipInactive, catalog_owners
-from framework.context.tool_context import set_auth_principal
-from framework.skills.skill import get_skill_by_id
+from agentflow_core.artifacts.catalog import get_artifact
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.catalog_ownership import CatalogOwnershipInactive, catalog_owners
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.skills.skill import get_skill_by_id
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
@@ -107,10 +107,10 @@ async def test_preclassification_receipts_never_become_tenant_wide(scoped_draft,
 async def test_unclassified_receipts_cannot_be_reset_before_activation(
     scoped_draft, processing_tenant, kind, operation
 ):
-    from framework.catalog_authoring.catalog_ownership_activation import (
+    from agentflow_core.catalog_authoring.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
-    from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+    from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
     table, resource_type = ("artifacts", "artifact_type") if kind == "artifact" else ("skills", "skill")
@@ -206,12 +206,12 @@ async def test_unclassified_receipts_cannot_be_reset_before_activation(
 async def test_receipt_guard_clear_is_bounded_and_never_mutates(processing_tenant, size):
     from sqlalchemy import event
 
-    from framework.catalog_authoring.catalog_ownership_activation import (
+    from agentflow_core.catalog_authoring.catalog_ownership_activation import (
         change_catalog_ownership_activation,
     )
-    from framework.database.connection import get_database
-    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-    from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+    from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 
     db = await get_database()
     leaf = uuid4().hex

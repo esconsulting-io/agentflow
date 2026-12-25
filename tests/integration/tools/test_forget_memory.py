@@ -6,9 +6,9 @@ import json
 
 import pytest
 
+from agentflow_core.bundled.tools.memory.memory_tools import forget_memory, recall_memory
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.memory.memory_tools import forget_memory, recall_memory
 
 pytestmark = [
     pytest.mark.integration,

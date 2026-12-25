@@ -14,20 +14,20 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
-from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_database
-from framework.database.job_control.job_claim import BatchJobOwnership, job_claim_scope
-from framework.database.migration_models import Agent, ConversationPart
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.utils.invariants import present
+from agentflow_core.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
+from agentflow_core.app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, job_claim_scope
+from agentflow_core.database.migration_models import Agent, ConversationPart
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.invariants import present
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,

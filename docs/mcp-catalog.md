@@ -16,7 +16,7 @@ The original hostname remains the HTTP origin and TLS certificate identity. Envi
 are not used: a proxy must not substitute its own destination resolution for this public-network policy.
 Installation certificate roots configured through `SSL_CERT_FILE` / `SSL_CERT_DIR` remain supported.
 
-Catalog entries live as one YAML file per provider under `framework/mcp/catalog_manifests/`.
+Catalog entries live as one YAML file per provider under `agentflow_core/mcp/catalog_manifests/`.
 The Python registry loader validates every file into the typed catalog model at import time, including filename/id
 matching, required fields, endpoint shape, auth type, and installable vs non-installable status constraints.
 Catalog icons are provider favicon HTTPS URLs, not generic symbolic icons.
@@ -175,7 +175,7 @@ calls without an identified conversation use a single-operation session.
 
 ## Implementation boundaries
 
-`app/endpoints/mcp_server_contracts.py` owns management request/response models and shared guards.
+`agentflow_core/app/endpoints/mcp_server_contracts.py` owns management request/response models and shared guards.
 `mcp_server_oauth.py` owns user OAuth routes and the public callback handoff;
 `mcp_server_provisioning.py` owns discovery, catalog admission and credential projection orchestration.
 `mcp_servers.py` composes the existing router exports with server/credential CRUD and catalog management.

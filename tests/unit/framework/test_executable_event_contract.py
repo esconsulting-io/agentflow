@@ -9,19 +9,19 @@ from unittest.mock import AsyncMock
 from litellm.exceptions import APIError
 import pytest
 
-from app.conversations.timeline_service import TimelineBuilder, _execution_error_content
-from framework.agents.turn_diagnostics import _trace_diagnostic_phase_events
-from framework.database.base import ConversationPartData
-from framework.exceptions import ToolError, ToolExecutionError
-from framework.execution import executable as executable_module
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.executable import Executable
-from framework.execution.trace_phases import TracePhase, completed_phase_events
-from framework.execution_contract import ExecutionType
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.llm.litellm_service import LLMProtocolError
-from framework.models.events import get_end_event_result
-from framework.models.executable import (
+from agentflow_core.agents.turn_diagnostics import _trace_diagnostic_phase_events
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder, _execution_error_content
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.exceptions import ToolError, ToolExecutionError
+from agentflow_core.execution import executable as executable_module
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.trace_phases import TracePhase, completed_phase_events
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
+from agentflow_core.llm.litellm_service import LLMProtocolError
+from agentflow_core.models.events import get_end_event_result
+from agentflow_core.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
     Event,
@@ -30,10 +30,10 @@ from framework.models.executable import (
     ExecutionContext,
     ExecutionMetrics,
 )
-from framework.streaming import event_json
-from framework.streaming.event_collection import collect_events_to_json, visible_text_delta
-from framework.streaming.event_json import event_to_base_dict, event_to_public_dict
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.streaming import event_json
+from agentflow_core.streaming.event_collection import collect_events_to_json, visible_text_delta
+from agentflow_core.streaming.event_json import event_to_base_dict, event_to_public_dict
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 @pytest.mark.parametrize("category", [None, "internal_error", "unexpected_category", "provider_unknown", []])
@@ -303,7 +303,7 @@ class _DeferredAgent(_SimpleAgent):
 @pytest.mark.asyncio
 async def test_background_deferral_does_not_emit_or_persist_a_terminal_response(monkeypatch):
     terminal_outbox = AsyncMock()
-    monkeypatch.setattr("framework.outbox_service.enqueue_outbox", terminal_outbox)
+    monkeypatch.setattr("agentflow_core.outbox_service.enqueue_outbox", terminal_outbox)
     agent = _DeferredAgent(name="deferred")
     events = []
 
@@ -593,13 +593,13 @@ async def test_provider_payment_error_reaches_stream_and_reopened_timeline(
     model,
 ):
     terminal_outbox = AsyncMock(return_value="terminal-write")
-    monkeypatch.setattr("framework.outbox_service.enqueue_outbox", terminal_outbox)
+    monkeypatch.setattr("agentflow_core.outbox_service.enqueue_outbox", terminal_outbox)
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.log_execution_metrics",
+        "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
         AsyncMock(),
     )
 
-    from framework.database.connection import tenant_context
+    from agentflow_core.database.connection import tenant_context
 
     async with tenant_context("payment-failure-test"):
         events = [
@@ -669,7 +669,7 @@ async def test_executable_error_info_preserves_explicit_non_retryable_tool_error
 
 @pytest.mark.asyncio
 async def test_tool_error_envelope_emits_each_diagnostic_once_and_unwraps_message():
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def raise_provider_error(location: str) -> dict:
         # ``str(e)`` of a ``ToolError`` carries a "ToolError(Tool: x): " prefix, so the surfaced message must be
@@ -886,7 +886,7 @@ def test_end_event_total_cost_stays_numeric_with_an_exact_companion():
     ``typeof value === 'number'`` guard. Serializing the Decimal as a string
     makes the cost silently vanish from the UI instead of failing loudly, so the
     legacy field stays numeric and the exact decimal gets the ``*_exact``
-    companion that ``app/endpoints/decimal_response.py`` established.
+    companion that ``agentflow_core/app/endpoints/decimal_response.py`` established.
     """
     content = Event.end(
         call_id="root_call",
@@ -1073,8 +1073,8 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
     span_events: list[str] = []
     monkeypatch.setattr(executable_module, "register_call", _fake_register)
     monkeypatch.setattr(executable_module, "deregister_call", _fake_deregister)
-    monkeypatch.setattr("framework.observability.tracing.start_span", _fake_start_span)
-    monkeypatch.setattr("framework.observability.llmobs.start_llmobs_span", _raise_start_llmobs_span)
+    monkeypatch.setattr("agentflow_core.observability.tracing.start_span", _fake_start_span)
+    monkeypatch.setattr("agentflow_core.observability.llmobs.start_llmobs_span", _raise_start_llmobs_span)
 
     tool = _SimpleTool(name="setup_cleanup_tool")
     events = tool.run(
@@ -1099,12 +1099,12 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
 @pytest.mark.asyncio
 async def test_nested_executable_setup_failure_closes_prepare_execution_phase(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     def _raise_start_span(*_args, **_kwargs):
         raise RuntimeError("tracing setup failed")
 
-    monkeypatch.setattr("framework.observability.tracing.start_span", _raise_start_span)
+    monkeypatch.setattr("agentflow_core.observability.tracing.start_span", _raise_start_span)
 
     tool = _SimpleTool(name="nested_setup_cleanup_tool")
     event_stream = tool.run(
@@ -1162,9 +1162,9 @@ async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypa
 
     close_calls: list[str] = []
     annotate_calls: list[str] = []
-    monkeypatch.setattr("framework.observability.tracing.start_span", _fake_start_span)
-    monkeypatch.setattr("framework.observability.llmobs.start_llmobs_span", _fake_start_llmobs_span)
-    monkeypatch.setattr("framework.observability.llmobs.annotate_llmobs_span", _fake_annotate_llmobs_span)
+    monkeypatch.setattr("agentflow_core.observability.tracing.start_span", _fake_start_span)
+    monkeypatch.setattr("agentflow_core.observability.llmobs.start_llmobs_span", _fake_start_llmobs_span)
+    monkeypatch.setattr("agentflow_core.observability.llmobs.annotate_llmobs_span", _fake_annotate_llmobs_span)
 
     tool = _SimpleTool(name="close_cleanup_tool")
 
@@ -1195,7 +1195,7 @@ async def test_apm_failure_closes_owned_span_once_and_preserves_terminal_event(m
     span_context = MagicMock()
     span_context.__enter__.return_value.set_metric.side_effect = RuntimeError("metric failed")
     span_context.__exit__.side_effect = RuntimeError("close failed")
-    monkeypatch.setattr("framework.observability.tracing.start_span", lambda *_args, **_kwargs: span_context)
+    monkeypatch.setattr("agentflow_core.observability.tracing.start_span", lambda *_args, **_kwargs: span_context)
     events = [
         event
         async for event in executable(name="trace_failure").run(
@@ -1209,7 +1209,7 @@ async def test_apm_failure_closes_owned_span_once_and_preserves_terminal_event(m
 @pytest.mark.asyncio
 async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     agent = _SimpleAgent(name="finalize_phase_agent")
 
@@ -1254,7 +1254,7 @@ async def test_executable_run_emits_finalize_execution_trace_phase(monkeypatch):
 @pytest.mark.asyncio
 async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     sub_agent = _ControlledSubAgent(name="prepare_execution_agent")
     event_stream = sub_agent.run(
@@ -1297,7 +1297,7 @@ async def test_nested_sub_agent_persists_prepare_execution_trace_phase(monkeypat
 @pytest.mark.asyncio
 async def test_nested_sub_agent_backdates_prepare_execution_to_dispatch_start(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     execution_started_at = datetime.now(timezone.utc) - timedelta(milliseconds=800)
     events = [
@@ -1332,7 +1332,7 @@ async def test_nested_sub_agent_backdates_prepare_execution_to_dispatch_start(mo
 @pytest.mark.asyncio
 async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     events = [
         event
@@ -1363,7 +1363,7 @@ async def test_nested_sub_agent_closes_prepare_execution_when_do_fails(monkeypat
 @pytest.mark.asyncio
 async def test_nested_sub_agent_closes_prepare_execution_when_cancelled(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     events = []
     with pytest.raises(asyncio.CancelledError):
@@ -1395,7 +1395,7 @@ async def test_nested_sub_agent_closes_prepare_execution_when_stream_closes(
     events_to_consume: int,
 ):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     event_stream = _SimpleSubAgent(name="closed_prepare_execution_agent").run(
         input="{}",
@@ -1430,10 +1430,10 @@ async def test_nested_sub_agent_closes_prepare_execution_when_stream_closes(
     [(1, "prepare_tool_execution"), (3, "execute_tool")],
 )
 async def test_tool_closes_open_phase_when_stream_closes(monkeypatch, events_to_consume: int, phase_name: str):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     tool = Tool(name="closed_prepare_tool", description="Close probe", func=lambda: "ok")
     context = ExecutionContext(
@@ -1467,7 +1467,7 @@ async def test_tool_closes_open_phase_when_stream_closes(monkeypatch, events_to_
 @pytest.mark.asyncio
 async def test_nested_tool_run_persists_finalize_execution_trace_phase(monkeypatch):
     record_trace_phase = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     tool = _SimpleTool(name="finalize_phase_tool")
 
@@ -1501,7 +1501,7 @@ async def test_nested_tool_run_persists_finalize_execution_trace_phase(monkeypat
 @pytest.mark.asyncio
 async def test_finalize_execution_trace_persistence_failure_does_not_block_terminal_end(monkeypatch):
     record_trace_phase = AsyncMock(side_effect=RuntimeError("trace db unavailable"))
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase)
 
     agent = _SimpleAgent(name="finalize_phase_agent")
 

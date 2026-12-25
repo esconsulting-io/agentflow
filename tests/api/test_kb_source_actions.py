@@ -8,18 +8,23 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.endpoints import scope_selection
-from app.endpoints.knowledge_bases import authorization, documents, refresh as refresh_endpoints, source_actions
-from framework.batch.job_store import BatchJobAlreadyExists
-from framework.batch.refresh import RefreshJobSubmission
-from framework.batch.source_jobs import SourceJobSubmission
-from framework.domain_errors import SourceGenerationConflict
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge.source_files import SourceVersion
-from framework.plugins import ScopeOption, ScopePath, ScopeRef
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
+from agentflow_core.app.endpoints import scope_selection
+from agentflow_core.app.endpoints.knowledge_bases import (
+    authorization,
+    documents,
+    refresh as refresh_endpoints,
+    source_actions,
+)
+from agentflow_core.batch.job_store import BatchJobAlreadyExists
+from agentflow_core.batch.refresh import RefreshJobSubmission
+from agentflow_core.batch.source_jobs import SourceJobSubmission
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge.source_files import SourceVersion
+from agentflow_core.plugins import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.scoping.scoped_config_effective_service import EffectiveScopedConfig, ScopedConfigEffectiveService
 from tests.api.test_kb_asgi_endpoints import (
     auth_user as auth_user,
     kb_catalog as kb_catalog,
@@ -34,7 +39,7 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects(
     owner, monkeypatch, tmp_path, source_type
 ):
-    from framework.knowledge import upload_staging
+    from agentflow_core.knowledge import upload_staging
 
     kb = SimpleNamespace(
         id=str(uuid4()), source_type=source_type, vector_db_type="pgvector", created_at=datetime.now(timezone.utc)

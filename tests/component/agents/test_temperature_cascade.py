@@ -2,9 +2,9 @@
 
 import pytest
 
-from framework.agents.sub_agent import SubAgent
-from framework.models.executable import Event
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.models.executable import Event
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 # Mark all tests in this module
 

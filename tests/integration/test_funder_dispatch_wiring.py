@@ -12,14 +12,17 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget.errors import BudgetLimitReached
-from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.context.usage import LLMUsageContext
-from framework.llm import litellm_service as llm, model_dispatch
-from framework.llm.billing import dispatch_admission
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.providers import litellm_transport
+from agentflow_core.budget.errors import BudgetLimitReached
+from agentflow_core.budget.funder_policy_changes import (
+    deliver_funder_policy_change,
+    prepare_funder_policy_change_in_session,
+)
+from agentflow_core.config import settings as config
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.llm import litellm_service as llm, model_dispatch
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.providers import litellm_transport
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.prewarm import prewarm_principal
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -30,11 +33,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.fixture
 def bedrock_profile_catalog():
-    from framework.extensions.contributions import (
+    from agentflow_core.extensions.contributions import (
         extension_contribution_registry,
         register_platform_model_policy,
     )
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.llm.model_registry import ModelSpec
 
     previous = extension_contribution_registry.snapshot()
     register_platform_model_policy(
@@ -71,7 +74,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
     monkeypatch, stream, model, responses, bedrock_profile_catalog
 ):
     """Only model/credential setup and provider I/O are replaced, not admission."""
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
     from tests.component.llm.test_litellm_service_core import _resolved_credentials
 
     class ProviderBoundaryReached(Exception):
@@ -123,9 +126,11 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                 )
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr("framework.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
+        monkeypatch.setattr(
+            "agentflow_core.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan
+        )
         # Optional request-blob observability is not part of financial admission.
-        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=ProviderBoundaryReached("disposable provider boundary"))
         if model.startswith("bedrock/"):
             monkeypatch.setattr(httpx.AsyncClient, "send", provider)
@@ -228,10 +233,10 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
 
 async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(monkeypatch):
     """The endpoint's ``max_tokens=0`` cache warm passes real admission instead of being refused."""
-    from app.agent_prewarm import prewarm_agent_cache
-    from framework.budget import funder_runtime
-    from framework.context.tool_context import set_tenant_context
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.app.agent_prewarm import prewarm_agent_cache
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.context.tool_context import set_tenant_context
+    from agentflow_core.utils.async_tasks import drain_background_tasks
     from tests.component.llm.test_litellm_service_core import _resolved_credentials
     from tests.fixtures.prewarm import FakePrewarmAgent, patch_prewarm_dependencies
 
@@ -253,8 +258,10 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         async def capture_plan(**kwargs):
             return replace(_local_charge_plan(model), request_dimensions=kwargs["request_dimensions"])
 
-        monkeypatch.setattr("framework.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan)
-        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr(
+            "agentflow_core.llm.billing.provider_charge_plan.capture_provider_charge_plan", capture_plan
+        )
+        monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", AsyncMock())
         provider = AsyncMock(side_effect=RuntimeError("disposable provider boundary"))
         monkeypatch.setattr(httpx.AsyncClient, "send", provider)
         agent = FakePrewarmAgent(model)
@@ -282,7 +289,7 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
 
 @pytest.mark.parametrize("token_result", [0, RuntimeError("local tokenizer failed")])
 async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, token_result):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -310,7 +317,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
 
 
 async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_resetting_hold(monkeypatch):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
@@ -358,7 +365,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
 
 
 async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_missing(monkeypatch):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, _, _):
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
@@ -376,16 +383,16 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
 
 
 async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independent_account(monkeypatch):
-    from framework.budget import funder_runtime
-    from framework.budget.funder_enrollment import enroll_funder
-    from framework.budget.identity import canonical_budget_subject_key
-    from framework.plugins.budget_context import BudgetSubject
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.budget.funder_enrollment import enroll_funder
+    from agentflow_core.budget.identity import canonical_budget_subject_key
+    from agentflow_core.plugins.budget_context import BudgetSubject
 
     async with recovery_stack(monkeypatch) as (sessions, _, independent, independent_fence, authority):
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
         hq = BudgetSubject(provider="fabrikam", subjectType="hq_pool", subjectId=uuid.uuid4().hex)
-        from framework.budget.policy import BudgetPolicyDocument
-        from framework.budget.policy_store import ensure_budget_policy_in_session
+        from agentflow_core.budget.policy import BudgetPolicyDocument
+        from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
 
         async with sessions() as session:
             policy = await ensure_budget_policy_in_session(

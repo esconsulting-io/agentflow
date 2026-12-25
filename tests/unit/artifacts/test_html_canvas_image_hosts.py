@@ -3,9 +3,9 @@
 from pydantic import ValidationError
 import pytest
 
-from config.settings import Settings
-from framework.artifacts import html_safety
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.artifacts import html_safety
+from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.config.settings import Settings
 from tests.fixtures.html_canvas_security import _HEAD, _motion, _probe
 
 _HOST = "assets.example.com"

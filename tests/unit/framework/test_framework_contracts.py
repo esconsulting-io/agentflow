@@ -10,8 +10,8 @@ import contextlib
 import re
 from typing import Any
 
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.core_models import LLMParams
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.core_models import LLMParams
 
 # ---------------------------------------------------------------------------
 # 1. LLMParams must accept every response_format shape the framework produces
@@ -95,7 +95,7 @@ class TestRegisteredToolContracts:
         import importlib
         import pkgutil
 
-        import tools
+        import agentflow_core.bundled.tools as tools
 
         for _importer, modname, _ispkg in pkgutil.walk_packages(tools.__path__, prefix="tools."):
             with contextlib.suppress(ImportError, RuntimeError, OSError):
@@ -136,14 +136,14 @@ class TestRegisteredToolContracts:
 
     def test_all_tools_have_positive_timeout(self):
         self._import_all_tools()
-        from framework.tools.registry import tool_registry
+        from agentflow_core.tools.registry import tool_registry
 
         for t in tool_registry.list_all_tools():
             assert t.timeout > 0, f"Tool '{t.name}' has non-positive timeout"
 
     def test_all_tools_have_name_and_description(self):
         self._import_all_tools()
-        from framework.tools.registry import tool_registry
+        from agentflow_core.tools.registry import tool_registry
 
         for t in tool_registry.list_all_tools():
             assert t.name, f"Tool ID={t.id} has empty name"
@@ -151,7 +151,7 @@ class TestRegisteredToolContracts:
 
     def test_registered_tool_names_and_parameters_use_standard_spelling(self):
         self._import_all_tools()
-        from framework.tools.registry import tool_registry
+        from agentflow_core.tools.registry import tool_registry
 
         violations: list[str] = []
         registered_tools = tool_registry.list_all_tools()

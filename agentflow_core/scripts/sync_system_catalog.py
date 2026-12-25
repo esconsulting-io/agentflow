@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Deploy-safe system catalog sync for one tenant.
+
+This command converges code-defined agents, tools, prompt defaults, skills,
+artifacts, scheduled jobs, and system KB metadata/assignments. It deliberately
+does not index system KB sources, crawl websites, initialize embedders, or write
+vectors; use ``scripts/reindex_system_kbs.py`` for that operational phase.
+"""
+
+import asyncio
+import os
+
+from agentflow_core.database_endpoint import make_database_url
+from agentflow_core.observability.enhanced_logger import get_logger
+
+logger = get_logger()
+
+
+def _resolve_tenant_name(database_url: str) -> str | None:
+    tenant_name = os.environ.get("TENANT")
+    if tenant_name:
+        return tenant_name
+    return make_database_url(database_url).database or None
+
+
+def register_runtime_catalog_modules() -> None:
+    """Import code-defined runtime modules needed by bootstrap catalog sync."""
+    from agentflow_core.extensions.loader import load_configured_extensions
+
+    load_configured_extensions()
+
+    from agentflow_core.prompts.blocks import discover_extension_prompts
+
+    discover_extension_prompts()
+
+    from agentflow_core.bundled.agents import register_agent_implementations
+
+    register_agent_implementations()
+
+    from agentflow_core.tools.discovery import import_tool_modules
+
+    import_tool_modules()
+
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+
+    extension_contribution_registry.apply_client_overrides()
+
+
+async def _sync_system_catalog(database_url: str):
+    from agentflow_core.database.connection import get_database, tenant_context
+
+    tenant_name = _resolve_tenant_name(database_url)
+    if not tenant_name:
+        raise RuntimeError("TENANT is required or DATABASE_URL must include a database name")
+
+    async with tenant_context(tenant_name):
+        db = await get_database()
+
+        from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+
+        return await bootstrap_tenant(db)
+
+
+async def main() -> int:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+
+    database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        logger.error("DATABASE_URL environment variable not set")
+        return 1
+
+    register_runtime_catalog_modules()
+
+    from asyncpg.exceptions import DataError as AsyncPGDataError
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+
+    try:
+        result = await _sync_system_catalog(database_url)
+    except TenantBootstrapError:
+        return 1
+    except TenantBootstrapDeferred:
+        logger.error("System catalog sync deferred: another owner is converging this tenant; retry after it finishes")
+        return 1
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as exc:
+        logger.error(f"System catalog sync failed: {exc}")
+        return 1
+    finally:
+        from agentflow_core.database.connection import close_database
+        from agentflow_core.utils.redis_pool import close_shared_redis
+
+        cleanup = await asyncio.gather(close_database(), close_shared_redis(), return_exceptions=True)
+        for failure in cleanup:
+            if isinstance(failure, BaseException):
+                logger.warning(f"System catalog sync cleanup failed: {type(failure).__name__}")
+
+    logger.info(
+        f"System catalog sync complete: {result.agents_upserted} agents upserted, "
+        f"{result.orphans_deleted} orphans deleted, "
+        f"{result.relationships_synced} relationships, {result.tools_synced} tool sync changes, "
+        f"{result.kbs_synced} KBs, {result.skills_synced} skills, {result.artifacts_synced} artifacts, "
+        f"{result.counts_updated} counts updated"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

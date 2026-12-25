@@ -177,7 +177,7 @@ RULE = Rule(
         "only from a closed allowlist checked at the site. A site that is safe names its case: "
         "`# allow[QRY-5/formatted-sql:<case>]: <reason>`."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py:135",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py:135",
     rationale=(
         "S608 only recognises SELECT..FROM / INSERT..VALUES / UPDATE..SET / DELETE FROM text; DDL, SET statements and "
         "fragments formatted into a variable reach the database unchecked."

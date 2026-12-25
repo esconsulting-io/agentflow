@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.tools.retired import retired_tool_error
+from agentflow_core.tools.retired import retired_tool_error
 
 
 def test_reissued_update_plan_call_names_the_artifact_editor() -> None:

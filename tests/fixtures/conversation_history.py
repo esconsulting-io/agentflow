@@ -1,8 +1,8 @@
 """Persisted business-history seeds for reader and regeneration contracts."""
 
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session
-from framework.database.migration_models import ConversationPart
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import ConversationPart
 
 
 async def insert_historical_conversation_parts(*parts: ConversationPartData) -> None:

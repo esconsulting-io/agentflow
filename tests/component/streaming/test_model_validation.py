@@ -8,8 +8,8 @@ and error messages are helpful.
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
-from framework.llm.model_registry import (
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )

@@ -4,8 +4,8 @@ import sys
 
 import pytest
 
-from framework.knowledge.upload_staging import kb_upload_tenant_partition, resolve_kb_upload_dir
-from scripts.quarantine_legacy_kb_uploads import (
+from agentflow_core.knowledge.upload_staging import kb_upload_tenant_partition, resolve_kb_upload_dir
+from agentflow_core.scripts.quarantine_legacy_kb_uploads import (
     classify_legacy_directories,
     main as quarantine_main,
     quarantine_orphans,

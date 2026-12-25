@@ -7,15 +7,15 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap import tenant_bootstrap
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_current_tenant
-from framework.guardrails import catalog as guardrail_catalog
-from framework.guardrails.catalog import (
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.guardrails import catalog as guardrail_catalog
+from agentflow_core.guardrails.catalog import (
     GuardrailInstanceSettings,
     GuardrailUnavailableError,
     assign_agent_guardrail,
@@ -23,13 +23,13 @@ from framework.guardrails.catalog import (
     get_guardrail_settings,
     set_guardrail_setting,
 )
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
-from framework.guardrails.execution import resolve_guardrail_execution_plan
+from agentflow_core.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.agent_assignments import update_agent_configuration
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
@@ -486,7 +486,7 @@ async def test_archived_guardrail_instance_is_hidden_and_reassigning_restores_th
     """Fails when a guardrail instance removed from an agent (which sets ``archived_at``) still reaches a reader,
     including the runtime instance list the execution plan is built from, when assigning the guardrail again does not
     restore the same row and instance, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
-    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
+    from agentflow_core.catalog.evaluation_config_integrity import configuration_fingerprint
 
     async with disposable_guardrail_tenant("instance-archive") as (_tenant, db), legacy_lifecycle_schema(db):
         agent_id = (await AgentDefinitionStore(db).upsert_agent({"name": f"Guardrail Archive {uuid.uuid4().hex}"})).id

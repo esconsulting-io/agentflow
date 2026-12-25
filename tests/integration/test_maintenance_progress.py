@@ -14,12 +14,12 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import maintenance_progress as progress
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.memory import sleep_time
-from framework.memory.store import MemoryStore
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import maintenance_progress as progress
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.memory import sleep_time
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -239,13 +239,13 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
     maintenance_conversation, monkeypatch
 ):
     """Fresh same-partition activity can refresh scope without resetting progress or stealing a claim."""
-    from framework.context.tool_context import current_auth_principal
-    from framework.database.connection import get_current_tenant
-    from framework.execution.runtime_partition import current_runtime_scope_partition
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.identity.principal import AuthenticatedPrincipal
-    from framework.identity.scope_partition import canonical_scope_partition
-    from framework.utils.principal_ref import parse_canonical_principal_id
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.database.connection import get_current_tenant
+    from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.identity.scope_partition import canonical_scope_partition
+    from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 
     db, identity, user = maintenance_conversation
 
@@ -822,7 +822,7 @@ async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
             )
         )
     )
-    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("agentflow_core.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
 
     try:
         sleep_time.schedule_memory_creation(identity, foreign_user, processing_tenant)
@@ -850,9 +850,9 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(main
     """Composite Wiki ownership must survive all the way into model input."""
     import json
 
-    from framework.execution.runtime_partition import PersonalScopePartition
-    from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
-    from framework.wiki.wiki_service import upsert_wiki_page
+    from agentflow_core.execution.runtime_partition import PersonalScopePartition
+    from agentflow_core.wiki.sleep_time_curator import run_sleep_time_wiki_curation
+    from agentflow_core.wiki.wiki_service import upsert_wiki_page
 
     _db, identity, user = maintenance_conversation
     foreign_user = canonical_test_user_id(f"wiki-foreign-{uuid4().hex}")
@@ -887,10 +887,10 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(main
             ]
         )
     )
-    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
-    monkeypatch.setattr("framework.wiki.sleep_time_curator.get_tenant_id", lambda: "isolation-test")
+    monkeypatch.setattr("agentflow_core.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("agentflow_core.wiki.sleep_time_curator.get_tenant_id", lambda: "isolation-test")
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_task_model",
+        "agentflow_core.llm.tenant_resolution.resolve_task_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4.1-mini")),
     )
 
@@ -973,7 +973,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
 
     llm = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
-    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("agentflow_core.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
     apply = sleep_time.apply_memory_operations
 
     async def apply_then_crash(*args, **kwargs):
@@ -1019,8 +1019,8 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
 
 
 async def test_claim_tokens_cannot_cross_tenant_databases(maintenance_conversation):
-    from framework.database.connection import _tenant_database_registry, tenant_context
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.connection import _tenant_database_registry, tenant_context
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
     from tests.fixtures.session_database import clone_migrated_tenant
 
     db, identity, user = maintenance_conversation
@@ -1066,7 +1066,7 @@ async def test_migrated_maintenance_tables_match_the_canonical_schema(maintenanc
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
 
-    from framework.database.migration_models import Base
+    from agentflow_core.database.migration_models import Base
 
     db, _identity, _user = maintenance_conversation
     names = {"conversation_maintenance_epoch", "conversation_maintenance_progress"}
@@ -1250,7 +1250,7 @@ async def test_claimable_check_failure_preserves_one_conservative_wakeup(
 async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispatch_claim(
     maintenance_conversation, processing_tenant, monkeypatch
 ):
-    from framework.llm.billing.errors import ModelPricingMissingError
+    from agentflow_core.llm.billing.errors import ModelPricingMissingError
 
     db, identity, user = maintenance_conversation
     captured = []
@@ -1266,7 +1266,7 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
     monkeypatch.setattr(sleep_time, "review_memory", unchanged_memory)
     monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda *_args: SimpleNamespace(create_chat_completion=missing_pricing),
     )
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1391,9 +1391,9 @@ def _model_responses(monkeypatch, contents):
             ]
         )
     )
-    monkeypatch.setattr("framework.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr("agentflow_core.utils.service_registry.ServiceRegistry.get", lambda *_args: llm)
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_task_model",
+        "agentflow_core.llm.tenant_resolution.resolve_task_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4.1-mini")),
     )
     return llm
@@ -1432,8 +1432,8 @@ def _core_add(content):
 async def test_explicit_save_preserves_other_facts_in_the_same_review_window(
     maintenance_conversation, processing_tenant, monkeypatch
 ):
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.memory.memory_tools import save_memory
+    from agentflow_core.bundled.tools.memory.memory_tools import save_memory
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     db, identity, user = maintenance_conversation
     captured = []
@@ -1505,7 +1505,7 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
     _no_archival_candidates(monkeypatch)
     if rejected_outcome == "skipped_oversize":
         # Fill the user core scope close to its token budget, so the review's one extra core row exceeds it.
-        from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
+        from agentflow_core.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
 
         filler = [f"{index}" + " cat" * 990 for index in range(5)]
         review_row = json.loads(first_response)["operations"][0]["content"]
@@ -1536,7 +1536,7 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
 async def test_repeatedly_rejected_model_response_suspends_with_its_outcome_recorded(
     maintenance_conversation, processing_tenant, monkeypatch
 ):
-    from framework.utils.background_retry import MAX_NO_PROGRESS_STREAK
+    from agentflow_core.utils.background_retry import MAX_NO_PROGRESS_STREAK
 
     db, identity, user = maintenance_conversation
     captured = []
@@ -1639,7 +1639,7 @@ async def _settle_conversation(db, identity):
 async def test_recovery_resumes_a_partitioned_conversation_only_once_partitioning_is_live(
     maintenance_conversation, processing_tenant, monkeypatch
 ):
-    from framework.workers import scheduled_job_handlers
+    from agentflow_core.workers import scheduled_job_handlers
 
     db, identity, user = maintenance_conversation
     partition = "scope:v1:sha256:" + "c" * 64
@@ -1705,7 +1705,7 @@ async def test_recovery_resumes_a_partitioned_conversation_only_once_partitionin
         continuation.close()
 
     print("DEBUGROWS", await _rows(db, identity))
-    from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+    from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 
     print("DEBUGSNAP", capture_current_runtime_scope_snapshot())
     assert reviewed_partitions == [partition]
@@ -1719,7 +1719,7 @@ async def test_recovery_resumes_a_partitioned_conversation_only_once_partitionin
 async def test_pending_scan_offers_a_conversation_once_under_its_least_recently_attempted_snapshot(
     maintenance_conversation,
 ):
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
     db, identity, user = maintenance_conversation
     for operation in ("memory", "wiki"):

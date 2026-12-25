@@ -18,36 +18,39 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import RuntimeModelPolicyOverlay
-from framework.guardrails import catalog as guardrail_catalog, prompt_block
-from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.config.settings import (
+    DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT,
+    DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
+)
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import RuntimeModelPolicyOverlay
+from agentflow_core.guardrails import catalog as guardrail_catalog, prompt_block
+from agentflow_core.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
     GuardrailEvaluationStatus,
 )
-from framework.guardrails.execution import (
+from agentflow_core.guardrails.execution import (
     GuardrailExecutionPlan,
     GuardrailRuntime,
     evaluate_guardrails,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.llm_evaluator import PolicyNativeGuardrailVerdictError
-from framework.guardrails.prompt_block import PromptGuardrailJob, prepare_prompt_guardrails
-from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig, resolve_reasoning
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.guardrails.llm_evaluator import PolicyNativeGuardrailVerdictError
+from agentflow_core.guardrails.prompt_block import PromptGuardrailJob, prepare_prompt_guardrails
+from agentflow_core.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig, resolve_reasoning
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.guardrail_conversations import (
     persist_answer_parts,
     persist_user_message,

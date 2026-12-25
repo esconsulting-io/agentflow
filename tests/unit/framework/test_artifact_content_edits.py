@@ -5,7 +5,7 @@ from copy import deepcopy
 from pydantic import TypeAdapter, ValidationError
 import pytest
 
-from framework.artifacts.content_edits import ArtifactContentPatch, apply_artifact_content_patch
+from agentflow_core.artifacts.content_edits import ArtifactContentPatch, apply_artifact_content_patch
 
 ADAPTER = TypeAdapter(ArtifactContentPatch)
 

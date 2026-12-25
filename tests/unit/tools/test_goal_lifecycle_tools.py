@@ -5,14 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.budget import tenant_budget_context
-from framework.exceptions import ToolError, ToolValidationError
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
-from framework.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from tools.goals import lifecycle
-from tools.goals.lifecycle import (
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.bundled.tools.goals import lifecycle
+from agentflow_core.bundled.tools.goals.lifecycle import (
     GoalEvidenceInput,
     cancel_wait,
     checkpoint_goal,
@@ -21,6 +16,11 @@ from tools.goals.lifecycle import (
     update_goal,
     update_goal_criteria,
 )
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
+from agentflow_core.goals.models import GoalContinuationData, GoalContractError, GoalRunData, GoalSnapshot
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 
 
 def _now() -> datetime:

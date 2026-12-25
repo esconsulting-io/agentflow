@@ -9,7 +9,7 @@ map it; every other S3 failure keeps its original identity.
 from botocore.exceptions import ClientError
 import pytest
 
-from framework.storage import s3_service as module
+from agentflow_core.storage import s3_service as module
 
 
 def _client_error(code: str) -> ClientError:

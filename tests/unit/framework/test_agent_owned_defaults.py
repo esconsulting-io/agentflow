@@ -4,15 +4,15 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.agents.tool_runners import _apply_delegated_agent_memory
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import effective_memory_policy
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory.recall import MemoryRecallMatch
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.agents.tool_runners import _apply_delegated_agent_memory
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.scoped_runtime import effective_memory_policy
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory.recall import MemoryRecallMatch
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def test_agent_config_owns_generation_and_memory_defaults() -> None:
@@ -85,7 +85,7 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
         )
 
     monkeypatch.setattr(
-        "framework.agents.tool_runners.auto_recall_archival_memory",
+        "agentflow_core.agents.tool_runners.auto_recall_archival_memory",
         recall_child_memory,
     )
     child_context = RuntimeContext(
@@ -145,8 +145,8 @@ async def test_delegated_agent_without_a_user_recalls_nothing(monkeypatch: pytes
     async def _database():
         return _RecordingStore()
 
-    monkeypatch.setattr("framework.memory.prompt_memory.get_memory_store", _database)
-    monkeypatch.setattr("framework.conversations.recall.get_database", _database)
+    monkeypatch.setattr("agentflow_core.memory.prompt_memory.get_memory_store", _database)
+    monkeypatch.setattr("agentflow_core.conversations.recall.get_database", _database)
     child_context = RuntimeContext(
         memory_enabled=True,
         chat_search_enabled=True,

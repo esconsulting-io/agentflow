@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.extensions import register_public_fetch_policy
-from framework.security.public_fetch_policy import restore_public_fetch_policies, snapshot_public_fetch_policies
-from framework.security.url_safety import (
+from agentflow_core.extensions import register_public_fetch_policy
+from agentflow_core.security.public_fetch_policy import restore_public_fetch_policies, snapshot_public_fetch_policies
+from agentflow_core.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     assert_url_fetch_allowed,
@@ -102,7 +102,7 @@ async def test_assert_url_fetch_allowed_rejects_hostnames_that_resolve_to_privat
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 80))]
 
-    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("agentflow_core.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
     with pytest.raises(UnsafeUrlError, match="non-public"):
         await assert_url_fetch_allowed("https://example.test")
@@ -113,7 +113,7 @@ async def test_assert_url_fetch_allowed_accepts_public_resolutions(monkeypatch) 
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("agentflow_core.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
     assert await assert_url_fetch_allowed("https://example.test/path") == "https://example.test/path"
 
@@ -124,8 +124,8 @@ async def test_assert_url_fetch_allowed_bounds_dns_resolution_time(monkeypatch) 
         await asyncio.sleep(0.05)
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.security.url_safety.asyncio.to_thread", _slow_to_thread)
-    monkeypatch.setattr("framework.security.url_safety.URL_DNS_RESOLUTION_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr("agentflow_core.security.url_safety.asyncio.to_thread", _slow_to_thread)
+    monkeypatch.setattr("agentflow_core.security.url_safety.URL_DNS_RESOLUTION_TIMEOUT_SECONDS", 0.001)
 
     with pytest.raises(UnsafeUrlError, match="timed out"):
         await assert_url_fetch_allowed("https://example.test/path")
@@ -185,7 +185,7 @@ def _stub_public_dns(monkeypatch) -> None:
     def _fake_getaddrinfo(*_args, **_kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
 
-    monkeypatch.setattr("framework.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
+    monkeypatch.setattr("agentflow_core.security.url_safety.socket.getaddrinfo", _fake_getaddrinfo)
 
 
 @pytest.fixture

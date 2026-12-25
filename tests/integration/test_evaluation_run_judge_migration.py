@@ -12,9 +12,9 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab_evaluations, evals
-from framework.database.connection import get_current_tenant, get_database, parse_database_url
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints import agent_lab_evaluations, evals
+from agentflow_core.database.connection import get_current_tenant, get_database, parse_database_url
+from agentflow_core.database.migration_models import (
     Conversation,
     EvaluationCandidateAttempt,
     EvaluationQuestion,

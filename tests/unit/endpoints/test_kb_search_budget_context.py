@@ -10,22 +10,22 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import authorization, search
-from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
-from framework.budget import contributions as extensions
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.providers import tenant_budget_context
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.knowledge_errors import SearchError
-from framework.plugins.budget_context import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import authorization, search
+from agentflow_core.app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
+from agentflow_core.budget import contributions as extensions
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge.search_contract import build_search_contract_metadata
+from agentflow_core.knowledge_errors import SearchError
+from agentflow_core.plugins.budget_context import (
     BudgetContext,
     BudgetSubject,
     budget_context_scope,
     get_current_budget_context,
 )
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 _SCOPE_HEADERS = [
@@ -77,7 +77,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
     async def provider_search(**_kwargs):
         # The embedder/LLM usage context captures this same ambient funding snapshot.
-        from framework.context.usage import LLMUsageContext
+        from agentflow_core.context.usage import LLMUsageContext
 
         provider_context = LLMUsageContext().budget_context
         assert provider_context is not None

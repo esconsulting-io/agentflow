@@ -9,26 +9,26 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_default_enabled_model_ids,
     get_model_provider,
     is_agentflow_model_catalog_id,
 )
-from framework.llm.providers.bedrock_access import BEDROCK_DISCOVERED_MODEL_IDS_KEY
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
-from framework.llm.tenant_resolution import get_available_guardrail_model_ids
-from framework.tenant_models import model_settings
-from framework.tenant_models.model_settings import (
+from agentflow_core.llm.providers.bedrock_access import BEDROCK_DISCOVERED_MODEL_IDS_KEY
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import get_available_guardrail_model_ids
+from agentflow_core.tenant_models import model_settings
+from agentflow_core.tenant_models.model_settings import (
     SUPPORTED_EMBEDDING_MODEL_IDS,
     SUPPORTED_PROVIDER_IDS,
     get_supported_byo_model_ids,
 )
-from framework.tenant_models.tenant_llm_service import TenantLLMService, openrouter_litellm_params
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, openrouter_litellm_params
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"
@@ -1155,9 +1155,12 @@ async def test_validate_explicit_embedding_model_requires_byo_provider_access() 
 
 
 async def test_no_tenant_model_resolution_still_enforces_queued_runtime_scope() -> None:
-    from framework.context.tool_context import get_auth_principal, service_principal_context
-    from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay, runtime_model_policy_overlay_scope
-    from framework.execution.scoped_runtime import has_runtime_scope_context
+    from agentflow_core.context.tool_context import get_auth_principal, service_principal_context
+    from agentflow_core.execution.model_policy_snapshot import (
+        RuntimeModelPolicyOverlay,
+        runtime_model_policy_overlay_scope,
+    )
+    from agentflow_core.execution.scoped_runtime import has_runtime_scope_context
 
     service = TenantLLMService()
     allowed_model = "openai/gpt-5.4-mini"
@@ -1186,10 +1189,10 @@ async def test_no_tenant_model_resolution_still_enforces_queued_runtime_scope() 
 async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only_with_access(
     monkeypatch, accessible, model
 ) -> None:
-    from framework.llm.provider_model_access import ProviderModelAccess
+    from agentflow_core.llm.provider_model_access import ProviderModelAccess
 
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(return_value={model: ProviderModelAccess(accessible=accessible)}),
     )
     service = TenantLLMService()
@@ -1236,7 +1239,9 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
     enqueue_reembed = AsyncMock(return_value="memory_reembed_job")
-    monkeypatch.setattr("framework.tenant_models.tenant_llm_service.enqueue_memory_reembed_in_session", enqueue_reembed)
+    monkeypatch.setattr(
+        "agentflow_core.tenant_models.tenant_llm_service.enqueue_memory_reembed_in_session", enqueue_reembed
+    )
 
     if accessible is not True:
         with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):
@@ -1795,7 +1800,7 @@ async def test_environment_key_source_with_one_key_treats_other_providers_as_abs
     """A quickstart with one provider key and no AWS credentials: the rest are absent, never an outage."""
     from botocore.exceptions import NoCredentialsError
 
-    from framework.llm.providers import secrets_manager as secrets_module
+    from agentflow_core.llm.providers import secrets_manager as secrets_module
 
     for name in secrets_module._PLATFORM_PROVIDER_API_KEY_ENV_NAMES.values():
         monkeypatch.delenv(name, raising=False)

@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import recovery_stack
 

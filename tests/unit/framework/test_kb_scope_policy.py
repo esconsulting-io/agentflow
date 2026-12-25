@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import (
+from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_owner
+from agentflow_core.plugins.catalog_scope import scope_refs_from_runtime_path
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import (
     KnowledgeBaseOwnerError,
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
@@ -193,8 +193,8 @@ def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:
 
 
 def test_loaded_kb_read_policy_checks_exact_saved_ids_within_the_owner_path() -> None:
-    from framework.context.tool_context import clear_context, set_knowledge_base_scope
-    from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+    from agentflow_core.context.tool_context import clear_context, set_knowledge_base_scope
+    from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
 
     set_knowledge_base_scope(
         KnowledgeBaseScopeProjection(

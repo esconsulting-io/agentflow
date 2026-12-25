@@ -17,8 +17,8 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.workers import scheduled_job_registry, scheduled_job_worker
+from agentflow_core.database.connection import get_database
+from agentflow_core.workers import scheduled_job_registry, scheduled_job_worker
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -82,8 +82,8 @@ async def _delete_jobs(db, *job_ids: UUID) -> None:
 async def test_reporting_worker_advances_coverage_without_claiming_or_reaping_other_jobs(
     processing_tenant, monkeypatch
 ):
-    from framework.billing import usage_summary
-    from scripts.run_reporting_worker import run
+    from agentflow_core.billing import usage_summary
+    from agentflow_core.scripts.run_reporting_worker import run
 
     class Clock(datetime):
         current = datetime(2026, 9, 10, 10, 59, tzinfo=timezone.utc)
@@ -352,8 +352,8 @@ async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: 
 async def test_goal_reconciliation_is_seeded_claimed_once_and_records_failures(processing_tenant, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from framework.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
-    from framework.workers import goal_continuation_reconciliation as reconciliation, scheduled_job_handlers
+    from agentflow_core.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
+    from agentflow_core.workers import goal_continuation_reconciliation as reconciliation, scheduled_job_handlers
 
     monkeypatch.setattr(scheduled_job_registry, "job_handlers", {})
     monkeypatch.setattr(scheduled_job_worker, "job_handlers", scheduled_job_registry.job_handlers)

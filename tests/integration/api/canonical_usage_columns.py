@@ -18,10 +18,10 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.policy import exact_usd
-from framework.budget.providers import tenant_budget_context
-from framework.usage_contracts.execution_charges import BillableLineItem, ChargeSource, ExecutionCharge
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.policy import exact_usd
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ChargeSource, ExecutionCharge
 
 _BUDGET_COLUMNS = (
     "budget_provider",

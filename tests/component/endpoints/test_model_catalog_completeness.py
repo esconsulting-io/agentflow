@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.endpoints import llm, meta
-from framework.llm.model_registry import (
+from agentflow_core.app.endpoints import llm, meta
+from agentflow_core.llm.model_registry import (
     get_decision_model_ids,
     get_image_generation_model_ids,
     get_model_catalog_ids,
     get_supported_embedding_model_ids,
 )
-from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.model_settings import ResolvedModelPricing
+from agentflow_core.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.model_settings import ResolvedModelPricing
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
@@ -67,7 +67,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         }
     )
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]

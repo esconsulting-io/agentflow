@@ -11,16 +11,16 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framework.content_sources.registry import ExtensionRegistry, LoadedExtension
-from framework.database.connection import get_current_tenant, parse_database_url, tenant_context
-from framework.database.migration_models import UserSettings
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.user_settings_store import UserSettingsStore
-from framework.extensions import AgentFlowExtension
-from framework.models.settings_patch import SettingsPatch
-from framework.settings import reader, settings_service, tenant_config_service, tenant_config_store
-from framework.settings.reader import DEFAULT_SETTINGS
-from framework.settings.settings_service import SettingsService
+from agentflow_core.content_sources.registry import ExtensionRegistry, LoadedExtension
+from agentflow_core.database.connection import get_current_tenant, parse_database_url, tenant_context
+from agentflow_core.database.migration_models import UserSettings
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.user_settings_store import UserSettingsStore
+from agentflow_core.extensions import AgentFlowExtension
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings import reader, settings_service, tenant_config_service, tenant_config_store
+from agentflow_core.settings.reader import DEFAULT_SETTINGS
+from agentflow_core.settings.settings_service import SettingsService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

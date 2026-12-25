@@ -13,10 +13,10 @@ from PIL import Image
 import pytest
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.budget import funder_runtime
-from framework.context.usage import LLMUsageContext
-from framework.tools import image_generation_service as images
+from agentflow_core.budget import funder_runtime
+from agentflow_core.config.settings import settings
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.tools import image_generation_service as images
 from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -136,18 +136,18 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
 
 
 async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(processing_tenant, monkeypatch):
-    from app.channel_runtime import AgentFlowChannelRuntimeService
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.artifacts.defaults import load_artifact_defaults
-    from framework.attachments import get_attachment_metadata
-    from framework.bootstrap.resource_catalog import sync_resource_defaults
-    from framework.database.connection import get_async_session, get_database
-    from framework.database.migration_models import Agent, Conversation, PersistenceOutbox
-    from framework.models.executable import EventType
-    from framework.slack.turn_handler import SlackAgentTurnHandler
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.attachments import get_attachment_metadata
+    from agentflow_core.bootstrap.resource_catalog import sync_resource_defaults
+    from agentflow_core.bundled.tools.internal import generate_image as image_tool
+    from agentflow_core.database.connection import get_async_session, get_database
+    from agentflow_core.database.migration_models import Agent, Conversation, PersistenceOutbox
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.slack.turn_handler import SlackAgentTurnHandler
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import canonical_test_user_id
-    from tools.internal import generate_image as image_tool
 
     db = await get_database()
     defaults = [item for item in load_artifact_defaults() if item.name == "generated_image"]
@@ -172,7 +172,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
         upload_file=AsyncMock(return_value="attachments/test-output.png"), delete_file=AsyncMock()
     )
     monkeypatch.setattr(image_tool, "generate_image_bytes", provider)
-    monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     events = [
         event
         async for event in image_tool.generate_image.get().run(
@@ -246,10 +246,10 @@ async def test_image_model_runs_only_the_workspace_default(processing_tenant, mo
     """Fails when an image call without a model runs on any model while the workspace has no default image model,
     runs on another model than the default, substitutes another model for an unavailable default, or when the
     workspace default image model can be made unavailable through model availability."""
-    from framework.database.connection import get_async_session
-    from framework.database.migration_models import Agent
-    from framework.tenant_models.model_settings import ModelAccessReferenced
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.database.migration_models import Agent
+    from agentflow_core.tenant_models.model_settings import ModelAccessReferenced
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
     # A chat model stays enabled alongside the image models.

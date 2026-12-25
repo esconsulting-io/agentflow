@@ -1,4 +1,4 @@
-# path: framework/utils/example.py
+# path: agentflow_core/utils/example.py
 from typing import Any
 
 

@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.llm.embedding_dimensions import (
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.llm.embedding_dimensions import (
     EmbeddingCapabilities,
     EmbeddingDimensionError,
     embedding_model_accepts_dimensions,
@@ -50,9 +50,9 @@ def test_unknown_routes_cannot_borrow_runtime_metadata_or_name_capabilities(monk
     ],
 )
 def test_extension_dimensions_belong_only_to_exact_registered_route(capabilities):
-    from framework.extensions import register_platform_model_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.llm.model_registry import ModelSpec, get_model_category, get_supported_embedding_model_ids
+    from agentflow_core.extensions import register_platform_model_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.llm.model_registry import ModelSpec, get_model_category, get_supported_embedding_model_ids
 
     model = "custom-provider/semantic-vectors"
     snapshot = extension_contribution_registry.snapshot()
@@ -115,7 +115,7 @@ async def test_prepare_model_updates_dimension_after_policy_remap() -> None:
 async def test_embedding_requests_use_only_resolved_route_capabilities(
     monkeypatch, resolved_model, expected_width, dimensions, document_type, query_type
 ) -> None:
-    from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
+    from agentflow_core.llm.providers.embeddings import aembedding_with_exact_provider_receipt
 
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small", dimensions=512)
     provider = AsyncMock(return_value=SimpleNamespace(data=[], usage={"prompt_tokens": 1}))

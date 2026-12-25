@@ -12,14 +12,14 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.knowledge_bases import router
-from app.middleware.auth import get_current_user
-from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import search_multiple_kbs
+from agentflow_core.knowledge.search_models import SearchParams
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.knowledge_integration.test_multi_kb_relevance import _BagOfWordsEmbedder
@@ -139,7 +139,7 @@ async def test_populated_language_opt_in_search_index_and_ordinary_settings_are_
             current._initialized = True
             current._embedder = _BagOfWordsEmbedder()
             loaded.append(current)
-        from framework.knowledge.vectordb import pgvector_db
+        from agentflow_core.knowledge.vectordb import pgvector_db
 
         original_connection = pgvector_db.tenant_asyncpg_connection
         plans = []

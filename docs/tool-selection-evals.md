@@ -24,7 +24,7 @@ PYTHON_DOTENV_DISABLED=1 python -m scripts.eval.tool_selection_study capture \
 
 python -m scripts.eval.tool_selection_study plan \
   --baseline-catalog baseline-tools.json --candidate-catalog candidate-tools.json \
-  --dataset-file eval_datasets/local/bundled_tool_selection.json --output study.json
+  --dataset-file agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json --output study.json
 jq '.question_set_request' study.json > selected-question-set.json
 ```
 
@@ -67,7 +67,7 @@ python -m scripts.eval.tool_selection_study run \
   --baseline-origin https://baseline.example.com \
   --candidate-origin https://candidate.example.com \
   --baseline-catalog baseline-tools.json --candidate-catalog candidate-tools.json \
-  --dataset-file eval_datasets/local/bundled_tool_selection.json \
+  --dataset-file agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json \
   --baseline baseline-receipt.json --request-file candidate-request.json \
   --confirm-model-calls --idempotency-key reviewed-tool-study \
   --output tool-study-report.json
@@ -130,7 +130,7 @@ python -m scripts.eval.tool_selection_study compare \
   --baseline-origin https://baseline.example.com \
   --candidate-origin https://candidate.example.com \
   --baseline-catalog baseline-tools.json --candidate-catalog candidate-tools.json \
-  --dataset-file eval_datasets/local/bundled_tool_selection.json \
+  --dataset-file agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json \
   --baseline baseline-receipt.json --candidate-receipt tool-study-report.candidate.json \
   --baseline-traces tool-study-report.baseline-traces.json \
   --candidate-traces tool-study-report.candidate-traces.json --output recomputed.json
@@ -150,7 +150,7 @@ The generic recorded-trace checker remains available independently:
 
 ```sh
 python -m scripts.eval.tool_selection_replay \
-  --dataset-file eval_datasets/local/bundled_tool_selection.json \
+  --dataset-file agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json \
   --trace-file recorded-tool-traces.json --output predicate-replay.json
 ```
 

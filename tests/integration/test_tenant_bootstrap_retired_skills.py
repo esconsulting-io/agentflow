@@ -6,9 +6,9 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
-from framework.database.connection import get_database
-from framework.skills.defaults import load_skill_defaults
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+from agentflow_core.database.connection import get_database
+from agentflow_core.skills.defaults import load_skill_defaults
 from tests.fixtures.skills import build_skill_default
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.usefixtures("owned_tenant")]
@@ -81,7 +81,7 @@ async def test_bootstrap_rejects_missing_tool_for_a_skill_that_must_remain_activ
                 required_tools=("missing_current_tool",),
             )
         )
-        monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_skill_defaults", lambda **_kwargs: defaults)
+        monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.load_skill_defaults", lambda **_kwargs: defaults)
 
     with pytest.raises(TenantBootstrapError, match="Required tools are missing or unavailable: missing_current_tool"):
         await bootstrap_tenant(db)

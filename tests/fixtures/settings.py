@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from framework.models.stored_settings import StoredSettings
-from framework.settings.reader import SettingsDocument
+from agentflow_core.models.stored_settings import StoredSettings
+from agentflow_core.settings.reader import SettingsDocument
 
 
 def user_settings_fixture(overrides: dict[str, Any] | None = None) -> dict[str, Any]:

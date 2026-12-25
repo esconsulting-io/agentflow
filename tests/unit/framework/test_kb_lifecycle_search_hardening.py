@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.source_files import document_id_for_source_identity
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.source_files import document_id_for_source_identity
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -68,7 +68,7 @@ async def test_empty_replacement_removes_previous_chunks_and_persists_outcome(mo
     kb._initialized = True
     # knowledge_base.py binds this at module import, so patch the consuming module.
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service",
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
         lambda _tenant: SimpleNamespace(download_kb_file=AsyncMock(return_value=str(empty_file))),
     )
 
@@ -91,7 +91,7 @@ def test_kb_reranker_uses_configured_model(monkeypatch):
             captured["model"] = model
             captured["top_n"] = top_n
 
-    monkeypatch.setattr("framework.knowledge.rerankers.litellm_reranker.LiteLLMReranker", _FakeReranker)
+    monkeypatch.setattr("agentflow_core.knowledge.rerankers.litellm_reranker.LiteLLMReranker", _FakeReranker)
 
     kb = make_knowledge_base(
         name="kb",

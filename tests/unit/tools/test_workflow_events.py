@@ -5,15 +5,15 @@ from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.plugins.workflow_events import (
+from agentflow_core.bundled.tools.workflows import events
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.workflows import events
 
 
 class _Provider:

@@ -1,0 +1,46 @@
+from typing import Any
+
+from agentflow_core.agents.resource_drafts import ResourceDraftContent, ResourceDraftState
+from agentflow_core.artifacts import ContentEditAction, StateAction, artifact
+
+
+@artifact(
+    required_skills=("resource-authoring",),
+    name="draft_agent",
+    label="Agent draft",
+    icon="group",
+    description="A reviewable, editable agent definition awaiting creation.",
+    content_schema=ResourceDraftContent,
+    state_schema=ResourceDraftState,
+    server_managed_state_keys=(
+        "created",
+        "created_at",
+        "agent_id",
+        "guardrail_id",
+        "knowledge_base_id",
+        "job_id",
+        "assigned",
+    ),
+    content_edit_action=ContentEditAction(
+        summarizer=lambda previous, updated: "User edited the agent draft." if previous != updated else None,
+    ),
+    actions={
+        "created": StateAction(timestamp_key="created_at"),
+        "discarded": StateAction(timestamp_key="discarded_at"),
+    },
+    requires_review=True,
+    review_resolves_on=["created", "discarded"],
+    in_progress_status="Drafting",
+    supports_streaming=False,
+    auto_open="on_output",
+    display_mode="panel",
+    agent=["ResourceAuthorAgent"],
+)
+def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    definition = content.get("definition", {})
+    return {
+        "title": definition.get("label") or definition.get("name") or "Agent draft",
+        "subtitle": definition.get("description"),
+        "details": None,
+        "preview": definition.get("policy", definition.get("description", "")),
+    }

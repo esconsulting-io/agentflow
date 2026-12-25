@@ -8,18 +8,21 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.batch import processor, provider_batch_pricing
-from framework.batch.models import CompletionRequest
-from framework.budget.errors import BudgetLimitReached
-from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.llm import litellm_service as llm
-from framework.llm.billing import provider_charge_plan as charge_plans
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.batch import processor, provider_batch_pricing
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.budget.errors import BudgetLimitReached
+from agentflow_core.budget.funder_policy_changes import (
+    deliver_funder_policy_change,
+    prepare_funder_policy_change_in_session,
+)
+from agentflow_core.config import settings as config
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import provider_charge_plan as charge_plans
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.component.llm.test_litellm_service_core import _resolved_credentials
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -105,7 +108,7 @@ async def _policy_cap(sessions, authority, fence, cap: str):
 
 
 async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the_frozen_snapshot(monkeypatch):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -189,7 +192,7 @@ async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the
 
 
 async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(monkeypatch):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -206,7 +209,7 @@ async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(mo
 
 
 async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
-    from framework.budget import funder_runtime
+    from agentflow_core.budget import funder_runtime
 
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -230,10 +233,10 @@ async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
 
 async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window_plus_margin(monkeypatch):
     """A batch still in flight after the generic 24 h unknown window can still be billed by the provider."""
-    from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
-    from framework.budget import funder_runtime
-    from framework.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
-    from framework.workers import funder_recovery_worker as worker
+    from agentflow_core.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
+    from agentflow_core.workers import funder_recovery_worker as worker
     from tests.integration.test_budget_hold_release import admitted
 
     monkeypatch.setattr(config.settings, "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS", 24)

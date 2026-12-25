@@ -7,9 +7,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, func
 
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, SlackBot, SlackInstallation
-from framework.slack.slack_integration_service import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, SlackBot, SlackInstallation
+from agentflow_core.slack.slack_integration_service import (
     SlackInstallationDisabledError,
     SlackIntegrationService,
 )

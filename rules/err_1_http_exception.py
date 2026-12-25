@@ -21,9 +21,9 @@ RULE = Rule(
     detector=Visitor(check),
     fix=(
         "Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from "
-        "app.api_errors with a specific code registered in framework/error_codes.py, e.g. "
+        "app.api_errors with a specific code registered in agentflow_core/error_codes.py, e.g. "
         "ErrorCode.AGENT_NOT_FOUND. Extensions "
-        "use `define_error_code` from app.extension_api. See docs/api-errors.md."
+        "use `define_error_code` from agentflow_core.app.extension_api. See docs/api-errors.md."
     ),
-    example="app/endpoints/document_viewer.py:102",
+    example="agentflow_core/app/endpoints/document_viewer.py:102",
 )

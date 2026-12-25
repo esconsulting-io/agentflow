@@ -22,20 +22,20 @@ from pydantic import SecretStr
 import pytest
 from sqlalchemy import event, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_mcp_exposure
-from app.mcp_server import delegation
-from app.mcp_server.oauth import routes, upstream
-from app.mcp_server.oauth.tickets import TRANSACTION_TTL_SECONDS, sign_ticket
-from app.middleware.auth import get_current_user
-from config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS, OIDC_LOGIN_SETTINGS, agent_mcp_login_issuer
-from config.settings import settings
-from framework.agent_mcp.tokens import pkce_s256_challenge
-from framework.database.connection import get_async_session, get_database, set_current_tenant, tenant_context
-from framework.database.migration_models import Agent, AgentMcpExposure
-from framework.security.oidc_discovery import OidcDiscoveryCache
-from framework.utils.encryption import get_encryption_service
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.agent_mcp.tokens import pkce_s256_challenge
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_mcp_exposure
+from agentflow_core.app.mcp_server import delegation
+from agentflow_core.app.mcp_server.oauth import routes, upstream
+from agentflow_core.app.mcp_server.oauth.tickets import TRANSACTION_TTL_SECONDS, sign_ticket
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS, OIDC_LOGIN_SETTINGS, agent_mcp_login_issuer
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_async_session, get_database, set_current_tenant, tenant_context
+from agentflow_core.database.migration_models import Agent, AgentMcpExposure
+from agentflow_core.security.oidc_discovery import OidcDiscoveryCache
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

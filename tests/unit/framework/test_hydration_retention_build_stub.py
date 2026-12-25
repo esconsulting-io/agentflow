@@ -10,21 +10,21 @@ import json
 
 import pytest
 
-from framework.agents import hydration_retention
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.hydration_retention import (
+from agentflow_core.agents import hydration_retention
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     evict_tool_results_for_compaction,
     replay_tool_result_evictions,
     stale_tool_results,
 )
-from framework.context.message_roles import MessageRole
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.eviction_stubs import _build_stub, is_active_eviction_stub
-from framework.domain_errors import ToolResultContractError
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.tools.registry import tool_registry
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.eviction_stubs import _build_stub, is_active_eviction_stub
+from agentflow_core.domain_errors import ToolResultContractError
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.tools.registry import tool_registry
 
 _RESULT_SEQ = 2
 
@@ -257,7 +257,7 @@ async def test_metrics_failure_never_changes_a_batch(monkeypatch: pytest.MonkeyP
     def _metrics_failure(*_args, **_kwargs):
         raise RuntimeError("metrics unavailable")
 
-    monkeypatch.setattr("framework.observability.metrics.MetricsClient.get", _metrics_failure)
+    monkeypatch.setattr("agentflow_core.observability.metrics.MetricsClient.get", _metrics_failure)
     history = [*_users("first"), _heavy_result("call_down", "x" * EVICTION_SIZE_THRESHOLD), *_users("a", "b", "c")]
 
     assert await _compaction_batch(history, monkeypatch) == [("conv_batch", None, _RESULT_SEQ)]

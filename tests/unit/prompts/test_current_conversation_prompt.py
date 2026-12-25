@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import set_conversation_id
-from framework.prompts.builtins.dynamic.current_conversation import PROMPT as current_conversation
+from agentflow_core.context.tool_context import set_conversation_id
+from agentflow_core.prompts.builtins.dynamic.current_conversation import PROMPT as current_conversation
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.usefixtures("cleared_request_context")

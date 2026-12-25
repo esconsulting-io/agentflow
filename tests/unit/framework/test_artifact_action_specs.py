@@ -15,7 +15,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 import pytest
 
-from framework.artifacts import (
+from agentflow_core.artifacts import (
     ArtifactBackendActionRoute,
     EventAction,
     StateAction,
@@ -28,8 +28,8 @@ from framework.artifacts import (
     get_event_schema,
     get_state_schema,
 )
-from framework.artifacts.defaults import _DEFAULTS
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.defaults import _DEFAULTS
+from agentflow_core.artifacts.specs import (
     _CONTENT_SCHEMAS,
     _EVENT_ACTIONS,
     _EVENT_FOLLOW_UP_ACTIONS,
@@ -37,7 +37,7 @@ from framework.artifacts.specs import (
     _STATE_SCHEMAS,
     _TOOL_ACTIONS,
 )
-from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
+from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
 
 def _backend_routes(*action_names: str) -> dict[str, ArtifactBackendActionRoute]:

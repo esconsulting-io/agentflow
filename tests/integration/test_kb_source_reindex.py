@@ -13,25 +13,25 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import refresh
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch import refresh
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     BatchJobAlreadyExists,
     defer_processing_job,
     get_status,
     mark_failed,
     mark_processing,
 )
-from framework.batch.processor import process_kb_index_job
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_async_session, get_database
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.base import Document
-from framework.knowledge.chunking import BaseChunker
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.knowledge_base import clear_shared_embedders_for_testing
-from framework.knowledge.source_files import SourceVersion, read_source_file_page
+from agentflow_core.batch.processor import process_kb_index_job
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.chunking import BaseChunker
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.knowledge_base import clear_shared_embedders_for_testing
+from agentflow_core.knowledge.source_files import SourceVersion, read_source_file_page
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.test_kb_source_ingestion import _failed_sources, _publish, _register, _source
@@ -60,12 +60,12 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     from pptx import Presentation
     from pptx.util import Inches
 
-    from framework.document_parsing import slide_archive
-    from framework.knowledge import source_text
-    from framework.knowledge.source_text import SourceTextReference
-    from framework.knowledge.sources import slide_deck
-    from framework.knowledge.sources.pptx import read_powerpoint
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.document_parsing import slide_archive
+    from agentflow_core.knowledge import source_text
+    from agentflow_core.knowledge.source_text import SourceTextReference
+    from agentflow_core.knowledge.sources import slide_deck
+    from agentflow_core.knowledge.sources.pptx import read_powerpoint
+    from agentflow_core.llm.litellm_service import LiteLLMService
     from tests.fixtures.pdf_documents import Page, Text, build_pdf
 
     kb, database = source_kb
@@ -175,8 +175,8 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     async def forbid_model_call(*_args, **_kwargs):
         raise AssertionError("PowerPoint rebuild must not call an image or enrichment model")
 
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("agentflow_core.batch.refresh.get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(source_text, "get_s3_service", lambda _tenant: store)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
@@ -306,8 +306,8 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
             path.write_bytes(contents[source.document_id])
             return str(path)
 
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: Store())
-    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("agentflow_core.batch.refresh.get_s3_service", lambda _tenant: Store())
     job_id = None
 
     async def embed(_self, texts, batch_size=256):
@@ -573,8 +573,8 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
         embeddings.extend(texts)
         return [[0.1] * 1536 for _ in texts]
 
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: Store())
-    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: Store())
+    monkeypatch.setattr("agentflow_core.batch.refresh.get_s3_service", lambda _tenant: Store())
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     save_results = refresh.save_results
     interrupted_claims = []

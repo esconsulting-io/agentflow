@@ -25,7 +25,7 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 2. Before acknowledging, ingress saves a durable request. HTTP events/interactions use the existing outbox to hand off; slash commands queue directly. Both transports use the existing leased batch worker's `slack_turn` operation for agent execution.
 3. The worker rechecks the installation and the linked or verified workspace-member identity, then invokes the shared `AgentFlowChannelRuntimeService` and the standard chat execution path. Bot charging and tenant limits remain enforced; see [workspace access](slack-workspace-access.md). Receipt and job identities prevent duplicate callbacks from starting another turn.
 
-Slack and Teams use `framework.channels.ChannelRuntimeRequest` and the app-owned
+Slack and Teams use `agentflow_core.channels.ChannelRuntimeRequest` and the app-owned
 `AgentFlowChannelRuntimeService` for canonical human actor, tenant funding, bot charging and native turn admission.
 The channel integration still owns signature verification, installation/user linking and output delivery: Slack
 renders rich public events and files; Teams sends completed visible text. Neither the runtime contract nor reporting
@@ -159,7 +159,7 @@ Slack's native Markdown rendering handles bold, lists, links, and code in buffer
 
 Run the normal background worker for the batch and persistence outbox operations. No additional agent-specific worker or feature flag is required.
 
-For Socket Mode, run `python scripts/run_slack_socket_worker.py` separately from web replicas. It discovers tenants using the normal tenant discovery rules and opens a connection per active bot with an app-level token. Profile/credential updates replace that bot's connection; disabling it stops the connection. The process accepts requests durably and does not initialize a second agent runtime.
+For Socket Mode, run `python agentflow_core/scripts/run_slack_socket_worker.py` separately from web replicas. It discovers tenants using the normal tenant discovery rules and opens a connection per active bot with an app-level token. Profile/credential updates replace that bot's connection; disabling it stops the connection. The process accepts requests durably and does not initialize a second agent runtime.
 
 Shared settings remain `SLACK_EVENT_MAX_AGE_SECONDS`, `SLACK_BROAD_MENTION_POLICY`, `SLACK_SOCKET_MODE_CONCURRENCY` (callback admission), `SLACK_SOCKET_MODE_RECONNECT_DELAY_SECONDS`, and `SLACK_SOCKET_MODE_TENANT_DISCOVERY_INTERVAL_SECONDS`. Store app secrets in the bot binding, rather than deployment environment variables. `SLACK_SIGNING_SECRET` and `SLACK_EVENT_TENANTS` remain specific to the original shared callback routes. Explicit tenant callback routes do not scan other tenants.
 
@@ -182,7 +182,7 @@ Tenant and bot discovery retries twice at `SLACK_SOCKET_MODE_TENANT_DISCOVERY_IN
 Reference command:
 
 ```bash
-uv run python scripts/run_slack_socket_worker.py
+uv run python agentflow_core/scripts/run_slack_socket_worker.py
 ```
 
 ## Local Sandbox Flow

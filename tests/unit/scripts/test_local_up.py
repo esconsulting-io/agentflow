@@ -57,11 +57,12 @@ def checkout(tmp_path):
     (tmp_path / "scripts").mkdir()
     for name in ("local_up.py", "local_dev.py"):
         shutil.copy(REPO / "scripts" / name, tmp_path / "scripts" / name)
-    (tmp_path / "scripts/migrate_tenants.py").touch()
-    (tmp_path / "scripts/create_tenant_bucket.py").touch()
-    (tmp_path / "main.py").write_text(API)
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config/uvicorn_logging.json").write_text('{"version": 1}')
+    (tmp_path / "agentflow_core/scripts").mkdir(parents=True)
+    (tmp_path / "agentflow_core/scripts/migrate_tenants.py").touch()
+    (tmp_path / "agentflow_core/scripts/create_tenant_bucket.py").touch()
+    (tmp_path / "agentflow_core/main.py").write_text(API)
+    (tmp_path / "agentflow_core/config").mkdir()
+    (tmp_path / "agentflow_core/config/uvicorn_logging.json").write_text('{"version": 1}')
     installed = tmp_path / "web/node_modules/.pnpm/lock.yaml"
     installed.parent.mkdir(parents=True)
     installed.write_text("lock")

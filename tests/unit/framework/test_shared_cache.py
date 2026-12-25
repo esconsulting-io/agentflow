@@ -21,14 +21,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.utils import local_ttl_cache as local_ttl_cache_module, shared_cache as shared_cache_module
-from framework.utils.shared_cache import SharedCache, _emit_metric
+from agentflow_core.utils import local_ttl_cache as local_ttl_cache_module, shared_cache as shared_cache_module
+from agentflow_core.utils.shared_cache import SharedCache, _emit_metric
 
 
 @pytest.fixture()
 def _no_redis(monkeypatch):
     """Force ``REDIS_URL`` to be None so SharedCache takes the local path."""
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
     yield
@@ -344,7 +344,7 @@ async def test_shared_cache_malformed_redis_json_is_a_cache_miss(_mock_metrics_c
 
 def test_emit_metric_swallows_metrics_client_errors():
     with patch(
-        "framework.observability.metrics.MetricsClient.get",
+        "agentflow_core.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
         _emit_metric("test", hit=True, backend="redis")

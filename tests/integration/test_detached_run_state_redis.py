@@ -8,15 +8,15 @@ import uuid
 import pytest
 from redis.exceptions import ResponseError
 
-from framework.execution import detached_run_state
-from framework.utils import redis_pool
+from agentflow_core.execution import detached_run_state
+from agentflow_core.utils import redis_pool
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
 async def detached_redis(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", os.environ["BUDGET_TEST_REDIS_URL"])
     redis_pool.reset_shared_redis()

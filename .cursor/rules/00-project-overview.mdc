@@ -17,11 +17,11 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 ## Directory Structure
 
 ```
-main.py                    # Entry point (thin shim, imports app from app/asgi.py)
-app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
-app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
-app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public-route middleware
-app/schemas/               # Shared API request/response schemas not owned by a single router
+main.py                    # Entry point (thin shim, imports app from agentflow_core/app/asgi.py)
+agentflow_core/app/asgi.py                # Actual FastAPI app creation, CORS, middleware, router mounting
+agentflow_core/app/lifespan.py            # Application lifecycle: startup/shutdown, worker init
+agentflow_core/app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public-route middleware
+agentflow_core/app/schemas/               # Shared API request/response schemas not owned by a single router
 agents/                    # Agent implementations
   main_agent.py            # MainAgent — central orchestrator
   research_agent.py        # ResearchAgent — research tasks
@@ -65,7 +65,7 @@ tools/                     # Bundled tools organized by domain
   mentions/, workflows/    # Entity references and workflows
   internal/                # Framework runtime tools
 
-app/endpoints/             # FastAPI route handlers
+agentflow_core/app/endpoints/             # FastAPI route handlers
   knowledge_bases/         # KB sub-package
 skills/                    # Prompt-based agent playbooks
 config/                    # Settings, search/chunking defaults
@@ -80,19 +80,19 @@ knowledge_bases/           # Top-level KB data files
 
 ### Multi-Tenant Database
 **Database-per-tenant architecture** — not single database:
-- `framework/database/tenant_registry.py` — process-local tenant engine and session lifecycle
-- `framework/database/tenant_provisioning.py` — provisioning flow
-- `scripts/migrate_tenants.py` — canonical tenant-aware migration runner
+- `agentflow_core/database/tenant_registry.py` — process-local tenant engine and session lifecycle
+- `agentflow_core/database/tenant_provisioning.py` — provisioning flow
+- `agentflow_core/scripts/migrate_tenants.py` — canonical tenant-aware migration runner
 - `docker/postgres-init/02_create_tenant_databases.sh` — init-time tenant DB creation
 - Migrations reset to `0001_baseline_schema.py` (old migration 002 no longer exists)
 
 ### Agent Registration
-**Factory pattern** — `agents/__init__.py` discovers decorated agent modules and registers them via `AgentFactory.register_implementation()`. This replaces the old decorator-only registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities, parents), but discovery/factory registration is what makes a class available at runtime.
+**Factory pattern** — `agentflow_core/bundled/agents/__init__.py` discovers decorated agent modules and registers them via `AgentFactory.register_implementation()`. This replaces the old decorator-only registration. The `@sub_agent` decorator is still used for configuration (system prompt, capabilities, parents), but discovery/factory registration is what makes a class available at runtime.
 
 ### Deployment (Production)
 - **Container services** from one image: API (`WORKER_MODE=web`), a background worker (`WORKER_MODE=worker`), and an
   optional Slack Socket Mode worker. See `docs/deployment.md`.
-- **Migration task** — runs `scripts/migrate_tenants.py` from the same image before the services roll. Use a
+- **Migration task** — runs `agentflow_core/scripts/migrate_tenants.py` from the same image before the services roll. Use a
   strict-maintenance rollout (stop services first) unless every migration is proven safe against the running
   revision.
 - **Startup DB policy** — startup requires `DATABASE_URL` or the complete `AURORA_*` set; only
@@ -101,8 +101,8 @@ knowledge_bases/           # Top-level KB data files
   pre-warming without leaking tenant `ContextVar` state into background tasks.
 - **PostgreSQL** with the pgvector extension (`DATABASE_URL`, or `AURORA_*` for an Aurora cluster)
 - **Redis** — caching and pub/sub
-- **DataDog** — APM tracing and metrics (`framework/observability/`)
-- **Auth0** — authentication middleware (`app/middleware/`)
+- **DataDog** — APM tracing and metrics (`agentflow_core/observability/`)
+- **Auth0** — authentication middleware (`agentflow_core/app/middleware/`)
 - **Nginx** — reverse proxy (Docker profiles)
 - **CI**: GitHub Actions, Python 3.11
 
@@ -121,7 +121,7 @@ datadog-agent   # APM (profile: observability)
 ```bash
 # Local development (no Docker)
 uv sync --locked
-uv run python -m uvicorn main:app --reload --port 8000
+uv run python -m uvicorn agentflow_core.main:app --reload --port 8000
 
 # Docker development with PostgreSQL + Redis
 make dev-db

@@ -72,7 +72,7 @@ def main() -> None:
     parser.add_argument("--path-prefix", action="append", help="Route prefix to include; repeat for multiple families")
     args = parser.parse_args()
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     schema = build_openapi_schema(app, args.path_prefix or "/api/v1")
     args.output.parent.mkdir(parents=True, exist_ok=True)

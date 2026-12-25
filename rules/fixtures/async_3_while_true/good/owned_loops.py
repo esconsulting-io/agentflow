@@ -1,5 +1,5 @@
-# path: framework/tools/example_ticker.py
-from framework.utils.async_tasks import every
+# path: agentflow_core/tools/example_ticker.py
+from agentflow_core.utils.async_tasks import every
 
 
 async def tick(emit) -> None:

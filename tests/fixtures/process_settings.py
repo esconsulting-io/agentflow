@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from config.settings import Settings, settings
+from agentflow_core.config.settings import Settings, settings
 
 
 def configure_process_settings(monkeypatch: Any, **overrides: Any) -> Settings:

@@ -9,9 +9,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.artifacts.defaults import artifact_id_for
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.skills.defaults import skill_id_for
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.skills.defaults import skill_id_for
 
 AUTHORING_SKILL_NAMES = ("artifact-authoring", "skill-authoring", "tool-authoring")
 AUTHORING_ARTIFACT_TYPES = ("draft_artifact_renderer", "draft_skill", "draft_tool")

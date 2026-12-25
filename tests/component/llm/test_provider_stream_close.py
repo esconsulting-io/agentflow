@@ -8,7 +8,7 @@ import httpx
 from openai import AsyncOpenAI
 import pytest
 
-from framework.llm.provider_stream import _LLMSlotStream
+from agentflow_core.llm.provider_stream import _LLMSlotStream
 
 pytestmark = [pytest.mark.asyncio]
 

@@ -8,11 +8,11 @@ import json
 import os
 from pathlib import Path
 
-from framework.database.connection import close_database, tenant_context
-from framework.evals.actor import eval_actor_identity
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.identity.principal import local_dev_principal_ref
-from framework.wiki import (
+from agentflow_core.database.connection import close_database, tenant_context
+from agentflow_core.evals.actor import eval_actor_identity
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.identity.principal import local_dev_principal_ref
+from agentflow_core.wiki import (
     WikiPageExists,
     delete_wiki_page,
     get_wiki_page,
@@ -21,7 +21,9 @@ from framework.wiki import (
     validate_wiki_page_path,
 )
 
-_DEFAULT_ENVIRONMENT_FILE = Path(__file__).resolve().parents[2] / "eval_environments" / "demo" / "ENVIRONMENT.json"
+_DEFAULT_ENVIRONMENT_FILE = (
+    Path(__file__).resolve().parents[2] / "agentflow_core/bundled/eval_environments" / "demo" / "ENVIRONMENT.json"
+)
 
 
 def _load_wiki_pages(environment_file: Path) -> dict[str, str]:

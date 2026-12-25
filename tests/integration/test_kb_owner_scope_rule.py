@@ -18,12 +18,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.database import connection as database_connection
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge import knowledge_base_scope_service
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.app.endpoints.knowledge_bases import authorization as kb_authorization, list_get as kb_catalog
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.database import connection as database_connection
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge import knowledge_base_scope_service
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.migration_operations import apply_revision_operation
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_scoped_kb_ownership_migration import _alembic, _disposable_migration_database

@@ -10,21 +10,21 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.agent_build_snapshot import AgentBuildSnapshot
-from framework.agents.agent_factory import AgentFactory
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.models.agent_models import AgentConfig
-from framework.models.tool_data import ToolData
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_build_snapshot import AgentBuildSnapshot
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 
 @pytest.fixture(autouse=True)
 def _execution_catalog(monkeypatch):
     async def snapshot(db, root_id, **_kwargs):
-        from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+        from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
 
         config = await db.get_agent(root_id)
         assignments = await get_active_agent_tool_assignments(db, [root_id]) if isinstance(config, AgentConfig) else {}
@@ -32,7 +32,7 @@ def _execution_catalog(monkeypatch):
             {root_id: config}, assignments, {root_id: ()}, {root_id: []}, {}, {root_id: []}, {root_id: {}}
         )
 
-    monkeypatch.setattr("framework.agents.agent_factory.load_agent_build_snapshot", snapshot)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.load_agent_build_snapshot", snapshot)
 
 
 class FactoryGateAgent(Agent):
@@ -52,7 +52,7 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
 
         with (
             patch(
-                "framework.agents.agent_factory.get_database",
+                "agentflow_core.agents.agent_factory.get_database",
                 new=AsyncMock(return_value=mock_db),
             ),
             patch.object(AgentFactory, "ensure_implementations_registered", return_value=None),
@@ -66,8 +66,8 @@ async def test_create_from_db_raises_on_missing_system_agent_implementation():
 
 
 def test_register_agent_implementations_uses_decorator_names():
-    from agents import register_agent_implementations
-    from agents.main_agent import MainAgent
+    from agentflow_core.bundled.agents import register_agent_implementations
+    from agentflow_core.bundled.agents.main_agent import MainAgent
 
     original_implementations = AgentFactory.list_implementations()
     try:
@@ -175,8 +175,8 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
     chat-surface tool catalogues) depends on root agents preceding sub-agents
     and the rest being deterministic.
     """
-    from agents import register_agent_implementations
-    from framework.agents.sub_agent import SubAgent
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.bundled.agents import register_agent_implementations
 
     original_implementations = AgentFactory.list_implementations()
     try:
@@ -221,11 +221,11 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
         AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
 
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_database",
+            "agentflow_core.agents.agent_factory.get_database",
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "agentflow_core.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -237,11 +237,11 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             ),
         )
         monkeypatch.setattr(
-            "framework.tools.assigned_catalog.resolve_assigned_tools",
+            "agentflow_core.tools.assigned_catalog.resolve_assigned_tools",
             AsyncMock(return_value=([normal_tool], [normal_tool])),
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
+            "agentflow_core.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
         )
 
@@ -257,7 +257,7 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
 
 @pytest.mark.asyncio
 async def test_load_tool_config_overrides_disables_tools_with_malformed_policy(monkeypatch):
-    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     for name in ("send_email", "approval_calc", "unsafe_tool", "string_timeout", "short_timeout", "bad_shape"):
         tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
@@ -285,7 +285,7 @@ async def test_load_tool_config_overrides_disables_tools_with_malformed_policy(m
 
 @pytest.mark.asyncio
 async def test_catalog_approval_defaults_load_before_assignment_overrides(monkeypatch):
-    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     for name in ("send_email", "approval_calc", "short_timeout", "bad_shape"):
         tool_manager.register_tool(Tool(name=name, description="Policy fixture", func=lambda: None))
@@ -352,7 +352,7 @@ def test_sub_agent_approval_config_rejects_falsey_non_object_metadata():
 
 @pytest.mark.asyncio
 async def test_load_tool_config_overrides_fails_closed_on_db_failure(monkeypatch):
-    monkeypatch.setattr("framework.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)
     tool_manager = ToolManager("policy-test")
     agent = SimpleNamespace(tool_manager=tool_manager)
     mock_db = SimpleNamespace(get_agent_tool_configs=AsyncMock(side_effect=RuntimeError("db unavailable")))
@@ -426,11 +426,11 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         AgentFactory.register_implementation("FactoryGateAgent", FactoryGateAgent)
 
         monkeypatch.setattr(
-            "framework.agents.agent_factory.get_database",
+            "agentflow_core.agents.agent_factory.get_database",
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "agentflow_core.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
@@ -442,11 +442,11 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             ),
         )
         monkeypatch.setattr(
-            "framework.tools.assigned_catalog.resolve_assigned_tools",
+            "agentflow_core.tools.assigned_catalog.resolve_assigned_tools",
             assignment_resolver,
         )
         monkeypatch.setattr(
-            "framework.agents.agent_factory.AgentFactory.ensure_implementations_registered",
+            "agentflow_core.agents.agent_factory.AgentFactory.ensure_implementations_registered",
             lambda: None,
         )
 
@@ -466,8 +466,8 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
 
 
 def test_discovery_through_package_alias_returns_same_agent_classes(monkeypatch):
-    import agents
-    from framework.agents.discovery import discover_agent_implementations
+    from agentflow_core.agents.discovery import discover_agent_implementations
+    import agentflow_core.bundled.agents as agents
 
     monkeypatch.setitem(sys.modules, "legacy_agents", agents)
     canonical = discover_agent_implementations(agents.__name__)

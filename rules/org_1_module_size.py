@@ -20,10 +20,10 @@ RULE = Rule(
     metric=MAX_MODULE_LINES,
     # The ORM schema mirror grows with every table, column and index the migrations add, and the schema-drift gate
     # requires it to declare them all.
-    scope=PRODUCTION.but(exclude=["framework/database/migration_models.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/database/migration_models.py"]),
     fix=(
         f"Keep modules at or below {MAX_MODULE_LINES} lines. Move a cohesive group of functions or classes into "
         "a sibling module."
     ),
-    example="framework/utils/async_tasks.py:1",
+    example="agentflow_core/utils/async_tasks.py:1",
 )

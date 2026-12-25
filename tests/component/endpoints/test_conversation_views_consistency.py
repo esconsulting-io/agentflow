@@ -8,25 +8,25 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import conversation_inspection, conversations
-from framework.context.turn_input import (
+from agentflow_core.app.endpoints import conversation_inspection, conversations
+from agentflow_core.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
 )
-from framework.conversations import history_rebuilder
-from framework.conversations.history_reads import ConversationHistoryReader
-from framework.database.base import ConversationData, ConversationPartData
-from framework.database.conversation_timeline_store import ConversationTimelineData
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.conversations.history_reads import ConversationHistoryReader
+from agentflow_core.database.base import ConversationData, ConversationPartData
+from agentflow_core.database.conversation_timeline_store import ConversationTimelineData
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 @pytest.fixture(autouse=True)
 def _isolate_views_history_cache(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None, raising=False)
-    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+    from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     for module in (conversations, conversation_inspection):
         monkeypatch.setattr(

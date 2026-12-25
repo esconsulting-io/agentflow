@@ -10,8 +10,8 @@ RULE = Rule(
     title="pagination in Python",
     mode="block",
     detector=Visitor(_qry.python_pagination),
-    scope=Scope(include=("app/endpoints/**",), exclude=PRODUCTION.exclude),
+    scope=Scope(include=("agentflow_core/app/endpoints/**",), exclude=PRODUCTION.exclude),
     fix=("Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return."),
-    example="framework/agent_mcp/run_service.py:201",
+    example="agentflow_core/agent_mcp/run_service.py:201",
     rationale=("Slicing after loading reads every row on every page."),
 )

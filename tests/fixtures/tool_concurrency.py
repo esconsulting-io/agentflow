@@ -12,8 +12,8 @@ from uuid import uuid4
 
 from redis.asyncio import Redis
 
-from config import settings
-from framework.execution import tool_concurrency as capacity
+from agentflow_core.config import settings
+from agentflow_core.execution import tool_concurrency as capacity
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 

@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BedrockCredentialPayload,
     BedrockModelDiscovery,
@@ -46,7 +46,7 @@ async def test_bedrock_api_key_inventory_failure_is_typed_as_upstream_error(monk
     )
 
     with monkeypatch.context() as scoped:
-        scoped.setattr("framework.llm.providers.bedrock_access.create_http_client", lambda **_kwargs: Client())
+        scoped.setattr("agentflow_core.llm.providers.bedrock_access.create_http_client", lambda **_kwargs: Client())
         with pytest.raises(BedrockModelDiscoveryError, match="HTTP 503") as raised:
             await discovery.discover_from_payload(credentials)
 
@@ -64,7 +64,9 @@ async def test_bedrock_api_key_transport_timeout_is_gateway_timeout(monkeypatch)
         async def get(self, *_args, **_kwargs):
             raise httpx.ReadTimeout("timed out")
 
-    monkeypatch.setattr("framework.llm.providers.bedrock_access.create_http_client", lambda **_kwargs: TimedOutClient())
+    monkeypatch.setattr(
+        "agentflow_core.llm.providers.bedrock_access.create_http_client", lambda **_kwargs: TimedOutClient()
+    )
     credentials = BedrockCredentialPayload(auth_mode=BEDROCK_AUTH_MODE_API_KEY, aws_region="us-west-2", api_key="key")
 
     with pytest.raises(BedrockModelDiscoveryError, match="timed out") as exc_info:

@@ -1,7 +1,7 @@
 """Minimal extension-owned model policy used by control-catalog migration tests."""
 
-from framework.extensions import AgentFlowExtension, register_platform_model_policy
-from framework.llm.model_registry import ModelSpec
+from agentflow_core.extensions import AgentFlowExtension, register_platform_model_policy
+from agentflow_core.llm.model_registry import ModelSpec
 
 EXTENSION_MODEL_ID = "openai/extension-owned-model-v1"
 EXTENSION_ID = "test-control-catalog"

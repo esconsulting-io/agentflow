@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.conversation_scope import ConversationCreationScope
+from agentflow_core.conversation_scope import ConversationCreationScope
 
 
 @pytest.mark.parametrize(

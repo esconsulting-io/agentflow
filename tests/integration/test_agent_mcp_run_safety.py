@@ -13,12 +13,12 @@ from pydantic import SecretStr
 import pytest
 from sqlalchemy import text
 
-from app.mcp_server import delegation
-from app.mcp_server.oauth.upstream import UpstreamDelegationError, UpstreamTokens, UpstreamUser
-from framework.agent_mcp.run_service import finish_run, run_request_key, start_or_reuse_run
-from framework.database.connection import get_async_session, set_current_tenant, tenant_context
-from framework.database.migration_models import Agent, AgentMcpExposure, AgentMcpGrant
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.agent_mcp.run_service import finish_run, run_request_key, start_or_reuse_run
+from agentflow_core.app.mcp_server import delegation
+from agentflow_core.app.mcp_server.oauth.upstream import UpstreamDelegationError, UpstreamTokens, UpstreamUser
+from agentflow_core.database.connection import get_async_session, set_current_tenant, tenant_context
+from agentflow_core.database.migration_models import Agent, AgentMcpExposure, AgentMcpGrant
+from agentflow_core.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -239,12 +239,17 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
     from fastapi import FastAPI, HTTPException
     import httpx
 
-    from app.mcp_server.oauth import routes, upstream
-    from app.middleware.auth import principals as auth_principals, routing as auth_routing
-    from config.settings import AUTH_CLAIM_NAMESPACE, settings
-    from framework.agent_mcp.tokens import hash_opaque_token, new_opaque_token, pkce_s256_challenge, verify_access_token
-    from framework.identity.authorization import scope_values_include_scope
-    from framework.knowledge.access_policy import can_read_knowledge_base
+    from agentflow_core.agent_mcp.tokens import (
+        hash_opaque_token,
+        new_opaque_token,
+        pkce_s256_challenge,
+        verify_access_token,
+    )
+    from agentflow_core.app.mcp_server.oauth import routes, upstream
+    from agentflow_core.app.middleware.auth import principals as auth_principals, routing as auth_routing
+    from agentflow_core.config.settings import AUTH_CLAIM_NAMESPACE, settings
+    from agentflow_core.identity.authorization import scope_values_include_scope
+    from agentflow_core.knowledge.access_policy import can_read_knowledge_base
     from tests.fixtures.principals import authenticated_principal_fixture
 
     base_url = "https://api.agentflow.test"
@@ -309,9 +314,9 @@ async def test_mcp_token_issuance_uses_current_authority_and_preserves_retryable
 
     monkeypatch.setattr(upstream, "upstream_transport", httpx.MockTransport(auth0))
     monkeypatch.setattr(auth_routing, "verify_token_for_request", verify)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.upstream.verify_token_for_request", verify)
     monkeypatch.setattr(auth_principals, "build_user_principal", build)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.upstream.build_user_principal", build)
     request_data = {"grant_type": grant_type, "client_id": "safety-client", "resource": f"{base_url}/mcp/x/{public_id}"}
     if grant_type == "authorization_code":
         request_data.update(code=code, redirect_uri="http://localhost/callback", code_verifier=verifier)
@@ -382,10 +387,10 @@ async def test_exposure_expansion_never_widens_existing_consent(
     import httpx
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
-    from app.mcp_server import routes
-    from app.mcp_server.server import agent_mcp_server
-    from config.settings import settings
-    from framework.agent_mcp.tokens import mint_access_token
+    from agentflow_core.agent_mcp.tokens import mint_access_token
+    from agentflow_core.app.mcp_server import routes
+    from agentflow_core.app.mcp_server.server import agent_mcp_server
+    from agentflow_core.config.settings import settings
     from tests.fixtures.principals import authenticated_principal_fixture
 
     base_url = "https://api.agentflow.test"
@@ -428,13 +433,13 @@ async def test_exposure_expansion_never_widens_existing_consent(
         return False
 
     monkeypatch.setattr(routes, "build_user_principal", user_principal)
-    monkeypatch.setattr("app.endpoints.shared.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.endpoints.request_context.resolve_request_tool_context_admin", is_admin)
-    monkeypatch.setattr("app.mcp_server.routes.resolve_request_tool_context_admin", is_admin)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.resolve_request_tool_context_admin", is_admin)
+    monkeypatch.setattr("agentflow_core.app.endpoints.shared.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.endpoints.request_context.resolve_request_tool_context_admin", is_admin)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.routes.resolve_request_tool_context_admin", is_admin)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.routes.resolve_request_tool_context_admin", is_admin)
     resource = f"{base_url}/mcp/x/{row.public_id}"
     token, _ = mint_access_token(
         resource=resource,
@@ -484,10 +489,10 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
     from fastapi import FastAPI
     import httpx
 
-    from app.endpoints import agent_mcp_exposure
-    from app.middleware.auth import get_current_user
-    from config.settings import settings
-    from framework.utils.principal_ref import PrincipalRef
+    from agentflow_core.app.endpoints import agent_mcp_exposure
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.config.settings import settings
+    from agentflow_core.utils.principal_ref import PrincipalRef
     from tests.fixtures.principals import authenticated_principal_fixture
 
     foreign_id = str(uuid4())
@@ -526,7 +531,7 @@ async def test_connected_apps_api_lists_and_revokes_only_the_signed_in_users_gra
         identity=PrincipalRef(provider="auth0", issuer=issuer, subject=grant.user_id, kind="human"),
         tenant_name=grant.tenant,
     )
-    from app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
 
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -700,7 +705,7 @@ async def test_legacy_grant_migration_preserves_current_capabilities_and_offline
 
 
 async def test_expired_run_lease_fences_old_owner_without_replaying_uncertain_side_effects(grant: Grant) -> None:
-    from framework.agent_mcp.run_service import get_run, maintain_runs, renew_run_lease
+    from agentflow_core.agent_mcp.run_service import get_run, maintain_runs, renew_run_lease
 
     owner_a, owner_b = str(uuid4()), str(uuid4())
     key_a, key_b = uuid4().hex, uuid4().hex
@@ -742,7 +747,7 @@ async def test_expired_run_lease_fences_old_owner_without_replaying_uncertain_si
 
 
 async def test_run_retention_is_bounded_and_preserves_live_and_uncertain_request_identities(grant: Grant) -> None:
-    from framework.agent_mcp.run_service import maintain_runs
+    from agentflow_core.agent_mcp.run_service import maintain_runs
 
     for _ in range(3):
         run, _ = await start_or_reuse_run(grant_id=grant.id, request_key=uuid4().hex, conversation_id=None)
@@ -815,7 +820,7 @@ async def test_run_lease_upgrade_gives_existing_workers_grace_without_failing_th
 async def test_run_owner_cannot_renew_or_finish_after_lease_expires_during_row_lock_wait(grant: Grant, operation: str):
     import asyncio
 
-    from framework.agent_mcp.run_service import renew_run_lease
+    from agentflow_core.agent_mcp.run_service import renew_run_lease
 
     owner = str(uuid4())
     run, _ = await start_or_reuse_run(grant_id=grant.id, request_key=uuid4().hex, conversation_id=None, owner_id=owner)

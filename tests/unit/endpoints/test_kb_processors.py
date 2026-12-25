@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases.processors import (
+from agentflow_core.app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     parse_field_alphas,
     parse_url_patterns,
@@ -16,7 +16,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_website_crawl_config,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 
 
 def test_parse_url_patterns_preserves_exact_values() -> None:
@@ -99,11 +99,11 @@ async def test_embedding_model_validation_rejects_whitespace_without_policy_look
 ) -> None:
     validator = AsyncMock()
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.validate_tenant_embedding_model",
+        "agentflow_core.llm.tenant_resolution.validate_tenant_embedding_model",
         validator,
     )
     monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
+        "agentflow_core.app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
         validator,
     )
 
@@ -121,11 +121,11 @@ async def test_embedding_model_validation_maps_tenant_policy_errors() -> None:
     validator = AsyncMock(side_effect=TenantModelPolicyError("model unavailable"))
     with (
         patch(
-            "framework.llm.tenant_resolution.validate_tenant_embedding_model",
+            "agentflow_core.llm.tenant_resolution.validate_tenant_embedding_model",
             validator,
         ),
         patch(
-            "app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
+            "agentflow_core.app.endpoints.knowledge_bases.processors.validate_tenant_embedding_model",
             validator,
         ),
         pytest.raises(HTTPException) as exc,
@@ -174,7 +174,7 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
         raise AssertionError("duplicate lookup should not run before request-shape validation")
 
     monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.processors.knowledge_base_name_exists",
+        "agentflow_core.app.endpoints.knowledge_bases.processors.knowledge_base_name_exists",
         _unexpected_lookup,
     )
 
@@ -212,10 +212,10 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_stored(
     model_id: str, output_vector_size: int | None, reason: str
 ) -> None:
-    from framework.extensions import register_platform_model_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.llm.embedding_dimensions import EmbeddingCapabilities
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.extensions import register_platform_model_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.llm.embedding_dimensions import EmbeddingCapabilities
+    from agentflow_core.llm.model_registry import ModelSpec
 
     snapshot = extension_contribution_registry.snapshot()
     try:
@@ -246,7 +246,7 @@ async def test_embedding_model_validation_rejects_model_whose_vectors_cannot_be_
 
 
 async def test_embedding_model_validation_accepts_every_supported_catalog_model() -> None:
-    from framework.llm.model_registry import get_supported_embedding_model_ids
+    from agentflow_core.llm.model_registry import get_supported_embedding_model_ids
 
     for model_id in get_supported_embedding_model_ids():
         await resolve_kb_embedding_model(model_id, None)
@@ -254,9 +254,9 @@ async def test_embedding_model_validation_accepts_every_supported_catalog_model(
 
 @pytest.mark.parametrize("model,known", [("vertex_ai/text-embedding-004", True), ("other/text-embedding-004", False)])
 async def test_declared_legacy_embedding_route_keeps_width_without_provider_borrowing(model, known):
-    from framework.extensions import register_platform_model_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.extensions import register_platform_model_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.llm.model_registry import ModelSpec
 
     snapshot = extension_contribution_registry.snapshot()
     try:

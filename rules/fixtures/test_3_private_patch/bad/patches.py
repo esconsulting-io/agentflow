@@ -1,13 +1,13 @@
 # path: tests/unit/framework/test_example.py
 from unittest.mock import patch
 
-from framework.agents import executable
+from agentflow_core.agents import executable
 
 
 def test_private_string_target(monkeypatch):
-    with patch("framework.agents.executable._persist"):  # expect: TEST-3/private-patch
+    with patch("agentflow_core.agents.executable._persist"):  # expect: TEST-3/private-patch
         pass
-    monkeypatch.setattr("framework.agents.executable._persist", None)  # expect: TEST-3/private-patch
+    monkeypatch.setattr("agentflow_core.agents.executable._persist", None)  # expect: TEST-3/private-patch
 
 
 def test_private_object_target(monkeypatch):

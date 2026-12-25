@@ -5,9 +5,9 @@ from __future__ import annotations
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.asgi import app
-from app.middleware.auth import dependencies as auth_dependencies
-from framework.goals import feature_policy
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import dependencies as auth_dependencies
+from agentflow_core.goals import feature_policy
 
 pytestmark = [pytest.mark.api]
 

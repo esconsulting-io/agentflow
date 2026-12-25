@@ -16,20 +16,20 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from app.endpoints.agents import AgentDetail, AgentSummary
-from app.endpoints.shared import get_agent_by_id
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import ScopedResourceBindingModel
-from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
-from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints.agents import AgentDetail, AgentSummary
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.migration_models import ScopedResourceBindingModel
+from agentflow_core.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID
+from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -114,7 +114,7 @@ async def test_agent_creation_distinguishes_catalog_conflict_from_storage_failur
     assert (conflict.status_code, conflict.json()["code"]) == (409, "agent_conflict")
 
     name = f"AgentContract{uuid4().hex}"
-    monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
+    monkeypatch.setattr("agentflow_core.app.asgi.local_development_features_enabled", lambda: False)
     failure = "stored guardrail metadata is corrupt"
     database = await get_database()
     monkeypatch.setattr(

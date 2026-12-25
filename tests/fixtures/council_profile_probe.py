@@ -7,14 +7,14 @@ import sys
 
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.catalog import list_agent_catalog
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import close_database, get_database, tenant_context
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.catalog import list_agent_catalog
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import close_database, get_database, tenant_context
 from tests.fixtures.fast_child import report_ready
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -53,7 +53,7 @@ async def probe(tenant: str, artifact_id: str, expected_digest: str, enabled: bo
                 assert AgentFactory.is_registered("ModelCouncilAgent") == enabled
                 if enabled:
                     loaded = await AgentFactory.create_from_db(member.id)
-                    assert loaded.__class__.__module__ == "framework.first_party.model_council.agent"
+                    assert loaded.__class__.__module__ == "agentflow_core.first_party.model_council.agent"
                 else:
                     try:
                         await AgentFactory.create_from_db(member.id)

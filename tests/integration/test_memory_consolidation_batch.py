@@ -17,15 +17,15 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import MemoryData, MemoryMutationData
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.memory import memory_service, prompt_memory, sleep_time
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
-from framework.memory.prompt_memory import MemoryScopePartition
-from framework.memory.store import MemoryStore
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.base import MemoryData, MemoryMutationData
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.memory import memory_service, prompt_memory, sleep_time
+from agentflow_core.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from agentflow_core.memory.prompt_memory import MemoryScopePartition
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -146,7 +146,7 @@ async def test_memory_review_cannot_replace_or_delete_a_newer_user_correction(
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda _name: SimpleNamespace(create_chat_completion=review),
     )
     outcomes = []
@@ -175,8 +175,8 @@ async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partit
     memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Native Titan vectors persist and search without mixing OpenAI or sibling rows."""
-    from framework.memory import embedding
-    from framework.memory.prompt_memory import MemoryScopePartition
+    from agentflow_core.memory import embedding
+    from agentflow_core.memory.prompt_memory import MemoryScopePartition
 
     database, user_id = memory_case.database, memory_case.user_id
     titan = "bedrock/amazon.titan-embed-text-v2:0"
@@ -1406,7 +1406,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
     """Exact recall and curator candidates survive a legal ANN-favoring planner profile."""
     from contextlib import asynccontextmanager
 
-    from framework.memory.store import ARCHIVAL_VECTOR_SQL
+    from agentflow_core.memory.store import ARCHIVAL_VECTOR_SQL
 
     database, user_id = memory_case.database, memory_case.user_id
     foreign_owner = f"memory-filtered-other-{uuid4().hex}"
@@ -1478,7 +1478,7 @@ async def test_filtered_archival_ranking_plan_is_scoped_and_complete(memory_case
             yield from plan_nodes(child)
 
     try:
-        from framework.memory.store import ARCHIVAL_SCOPE_CANDIDATES_SQL
+        from agentflow_core.memory.store import ARCHIVAL_SCOPE_CANDIDATES_SQL
 
         database.async_session_factory = scoped_factory
         params = {
@@ -1540,8 +1540,8 @@ async def test_prompt_core_read_batches_scopes_and_observes_committed_deletion(
     memory_case: MemoryTestCase, monkeypatch: pytest.MonkeyPatch, size: int
 ) -> None:
     """One live read preserves owner/partition/agent ceilings and policy toggles."""
-    from framework.database.migration_models import Memory
-    from framework.memory.prompt_memory import MemoryScopePartition
+    from agentflow_core.database.migration_models import Memory
+    from agentflow_core.memory.prompt_memory import MemoryScopePartition
 
     database, user_id = memory_case.database, memory_case.user_id
     foreign_user = user_id + "-foreign"

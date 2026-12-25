@@ -5,15 +5,15 @@ import os
 from fastapi import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
+from agentflow_core.extensions import AgentFlowExtension, AuthPrincipal, register_runtime_auth_provider
 from examples.northwind_extension.northwind_extension import extension as northwind
-from framework.extensions import AgentFlowExtension, AuthPrincipal, register_runtime_auth_provider
 
 
 class KeycloakSignIn:
     async def authenticate(self, *, token: str | None, **kwargs) -> AuthPrincipal | None:
-        from app.middleware.auth import get_current_user
-        from framework.identity.authorization import principal_is_signed_in_member
-        from framework.identity.plugin_adapter import to_plugin_auth_principal
+        from agentflow_core.app.middleware.auth import get_current_user
+        from agentflow_core.identity.authorization import principal_is_signed_in_member
+        from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
 
         if not token:
             return None

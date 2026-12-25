@@ -8,17 +8,17 @@ from fastapi import HTTPException
 from fastapi.routing import APIRoute
 import pytest
 
-from app.authorization import declared_policies
-from app.endpoints import goal_continuations
-from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.schemas.goals import GoalContinuationCallbackRequest
-from framework.agents.goal_wake import WakeResult
-from framework.database import clock as database_clock
-from framework.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNotFoundError
-from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.wake_types import WakeReason
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.agents.goal_wake import WakeResult
+from agentflow_core.app.authorization import declared_policies
+from agentflow_core.app.endpoints import goal_continuations
+from agentflow_core.app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
+from agentflow_core.app.schemas.goals import GoalContinuationCallbackRequest
+from agentflow_core.database import clock as database_clock
+from agentflow_core.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNotFoundError
+from agentflow_core.goals.models import GoalEventData, GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

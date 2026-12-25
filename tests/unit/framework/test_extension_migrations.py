@@ -7,11 +7,11 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from framework.bootstrap import readiness
-from framework.database import connection as connection_module
-from framework.database.migration_plan import _build_migration_plan
-from framework.extensions import AgentFlowExtension, ExtensionMigrationSet
-from framework.extensions.migrations import (
+from agentflow_core.bootstrap import readiness
+from agentflow_core.database import connection as connection_module
+from agentflow_core.database.migration_plan import _build_migration_plan
+from agentflow_core.extensions import AgentFlowExtension, ExtensionMigrationSet
+from agentflow_core.extensions.migrations import (
     ExtensionMigrationError,
     MigrationPlan,
     MigrationTarget,
@@ -237,7 +237,7 @@ def test_migration_plan_stops_before_later_extensions_on_failure(tmp_path: Path,
         if target_id == "alpha":
             raise RuntimeError("alpha migration failed")
 
-    monkeypatch.setattr("framework.extensions.migrations.command.upgrade", upgrade)
+    monkeypatch.setattr("agentflow_core.extensions.migrations.command.upgrade", upgrade)
     try:
         with pytest.raises(RuntimeError, match="alpha migration failed"):
             run_migration_plan(

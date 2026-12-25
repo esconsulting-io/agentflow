@@ -6,18 +6,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.integrations import custom_api_connection
-from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
-from framework.integrations.custom_api_models import (
+from agentflow_core.connections.workspace_keys import WorkspaceApiKey
+from agentflow_core.integrations import custom_api_connection
+from agentflow_core.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
+from agentflow_core.integrations.custom_api_models import (
     build_custom_api_operation_configuration,
     validate_custom_api_auth_header,
     validate_custom_api_base_url,
 )
-from framework.models.tool_data import ToolData
-from framework.tools import custom_api_runtime
-from framework.tools.custom_api_runtime import CustomApiTool
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools import custom_api_runtime
+from agentflow_core.tools.custom_api_runtime import CustomApiTool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 INTEGRATION_ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
 
@@ -197,8 +197,8 @@ async def test_query_key_transport_failure_does_not_leak_through_chained_traceba
 
     import aiohttp
 
-    from framework.exceptions import ToolExecutionError
-    from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
+    from agentflow_core.exceptions import ToolExecutionError
+    from agentflow_core.integrations.custom_api_models import parse_custom_api_tool_configuration
 
     tool = CustomApiTool(
         name="api_orders_get_order",

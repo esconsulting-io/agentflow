@@ -20,28 +20,28 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.endpoints import document_viewer
-from app.middleware.auth import get_current_user
-from framework.database.connection import (
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import document_viewer
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import (
     _tenant_database_registry,
     get_async_session,
     get_database,
     tenant_asyncpg_connection,
 )
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge import kb_registry
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import (
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     admit_initial_source_files_in_session,
     document_id_for_source_identity,
     read_source_file_page,
 )
-from framework.storage.s3_service import build_s3_key
+from agentflow_core.storage.s3_service import build_s3_key
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -87,10 +87,10 @@ def _stage(kb, tmp_path, inputs):
 @pytest.fixture
 def pipeline(monkeypatch):
 
-    from framework.document_parsing.image_text_policy import PdfRegionImageTextConfig
+    from agentflow_core.document_parsing.image_text_policy import PdfRegionImageTextConfig
 
     monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+        "agentflow_core.app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
         AsyncMock(return_value=PdfRegionImageTextConfig(model="anthropic/claude-sonnet-4-6")),
     )
     stored = {}
@@ -166,13 +166,15 @@ def pipeline(monkeypatch):
         purge_kb_files=delete_kb_files,
         download_kb_file=download_kb_file,
     )
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.kb_purge.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("app.endpoints.knowledge_bases.create_from_files.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.knowledge.sources.image_text_cache.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.refresh.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.kb_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.knowledge_bases.create_from_files.get_s3_service", lambda _tenant: storage
+    )
+    monkeypatch.setattr("agentflow_core.knowledge.source_text.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.image_text_cache.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     return SimpleNamespace(
         stored=stored, uploads=uploads, embeddings=embedding_calls, downloads=downloads, storage=storage
@@ -199,8 +201,8 @@ async def _snapshot(kb_id):
 
 async def run_creation_job(job_id: str) -> None:
     """Run a queued creation job the way the batch worker dispatches it, from its own metadata."""
-    from framework.batch.job_store import get_status
-    from framework.batch.processor import process_kb_index_job, process_kb_ingest_job
+    from agentflow_core.batch.job_store import get_status
+    from agentflow_core.batch.processor import process_kb_index_job, process_kb_ingest_job
 
     job = await get_status(job_id)
     assert job is not None
@@ -216,8 +218,8 @@ async def run_creation_job(job_id: str) -> None:
 
 async def create_from_staged(kb, sources, storage, tenant: str) -> str:
     """Store staged originals, then insert ``kb`` with its creation job and run it; returns the job id."""
-    from framework.budget.providers import tenant_budget_context
-    from framework.knowledge_bases.creation_runtime import insert_file_creation_row, submit_file_creation_job
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.knowledge_bases.creation_runtime import insert_file_creation_row, submit_file_creation_job
     from tests.fixtures.principals import canonical_test_user_id
 
     await insert_file_creation_row(kb=kb, creation_scope=None)
@@ -292,14 +294,14 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
         )
         inputs[1] = ("Supplier risk.pdf", pdf, "application/pdf")
         monkeypatch.setattr(
-            "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+            "agentflow_core.app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
             AsyncMock(return_value=None),
         )
     else:
-        from framework.llm.tenant_model_policy import TenantModelPolicyError
+        from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 
         monkeypatch.setattr(
-            "app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
+            "agentflow_core.app.endpoints.knowledge_bases.create_from_files.default_file_image_text_config",
             AsyncMock(side_effect=TenantModelPolicyError("No vision models available")),
         )
     app_dependency_overrides[get_current_user] = user

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.evaluation_runs.reports import _AttemptMeasures, build_evaluation_run_report
+from agentflow_core.evaluation_runs.reports import _AttemptMeasures, build_evaluation_run_report
 
 
 def _judge(

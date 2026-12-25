@@ -6,12 +6,12 @@ from typing import Any
 
 import pytest
 
-from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
+from agentflow_core.tools.sandbox.sugarbun_sdk import agentflow_sandbox_virtual_modules, import_sugarbun
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = pytest.mark.usefixtures("sugarbun_runtime")
 
-_SCENARIOS = Path(__file__).resolve().parents[3] / "sandbox/agentflow-sandbox/tests/integration_test.ts"
+_SCENARIOS = Path(__file__).resolve().parents[3] / "agentflow_core/sandbox/agentflow-sandbox/tests/integration_test.ts"
 
 
 @pytest.fixture(scope="module")

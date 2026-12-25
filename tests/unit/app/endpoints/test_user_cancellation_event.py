@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import cancellation
+from agentflow_core.app.endpoints import cancellation
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]

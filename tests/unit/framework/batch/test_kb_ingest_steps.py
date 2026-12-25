@@ -9,10 +9,10 @@ import uuid
 
 import pytest
 
-from framework.batch import kb_ingest_steps
-from framework.batch.job_store import PendingJobItem
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.knowledge.source_files import SourceProcessingFailure
+from agentflow_core.batch import kb_ingest_steps
+from agentflow_core.batch.job_store import PendingJobItem
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.knowledge.source_files import SourceProcessingFailure
 
 _OWNERSHIP: Any = SimpleNamespace(job_id="job-1")
 

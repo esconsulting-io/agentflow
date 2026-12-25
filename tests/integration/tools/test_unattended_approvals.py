@@ -17,19 +17,19 @@ import uuid
 
 import pytest
 
-from config import settings
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import tenant_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalStatus, RequiredApproval
-from framework.models.executable import Event, EventType
-from framework.tools import approval_manager
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.config import settings
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.approval_models import ApprovalStatus, RequiredApproval
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools import approval_manager
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
@@ -185,7 +185,7 @@ async def test_an_unattended_denial_records_the_outcome_and_does_not_run_the_too
     assert stored.status == ApprovalStatus.DENIED
 
     # The workflow engine reads the outcome from the run's chat response.
-    from app.endpoints.chat_replay import _workflow_run_record_payload
+    from agentflow_core.app.endpoints.chat_replay import _workflow_run_record_payload
 
     assert await _workflow_run_record_payload(run.conversation_id, {"node_key": "agent_chat"}) == {
         "tool_calls": [],
@@ -287,11 +287,11 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
     from fastapi import HTTPException
     from starlette.requests import Request
 
-    from app.agent_tool_preflight import _bind_tool_approval_policies
-    from app.endpoints.shared import BaseAgentRequest
-    from app.middleware.auth import principals as auth_principals
-    from config.settings import AUTH_CLAIM_NAMESPACE
-    from framework.context.tool_context import set_tool_approval_policies
+    from agentflow_core.app.agent_tool_preflight import _bind_tool_approval_policies
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.middleware.auth import principals as auth_principals
+    from agentflow_core.config.settings import AUTH_CLAIM_NAMESPACE
+    from agentflow_core.context.tool_context import set_tool_approval_policies
 
     workflow_principal = await auth_principals._get_machine_principal(
         Request({"type": "http", "headers": []}),
@@ -327,8 +327,8 @@ async def _workflow_principal(tenant: str, actor_subject: str):
     """The API's run-as-owner credential: a machine token signed on behalf of the owner (built by the middleware)."""
     from starlette.requests import Request
 
-    from app.middleware.auth import principals as auth_principals
-    from config.settings import AUTH_CLAIM_NAMESPACE
+    from agentflow_core.app.middleware.auth import principals as auth_principals
+    from agentflow_core.config.settings import AUTH_CLAIM_NAMESPACE
 
     return await auth_principals._get_machine_principal(
         Request({"type": "http", "headers": []}),
@@ -350,7 +350,7 @@ def _registered_update_tool(name: str, executed: list[str], approval: ApprovalCo
         executed.append(record_id)
         return {"updated": record_id}
 
-    from framework.tools.registry import tool_registry
+    from agentflow_core.tools.registry import tool_registry
 
     tool = Tool(name=name, description="Updates a CRM field.", func=update_field_probe, approval_config=approval)
     tool_registry.register_tool(tool)
@@ -358,7 +358,7 @@ def _registered_update_tool(name: str, executed: list[str], approval: ApprovalCo
 
 
 def _grant(tool: Tool, *, by: str, approval: ApprovalConfig | None = None):
-    from framework.approvals.tool_pre_authorization import ToolPreAuthorization, approval_fingerprint
+    from agentflow_core.approvals.tool_pre_authorization import ToolPreAuthorization, approval_fingerprint
 
     return ToolPreAuthorization(
         tool_name=tool.name,
@@ -369,8 +369,8 @@ def _grant(tool: Tool, *, by: str, approval: ApprovalConfig | None = None):
 
 
 async def _effective(tenant: str, grants: list, actor: str) -> list[str] | None:
-    from app.agent_tool_preflight import _bind_tool_pre_authorizations
-    from app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.agent_tool_preflight import _bind_tool_pre_authorizations
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
     request = BaseAgentRequest(message="Run", message_id=str(uuid.uuid4()), tool_pre_authorizations=grants)
     try:
@@ -489,8 +489,8 @@ async def test_a_never_policy_waives_no_approval_source_in_an_unattended_run() -
 async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -> None:
     from fastapi import HTTPException
 
-    from app.agent_tool_preflight import _bind_tool_pre_authorizations
-    from app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.agent_tool_preflight import _bind_tool_pre_authorizations
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
     tool = _registered_update_tool(f"update_field_{uuid.uuid4().hex[:6]}", [], ApprovalConfig(enabled=True))
     person = set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=_OWNER)
@@ -504,11 +504,11 @@ async def test_a_person_cannot_send_pre_authorizations(processing_tenant: str) -
 
 @pytest.mark.asyncio
 async def test_the_contract_endpoint_reports_what_an_owner_can_pre_authorize(processing_tenant: str) -> None:
-    from app.asgi import app
-    from app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
-    from app.middleware.auth import get_current_principal
-    from app.middleware.auth.dependencies import _require_delegated_principal_scopes
-    from framework.approvals.tool_pre_authorization import approval_fingerprint
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.endpoints.approval import ToolApprovalContractsRequest, get_tool_approval_contracts
+    from agentflow_core.app.middleware.auth import get_current_principal
+    from agentflow_core.app.middleware.auth.dependencies import _require_delegated_principal_scopes
+    from agentflow_core.approvals.tool_pre_authorization import approval_fingerprint
 
     owner_workflow = await _workflow_principal(processing_tenant, "auth0|owner")
     # The workflow engine calls it with the owner's delegated workflow token: the route's own auth admits it.

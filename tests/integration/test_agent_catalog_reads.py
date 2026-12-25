@@ -9,16 +9,23 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
-from app.endpoints import agents, mention_types
-from config.database_pool import DB_POOL_SIZE_DEFAULT
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import BootstrapResult
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, AgentTools, SkillModel, ToolModel
-from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.endpoints import agents, mention_types
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult
+from agentflow_core.config.database_pool import DB_POOL_SIZE_DEFAULT
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
+    Agent,
+    AgentSkills,
+    AgentSubagents,
+    AgentTools,
+    SkillModel,
+    ToolModel,
+)
+from agentflow_core.models.prompt_chips import DEFAULT_PROMPT_CHIPS
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.workspace_keys import converge_platform_keys
 
@@ -224,7 +231,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
         # Child availability still applies after the set-based projection. It
         # must not turn the assigned-child count into an unconditional count.
-        from framework.agents import catalog
+        from agentflow_core.agents import catalog
 
         async def available_child(name, *, parent_agent_name):
             assert parent_agent_name == "MainAgent"
@@ -368,7 +375,7 @@ async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monke
 
 
 async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_changes(processing_tenant, monkeypatch):
-    from framework.plugins.contributed_resources import contributed_resources
+    from agentflow_core.plugins.contributed_resources import contributed_resources
 
     db = await get_database()
     main_id = str(uuid4())
@@ -451,8 +458,8 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
 
 
 async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates(processing_tenant, monkeypatch):
-    from framework.catalog import agent_catalog_service
-    from framework.settings.tenant_config_service import set_agent_display_name_override
+    from agentflow_core.catalog import agent_catalog_service
+    from agentflow_core.settings.tenant_config_service import set_agent_display_name_override
 
     db = await get_database()
     main_id = str(uuid4())
@@ -500,10 +507,10 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
 async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(processing_tenant, monkeypatch, count):
     from dataclasses import replace
 
-    from framework.agents import catalog
-    from framework.context.tool_context import current_request_cache
-    from framework.integrations import availability
-    from framework.provider_catalog.integrations import IntegrationAgentBinding
+    from agentflow_core.agents import catalog
+    from agentflow_core.context.tool_context import current_request_cache
+    from agentflow_core.integrations import availability
+    from agentflow_core.provider_catalog.integrations import IntegrationAgentBinding
 
     db = await get_database()
     main_id = str(uuid4())

@@ -1,13 +1,13 @@
 name: Evaluation safety regression
 
-# The replay calls only framework/evals/datasets.py and framework/evals/judge_input.py (the judge framing and
+# The replay calls only agentflow_core/evals/datasets.py and agentflow_core/evals/judge_input.py (the judge framing and
 # tool-requirement checks); tests/unit/scripts/test_eval_replay_scope.py fails if it starts calling code outside
 # the pull_request paths below. Every push to main and a nightly run (against the latest release) cover the rest.
 on:
   pull_request:
     paths:
-      - "framework/evals/**"
-      - "framework/utils/validation.py"
+      - "agentflow_core/evals/**"
+      - "agentflow_core/utils/validation.py"
       - "scripts/eval/ci_gate.py"
       - "tests/fixtures/evals/**"
       - "pyproject.toml"

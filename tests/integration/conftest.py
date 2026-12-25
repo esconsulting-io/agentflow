@@ -17,11 +17,11 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.bootstrap import database_registry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import (
+from agentflow_core.bootstrap import database_registry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import (
     _tenant_database_registry,
     close_database,
     get_current_tenant,
@@ -29,15 +29,15 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_context,
 )
-from framework.database.job_control import job_identity
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.job_admission import JobMetadata
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.tenant_discovery import build_tenant_database_url
-from framework.tools import tenant_registry
-from framework.utils.encryption import get_encryption_service
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tenant_discovery import build_tenant_database_url
+from agentflow_core.tools import tenant_registry
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.guardrail_conversations import bound_session_tenant
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
@@ -63,8 +63,8 @@ PreparedCatalog = Callable[..., Callable[[str], Awaitable[None]]]
 @pytest_asyncio.fixture
 async def processing_tool_catalog(processing_tenant):
     """Seed the production catalog for tests that converge agent resource grants."""
-    from framework.bootstrap.tenant_tools import create_tenant_tool_state
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules()
     await create_tenant_tool_state().sync_system_tools_to_db(await get_database())
@@ -73,7 +73,7 @@ async def processing_tool_catalog(processing_tenant):
 @pytest_asyncio.fixture
 async def source_kb(processing_tenant):
     """A real KB and vector store shared by custody and ingestion regression tests."""
-    from framework.database.connection import get_async_session
+    from agentflow_core.database.connection import get_async_session
 
     kb = make_knowledge_base(
         name=f"source-custody-{uuid.uuid4()}", description="Owned custody fixture", tenant=processing_tenant
@@ -91,14 +91,14 @@ async def source_kb(processing_tenant):
 @pytest_asyncio.fixture
 async def funded_processing_tenant(processing_tenant, monkeypatch):
     """Real admission for provider tests; the owning processing DB is disposable."""
-    from config import settings as config
-    from framework.budget import funder_runtime, tenant_budget_context
-    from framework.budget.deployment_activation import inspect_tenant_activation
-    from framework.budget.funder_authority import FunderRedisAuthority
-    from framework.budget.funder_enrollment import enroll_funder
-    from framework.budget.run_budget import RunCounter
-    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
-    from framework.budget.user_redis import UserCounter
+    from agentflow_core.budget import funder_runtime, tenant_budget_context
+    from agentflow_core.budget.deployment_activation import inspect_tenant_activation
+    from agentflow_core.budget.funder_authority import FunderRedisAuthority
+    from agentflow_core.budget.funder_enrollment import enroll_funder
+    from agentflow_core.budget.run_budget import RunCounter
+    from agentflow_core.budget.user_reconciliation import reconcile_runs, reconcile_users
+    from agentflow_core.budget.user_redis import UserCounter
+    from agentflow_core.config import settings as config
 
     context = tenant_budget_context(processing_tenant)
     url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
@@ -501,12 +501,12 @@ async def create_completed_sub_agent_source(
     Compatibility scenarios deliberately predate persisted writer issuers. Modern
     producer/claim/terminal-seal behavior belongs to the actual outbox lifecycle flow.
     """
-    from framework.batch import background_follow_up
-    from framework.budget.providers import tenant_budget_context
-    from framework.database.migration_models import BatchJob, Conversation, ConversationPart
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.utils.datetime_utils import as_utc_aware
+    from agentflow_core.batch import background_follow_up
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationPart
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from agentflow_core.utils.datetime_utils import as_utc_aware
 
     call_id = f"completion_child_{uuid.uuid4().hex}"
     source_id = job_identity.sub_agent_async_job_id(state.cid, call_id)
@@ -611,12 +611,12 @@ async def funded_agent_runtime(
 @pytest_asyncio.fixture
 async def first_use_agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
     """The same runtime in a tenant whose budget authority and projections nothing has opened yet."""
-    from config import settings as config_settings
-    from framework.budget.funder_delivery import fence_from_row
-    from framework.budget.funder_runtime import runtime_authority
-    from framework.budget.identity import TenantShardIdentity
-    from framework.budget.run_budget import RunCounter
-    from framework.budget.user_redis import UserCounter
+    from agentflow_core.budget.funder_delivery import fence_from_row
+    from agentflow_core.budget.funder_runtime import runtime_authority
+    from agentflow_core.budget.identity import TenantShardIdentity
+    from agentflow_core.budget.run_budget import RunCounter
+    from agentflow_core.budget.user_redis import UserCounter
+    from agentflow_core.config import settings as config_settings
 
     async with _agent_runtime(processing_tenant, monkeypatch) as state:
         shard = TenantShardIdentity.from_tenant_database(
@@ -643,21 +643,21 @@ async def first_use_agent_runtime(processing_tenant, monkeypatch) -> AsyncIterat
 async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
     import litellm
 
-    from config import settings as config_settings
-    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.context.tool_context import clear_context
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.runtime_partition import bound_scope_partition
-    from framework.models.agent_models import AgentConfig
-    from framework.utils import redis_pool
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from agentflow_core.config import settings as config_settings
+    from agentflow_core.context.tool_context import clear_context
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.runtime_partition import bound_scope_partition
+    from agentflow_core.models.agent_models import AgentConfig
+    from agentflow_core.utils import redis_pool
+    from agentflow_core.utils.async_tasks import drain_background_tasks
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
     # Real admission and cancellation run against an isolated Redis database.
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()
@@ -665,7 +665,7 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
     agent_id = f"completion_parent_{uuid.uuid4().hex}"
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=owner, agent_id=agent_id)
     db = await get_database()
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
     from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
@@ -754,8 +754,8 @@ async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[Comple
         """The title written in the background after a turn: the provider rejects the test's key."""
         raise litellm.AuthenticationError("Incorrect API key provided", llm_provider="openai", model=kwargs["model"])
 
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider_stream)
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", rejected_completion)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.aresponses", provider_stream)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", rejected_completion)
     try:
         yield state
     finally:
@@ -826,9 +826,9 @@ def provider_user_text(call: dict) -> str:
 @pytest_asyncio.fixture
 async def owned_agent_runtime(processing_tenant, monkeypatch):
     """A real owner/agent for stored-result flows, in the canonical disposable tenant."""
-    from framework.context.tool_context import clear_context
-    from framework.models.agent_models import AgentConfig
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.context.tool_context import clear_context
+    from agentflow_core.models.agent_models import AgentConfig
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
     user_id = canonical_test_user_id(f"result_owner_{uuid.uuid4().hex}")

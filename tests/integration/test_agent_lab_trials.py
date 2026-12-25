@@ -6,20 +6,20 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import agent_lab_post_promotion, eval_run_responses, evals
-from app.endpoints.eval_run_again import run_again_questions
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
-from framework.database.connection import get_database
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunLink
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.regression import ProductRunReceipt, product_scoring_receipt, request_overrides_digest
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.trials import trial_summary
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.endpoints import agent_lab_post_promotion, eval_run_responses, evals
+from agentflow_core.app.endpoints.eval_run_again import run_again_questions
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
+from agentflow_core.database.connection import get_database
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.evaluation_lab import AgentLabPromotionEvidence, EvaluationLabRunLink
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.regression import ProductRunReceipt, product_scoring_receipt, request_overrides_digest
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.trials import trial_summary
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run
 

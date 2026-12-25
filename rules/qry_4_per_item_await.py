@@ -10,8 +10,8 @@ RULE = Rule(
     title="per-item service read in a loop",
     mode="block",
     detector=Visitor(_qry.per_item_awaits),
-    scope=Scope(include=("app/**", "framework/streaming/**"), exclude=PRODUCTION.exclude),
+    scope=Scope(include=("agentflow_core/app/**", "agentflow_core/streaming/**"), exclude=PRODUCTION.exclude),
     fix=("Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results."),
-    example="framework/utils/db_session.py:1",
+    example="agentflow_core/utils/db_session.py:1",
     rationale=("N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1."),
 )

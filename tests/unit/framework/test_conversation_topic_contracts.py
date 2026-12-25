@@ -7,9 +7,9 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import conversation_topics as endpoint
-from app.middleware.auth import get_current_user
-from framework.conversation_topics.models import Classification, Topic, TopicSettings, classification_format
+from agentflow_core.app.endpoints import conversation_topics as endpoint
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.conversation_topics.models import Classification, Topic, TopicSettings, classification_format
 
 
 def _tenant_admin():
@@ -79,7 +79,7 @@ async def test_api_rejects_unauthenticated_reads_and_invalid_settings_without_wr
 def test_topic_color_rejects_non_hex_display_values(color):
     from pydantic import ValidationError
 
-    from framework.conversation_topics.models import TopicWrite
+    from agentflow_core.conversation_topics.models import TopicWrite
 
     with pytest.raises(ValidationError):
         TopicWrite(name="Support", description="Product help", color=color)

@@ -2,13 +2,13 @@
 
 import pytest
 
-from app.resource_authoring import register_resource_authoring_runtime
-from framework.artifacts.artifact_service import ArtifactService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.guardrails import llm_evaluator
-from framework.llm.litellm_service import LiteLLMService
+from agentflow_core.app.resource_authoring import register_resource_authoring_runtime
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.guardrails import llm_evaluator
+from agentflow_core.llm.litellm_service import LiteLLMService
 from tests.fixtures.guardrail_chat import ChatHarness
 from tests.integration.test_agent_definition_history import history_api  # noqa: F401
 

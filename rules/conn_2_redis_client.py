@@ -1,4 +1,5 @@
-"""CONN-2/redis-client: Redis clients and pools are built only by ``framework/utils/redis_pool.build_redis_client``."""
+"""CONN-2/redis-client: Redis clients and pools are built only by
+``agentflow_core/utils/redis_pool.build_redis_client``."""
 
 from __future__ import annotations
 
@@ -24,13 +25,13 @@ RULE = Rule(
     detector=Visitor(check),
     mode="block",
     waivers="none",
-    scope=PRODUCTION.but(exclude=["framework/utils/redis_pool.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/utils/redis_pool.py"]),
     fix=(
         "Use get_shared_redis() for ordinary commands and get_blocking_redis() for BLPOP / XREAD BLOCK / pub-sub "
         "waits. A dedicated pool (the budget clients) calls build_redis_client(url, RedisClientLimits(...)), which "
         "always sets a bounded BlockingConnectionPool and socket, connect and health-check timeouts."
     ),
-    example="framework/budget/escrow.py:22",
+    example="agentflow_core/budget/escrow.py:22",
     rationale=(
         "redis.asyncio defaults to an unbounded pool with no socket timeout: one stalled Redis hangs every request "
         "that touches it and a burst opens connections without limit."

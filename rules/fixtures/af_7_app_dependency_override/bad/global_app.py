@@ -1,7 +1,7 @@
 # path: tests/api/test_example.py
-from app import asgi
-from app.asgi import app
-from app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app import asgi
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 
 
 def test_route(monkeypatch, principal):

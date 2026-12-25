@@ -29,13 +29,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import direct_runs
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id
-from framework.models.executable import Event, EventType
-from framework.workers import background_execution as processor
-from framework.workers.background_execution import _execute_background_job
-from framework.workers.outbox_handlers import _complete_execution_part
+from agentflow_core.app.endpoints import direct_runs
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.workers import background_execution as processor
+from agentflow_core.workers.background_execution import _execute_background_job
+from agentflow_core.workers.outbox_handlers import _complete_execution_part
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -56,9 +56,9 @@ QUEUE_WAIT_MS = 300
 def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # This fake row store owns timing, not admission/claim authority; the real
     # duration integration flow exercises the corresponding persistence fences.
-    monkeypatch.setattr("framework.database.response_write_fences.fence_part_writer_in_session", AsyncMock())
-    monkeypatch.setattr("framework.job_control.settlements.fence_execution_completion_in_session", AsyncMock())
-    monkeypatch.setattr("framework.database.response_write_fences.fence_current_root_turn", AsyncMock())
+    monkeypatch.setattr("agentflow_core.database.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("agentflow_core.job_control.settlements.fence_execution_completion_in_session", AsyncMock())
+    monkeypatch.setattr("agentflow_core.database.response_write_fences.fence_current_root_turn", AsyncMock())
 
 
 class _FakePartRow:
@@ -161,9 +161,9 @@ def _install_database(monkeypatch: pytest.MonkeyPatch, rows: dict[str, _FakePart
     async def _get_database() -> Any:
         return db
 
-    monkeypatch.setattr("framework.execution.recording.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.execution.recording.get_database", _get_database)
     monkeypatch.setattr(
-        "framework.database.conversation_stream_notifications.notify_conversation_streams_changed", AsyncMock()
+        "agentflow_core.database.conversation_stream_notifications.notify_conversation_streams_changed", AsyncMock()
     )
 
 
@@ -241,7 +241,7 @@ async def test_direct_tool_duration_ignores_however_long_the_outbox_took(monkeyp
         rows = _tool_request_row(status="running", started_at=RUN_STARTED_AT)
         _install_database(monkeypatch, rows)
         monkeypatch.setattr(
-            "framework.execution.recording.utc_now_aware",
+            "agentflow_core.execution.recording.utc_now_aware",
             lambda lag=outbox_lag: FINISHED_AT + lag,
         )
         await _complete_execution_part({key: value for key, value in completion.items() if key != "handler"})

@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.memory import memory_service
-from framework.memory_policy import MemoryPolicy
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bundled.tools.memory import memory_tools
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.memory import memory_service
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
-from tools.memory import memory_tools
 
 
 @pytest.mark.parametrize("stop", ["core_storage_failed", "caller_cancelled"])

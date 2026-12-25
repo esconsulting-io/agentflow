@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from framework.prompts.context_snapshots import build_context_snapshot_map
+from agentflow_core.prompts.context_snapshots import build_context_snapshot_map
 
 
 def test_build_context_snapshot_map_copies_dict_snapshot_per_key():

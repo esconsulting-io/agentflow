@@ -1,6 +1,6 @@
 from sqlalchemy import text
 
-from framework.citations.egress import expand_owned_citation_messages
+from agentflow_core.citations.egress import expand_owned_citation_messages
 
 
 async def set_default(self, session, tenant_id, model):

@@ -21,10 +21,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import agent_chat_execution
-from app.api_errors import ApiError, api_error_handler
-from app.candidate_setup import resolve_candidate_setup
-from app.endpoints import (
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.candidate_setup import resolve_candidate_setup
+from agentflow_core.app.endpoints import (
     agent_lab_evaluations,
     agent_lab_source_changes,
     evals as evals_endpoint,
@@ -34,33 +34,37 @@ from app.endpoints import (
     shared,
     tools as tools_endpoint,
 )
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import get_current_user
-from framework.batch import job_store
-from framework.batch.job_store import mark_completed, mark_processing
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_async_session, get_current_tenant, get_database
-from framework.database.prompt_store import PromptStore
-from framework.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
-from framework.evals.context import job_setup_scope
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.execution_contract import ExecutionType
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.source_files import SourceFileInput, begin_source_processing, register_source_files_in_session
-from framework.llm.providers import litellm_transport
-from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
-from framework.prompts.catalog import append_prompt_block_ids
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.tools.tool_service import ToolService
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers import agent_jobs as processor, batch_worker
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_store import mark_completed, mark_processing
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_async_session, get_current_tenant, get_database
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.proposed_assignments import proposed_setup_payload, proposed_setup_scope
+from agentflow_core.evals.context import job_setup_scope
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.source_files import (
+    SourceFileInput,
+    begin_source_processing,
+    register_source_files_in_session,
+)
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.models.candidate_config_overrides import ResourceChange, ResourceChanges
+from agentflow_core.prompts.catalog import append_prompt_block_ids
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers import agent_jobs as processor, batch_worker
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture

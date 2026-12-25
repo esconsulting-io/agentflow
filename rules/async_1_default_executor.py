@@ -30,21 +30,21 @@ RULE = Rule(
     detector=Visitor(check),
     scope=Scope(
         include=(
-            "app/middleware/**",
-            "app/auth_*.py",
-            "framework/security/jwks.py",
-            "framework/slack/user_links.py",
-            "framework/teams/**",
-            "framework/storage/bucket_lifecycle.py",
-            "framework/storage/s3_service.py",
+            "agentflow_core/app/middleware/**",
+            "agentflow_core/app/auth_*.py",
+            "agentflow_core/security/jwks.py",
+            "agentflow_core/slack/user_links.py",
+            "agentflow_core/teams/**",
+            "agentflow_core/storage/bucket_lifecycle.py",
+            "agentflow_core/storage/s3_service.py",
         )
     ),
     fix=(
-        "Token verification needs no thread: get signing keys from `AsyncJwksCache` (framework.security.jwks). "
+        "Token verification needs no thread: get signing keys from `AsyncJwksCache` (agentflow_core.security.jwks). "
         "Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., "
-        "_executor=get_s3_executor())` (framework.utils.executors)."
+        "_executor=get_s3_executor())` (agentflow_core.utils.executors)."
     ),
-    example="framework/storage/s3_service.py",
+    example="agentflow_core/storage/s3_service.py",
     rationale=(
         "The default executor is one small pool shared by the whole process. A burst of long S3 transfers queued "
         "there used to stall JWKS lookups, so every authenticated request waited behind uploads."

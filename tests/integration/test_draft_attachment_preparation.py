@@ -4,11 +4,11 @@ import uuid
 
 import pytest
 
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.specs import normalize_artifact_content
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.artifacts.specs import normalize_artifact_content
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

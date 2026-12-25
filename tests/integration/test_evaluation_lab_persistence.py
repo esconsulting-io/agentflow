@@ -8,14 +8,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.batch import job_items, job_store
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs import evaluation_run_service, reports as run_reports
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.batch import job_items, job_store
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs import evaluation_run_service, reports as run_reports
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -143,10 +143,10 @@ async def test_same_model_proposals_preserve_frozen_inputs_overrides_and_retry(m
 async def test_promotion_compares_latest_persisted_baseline_and_draft_verdicts(processing_tenant):
     from fastapi import HTTPException
 
-    from app.agent_lab_winner import _require_paired_improvement
-    from framework.database.connection import get_async_session
-    from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
-    from framework.evals.judge_contract import capture_judge_contract
+    from agentflow_core.app.agent_lab_winner import _require_paired_improvement
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
+    from agentflow_core.evals.judge_contract import capture_judge_contract
 
     reasoning = ReasoningConfig(mode="effort", effort="low")
     contract = capture_judge_contract(instructions="Fixture rubric", role="Fixture judge", response_format={})

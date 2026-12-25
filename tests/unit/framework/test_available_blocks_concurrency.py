@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     clear_context,
     set_artifacts,
     set_is_tenant_admin,
@@ -28,7 +28,7 @@ from framework.context.tool_context import (
     set_tenant_context,
     set_tools,
 )
-from framework.observability.usage_context import set_agent_id
+from agentflow_core.observability.usage_context import set_agent_id
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 
 
@@ -61,7 +61,7 @@ async def _render_in_task(
     ``scope`` value that reached ``list_<r>s`` — empty-state signal is
     swallowed here so the gather doesn't tear down sibling tasks.
     """
-    from framework.prompts.errors import PromptBlockEmpty
+    from agentflow_core.prompts.errors import PromptBlockEmpty
 
     set_tenant_context("tenant-test")
     set_agent_id(agent_id)
@@ -75,7 +75,7 @@ async def _render_in_task(
 
 class TestAvailableSkillsConcurrency:
     def test_scope_key_separates_agent_catalogs_when_scope_unset(self, _bind_tenant):
-        from framework.prompts.block_registry import prompt_block_registry
+        from agentflow_core.prompts.block_registry import prompt_block_registry
 
         registration = prompt_block_registry.get_block("available_skills")
         assert registration is not None
@@ -90,8 +90,8 @@ class TestAvailableSkillsConcurrency:
         assert agent_b_key.startswith("agent:agent-b:")
 
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
-        from framework.prompts import catalog_block
-        from framework.prompts.builtins.dynamic.available_skills import PROMPT as block_module
+        from agentflow_core.prompts import catalog_block
+        from agentflow_core.prompts.builtins.dynamic.available_skills import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
         bind_runtime_artifact_types_fixture(frozenset())
@@ -133,8 +133,8 @@ class TestAvailableSkillsConcurrency:
         assert sorted(map(tuple, observed_scopes)) == sorted([("task-a-skill",), ("task-b-1", "task-b-2")])
 
     async def test_unbound_agent_id_short_circuits(self, _bind_tenant):
-        from framework.prompts.builtins.dynamic.available_skills import PROMPT as block_module
-        from framework.prompts.errors import PromptBlockEmpty
+        from agentflow_core.prompts.builtins.dynamic.available_skills import PROMPT as block_module
+        from agentflow_core.prompts.errors import PromptBlockEmpty
 
         bind_runtime_artifact_types_fixture(frozenset())
         # No set_agent_id() — block must signal empty without touching the DB.
@@ -147,7 +147,7 @@ class TestAvailableSkillsConcurrency:
 
 class TestAvailableArtifactsConcurrency:
     def test_scope_key_separates_agent_catalogs_when_scope_unset(self, _bind_tenant):
-        from framework.prompts.block_registry import prompt_block_registry
+        from agentflow_core.prompts.block_registry import prompt_block_registry
 
         registration = prompt_block_registry.get_block("available_artifacts")
         assert registration is not None
@@ -162,8 +162,8 @@ class TestAvailableArtifactsConcurrency:
         assert agent_b_key.startswith("agent:agent-b:")
 
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
-        from framework.prompts import catalog_block
-        from framework.prompts.builtins.dynamic.available_artifacts import PROMPT as block_module
+        from agentflow_core.prompts import catalog_block
+        from agentflow_core.prompts.builtins.dynamic.available_artifacts import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
@@ -202,7 +202,7 @@ class TestAvailableArtifactsConcurrency:
 
 class TestAvailableKnowledgeBasesConcurrency:
     def test_scope_key_separates_admin_and_user_catalogs(self, _bind_tenant):
-        from framework.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
+        from agentflow_core.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
 
         set_knowledge_bases(["kb-1"])
         user_key = block_module._knowledge_base_scope_key()
@@ -214,8 +214,8 @@ class TestAvailableKnowledgeBasesConcurrency:
         assert admin_key.startswith("admin:")
 
     async def test_parallel_tasks_get_their_own_scope(self, _bind_tenant):
-        from framework.prompts import catalog_block
-        from framework.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
+        from agentflow_core.prompts import catalog_block
+        from agentflow_core.prompts.builtins.dynamic.available_knowledge_bases import PROMPT as block_module
 
         observed_scopes: list[list[str] | None] = []
 
@@ -226,7 +226,7 @@ class TestAvailableKnowledgeBasesConcurrency:
         barrier = asyncio.Barrier(2)
         with (
             patch(
-                "framework.knowledge.run_access.readable_run_knowledge_bases",
+                "agentflow_core.knowledge.run_access.readable_run_knowledge_bases",
                 side_effect=_readable_run_knowledge_bases,
             ),
             patch.object(catalog_block, "get_database", return_value=object()),

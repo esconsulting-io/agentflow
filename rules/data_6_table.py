@@ -31,11 +31,11 @@ RULE = Rule(
     mode="block",
     detector=Visitor(check),
     scope=PRODUCTION.but(
-        exclude=["framework/database/migration_models.py", "framework/database/sql_managed_schema.py"]
+        exclude=["agentflow_core/database/migration_models.py", "agentflow_core/database/sql_managed_schema.py"]
     ),
     fix=(
-        "Declare the table once, as a mapped class in framework/database/migration_models.py (or in "
+        "Declare the table once, as a mapped class in agentflow_core/database/migration_models.py (or in "
         "sql_managed_schema.py for SQL-managed tables), and import it from there."
     ),
-    example="framework/database/sql_managed_schema.py:11",
+    example="agentflow_core/database/sql_managed_schema.py:11",
 )

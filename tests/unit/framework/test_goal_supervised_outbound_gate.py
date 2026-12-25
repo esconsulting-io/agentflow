@@ -7,34 +7,34 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 import pytest
 
-from app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview_response
-from framework.agents.goal_follow_up_context import load_goal_follow_up_context
-from framework.approval_config import ApprovalConfig
-from framework.budget import tenant_budget_context
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals import feature_policy
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.errors import GoalServiceError
-from framework.goals.knowledge_base_context import (
+from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
+from agentflow_core.app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview_response
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.bundled.tools.goals.lifecycle import checkpoint_goal, start_goal, update_goal
+from agentflow_core.bundled.tools.goals.primitives import delay
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals import feature_policy
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     goal_knowledge_base_scope_payload,
 )
-from framework.goals.models import (
+from agentflow_core.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalDetailsUpdate,
     GoalRunData,
     GoalSnapshot,
 )
-from framework.models.executable import EventType
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import Tool
-from tools.goals.lifecycle import checkpoint_goal, start_goal, update_goal
-from tools.goals.primitives import delay
+from agentflow_core.models.executable import EventType
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 
 
 @pytest.fixture(autouse=True)
@@ -224,7 +224,7 @@ async def test_supervised_interactive_send_keeps_existing_approval_workflow(
 async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_follow_up_context
+    from agentflow_core.agents import goal_follow_up_context
 
     monkeypatch.setattr(
         goal_follow_up_context.GoalService,
@@ -285,7 +285,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
 async def test_follow_up_context_fails_closed_without_persisted_budget_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_follow_up_context
+    from agentflow_core.agents import goal_follow_up_context
 
     monkeypatch.setattr(
         goal_follow_up_context.GoalService,
@@ -378,7 +378,7 @@ def test_agent_goal_tool_schemas_cannot_grant_autonomy() -> None:
 async def test_checkpoint_goal_rejects_autonomy_metadata_smuggling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tools.goals import lifecycle
+    from agentflow_core.bundled.tools.goals import lifecycle
 
     snapshot = _snapshot()
     monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "contoso")
@@ -407,7 +407,7 @@ async def test_checkpoint_goal_rejects_autonomy_metadata_smuggling(
 async def test_wait_primitive_translates_reserved_autonomy_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tools.goals import primitives
+    from agentflow_core.bundled.tools.goals import primitives
 
     monkeypatch.setattr(primitives.database_clock, "now_naive", AsyncMock(return_value=_now()))
     monkeypatch.setattr(
@@ -444,7 +444,7 @@ async def test_service_boundaries_reject_reserved_autonomy_metadata_before_persi
     session.begin = Mock(return_value=session)
     session.execute.side_effect = AssertionError("Rejected autonomy must not reach persistence")
     monkeypatch.setattr(
-        "framework.goal_runs.goal_service.get_database",
+        "agentflow_core.goal_runs.goal_service.get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=lambda: session)),
     )
     message = "autonomy can only be set by the user from the goal panel"

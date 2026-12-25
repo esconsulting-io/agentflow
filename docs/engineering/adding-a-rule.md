@@ -39,13 +39,13 @@ RULE = Rule(
         "Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), "
         "order by the same key and `LIMIT :page_size`; return the last key as the next cursor."
     ),
-    example="framework/database/conversation_store.py:210",
+    example="agentflow_core/database/conversation_store.py:210",
     rationale="OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.",
 )
 ```
 
 - `scope` defaults to production code (`PRODUCTION`). Exempt the module that legitimately owns the construct with
-  `scope=PRODUCTION.but(exclude=["framework/x/owner.py"])` rather than with a waiver.
+  `scope=PRODUCTION.but(exclude=["agentflow_core/x/owner.py"])` rather than with a waiver.
 - `mode="block"` is the default and the target. Use `mode="ratchet"` only while the code still has violations: it
   freezes today's count, and `make rules-update` flips the rule back to block when the count reaches 0.
 - If some sites are legitimately exempt, declare the cases: `waiver_cases={"case-slug": "when it applies"}`. Prefer a
@@ -70,7 +70,7 @@ def page(query, model, after_id: int | None, size: int):
     return query.order_by(model.id.desc()).limit(size)
 ```
 
-Start a fixture with `# path: framework/x/owner.py` to check it as if it lived there (for scope exemptions). Several
+Start a fixture with `# path: agentflow_core/x/owner.py` to check it as if it lived there (for scope exemptions). Several
 bad and good files are fine; include the near-misses the rule must not flag.
 
 ## 4. Test, seed, document

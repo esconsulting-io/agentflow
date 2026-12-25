@@ -14,39 +14,39 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.conversations import conversation_trace_service
-from app.endpoints import eval_question_set_listing, eval_run_responses, evals
-from app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
-from framework.batch.job_store import PendingJobItem
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
-from framework.evals import run_requests
-from framework.evals.context import active_eval_attempt
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
-from framework.evals.outcomes import EvaluationJudgeAttemptUpdate
-from framework.evals.question_sets import PackagedEvaluationQuestionSet
-from framework.evals.run_models import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.conversations import conversation_trace_service
+from agentflow_core.app.endpoints import eval_question_set_listing, eval_run_responses, evals
+from agentflow_core.app.endpoints.eval_question_sets import EvaluationQuestionCreateRequest
+from agentflow_core.batch.job_store import PendingJobItem
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
+from agentflow_core.evals import run_requests
+from agentflow_core.evals.context import active_eval_attempt
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
+from agentflow_core.evals.outcomes import EvaluationJudgeAttemptUpdate
+from agentflow_core.evals.question_sets import PackagedEvaluationQuestionSet
+from agentflow_core.evals.run_models import (
     EvaluationAttemptMetrics,
     EvaluationAttemptTokens,
     EvaluationModelConfig,
     EvaluationReportMetric,
 )
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import (
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import (
     get_default_enabled_model_ids,
     get_model_spec,
 )
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.models.system_prompt_provenance import SystemPromptUse
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -1431,7 +1431,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
         yield None
 
     monkeypatch.setattr(evals, "prepare_eval_attempt", prepare_judge_environment)
-    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+    from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
         conversation_trace_service,
@@ -1458,7 +1458,7 @@ async def test_judge_receives_complete_blinded_evidence_or_refuses_scoring(monke
     )
     live_output = "y" * (1_000_001 if overflow == "characters" else 70_000)
     if overflow == "tokens":
-        from framework.evals import judge_input
+        from agentflow_core.evals import judge_input
 
         monkeypatch.setattr(judge_input.MemoryConfig, "compaction_limit_for", lambda _self, _model: (8000, 6000))
         monkeypatch.setattr(judge_input, "count_local_tokens", lambda **_kwargs: 6001)
@@ -1657,7 +1657,7 @@ async def test_worker_does_not_judge_a_failed_persisted_candidate(monkeypatch, i
 @pytest.mark.parametrize("drift_turn", [1, 2])
 @pytest.mark.parametrize("saved_baseline", [False, True])
 async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(monkeypatch, drift_turn, saved_baseline):
-    from framework.catalog import evaluation_config_integrity
+    from agentflow_core.catalog import evaluation_config_integrity
 
     attempt = _candidate_attempt()
     question = _run(attempts=[attempt]).questions[0]
@@ -1693,7 +1693,7 @@ async def test_configuration_drift_stops_dispatch_and_resume_before_paid_calls(m
         side_effect=[None] * (drift_turn - 1) + [ValueError("The agent or its assigned resources changed")]
     )
     monkeypatch.setattr(evaluation_config_integrity, "require_configuration_fingerprint", guard)
-    monkeypatch.setattr("app.endpoints.evals.require_configuration_fingerprint", guard)
+    monkeypatch.setattr("agentflow_core.app.endpoints.evals.require_configuration_fingerprint", guard)
     await evals.execute_evaluation_run(
         run_id="eval-1",
         current_user=_user_principal(),
@@ -1944,7 +1944,7 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
-        "app.evaluation_work.get_pending_items",
+        "agentflow_core.app.evaluation_work.get_pending_items",
         AsyncMock(return_value=[PendingJobItem(index=0, data={"candidate_attempt_id": "attempt-1"})]),
     )
     monkeypatch.setattr(evals, "execute_evaluation_run", AsyncMock())

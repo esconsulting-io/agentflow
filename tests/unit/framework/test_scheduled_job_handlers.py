@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
-from framework.workers import scheduled_job_catalog, scheduled_job_handlers as handlers
+from agentflow_core.workers import scheduled_job_catalog, scheduled_job_handlers as handlers
 from tests.fixtures.process_settings import configure_process_settings
 
 _TENANT_ID = "tenant-7"
@@ -59,8 +59,8 @@ def _install_session(monkeypatch: pytest.MonkeyPatch, fake_session: _FakeSession
 @pytest.mark.asyncio
 async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
     """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
-    from config import settings
-    from framework import maintenance_progress
+    from agentflow_core import maintenance_progress
+    from agentflow_core.config import settings
 
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
@@ -78,9 +78,9 @@ async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_ma
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["paused", "recovery_paused", "pricing_blocked"])
 async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason):
-    from config import settings
-    from framework import maintenance_progress
-    from framework.memory import sleep_time
+    from agentflow_core import maintenance_progress
+    from agentflow_core.config import settings
+    from agentflow_core.memory import sleep_time
 
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", reason != "paused")
     monkeypatch.setattr(settings.settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", reason != "recovery_paused")
@@ -99,7 +99,7 @@ async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason
 
 @pytest.mark.asyncio
 async def test_system_kb_reindex_enqueues_durable_batch_work(monkeypatch):
-    from framework.batch import system_kb_reindex_job
+    from agentflow_core.batch import system_kb_reindex_job
 
     enqueue = AsyncMock(
         return_value=system_kb_reindex_job.SystemKBReindexSubmission(
@@ -122,7 +122,7 @@ async def test_system_kb_reindex_enqueues_durable_batch_work(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_system_kb_reindex_reports_active_job_deduplication(monkeypatch):
-    from framework.batch import system_kb_reindex_job
+    from agentflow_core.batch import system_kb_reindex_job
 
     enqueue = AsyncMock(
         return_value=system_kb_reindex_job.SystemKBReindexSubmission(
@@ -156,9 +156,9 @@ def test_system_kb_reindex_keeps_the_weekly_utc_schedule() -> None:
 
 @pytest.mark.asyncio
 async def test_extension_scheduled_job_specs_and_handlers_compose_deterministically():
-    from framework.extensions import register_scheduled_job
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.workers import scheduled_job_worker
+    from agentflow_core.extensions import register_scheduled_job
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.workers import scheduled_job_worker
 
     async def z_handler(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
         return {"processed": 0}
@@ -188,10 +188,10 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
 
 @pytest.mark.parametrize("job_type", ["llm_request_snapshot_reaper", "conversation_topics"])
 def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch, job_type):
-    from framework.bootstrap.composition import validate_composition
-    from framework.extensions import ExtensionContributionError, register_scheduled_job
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.workers import scheduled_job_worker
+    from agentflow_core.bootstrap.composition import validate_composition
+    from agentflow_core.extensions import ExtensionContributionError, register_scheduled_job
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.workers import scheduled_job_worker
 
     async def replacement(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
         return {"processed": 0}
@@ -206,9 +206,9 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.register_all_handlers()
 
-        integration_manifests = import_module("framework.integrations.manifests")
-        integration_probes = import_module("framework.integrations.probes")
-        artifact_defaults = import_module("framework.artifacts.defaults")
+        integration_manifests = import_module("agentflow_core.integrations.manifests")
+        integration_probes = import_module("agentflow_core.integrations.probes")
+        artifact_defaults = import_module("agentflow_core.artifacts.defaults")
         monkeypatch.setattr(extension_contribution_registry, "validate_agent_tool_defaults", lambda **_kwargs: None)
         monkeypatch.setattr(integration_manifests, "validate_integration_manifest_agent_bindings", lambda _agents: None)
         monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
@@ -291,7 +291,7 @@ async def test_llm_request_snapshot_reaper_signals_backlog_at_the_run_limit(monk
 
 
 async def test_provider_reconciliation_refuses_shared_accounts_and_tenant_supplied_scope(tmp_path, monkeypatch):
-    from framework.workers.provider_cost_reconciliation import reconcile_daily_provider_costs
+    from agentflow_core.workers.provider_cost_reconciliation import reconcile_daily_provider_costs
 
     mapping = tmp_path / "scopes.json"
     mapping.write_text(
@@ -306,7 +306,7 @@ async def test_provider_reconciliation_refuses_shared_accounts_and_tenant_suppli
 
 
 def test_default_scheduled_jobs_cover_all_registered_handlers():
-    from framework.workers import scheduled_job_worker
+    from agentflow_core.workers import scheduled_job_worker
 
     scheduled_job_worker.job_handlers.clear()
     handlers.register_all_handlers()

@@ -166,7 +166,7 @@ def test_budget_migration_installs_staged_activation_without_rewriting_history()
 
 
 def test_budget_orm_contract_matches_tenant_local_keys() -> None:
-    from framework.database.migration_models import Base, LLMUsageEvent, PersistenceOutboxLlmUsage
+    from agentflow_core.database.migration_models import Base, LLMUsageEvent, PersistenceOutboxLlmUsage
 
     # Migration 0505 dropped the 0195 tables (CQ-011); the ledger keeps only the nullable operation columns.
     assert not {"budget_monthly_balances", "budget_operations", "usage_daily_rollups"} & set(Base.metadata.tables)

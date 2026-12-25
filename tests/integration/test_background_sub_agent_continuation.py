@@ -12,12 +12,12 @@ from pydantic import BaseModel, ConfigDict
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.sub_agent import SubAgent
-from framework.approval_config import ApprovalConfig
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     create_job,
     delete_job,
@@ -26,34 +26,35 @@ from framework.batch.job_store import (
     mark_failed,
     mark_processing,
 )
-from framework.cancellation import cancel_call, wait_for_call_inactive
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context, get_user_id, set_tool_approval_policies
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, get_current_tenant, get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.migration_models import ConversationGrant
-from framework.exceptions import ToolError
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_admission import JobMetadata
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.observability.usage_context import get_agent_id
-from framework.tools import executable_approval
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import (
+from agentflow_core.bundled.tools.internal.background_sub_agents import get_agent_progress, message_sub_agent
+from agentflow_core.cancellation import cancel_call, wait_for_call_inactive
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context, get_user_id, set_tool_approval_policies
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_async_session, get_current_tenant, get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.migration_models import ConversationGrant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.tools import executable_approval
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,
     ToolPrincipalContext,
     ToolRuntimeContext,
 )
-from framework.workers.background_execution import (
+from agentflow_core.workers.background_execution import (
     _approved_sub_agent_runner,
     _stored_sub_agent_arguments,
     _validate_sub_agent_approval_arguments,
@@ -62,7 +63,6 @@ from framework.workers.background_execution import (
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
-from tools.internal.background_sub_agents import get_agent_progress, message_sub_agent
 
 
 @asynccontextmanager

@@ -15,38 +15,38 @@ import zipfile
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import agent_start_service as execution_endpoints
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core.app import agent_start_service as execution_endpoints
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
     knowledge_base_scope as knowledge_base_scope_endpoints,
 )
-from app.endpoints.knowledge_bases import (
+from agentflow_core.app.endpoints.knowledge_bases import (
     authorization as knowledge_base_authorization,
     create_from_files as create_from_files_endpoints,
     delete as delete_endpoints,
     list_get as list_get_endpoints,
     search as knowledge_base_search,
 )
-from app.middleware.auth import get_current_principal, get_current_user, tenant as auth_tenant
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import AgentRef
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge import kb_registry
-from framework.knowledge.base import Document as KBDocument
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import KnowledgeSearch
-from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory_policy import MemoryPolicy
-from framework.plugins import ScopeOption, ScopePath, ScopeRef
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user, tenant as auth_tenant
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.base import AgentRef
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.base import Document as KBDocument
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import KnowledgeSearch
+from agentflow_core.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.plugins import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -543,8 +543,8 @@ def kb_catalog(monkeypatch):
 
     monkeypatch.setattr(list_get_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(list_get_endpoints, "get_database", _fake_get_database)
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
-    monkeypatch.setattr("framework.knowledge.kb_lookup.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.knowledge.kb_lookup.get_database", _fake_get_database)
 
     catalog = {
         "public": public_kb,
@@ -845,10 +845,12 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     async def _fake_prime_tenant_artifact_types_best_effort(_tenant_name: str):
         return None
 
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_authenticated_request)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.init_authenticated_request", init_authenticated_request
+    )
     monkeypatch.setattr(execution_endpoints, "resolve_or_create_conversation", resolve_or_create_conversation)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(
         chat_preparation_endpoints, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks
     )
@@ -861,7 +863,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     monkeypatch.setattr(knowledge_base_scope_endpoints, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(knowledge_base_scope_endpoints, "get_database", _fake_get_database)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
+        "agentflow_core.app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
     monkeypatch.setattr(
@@ -967,7 +969,7 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
-    from app.endpoints.knowledge_bases import update as update_endpoints
+    from agentflow_core.app.endpoints.knowledge_bases import update as update_endpoints
 
     knowledge_base_id = "11111111-1111-1111-1111-111111111111"
     database = SimpleNamespace(
@@ -1034,7 +1036,7 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
-    from app.endpoints.knowledge_bases import authorization, update as update_endpoints
+    from agentflow_core.app.endpoints.knowledge_bases import authorization, update as update_endpoints
 
     get_database = AsyncMock()
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
@@ -1678,7 +1680,7 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 ):
     """A real ``PATCH {"chunk_size": null}`` must land in ``model_fields_set``
     through FastAPI's request parsing (switching the KB to auto sizing)."""
-    from app.endpoints.knowledge_bases import update as update_endpoints
+    from agentflow_core.app.endpoints.knowledge_bases import update as update_endpoints
 
     class _FakeKB:
         id = "44444444-4444-4444-4444-444444444444"

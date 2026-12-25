@@ -8,17 +8,17 @@ from uuid import uuid4
 
 import pytest
 
-from config import settings
-from framework import ToolRuntimeContext
-from framework.agents import tool_dispatch
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import clear_context
-from framework.execution import tool_concurrency as capacity
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.agents import tool_dispatch
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.config import settings
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.execution import tool_concurrency as capacity
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -322,7 +322,7 @@ async def test_sub_agent_watchdog_allows_a_descendants_capacity_wait(monkeypatch
 
 @pytest.mark.asyncio
 async def test_production_missing_redis_cannot_start_a_locally_admitted_tool(monkeypatch):
-    from framework.exceptions import ToolError
+    from agentflow_core.exceptions import ToolError
 
     monkeypatch.setattr(settings.settings, "ENVIRONMENT", "production")
     with pytest.raises(ToolError) as rejected:
@@ -339,8 +339,8 @@ async def test_production_missing_redis_cannot_start_a_locally_admitted_tool(mon
 
 
 async def test_safe_read_groups_surround_ordered_mutations_without_blocking_coordination(monkeypatch):
-    from tools.internal.load_artifact_spec import load_artifact_spec
-    from tools.internal.load_skill import load_skill
+    from agentflow_core.bundled.tools.internal.load_artifact_spec import load_artifact_spec
+    from agentflow_core.bundled.tools.internal.load_skill import load_skill
 
     value = 0
     readers = writers = 0

@@ -12,20 +12,20 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.writer import ArtifactContentLockedError
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.base import ConversationGrantData
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.writer import ArtifactContentLockedError
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from framework.database import conversation_stream_notifications as notifications
+from agentflow_core.database import conversation_stream_notifications as notifications
 
 
 @pytest.fixture(autouse=True)

@@ -92,7 +92,7 @@ def scan_tools(tools_dir: str) -> list[dict]:
 
 def build_agent_map(tools: list[dict]) -> dict:
     """Group definitions by the bundled consumer-side agent defaults."""
-    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+    from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 
     agent_map: dict[str, list[dict]] = defaultdict(list)
     for tool in tools:

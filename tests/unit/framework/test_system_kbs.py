@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.system_kbs import (
+from agentflow_core.knowledge.system_kbs import (
     SYSTEM_KB_SPECS,
     SystemKBSpec,
     reindex_system_kb_sources,
@@ -20,7 +20,7 @@ from framework.knowledge.system_kbs import (
 @pytest.fixture(autouse=True)
 def isolate_requirement_persistence(monkeypatch):
     # These cases exercise KB catalog ownership; grant lifecycles use real PostgreSQL.
-    monkeypatch.setattr("framework.knowledge.system_kbs.sync_agent_tool_requirements", AsyncMock(return_value=0))
+    monkeypatch.setattr("agentflow_core.knowledge.system_kbs.sync_agent_tool_requirements", AsyncMock(return_value=0))
 
 
 class _Result:
@@ -79,7 +79,7 @@ class _Session:
 
 @pytest.fixture(autouse=True)
 def _tenant_default_embedding_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.knowledge.system_kbs as system_kbs_module
+    import agentflow_core.knowledge.system_kbs as system_kbs_module
 
     monkeypatch.setattr(
         system_kbs_module,
@@ -250,7 +250,7 @@ async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pyte
     async def fail_load_from_database(_kb_id: str):
         raise AssertionError("catalog sync must not load KnowledgeBase or initialize embedders")
 
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(fail_load_from_database))
 
@@ -302,8 +302,8 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
         calls.append(f"load:{kb_id}")
         return _FakeKB()
 
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    import framework.knowledge.system_kbs as system_kbs_module
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+    import agentflow_core.knowledge.system_kbs as system_kbs_module
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
     monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", sync_catalog)
@@ -323,7 +323,7 @@ async def test_reindex_system_kb_sources_is_explicit_effectful_path(
 async def test_reindex_system_kb_sources_aborts_when_catalog_sync_is_locked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import framework.knowledge.system_kbs as system_kbs_module
+    import agentflow_core.knowledge.system_kbs as system_kbs_module
 
     monkeypatch.setattr(
         system_kbs_module,
@@ -367,8 +367,8 @@ async def test_reindex_system_website_does_not_count_preserved_old_index_as_succ
         assert include_unavailable is True and include_empty is True
         return _FakeKB()
 
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    import framework.knowledge.system_kbs as system_kbs_module
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+    import agentflow_core.knowledge.system_kbs as system_kbs_module
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
     monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", AsyncMock(return_value={}))

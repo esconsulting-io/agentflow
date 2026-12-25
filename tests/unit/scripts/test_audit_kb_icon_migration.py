@@ -12,7 +12,7 @@ import uuid
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SCRIPT_PATH = PROJECT_ROOT / "scripts" / "audit_kb_icon_migration.py"
+SCRIPT_PATH = PROJECT_ROOT / "agentflow_core" / "scripts" / "audit_kb_icon_migration.py"
 SPEC = importlib.util.spec_from_file_location("audit_kb_icon_migration", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 audit_module = importlib.util.module_from_spec(SPEC)

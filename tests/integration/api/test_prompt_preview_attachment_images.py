@@ -19,15 +19,15 @@ from PIL import Image
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from app.endpoints import shared as shared_endpoint
-from app.middleware.auth import get_current_user
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.models.agent_models import AgentConfig
-from framework.vision.analyzer import VisionAnalyzer
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import shared as shared_endpoint
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.tools.kb_files_world import in_memory_s3, isolated_provider_environment
 
@@ -117,7 +117,7 @@ async def test_preview_includes_uploaded_image_as_chat_sends_it(
 ) -> None:
     import json
 
-    from framework.llm.providers import chat as provider_chat
+    from agentflow_core.llm.providers import chat as provider_chat
 
     agent_id, conversation_id = agent_conversation
     image = _png()

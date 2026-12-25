@@ -23,38 +23,41 @@ import litellm
 import pytest
 from sqlalchemy import delete, event, select, text
 
-from app.agent_start_service import _error_info
-from app.api_errors import ApiError, api_error_handler
-from app.asgi import app as main_app
-from app.endpoints import (
+from agentflow_core import outbox_service
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.agent_start_service import _error_info
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.asgi import app as main_app
+from agentflow_core.app.endpoints import (
     batches as batches_endpoint,
     cancellation as cancellation_endpoint,
     conversations as conversations_endpoint,
     eval_question_set_routes,
     evals as evals_endpoint,
 )
-from app.eval_improvement import ApplicationEvalImprovement
-from app.middleware.auth import get_current_principal, get_current_user
-from framework import outbox_service
-from framework.agent_catalog import shared_registry
-from framework.batch import job_items, job_store
-from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import get_status, mark_completed, mark_processing, save_results
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget import funder_runtime, provider_dispatch_attempt as dispatch_attempts
-from framework.budget.errors import BudgetLimitReached, UserBudgetLimitReached
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_policy_changes import deliver_funder_policy_change, prepare_funder_policy_change_in_session
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
-from framework.budget.providers import tenant_budget_context
-from framework.budget.run_budget import RunCounter, RunRedisCounter
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import current_auth_principal, get_tenant_id
-from framework.context.usage import LLMUsageContext
-from framework.database.base import CONVERSATION_ORIGIN_TYPES
-from framework.database.connection import (
+from agentflow_core.app.eval_improvement import ApplicationEvalImprovement
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.batch import job_items, job_store
+from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+from agentflow_core.batch.job_store import get_status, mark_completed, mark_processing, save_results
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget import funder_runtime, provider_dispatch_attempt as dispatch_attempts
+from agentflow_core.budget.errors import BudgetLimitReached, UserBudgetLimitReached
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.funder_policy_changes import (
+    deliver_funder_policy_change,
+    prepare_funder_policy_change_in_session,
+)
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt, record_provider_dispatch_unknown
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import current_auth_principal, get_tenant_id
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.base import CONVERSATION_ORIGIN_TYPES
+from agentflow_core.database.connection import (
     _tenant_database_registry,
     close_database,
     get_current_tenant,
@@ -63,9 +66,9 @@ from framework.database.connection import (
     set_current_tenant,
     tenant_context,
 )
-from framework.database.errors import DatabaseBusyError
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.database.migration_models import (
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.database.migration_models import (
     Agent,
     Conversation,
     ConversationGrant,
@@ -74,35 +77,35 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.evals import run_job
-from framework.evals.context import EvalChatContext
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.environment_registry import EvalEnvironmentRegistry
-from framework.evals.improvement import auto_launch_spend, launch_idempotency_key
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.question_sets import packaged_question_set_page
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
-from framework.evaluation_runs import evaluation_run_service, reports as run_reports
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.llm import litellm_service as llm
-from framework.llm.billing import dispatch_admission, usage_recording
-from framework.llm.billing.dispatch_admission import _budget_context_for_provider_attempt
-from framework.llm.providers import litellm_transport
-from framework.llm.reasoning import ReasoningConfig
-from framework.outbox_service import drain_outbox
-from framework.plugins.budget_context import BudgetSubject
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.utils import redis_pool
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import _request_payload_from_job
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.evals import run_job
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.environment_registry import EvalEnvironmentRegistry
+from agentflow_core.evals.improvement import auto_launch_spend, launch_idempotency_key
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.question_sets import packaged_question_set_page
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evaluation_runs import evaluation_run_service, reports as run_reports
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import dispatch_admission, usage_recording
+from agentflow_core.llm.billing.dispatch_admission import _budget_context_for_provider_attempt
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -2926,9 +2929,9 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     import httpx
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
-    from framework.context.tool_context import current_auth_principal
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     budget_context, _fence, authority = funded_processing_tenant
     recordings = Path(__file__).resolve().parents[1] / "fixtures" / "provider_responses"
@@ -2966,7 +2969,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
 
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", redis_url)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-recorded-{uuid4().hex}"),
@@ -3039,7 +3042,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         async with provider_boundary:
             handler = replay(model, body)
             monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: handler)
-            monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: handler.client)
+            monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: handler.client)
             if step == "refused":
                 monkeypatch.setattr(funder_runtime.funder_runtime, "authority", None)
             try:
@@ -4000,7 +4003,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     conversation is recorded only after the cancel, a chat cancelled by another user of the tenant), completed
     results are lost, a rerun reopens the run, a generic job cancel strands it, or a restarted worker resumes it.
     Holds must end as exactly the ceilings of the calls cancelled mid-flight."""
-    from config import settings as config
+    from agentflow_core.config import settings as config
 
     context, fence, authority = funded_processing_tenant
     tenant = get_current_tenant()
@@ -4425,7 +4428,7 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     Catches an unsettled call reported as a cost (or as 0) instead of incomplete with its retained hold, a refusal
     before dispatch reported as anything but a known $0, a judge's spend folded into its candidate, and a query per
     attempt."""
-    from config import settings as config
+    from agentflow_core.config import settings as config
 
     context, _fence, _authority = funded_processing_tenant
     tenant = get_current_tenant()

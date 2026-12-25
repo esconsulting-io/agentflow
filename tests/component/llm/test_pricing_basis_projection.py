@@ -1,11 +1,11 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.conversations.timeline_service import build_assistant_metadata
-from framework.llm.billing import provider_usage_pricing
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.executable import Event, EventMetadata, ExecutionMetrics
-from framework.streaming.event_json import event_to_public_dict
+from agentflow_core.app.conversations.timeline_service import build_assistant_metadata
+from agentflow_core.llm.billing import provider_usage_pricing
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.models.executable import Event, EventMetadata, ExecutionMetrics
+from agentflow_core.streaming.event_json import event_to_public_dict
 
 
 class _MetricsContext:

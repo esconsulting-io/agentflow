@@ -26,7 +26,7 @@ RULE = Rule(
         "Write chunks through `PGVectorDB(kb_id=..., embedding_model=...)`, which records the model (and the build's "
         "`kb_cache_fingerprint`) on every row; a hand-written insert lists `embedding_model` too."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py:303",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py:303",
     rationale=(
         "Cosine scores of vectors from different embedding models are meaningless. A row that does not record its "
         "model cannot be kept out of another model's probe, and no per-model partial HNSW index is possible."

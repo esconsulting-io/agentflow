@@ -6,7 +6,7 @@ from pathlib import Path
 
 import sqlalchemy as sa
 
-from framework.database.table_lifecycle import Bounded, Cascade, Keep, Retention, Unbounded
+from agentflow_core.database.table_lifecycle import Bounded, Cascade, Keep, Retention, Unbounded
 from scripts import check_table_lifecycle
 
 
@@ -80,11 +80,11 @@ def test_new_unbounded_debt_fails() -> None:
 
 
 def test_registered_job_types_follow_literals_and_imported_constants(tmp_path: Path) -> None:
-    package = tmp_path / "framework"
+    package = tmp_path / "agentflow_core"
     package.mkdir()
     (package / "jobs.py").write_text('JOB_TYPE = "imported_job"\n', encoding="utf-8")
     (package / "handlers.py").write_text(
-        "from framework.jobs import JOB_TYPE as OTHER_JOB_TYPE\n"
+        "from agentflow_core.jobs import JOB_TYPE as OTHER_JOB_TYPE\n"
         'LOCAL_JOB_TYPE = "local_job"\n'
         'register_job_handler("literal_job", handler)\n'
         "register_job_handler(OTHER_JOB_TYPE, handler)\n"
@@ -107,12 +107,16 @@ def test_the_real_registry_matches_the_real_schema() -> None:
 
 
 def test_retention_by_a_worker_loop_needs_that_function() -> None:
-    real = Retention(clock="created_at", window="1 hour", loop="app/lifespan.py:_run_expired_cache_cleanup")
-    gone = Retention(clock="created_at", window="1 hour", loop="app/lifespan.py:_no_such_loop")
-    both = Retention(clock="created_at", window="1 hour", job_type="snapshot_reaper", loop="app/lifespan.py:x")
+    real = Retention(
+        clock="created_at", window="1 hour", loop="agentflow_core/app/lifespan.py:_run_expired_cache_cleanup"
+    )
+    gone = Retention(clock="created_at", window="1 hour", loop="agentflow_core/app/lifespan.py:_no_such_loop")
+    both = Retention(
+        clock="created_at", window="1 hour", job_type="snapshot_reaper", loop="agentflow_core/app/lifespan.py:x"
+    )
     assert _problems({**GOOD, "snapshots": real}) == []
     assert _problems({**GOOD, "snapshots": gone}) == [
-        "snapshots: Retention loop 'app/lifespan.py:_no_such_loop' is not a function in that file"
+        "snapshots: Retention loop 'agentflow_core/app/lifespan.py:_no_such_loop' is not a function in that file"
     ]
     assert _problems({**GOOD, "snapshots": both}) == ["snapshots: Retention names exactly one of job_type or loop"]
 

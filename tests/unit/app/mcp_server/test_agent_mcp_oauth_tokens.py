@@ -7,8 +7,7 @@ import time
 import jwt
 import pytest
 
-from app.mcp_server.oauth.tickets import sign_ticket
-from framework.agent_mcp.tokens import (
+from agentflow_core.agent_mcp.tokens import (
     McpTokenError,
     agent_mcp_token_secret,
     mint_access_token,
@@ -16,6 +15,7 @@ from framework.agent_mcp.tokens import (
     opaque_token_tenant,
     verify_access_token,
 )
+from agentflow_core.app.mcp_server.oauth.tickets import sign_ticket
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import OTHER_PUBLIC_ID, PUBLIC_ID, RESOURCE, TENANT
 
 

@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from framework.extensions import register_shutdown_hook
-from framework.extensions.contributions import ExtensionContributionError, extension_contribution_registry
-from framework.extensions.shutdown import run_extension_shutdown_hooks
+from agentflow_core.extensions import register_shutdown_hook
+from agentflow_core.extensions.contributions import ExtensionContributionError, extension_contribution_registry
+from agentflow_core.extensions.shutdown import run_extension_shutdown_hooks
 
 
 @pytest.fixture(autouse=True)

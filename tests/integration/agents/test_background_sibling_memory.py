@@ -20,32 +20,32 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.agent import Agent
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.batch.job_store import get_job, parse_job_metadata
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.batch.job_store import get_job, parse_job_metadata
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
     get_auth_principal,
     set_auth_principal,
     set_tenant_context,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.principal_ref import canonical_principal_id
-from framework.workers.background_execution import process_sub_agent_job
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.principal_ref import canonical_principal_id
+from agentflow_core.workers.background_execution import process_sub_agent_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 

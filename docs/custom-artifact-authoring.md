@@ -1,7 +1,7 @@
 # Custom artifact authoring
 
 Custom artifacts use the A2MDX document contract owned by
-`framework/artifacts/custom_renderer.py`. New artifacts are created in the
+`agentflow_core/artifacts/custom_renderer.py`. New artifacts are created in the
 catalog as available and unassigned; availability is managed separately from
 authoring, and the Settings flow assigns the saved catalog row to agents.
 

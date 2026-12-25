@@ -27,7 +27,12 @@ def _identity(old_first: bool) -> None:
     tool_registry.add_tool_registration_hook(tools.append)
     for item in pkgutil.walk_packages(agentflow_core.__path__, "agentflow_core."):
         new = item.name
-        if new in {"agentflow_core.bundled", "agentflow_core._legacy_names", "agentflow_core._migration_imports"}:
+        if new in {
+            "agentflow_core.extensions.alembic.env",
+            "agentflow_core.bundled",
+            "agentflow_core._legacy_names",
+            "agentflow_core._migration_imports",
+        }:
             continue
         old = old_name(new)
         assert old != new
@@ -62,8 +67,8 @@ def _registrations() -> None:
     from framework.agents.implementations import AgentImplementations
 
     assert AGENTFLOW_AGENT_PACKAGES == ["agentflow_core.bundled.agents"]
-    assert AGENTFLOW_TOOL_PACKAGES == ["tools"]
-    assert settings.AGENTFLOW_FIRST_PARTY_MODULES == ("framework.first_party.brand",)
+    assert AGENTFLOW_TOOL_PACKAGES == ["agentflow_core.bundled.tools"]
+    assert settings.AGENTFLOW_FIRST_PARTY_MODULES == ("agentflow_core.first_party.brand",)
     AgentImplementations.ensure_implementations_registered()
     agents = AgentImplementations.list_implementations()
     assert "MainAgent" in agents

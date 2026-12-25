@@ -3,14 +3,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import agents
+from agentflow_core.app.endpoints import agents
 
 
 @pytest.mark.parametrize("partition_enabled", [False, True])
 async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypatch, partition_enabled):
-    from app import agent_start_service as execution
-    from config import settings
-    from framework.execution_contract import ExecutionType
+    from agentflow_core.app import agent_start_service as execution
+    from agentflow_core.config import settings
+    from agentflow_core.execution_contract import ExecutionType
     from tests.fixtures.principals import authenticated_principal_fixture
 
     monkeypatch.setattr(settings.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
@@ -42,7 +42,9 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
 
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.endpoints.request_context.is_tenant_admin_principal", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.request_context.is_tenant_admin_principal", AsyncMock(return_value=False)
+    )
     assert await listed(principal) == [agent_id]
     _settings, admitted = await execution.init_authenticated_request(
         current_user=principal,

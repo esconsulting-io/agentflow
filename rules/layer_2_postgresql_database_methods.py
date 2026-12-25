@@ -20,7 +20,7 @@ from rules.engine.api import Finding, Rule, Scope, Script
 from rules.engine.repo import Repo
 
 _ID = "LAYER-2/postgresql-database-methods"
-CLASS_FILE = "framework/database/postgresql.py"
+CLASS_FILE = "agentflow_core/database/postgresql.py"
 CLASS_NAME = "PostgreSQLDatabase"
 
 
@@ -101,13 +101,14 @@ RULE = Rule(
     detector=Script(run),
     mode="block",
     metric=0,
-    scope=Scope(include=("framework/database/**",)),
+    scope=Scope(include=("agentflow_core/database/**",)),
     fix=(
         "Do not add a public method to PostgreSQLDatabase or its `_*Mixin` bases. Put the query in the store module "
-        "of its aggregate under framework/database/ (a module of functions that take an `AsyncSession`), call it from "
+        "of its aggregate under agentflow_core/database/ (a module of functions that take an "
+        "`AsyncSession`), call it from "
         "the service, and when you move an existing method out, delete it here and run `make rules-update`."
     ),
-    example="framework/database/tenant_catalog.py:91",
+    example="agentflow_core/database/tenant_catalog.py:91",
     rationale=(
         "Every caller of every aggregate depends on one 3,700-line class, so a change to any query reloads, re-tests "
         "and risks all of them, and transaction rules hide in whichever method happens to run first."

@@ -22,10 +22,10 @@ import litellm
 from litellm.types.utils import ModelResponse
 import pytest
 
-from framework.database.base import MemoryData
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.memory.memory_service import MemoryOperation
-from framework.memory.sleep_time import (
+from agentflow_core.database.base import MemoryData
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.memory.memory_service import MemoryOperation
+from agentflow_core.memory.sleep_time import (
     _build_memory_operation_schema,
     _build_memory_review_prompt,
     _format_parts,

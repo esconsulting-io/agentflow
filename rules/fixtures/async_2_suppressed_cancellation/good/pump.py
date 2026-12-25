@@ -1,7 +1,7 @@
-# path: framework/streaming/rules_fixture.py
+# path: agentflow_core/streaming/rules_fixture.py
 import contextlib
 
-from framework.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.async_tasks import cancel_and_drain
 
 
 async def close(pump_task, source):

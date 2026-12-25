@@ -243,7 +243,7 @@ and the server command. It uploads CI artifacts, and does not publish a registry
 Candidate artifacts are identified by their CI commit and file hash and are not stable-release evidence.
 
 Extensions can consume the package through their own package environment. Source-based consumption remains
-supported: the same workflow separately verifies startup/discovery from the checkout, the `main:app` Uvicorn entry
+supported: the same workflow separately verifies startup/discovery from the checkout, the `agentflow_core.main:app` Uvicorn entry
 point and the `alembic.ini` migration lineage. Registry access is not required by the source path.
 
 ### Tagged packages

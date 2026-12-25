@@ -12,11 +12,11 @@ on:
       - "Dockerfile"
       - ".dockerignore"
       - "docker/**"
-      - "sandbox/**"
+      - "agentflow_core/sandbox/**"
       - ".github/actions/checkout-sugarbun/**"
-      - "scripts/check_sandbox.py"
-      - "scripts/fetch_pyodide_assets.py"
-      - "framework/tools/sandbox/**"
+      - "agentflow_core/scripts/check_sandbox.py"
+      - "agentflow_core/scripts/fetch_pyodide_assets.py"
+      - "agentflow_core/tools/sandbox/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".python-version"
@@ -57,7 +57,7 @@ jobs:
           --tag agentflow-production:ci .
 
       - name: Verify production image includes the Pyodide assets
-        run: docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
+        run: docker run --rm agentflow-production:ci python -c "from agentflow_core.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
 
       - name: Verify the production image runs the SugarBun sandbox
-        run: docker run --rm agentflow-production:ci python scripts/check_sandbox.py
+        run: docker run --rm agentflow-production:ci python agentflow_core/scripts/check_sandbox.py

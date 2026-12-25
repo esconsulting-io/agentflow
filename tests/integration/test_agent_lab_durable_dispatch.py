@@ -8,18 +8,18 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, text
 
-from app.endpoints import agent_lab, agent_lab_session_state
-from app.job_runtimes import register_app_job_runtimes
-from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.batch.job_store import get_status
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import BatchJob
-from framework.llm.providers import litellm_transport
-from framework.workers import agent_lab_dispatch_jobs
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import BatchJob
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.workers import agent_lab_dispatch_jobs
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
@@ -41,13 +41,13 @@ async def drain_lane_worker(tenant):
 
 @pytest.fixture
 async def fake_lab_provider(monkeypatch):
-    from config import settings as config_settings
-    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.utils import redis_pool
+    from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from agentflow_core.config import settings as config_settings
+    from agentflow_core.utils import redis_pool
 
     redis_url = os.environ["PROVIDER_ACCOUNTING_TEST_REDIS_URL"]
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()
@@ -78,8 +78,8 @@ async def fake_lab_provider(monkeypatch):
 
 @pytest.mark.parametrize("kind", ["agent", "sub_agent"])
 async def test_prompt_retry_and_cold_worker_recovery_use_recorded_configuration_once(chat, fake_lab_provider, kind):  # noqa: F811
-    from framework.database.migration_models import AgentSubagents
-    from framework.models.agent_models import AgentConfig
+    from agentflow_core.database.migration_models import AgentSubagents
+    from agentflow_core.models.agent_models import AgentConfig
 
     tenant = get_current_tenant()
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
@@ -193,7 +193,7 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     from fastapi import HTTPException
     from sqlalchemy import func
 
-    from framework.database.migration_models import ConversationPart
+    from agentflow_core.database.migration_models import ConversationPart
 
     tenant = get_current_tenant()
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant)
@@ -268,8 +268,8 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
     # Capacity is admission, not a partially accepted prompt: roll back the first lane if the second cannot claim.
     from fastapi import BackgroundTasks
 
-    from framework.models.agent_models import AgentConfig
-    from framework.workers.batch_capacity import BatchJobBackgroundCapacity
+    from agentflow_core.models.agent_models import AgentConfig
+    from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
 
     other = await AgentCatalogStore(db).create_agent(
         AgentConfig(id=f"capacity_{uuid4().hex}", name=f"Capacity{uuid4().hex}", is_system_agent=False)
@@ -315,7 +315,7 @@ async def test_queue_rollback_and_revoked_editor_authority_never_dispatch(chat, 
 
 
 async def test_session_editor_prompt_runs_owner_lane_with_overrides_fixed_at_acceptance(chat, fake_lab_provider):  # noqa: F811
-    from framework.database.migration_models import ConversationGrant
+    from agentflow_core.database.migration_models import ConversationGrant
 
     tenant = get_current_tenant()
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant, token_scopes=("agentflow:admin",))
@@ -376,8 +376,8 @@ async def test_session_editor_prompt_runs_owner_lane_with_overrides_fixed_at_acc
 
 
 async def test_shared_editor_approval_atomically_queues_with_parent_ownership(chat, fake_lab_provider, monkeypatch):  # noqa: F811
-    from framework.batch import job_store
-    from framework.database.migration_models import Conversation, ConversationGrant
+    from agentflow_core.batch import job_store
+    from agentflow_core.database.migration_models import Conversation, ConversationGrant
 
     tenant = get_current_tenant()
     owner = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant)
@@ -532,15 +532,15 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
 
     from fastapi import FastAPI
 
-    from framework.approval_config import ApprovalConfig
-    from framework.context.tool_context import clear_context, get_bearer_token
-    from framework.database.connection import tenant_context
-    from framework.database.migration_models import AgentTools, ToolModel
-    from framework.models.approval_models import ApprovalPermissionError, ApprovalStatus
-    from framework.tools.approval_manager import ApprovalManager, get_approval_manager
-    from framework.tools.registry import tool_registry
-    from framework.tools.tool import Tool
-    from framework.workers.batch_capacity import get_batch_job_background_capacity
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.context.tool_context import clear_context, get_bearer_token
+    from agentflow_core.database.connection import tenant_context
+    from agentflow_core.database.migration_models import AgentTools, ToolModel
+    from agentflow_core.models.approval_models import ApprovalPermissionError, ApprovalStatus
+    from agentflow_core.tools.approval_manager import ApprovalManager, get_approval_manager
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.tool import Tool
+    from agentflow_core.workers.batch_capacity import get_batch_job_background_capacity
 
     tenant = get_current_tenant()
     principal = authenticated_principal_fixture(user_id=OWNER, tenant_name=tenant)
@@ -762,9 +762,9 @@ async def test_request_owned_user_auth_survives_teardown_and_recovers_only_with_
 async def test_accepted_council_catalog_survives_cold_worker_and_stale_redelivery(chat, fake_lab_provider):  # noqa: F811
     from pathlib import Path
 
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-    from framework.tenant_discovery import build_tenant_database_url
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+    from agentflow_core.tenant_discovery import build_tenant_database_url
+    from agentflow_core.tools.tool_service import ToolService
 
     _, agent_id, _ = chat
     tenant = get_current_tenant()

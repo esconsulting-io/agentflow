@@ -12,17 +12,17 @@ from botocore.exceptions import ClientError
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job, recover_stale_batch_jobs
-from framework.batch.kb_object_purge import process_kb_object_purge_job
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.base import Document
-from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
-from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
-from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
-from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import BatchJobDeletionConflict, delete_job, recover_stale_batch_jobs
+from agentflow_core.batch.kb_object_purge import process_kb_object_purge_job
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
+from agentflow_core.knowledge.source_files import SourceFileInput, register_source_files_in_session
+from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+from agentflow_core.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -87,8 +87,8 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
             side_effect=ClientError({"Error": {"Code": "AccessDenied", "Message": "Fixture"}}, "DeleteObjects")
         )
     )
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(removal.deletion_id, processing_tenant)
     assert (await _receipt(removal.deletion_id)).completed_at is None
     assert (await _receipt(removal.deletion_id)).last_error_code == "object_purge_unavailable:ClientError"
@@ -101,8 +101,8 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
             assert list(await session.scalars(sa.select(KnowledgeBaseStorageWrite.operation))) == ["purge"]
 
     storage.purge_kb_object_keys.side_effect = purge
-    from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+    from agentflow_core.workers.batch_worker import BatchJobWorker
 
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE batch_jobs SET run_after=NULL WHERE id=:id"), {"id": receipt.job_id})
@@ -121,7 +121,7 @@ async def test_retirement_keeps_retry_receipt_fences_only_pending_keys_and_relea
 
 
 async def test_rebuild_captures_legacy_keys_atomically_and_keeps_shared_live_original(source_kb, monkeypatch):
-    from framework.knowledge import kb_object_purge
+    from agentflow_core.knowledge import kb_object_purge
 
     kb, database = source_kb
     await database.add_document_chunk_batches([_batch(kb, "shared"), _batch(kb, "retired")])
@@ -190,8 +190,8 @@ asyncio.run(run())
         await session.commit()
     await recover_stale_batch_jobs()
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(receipt.id, processing_tenant)
     storage.purge_kb_object_keys.assert_not_awaited()
     inventory = await inventory_kb_purge(receipt.id, kind="objects")

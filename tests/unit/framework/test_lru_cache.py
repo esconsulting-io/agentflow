@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
 
 
 def test_count_bound_evicts_least_recently_used_and_reads_refresh_recency() -> None:

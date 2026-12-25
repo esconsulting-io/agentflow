@@ -66,63 +66,63 @@ from typing import Any
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 
-from app.endpoints.chat_message_persistence import _build_persisted_turn_input
-from app.endpoints.shared import BaseAgentRequest
-from framework.agents._prompt_mixin import PromptMixin
-from framework.agents._turn_budget_note import build_turn_budget_note
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.agents.tool_dispatch import _with_replay_stable_arguments
-from framework.agents.turn_loop import TurnLoopMixin
-from framework.context.message_roles import (
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.agents._turn_budget_note import build_turn_budget_note
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.hydration_retention import replay_tool_result_evictions
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.agents.tool_dispatch import _with_replay_stable_arguments
+from agentflow_core.agents.turn_loop import TurnLoopMixin
+from agentflow_core.app.endpoints.chat_message_persistence import _build_persisted_turn_input
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.context.message_roles import (
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
     normalize_role,
 )
-from framework.context.turn_input import (
+from agentflow_core.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     build_turn_input_artifact,
     extract_turn_input_content,
 )
-from framework.conversations import history_rebuilder as history_rebuilder_module
-from framework.conversations.history_rebuilder import (
+from agentflow_core.conversations import history_rebuilder as history_rebuilder_module
+from agentflow_core.conversations.history_rebuilder import (
     _HistoryRebuilder,
     build_sub_agent_scoped_history,
 )
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.transition_events import (
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,
     render_goal_state,
     render_goal_transition,
 )
-from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.llm._prompt_cache import (
+from agentflow_core.goals.turn_context import add_goal_prompt_blocks
+from agentflow_core.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _strip_system_cache_breakpoint_offset,
     _validate_anthropic_ordered_system_messages,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.litellm_service import _strip_runtime_context_marker
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_dispatch import _strip_internal_message_keys
-from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
-from framework.models.system_events import SystemEventKind, build_system_event
-from framework.models.turn_budget import TurnBudget
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.prompts.runtime_blocks import (
+from agentflow_core.llm.litellm_service import _strip_runtime_context_marker
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_dispatch import _strip_internal_message_keys
+from agentflow_core.model_requests.message_seq import SEQ_KEY, strip_seq_keys
+from agentflow_core.models.system_events import SystemEventKind, build_system_event
+from agentflow_core.models.turn_budget import TurnBudget
+from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from agentflow_core.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
     route_prompt_blocks,
 )
-from framework.slack.agent_bridge import build_runtime_request
-from framework.slack.events import normalize_slack_event
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.slack.agent_bridge import build_runtime_request
+from agentflow_core.slack.events import normalize_slack_event
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 from tests.utils.cache_attribution import digest_body, first_divergence
 
 pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")
@@ -1229,7 +1229,7 @@ def _eviction_requests(
     From that request on the scope's persisted watermark covers the result's seq,
     so every later rebuild replays it as the same stub.
     """
-    from framework.tools.registry import tool_registry
+    from agentflow_core.tools.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
 
@@ -1550,7 +1550,7 @@ def test_scenario_9_cold_restart_is_append_only_across_the_restart() -> None:
 
 def _mixed_stress_requests(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
     """One conversation exercising tools, persisted turn input, a continuation and an eviction batch together."""
-    from framework.tools.registry import tool_registry
+    from agentflow_core.tools.registry import tool_registry
 
     monkeypatch.setattr(tool_registry, "is_evictable", lambda name, _tenant_id=None: name == _HEAVY_TOOL, raising=False)
 

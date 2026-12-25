@@ -15,14 +15,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts import defaults
-from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.artifacts.specs import normalize_artifact_content
-from framework.attachments import artifact_export
-from framework.context.tool_context import set_tenant_context
-from framework.database.base import ArtifactData
-from framework.streaming.artifact_parsers import parse_artifact_xml
+from agentflow_core.artifacts import defaults
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from agentflow_core.artifacts.specs import normalize_artifact_content
+from agentflow_core.attachments import artifact_export
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -84,7 +84,7 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
         return []
 
     monkeypatch.setattr(
-        "framework.artifacts.authored_content.search_attachment_files",
+        "agentflow_core.artifacts.authored_content.search_attachment_files",
         _empty_search,
     )
 
@@ -173,7 +173,8 @@ async def test_materializer_failure_aborts_every_attachment_carrier(preparer, ca
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=AsyncMock(side_effect=boom)),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
+            new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(RuntimeError) as caught,
     ):
@@ -188,9 +189,10 @@ async def test_invalid_explicit_format_cannot_silently_export_the_default(prepar
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact", new=AsyncMock(return_value=artifact)
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
+            new=AsyncMock(return_value=artifact),
         ),
-        patch("framework.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])),
         pytest.raises(AuthoredArtifactValidationError, match="format must be a non-empty string without whitespace"),
     ):
         await preparer.prepare("draft_email", {"attachments": [{"art_id": artifact.id, "format": format_value}]})
@@ -211,7 +213,7 @@ async def test_lookup_failed_event_uses_carrier_type(
 
     with (
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
             new=boom,
         ),
         pytest.raises(RuntimeError, match="DB blip"),
@@ -242,7 +244,7 @@ async def test_cross_conversation_art_id_attachment_fails_before_materialization
     with (
         patch.object(artifact_export, "materialize_artifact_attachment", new=materialize),
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
             new=AsyncMock(return_value=artifact),
         ),
         pytest.raises(ValueError, match="no resolvable format"),
@@ -263,7 +265,7 @@ async def test_malformed_art_id_attachment_fails_before_lookup(
 
     with (
         patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
+            "agentflow_core.artifacts.authored_content.ArtifactService.get_artifact",
             new=get_artifact,
         ),
         pytest.raises(ValueError, match="invalid format"),
@@ -280,7 +282,7 @@ async def test_malformed_art_id_attachment_fails_before_lookup(
 async def test_attachment_limit_is_checked_before_lookup_or_materialization(preparer, count):
     content = {"attachments": [{"file_id": f"file-{i}", "name": f"evidence-{i}.pdf"} for i in range(count)]}
     with patch(
-        "framework.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])
+        "agentflow_core.artifacts.authored_content.search_attachment_files", new=AsyncMock(return_value=[])
     ) as search:
         if count == 101:
             with pytest.raises(ValueError, match="at most 100 attachments"):
@@ -295,6 +297,6 @@ async def test_attachment_limit_is_checked_before_lookup_or_materialization(prep
 @pytest.mark.parametrize("artifact_type", ["report", "draft_plan", "custom_qa_type"])
 async def test_non_carrier_fields_are_preserved_without_attachment_io(preparer, artifact_type):
     content = {"attachments": [{"art_id": "art_literal_data"}]}
-    with patch("framework.artifacts.authored_content.search_attachment_files", new=AsyncMock()) as search:
+    with patch("agentflow_core.artifacts.authored_content.search_attachment_files", new=AsyncMock()) as search:
         assert await preparer.prepare(artifact_type, content) == content
         search.assert_not_awaited()

@@ -21,8 +21,8 @@ import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from framework.database.connection import get_database, set_current_tenant
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.session_database import SESSION_TENANT, UnprovisionedDatabaseError
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

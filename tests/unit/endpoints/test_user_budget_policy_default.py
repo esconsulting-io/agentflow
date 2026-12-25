@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.endpoints.budget import _user_budget_payload
+from agentflow_core.app.endpoints.budget import _user_budget_payload
 
 
 @pytest.mark.parametrize("override,expected", [(None, "47"), (12.0, "12")])

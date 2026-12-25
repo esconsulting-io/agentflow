@@ -9,18 +9,18 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-import app.endpoints.prompt_blocks as endpoints
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, PromptBlock, PromptConfig
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptStore
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.agent_models import AgentConfig
-from framework.prompts import db_blocks
-from framework.prompts.user_templates import render_runtime_prompt_block_bodies
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+import agentflow_core.app.endpoints.prompt_blocks as endpoints
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Agent, PromptBlock, PromptConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts import db_blocks
+from agentflow_core.prompts.user_templates import render_runtime_prompt_block_bodies
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

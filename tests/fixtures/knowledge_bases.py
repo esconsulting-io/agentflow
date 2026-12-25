@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.kb_config import KnowledgeBaseSettings
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.plugins.contracts import ScopeRef
 
 
 def make_knowledge_base(
@@ -46,6 +46,6 @@ def make_knowledge_base(
 
 def stored_config(**settings: Any) -> dict[str, Any]:
     """The row config the runtime stores for a KB with ``settings``, for tests that seed rows directly."""
-    from framework.knowledge.kb_persistence import build_kb_config_dict
+    from agentflow_core.knowledge.kb_persistence import build_kb_config_dict
 
     return build_kb_config_dict(make_knowledge_base(**settings))

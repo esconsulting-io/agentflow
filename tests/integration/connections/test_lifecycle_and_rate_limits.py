@@ -18,17 +18,17 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import connections as connections_endpoints
-from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
-from framework.connections.requirements import Connection
-from framework.connections.store import get_connection
-from framework.database.connection import get_database
-from framework.decorators.tool import tool
-from framework.models.executable import EventType
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import connections as connections_endpoints
+from agentflow_core.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.connections.store import get_connection
+from agentflow_core.database.connection import get_database
+from agentflow_core.decorators.tool import tool
+from agentflow_core.models.executable import EventType
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.connections import API_BASE, AUTH_HOST, COMPLETION_URL, FakeProvider
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
@@ -68,10 +68,10 @@ async def member(fake_provider: FakeProvider) -> AsyncIterator[Member]:
 def _route(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
-        "framework.connections.oauth_broker.oauth_http_client",
+        "agentflow_core.connections.oauth_broker.oauth_http_client",
         lambda: httpx.AsyncClient(transport=transport, follow_redirects=False),
     )
-    monkeypatch.setattr("framework.connections.runtime.connection_http_transport", lambda: transport)
+    monkeypatch.setattr("agentflow_core.connections.runtime.connection_http_transport", lambda: transport)
 
 
 async def _connect(member: Member, provider: IntegrationManifest) -> dict[str, Any]:
@@ -227,7 +227,7 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     async def record(seconds: float) -> None:
         recorded.append(seconds)
 
-    monkeypatch.setattr("framework.connections.runtime.wait_out_rate_limit", record)
+    monkeypatch.setattr("agentflow_core.connections.runtime.wait_out_rate_limit", record)
     return recorded
 
 

@@ -3,7 +3,7 @@
 Core's dispatcher owns interaction matching, argument filtering, conversation
 isolation and PostgreSQL session persistence. It does not assign tools or grant
 business egress. Environment simulation is a synchronous, pure contribution
-through `EvalEnvironmentContribution`, exported from `framework.extensions`.
+through `EvalEnvironmentContribution`, exported from `agentflow_core.extensions`.
 
 New registrations should set `interaction_mode="generic_v1"`. With no handler,
 matched results and declared `data_updates` are used as written. Tool names such

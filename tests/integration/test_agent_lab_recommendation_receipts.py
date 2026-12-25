@@ -7,21 +7,21 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import agent_lab
-from framework.batch.job_store import get_status
-from framework.budget.providers import tenant_budget_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.app.endpoints import agent_lab
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabEvidenceSnapshot,
     AgentLabRecommendationAttempt,
     AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.workers import agent_lab_recommendation_jobs as jobs, agent_lab_recommendations as recommendations
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.workers import agent_lab_recommendation_jobs as jobs, agent_lab_recommendations as recommendations
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -23,22 +23,22 @@ import uuid
 
 import pytest
 
-from app.conversations.chat_configuration_events import write_root_agent_chat_configuration_change_event
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints.chat_configuration_events import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app.conversations.chat_configuration_events import write_root_agent_chat_configuration_change_event
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints.chat_configuration_events import (
     load_regenerated_root_agent_event_best_effort,
     persist_applied_chat_configuration_changes_best_effort,
 )
-from app.endpoints.shared import BaseAgentRequest
-from framework import conversation_part_store
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData, ExecutionMetricData
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.execution_contract import ExecutionType
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData, ExecutionMetricData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.execution_metric_store import ExecutionMetricStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [

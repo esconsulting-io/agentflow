@@ -1,8 +1,8 @@
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.sub_agent import SubAgent
-from framework.artifacts import ProgressPhrase
-from framework.decorators import sub_agent
-from framework.prompts.block_registry import static_block
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.decorators import sub_agent
+from agentflow_core.prompts.block_registry import static_block
 
 RESEARCH_ROLE = """You investigate scoped research questions. Meet the assignment's objective and answer its key \
 questions with supported findings. Stay inside the assigned scope, respecting work assigned to other researchers.

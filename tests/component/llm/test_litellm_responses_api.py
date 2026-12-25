@@ -12,15 +12,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 import pytest
 
-from framework.agents.agent import Agent
-from framework.context.message_roles import MessageRole
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm.billing.errors import ProviderCostReceiptMissingError
-from framework.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
-from framework.llm.model_registry import ModelSpec
-from framework.llm.providers import responses
-from framework.llm.reasoning import ReasoningConfig
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.agents.agent import Agent
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.llm.billing.errors import ProviderCostReceiptMissingError
+from agentflow_core.llm.litellm_service import LiteLLMService, LLMProtocolError, RedactedProviderDiagnosticError
+from agentflow_core.llm.model_registry import ModelSpec
+from agentflow_core.llm.providers import responses
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.fake_llm import active_fake_tenant_llm, in_memory_tenant_llm
 from tests.fixtures.llm_clock import fake_llm_clock
@@ -39,7 +39,9 @@ def _assembled_tool_calls(chunks):
 @pytest.fixture(autouse=True)
 def protocol_usage_delivery(monkeypatch):
     # Protocol tests exercise real metering/pricing but no database delivery.
-    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True)
+    )
 
 
 def previous_response_not_found_error(message: str, *, body: dict | None = None) -> BadRequestError:
@@ -90,7 +92,7 @@ def mocked_non_stream_responses(
     if attach_receipt:
         _attach_required_provider_receipt(fake_result, model=model)
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         in_memory_tenant_llm(
             model=model,
             credentials=SimpleNamespace(
@@ -101,7 +103,7 @@ def mocked_non_stream_responses(
                 pricing_authorization="standard_list",
             ),
         ),
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
     ):
         mock_litellm.aresponses = AsyncMock(return_value=fake_result)
         mock_litellm.num_retries = 3
@@ -1568,9 +1570,9 @@ class TestCreateResponse:
         meta: dict = {}
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.install_shared_http_client"),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
@@ -1627,9 +1629,9 @@ class TestCreateResponse:
         meta: dict = {"previous_response_id": "resp_prev"}
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.install_shared_http_client"),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
@@ -1696,7 +1698,7 @@ class TestCreateResponse:
                 ],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1741,7 +1743,7 @@ class TestCreateResponse:
                 ],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1788,7 +1790,7 @@ class TestCreateResponse:
                 ],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1837,7 +1839,7 @@ class TestCreateResponse:
                 ],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1887,7 +1889,7 @@ class TestCreateResponse:
                 ],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -1926,7 +1928,7 @@ class TestCreateResponse:
                 choices=[SimpleNamespace(delta=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock(return_value=fake_stream())
             mock_litellm.aresponses = AsyncMock()
 
@@ -2001,7 +2003,7 @@ class TestCreateResponse:
             )
 
         meta: dict = {}
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2086,7 +2088,7 @@ class TestCreateResponse:
                 active_fake_tenant_llm(), "resolve_litellm_credentials", side_effect=resolve_credentials
             ) as credential_lookup,
             patch(
-                "framework.llm.providers.litellm_transport.shared_request_client",
+                "agentflow_core.llm.providers.litellm_transport.shared_request_client",
                 side_effect=lambda *_args, **_kwargs: current_handler["value"],
             ),
         ):
@@ -2129,14 +2131,14 @@ class TestCreateResponse:
             return fake_stream()
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+                "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
             ) as usage_event,
-            patch("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001),
-            patch("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
+            patch("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001),
+            patch("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001),
             patch(
-                "framework.llm.providers.litellm_transport.shared_request_client",
+                "agentflow_core.llm.providers.litellm_transport.shared_request_client",
                 side_effect=lambda *_args, **_kwargs: current_handler["value"],
             ),
         ):
@@ -2177,7 +2179,7 @@ class TestCreateResponse:
 
             return _stream()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(side_effect=lambda **_kw: fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2232,8 +2234,8 @@ class TestCreateResponse:
         tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()) as snapshot,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -2274,7 +2276,7 @@ class TestCreateResponse:
         """Replaying pending tool-call history with no tools is rejected before provider dispatch."""
         service = LiteLLMService()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock()
 
             with pytest.raises(ValueError, match="replays pending tool-call history but carries no tools"):
@@ -2317,7 +2319,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2365,7 +2367,7 @@ class TestCreateResponse:
         request-layer invariant before dispatch."""
         service = LiteLLMService()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.acompletion = AsyncMock()
             mock_litellm.aresponses = AsyncMock()
 
@@ -2415,9 +2417,9 @@ class TestCreateResponse:
         fake_tenant_llm.model = "xai/grok-4"
         fake_tenant_llm.credentials = _resolved_credentials()
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+                "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
             ) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
@@ -2525,9 +2527,9 @@ class TestCreateResponse:
         fake_tenant_llm.credentials = _resolved_credentials()
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+                "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
             ) as usage_event,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_result)
@@ -2681,12 +2683,12 @@ class TestCreateResponse:
     async def test_stream_open_rate_limit_surfaces_typed_litellm_error(self):
         """A provider rate-limit on the stream-open path (the default path for
         OpenAI/xAI) must propagate as the typed litellm ``RateLimitError`` so
-        ``retry_manager`` backoff and the ``app/asgi.py`` 429 mapping engage --
+        ``retry_manager`` backoff and the ``agentflow_core/app/asgi.py`` 429 mapping engage --
         not a flattened ``RuntimeError`` that matches no handler.
         """
         service = LiteLLMService()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(
                 side_effect=RateLimitError(
                     message="rate limit exceeded",
@@ -2716,7 +2718,7 @@ class TestCreateResponse:
         """
         service = LiteLLMService()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(
                 side_effect=ContextWindowExceededError(
                     message="context length exceeded",
@@ -2754,7 +2756,7 @@ class TestCreateResponse:
                 llm_provider="openai",
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=failing_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2769,7 +2771,7 @@ class TestCreateResponse:
                 stream=True,
             )
 
-            from framework.llm.providers.errors import ProviderAcceptedStreamError
+            from agentflow_core.llm.providers.errors import ProviderAcceptedStreamError
 
             with pytest.raises(ProviderAcceptedStreamError) as failure:
                 async for _ in stream:
@@ -2817,7 +2819,7 @@ class TestCreateResponse:
             },
         ]
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2865,7 +2867,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -2913,8 +2915,8 @@ class TestCreateResponse:
             )
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.observability.metrics.safe_increment") as mock_increment,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.observability.metrics.safe_increment") as mock_increment,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -2961,8 +2963,8 @@ class TestCreateResponse:
             )
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.observability.metrics.safe_increment") as mock_increment,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.observability.metrics.safe_increment") as mock_increment,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3030,8 +3032,8 @@ class TestCreateResponse:
             )
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.observability.metrics.safe_increment") as mock_increment,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.observability.metrics.safe_increment") as mock_increment,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3084,7 +3086,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3123,7 +3125,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3159,7 +3161,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3194,7 +3196,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3231,7 +3233,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3266,7 +3268,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3303,7 +3305,7 @@ class TestCreateResponse:
             )
 
         meta: dict = {}
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3340,7 +3342,7 @@ class TestCreateResponse:
         ],
     )
     def test_literal_routing_examples_survive_stream_boundaries(self, model, text):
-        from framework.llm.stream_protocol import _PublicTextProtocolGate
+        from agentflow_core.llm.stream_protocol import _PublicTextProtocolGate
 
         gate = _PublicTextProtocolGate(enabled_tool_names={"slack_get_message"}, model=model, operation="chat")
         split = text.index("slack_get_message") + 5
@@ -3351,7 +3353,7 @@ class TestCreateResponse:
         """Pending function_call_output items on a chained continuation require tools."""
         service = LiteLLMService()
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock()
 
             with pytest.raises(ValueError, match="replays pending tool-call history but carries no tools"):
@@ -3396,7 +3398,7 @@ class TestCreateResponse:
             _attach_required_provider_receipt(terminal, model=model)
             yield SimpleNamespace(type="response.completed", response=terminal)
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3444,7 +3446,7 @@ class TestCreateResponse:
                 ),
             )
 
-        with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm:
+        with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm:
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
             mock_litellm.request_timeout = 60
@@ -3507,14 +3509,16 @@ class TestCreateResponseLLMObs:
         fake_tenant_llm.credentials = _resolved_credentials()
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")),
-            patch("framework.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span
+                "agentflow_core.observability.llmobs.build_prompt_metadata", side_effect=AssertionError("prompt built")
+            ),
+            patch("agentflow_core.observability.llmobs.build_input_data", side_effect=AssertionError("input built")),
+            patch(
+                "agentflow_core.observability.llmobs.start_llm_span", return_value=fake_llmobs_span
             ) as mock_start_llm_span,
-            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.observability.tracing.start_span", side_effect=fake_resp_span),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3536,7 +3540,7 @@ class TestCreateResponseLLMObs:
 
     @pytest.mark.asyncio
     async def test_llmobs_annotations_cover_prompt_input_output_and_metrics(self):
-        from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+        from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
 
         service = LiteLLMService()
         execution_charge = ExecutionCharge(
@@ -3645,24 +3649,24 @@ class TestCreateResponseLLMObs:
 
         meta: dict = {}
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
             patch(
-                "framework.observability.llmobs.annotation_context",
+                "agentflow_core.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ) as mock_annotation_context,
             patch(
-                "framework.observability.llmobs.start_llm_span",
+                "agentflow_core.observability.llmobs.start_llm_span",
                 return_value=fake_llmobs_span,
             ) as mock_start_llmobs_span,
-            patch("framework.observability.llmobs.annotate_llmobs_span") as mock_llmobs_annotate,
-            patch("framework.observability.llmobs.finish_llm_span") as mock_finish_llmobs_span,
+            patch("agentflow_core.observability.llmobs.annotate_llmobs_span") as mock_llmobs_annotate,
+            patch("agentflow_core.observability.llmobs.finish_llm_span") as mock_finish_llmobs_span,
             patch(
-                "framework.llm.billing.provider_usage_pricing.cost_breakdown_for_exact_model",
+                "agentflow_core.llm.billing.provider_usage_pricing.cost_breakdown_for_exact_model",
                 return_value=(exact_breakdown, False),
             ),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
-            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
-            patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock),
+            patch("agentflow_core.observability.tracing.start_span", side_effect=fake_resp_span),
+            patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -3787,22 +3791,22 @@ class TestCreateResponseLLMObs:
         fake_tenant_llm.model = resolved_model
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", new=arm_dispatch),
             patch(
-                "framework.observability.llmobs.annotation_context",
+                "agentflow_core.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ),
             patch(
-                "framework.observability.llmobs.start_llm_span",
+                "agentflow_core.observability.llmobs.start_llm_span",
                 return_value=fake_llmobs_span,
             ),
             patch(
-                "framework.observability.llmobs.finish_llm_span",
+                "agentflow_core.observability.llmobs.finish_llm_span",
                 side_effect=lambda *args, **kwargs: finished.append((args, kwargs)),
             ),
-            patch("framework.observability.tracing.start_span", side_effect=fake_resp_span),
-            patch("framework.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
+            patch("agentflow_core.observability.tracing.start_span", side_effect=fake_resp_span),
+            patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=DummyMetrics()),
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError("provider blew up"))
             mock_litellm.num_retries = 3
@@ -3854,15 +3858,15 @@ class TestCreateResponseLLMObs:
         fake_tenant_llm.model = "openai/gpt-5.4-mini"
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-            patch("framework.llm.providers.litellm_transport.install_shared_http_client"),
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.install_shared_http_client"),
             patch(
-                "framework.observability.llmobs.annotation_context",
+                "agentflow_core.observability.llmobs.annotation_context",
                 side_effect=fake_annotation_context,
             ),
-            patch("framework.observability.llmobs.start_llm_span", return_value=fake_llmobs_span),
-            patch("framework.observability.tracing.start_span", return_value=span_context),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.observability.llmobs.start_llm_span", return_value=fake_llmobs_span),
+            patch("agentflow_core.observability.tracing.start_span", return_value=span_context),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             mock_litellm.aresponses = AsyncMock(side_effect=RuntimeError(f"provider failed api_key={secret}"))
 
@@ -4150,7 +4154,7 @@ class TestEncryptedReasoningReplay:
             params={}, billing_scope_id="scope-1", credential_version_id="reasoning-fixture"
         )
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -4255,7 +4259,7 @@ class TestEncryptedReasoningReplay:
         )
 
         with (
-            patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+            patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
             mock_litellm.num_retries = 3
@@ -4368,9 +4372,9 @@ async def test_internal_placeholder_never_reaches_stream_or_durable_text(monkeyp
     """Split internal text is rejected before any assistant text can be saved."""
     from unittest.mock import AsyncMock
 
-    from framework.agents._models import ChatTurnPayload
-    from framework.agents.agent import Agent
-    from framework.models.executable import Event, ExecutionContext
+    from agentflow_core.agents._models import ChatTurnPayload
+    from agentflow_core.agents.agent import Agent
+    from agentflow_core.models.executable import Event, ExecutionContext
 
     service = LiteLLMService()
     agent = Agent(name="PlaceholderBoundary")
@@ -4410,9 +4414,9 @@ async def test_internal_placeholder_never_reaches_stream_or_durable_text(monkeyp
     begin = AsyncMock()
     checkpoint = AsyncMock()
     outbox = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", outbox)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", outbox)
     visible = []
     with pytest.raises(LLMProtocolError, match="internal empty-message placeholder"):
         async for event, _ in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):

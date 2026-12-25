@@ -6,13 +6,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.connections.key_provider import get_key_provider
-from framework.connections.store import open_connection_secret, stored_workspace_connection
-from framework.connections.workspace_keys import delete_workspace_api_key, save_workspace_api_key
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import Agent
-from framework.integrations import manifests
-from framework.integrations.native_provisioners import (
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.store import open_connection_secret, stored_workspace_connection
+from agentflow_core.connections.workspace_keys import delete_workspace_api_key, save_workspace_api_key
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.integrations import manifests
+from agentflow_core.integrations.native_provisioners import (
     NativeIntegrationAvailability,
     NativeIntegrationInstallResult,
     NativeIntegrationProvisionerRegistry,
@@ -20,12 +20,12 @@ from framework.integrations.native_provisioners import (
     NativeIntegrationTestResult,
     NativeProvisioningState,
 )
-from framework.integrations.native_provisioning import (
+from agentflow_core.integrations.native_provisioning import (
     NativeIntegrationAuditUnavailable,
     NativeIntegrationInstallUnconfirmed,
     NativeIntegrationProvisioningService,
 )
-from framework.provider_catalog.integrations import IntegrationManifest
+from agentflow_core.provider_catalog.integrations import IntegrationManifest
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

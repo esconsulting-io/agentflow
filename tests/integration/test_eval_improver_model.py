@@ -8,11 +8,11 @@ from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_MODEL
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.database.conversation_store import ConversationStore
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_MODEL
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.conversation_store import ConversationStore
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
@@ -88,7 +88,7 @@ async def test_an_improver_turn_requests_the_pinned_model_at_the_provider(
         return _answer(body)
 
     async with AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         response = await client.post(
             f"/api/v1/agents/{EVAL_IMPROVER_AGENT_ID}/chat",
             json={

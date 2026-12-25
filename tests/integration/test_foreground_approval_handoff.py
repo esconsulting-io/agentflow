@@ -13,34 +13,34 @@ import pytest
 from redis.exceptions import ResponseError
 import sqlalchemy as sa
 
-from app.endpoints import conversations, runs
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from config import settings
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch.job_store import create_job_in_session, mark_processing
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_store import ConversationStore
-from framework.database.job_control.job_claim import job_claim_scope
-from framework.database.job_control.root_turn_authority import RootTurnLease
-from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
-from framework.database.response_write_fences import RUN_WRITER_KEY
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.detached_run_state import subscriber_count
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
-from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT, RootTurnAuthorityLost
-from framework.job_admission import JobMetadata
-from framework.models.agent_models import AgentConfig
-from framework.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
-from framework.models.executable import Event
-from framework.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
-from framework.streaming.run_event_journal import RunEventJournal
-from framework.tools.approval_manager import dispatch_request_payload, get_approval_manager
-from framework.utils.redis_pool import close_shared_redis, get_shared_redis
+from agentflow_core.app.endpoints import conversations, runs
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch.job_store import create_job_in_session, mark_processing
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.config import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.job_control.job_claim import job_claim_scope
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
+from agentflow_core.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
+from agentflow_core.database.response_write_fences import RUN_WRITER_KEY
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.detached_run_state import subscriber_count
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.execution.writer_handoffs import park_root_writer_for_approval_in_session
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT, RootTurnAuthorityLost
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.approval_models import ApprovalPermissionError, ApprovalRequest, ApprovalStatus
+from agentflow_core.models.executable import Event
+from agentflow_core.outbox_service import _apply_with_claim, enqueue_outbox, enqueue_outbox_and_apply
+from agentflow_core.streaming.run_event_journal import RunEventJournal
+from agentflow_core.tools.approval_manager import dispatch_request_payload, get_approval_manager
+from agentflow_core.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

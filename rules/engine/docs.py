@@ -2,7 +2,7 @@
 
 Fixtures are the rule's examples and its tests at once. ``rules/fixtures/<slug>/bad/*.py`` must trigger the rule on
 every line marked ``# expect: RULE-ID`` and nowhere else; ``good/*.py`` must not trigger it. A fixture's first line may
-be ``# path: framework/x.py`` to check it as if it lived there (scopes and owner exemptions depend on the path).
+be ``# path: agentflow_core/x.py`` to check it as if it lived there (scopes and owner exemptions depend on the path).
 """
 
 from __future__ import annotations
@@ -46,7 +46,11 @@ class Fixture:
 
 
 def default_fixture_path(rule: Rule) -> str:
-    for candidate in ("framework/rules_fixture.py", "app/rules_fixture.py", "tests/unit/test_rules_fixture.py"):
+    for candidate in (
+        "agentflow_core/rules_fixture.py",
+        "agentflow_core/app/rules_fixture.py",
+        "tests/unit/test_rules_fixture.py",
+    ):
         if rule.scope.matches(candidate):
             return candidate
     return "rules_fixture.py"
@@ -203,11 +207,11 @@ RULE = Rule(
 )
 '''
 
-_BAD = """# path: framework/rules_fixture.py
+_BAD = """# path: agentflow_core/rules_fixture.py
 TODO_REPLACE_ME(1)  # expect: {rule_id}
 """
 
-_GOOD = """# path: framework/rules_fixture.py
+_GOOD = """# path: agentflow_core/rules_fixture.py
 replaced_properly(1)
 """
 

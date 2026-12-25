@@ -9,12 +9,12 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.goal_runs import goal_service as goal_service_module
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import (
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.goal_runs import goal_service as goal_service_module
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import (
     GoalCheckpoint,
     GoalCreate,
     GoalCriterionDraft,
@@ -22,7 +22,7 @@ from framework.goals.models import (
     GoalEvidence,
     GoalSnapshot,
 )
-from framework.goals.store import GoalStore
+from agentflow_core.goals.store import GoalStore
 
 pytestmark = [
     pytest.mark.integration,

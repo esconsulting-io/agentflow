@@ -11,8 +11,8 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
 
-from framework.tenant_models.model_settings import _TenantModelPolicyState
-from framework.tenant_models.tenant_llm_service import TenantLLMService, _emit_cache_metric
+from agentflow_core.tenant_models.model_settings import _TenantModelPolicyState
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, _emit_cache_metric
 
 # ---------------------------------------------------------------------------
 # _emit_cache_metric
@@ -22,7 +22,7 @@ from framework.tenant_models.tenant_llm_service import TenantLLMService, _emit_c
 def test_emit_cache_metric_swallows_metrics_client_errors():
     """Broken DataDog client must not break tenant key resolution."""
     with patch(
-        "framework.observability.metrics.MetricsClient.get",
+        "agentflow_core.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
         _emit_cache_metric("tenant_key", hit=True)

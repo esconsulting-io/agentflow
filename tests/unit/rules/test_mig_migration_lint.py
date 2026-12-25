@@ -97,7 +97,7 @@ def test_a_well_formed_revision_passes(tmp_path: Path) -> None:
         ),
         (
             "from migrations import online_index_v1",
-            "from migrations import online_index_v1\nfrom framework.database import models",
+            "from migrations import online_index_v1\nfrom agentflow_core.database import models",
             "MIG-5/imports",
         ),
         (
@@ -263,10 +263,10 @@ def test_helpers_are_linted_for_live_imports_and_runner_modules_are_not(tmp_path
     (migrations / "versions").mkdir(parents=True)
     (migrations / "frozen_v1.py").write_text("import json\n", encoding="utf-8")
     (migrations / "leaky_v1.py").write_text(
-        "def f():\n    from framework.knowledge import chunking\n    return chunking\n", encoding="utf-8"
+        "def f():\n    from agentflow_core.knowledge import chunking\n    return chunking\n", encoding="utf-8"
     )
     for runner in mig.RUNNER_MODULES:
-        (migrations / runner).write_text("from config.settings import settings\n", encoding="utf-8")
+        (migrations / runner).write_text("from agentflow_core.config.settings import settings\n", encoding="utf-8")
 
     assert _findings(Repo(tmp_path)) == [("agentflow_core/migrations/leaky_v1.py", 2, "MIG-5/imports")]
 

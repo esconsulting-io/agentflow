@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
-from framework.conversations import history_rebuilder
-from framework.database.connection import set_current_tenant
-from framework.result_cache import sources as result_cache
+from agentflow_core.context.tool_context import clear_context, set_tenant_context
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.result_cache import sources as result_cache
 from tests.utils.real_data_factory import RealTestDataFactory
 
 

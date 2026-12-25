@@ -12,13 +12,13 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from framework.database import conversation_part_queries
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCreate, GoalDetailsUpdate
-from framework.goals.store import GoalStore
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCreate, GoalDetailsUpdate
+from agentflow_core.goals.store import GoalStore
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

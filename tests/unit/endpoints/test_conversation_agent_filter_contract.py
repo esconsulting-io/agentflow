@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Request
 import pytest
 
-import app.endpoints.conversations as conversations_endpoint
-from framework.agent_registry_errors import AgentRegistryUnavailable
-import framework.agents.catalog as catalog_service
-from framework.database.conversation_pages import ConversationPage
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+import agentflow_core.agents.catalog as catalog_service
+import agentflow_core.app.endpoints.conversations as conversations_endpoint
+from agentflow_core.database.conversation_pages import ConversationPage
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture
 
 AGENT_ID = "11111111-1111-1111-1111-111111111111"
@@ -111,7 +111,7 @@ async def test_unknown_agent_filter_is_reported_before_other_filter_errors(
     agent_row, invalid, filter_status, monkeypatch
 ) -> None:
     """A request that is invalid twice keeps answering 404 for its unknown agent."""
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     with pytest.raises(HTTPException) as raised:
         await conversations_endpoint.list_all_conversations(**{**LIST_ALL, **invalid})
     assert raised.value.status_code == 404
@@ -134,7 +134,7 @@ async def test_unknown_agent_filter_is_reported_before_other_filter_errors(
 
 
 async def test_valid_agent_filtered_read_validates_the_agent_once_on_the_read_lease(agent_row, monkeypatch) -> None:
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     agent_row.get_agent.return_value = AgentConfig(
         id=AGENT_ID, name="Custom Helper", description="d", is_system_agent=False
     )

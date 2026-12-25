@@ -70,7 +70,7 @@ RULE = Rule(
         "claimed_at for the LLM-usage lease and operator_retried_at for an operator retry; keep last_error as the "
         "redacted diagnostic. Put handler-specific typed columns on persistence_outbox_llm_usage (or a sibling table)."
     ),
-    example="framework/workers/outbox_recovery.py",
+    example="agentflow_core/workers/outbox_recovery.py",
     rationale=(
         "One text column that is at once a diagnostic, a lease token and an operator flag cannot be constrained, "
         "and a LIKE over it is a protocol nobody can see in the schema (CQ-033)."

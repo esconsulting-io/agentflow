@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.mcp_contract import validate_streamable_http_endpoint
-import framework.provider_catalog.mcp_catalog as mcp_catalog
-from framework.provider_catalog.mcp_catalog import get_mcp_catalog_manifest, list_mcp_catalog_manifests
+from agentflow_core.mcp_contract import validate_streamable_http_endpoint
+import agentflow_core.provider_catalog.mcp_catalog as mcp_catalog
+from agentflow_core.provider_catalog.mcp_catalog import get_mcp_catalog_manifest, list_mcp_catalog_manifests
 
 
 def test_mcp_catalog_has_expected_candidate_set_and_stable_order() -> None:

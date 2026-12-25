@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from framework.extensions import IntegrationManifest, IntegrationProbeBinding, ProbeResult, register_integration_probe
-from framework.extensions.api.integrations import get_registered_integration_probe
-from framework.integrations.probes import (
+from agentflow_core.extensions import (
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+    register_integration_probe,
+)
+from agentflow_core.extensions.api.integrations import get_registered_integration_probe
+from agentflow_core.integrations.probes import (
     INTEGRATION_PROBES,
     validate_integration_probe_bindings,
 )
@@ -15,8 +20,8 @@ async def _customer_probe(_credentials: dict[str, str]) -> ProbeResult:
 
 
 def test_customer_probe_registration_and_manifest_validation(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.integrations.manifests as manifests_module
-    import framework.integrations.probes as probes_module
+    import agentflow_core.integrations.manifests as manifests_module
+    import agentflow_core.integrations.probes as probes_module
 
     monkeypatch.setattr(probes_module, "INTEGRATION_PROBES", dict(INTEGRATION_PROBES))
     monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", {})

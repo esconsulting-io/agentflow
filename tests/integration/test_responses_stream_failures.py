@@ -13,17 +13,17 @@ import time
 from aiohttp import web
 import pytest
 
-from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.agents._models import RuntimeContextInvariants, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 
@@ -214,7 +214,7 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-responses-eof")
 
     agent = Agent(
@@ -301,7 +301,7 @@ async def test_eof_after_visible_output_keeps_the_partial_and_fails(
 async def test_stall_after_response_created_fails_with_first_chunk_timeout(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    monkeypatch.setattr("config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.5)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.5)
     async with _fake_responses_provider([_sse(_stall_after_created), _sse(_completed_text)], monkeypatch) as requests:
         events = await _run_agent(
             processing_tenant=processing_tenant,
@@ -318,7 +318,7 @@ async def test_rate_limit_waits_the_provider_retry_after_then_succeeds(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
     # Without the provider's 50 ms wait the jittered backoff would sleep at least this long.
-    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 20.0)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 20.0)
     async with _fake_responses_provider(
         [_rate_limited({"retry-after-ms": "50"}), _sse(_completed_text)], monkeypatch
     ) as requests:

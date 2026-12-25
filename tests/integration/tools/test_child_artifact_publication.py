@@ -14,11 +14,11 @@ from typing import Any
 
 import pytest
 
-from framework.artifacts import get_artifact as get_artifact_spec
-from framework.artifacts.artifact_service import ArtifactService
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_database, tenant_context
+from agentflow_core.artifacts import get_artifact as get_artifact_spec
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_database, tenant_context
 from tests.integration.tools.background_children import (
     BackgroundChildren,
     ProviderCall,
@@ -32,8 +32,8 @@ _ARTIFACT_ID = re.compile(r"(?<![A-Za-z0-9_-])art_[A-Za-z0-9_-]+")
 
 
 async def _snapshot(harness: BackgroundChildren) -> str:
-    from app.endpoints.conversation_stream_projection import snapshot_or_update_event
-    from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
+    from agentflow_core.app.endpoints.conversation_stream_projection import snapshot_or_update_event
+    from agentflow_core.app.endpoints.conversation_streams import _build_conversation_stream_snapshot
 
     return json.dumps(
         snapshot_or_update_event(

@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import brand_profile, tenant_settings
-from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
-from framework.database.connection import get_current_tenant, tenant_context
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import brand_profile, tenant_settings
+from agentflow_core.app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
+from agentflow_core.database.connection import get_current_tenant, tenant_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -33,7 +33,7 @@ async def _apply_route_policies(endpoint, principal, router=brand_profile.router
     """Run the registry policy gates FastAPI runs before ``endpoint`` (direct calls skip route dependencies)."""
     from fastapi.routing import APIRoute
 
-    from app.authorization import POLICY_MARKER
+    from agentflow_core.app.authorization import POLICY_MARKER
 
     route = next(r for r in router.routes if isinstance(r, APIRoute) and r.endpoint is endpoint)
     gates = [d.call for d in route.dependant.dependencies if getattr(d.call, POLICY_MARKER, None) is not None]

@@ -7,17 +7,17 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event, text, update
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import prompts
-from app.endpoints.shared import AgentPromptBlocksUpdateRequest
-from app.middleware.auth import get_current_user
-from framework.agents.agent_factory import AgentFactory
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
-from framework.database.prompt_store import PromptAudit, PromptStore
-import framework.prompts.catalog_projection as catalog_projection
-from framework.prompts.db_blocks import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import prompts
+from agentflow_core.app.endpoints.shared import AgentPromptBlocksUpdateRequest
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
+from agentflow_core.database.prompt_store import PromptAudit, PromptStore
+import agentflow_core.prompts.catalog_projection as catalog_projection
+from agentflow_core.prompts.db_blocks import (
     load_db_prompt_blocks,
 )
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -210,9 +210,9 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
     from fastapi import FastAPI, Request
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import prompt_block_scope
-    from framework.context.tool_context import current_auth_principal
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.app.endpoints import prompt_block_scope
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 
     db = await get_database()
     ids, _ = await _seed_family(db)
@@ -266,10 +266,10 @@ async def test_agent_settings_tool_publishes_revision_visible_to_prompt_editor(p
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from framework.exceptions import ToolError
-    from framework.execution_contract import ExecutionType
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.settings import edit_settings as settings
+    from agentflow_core.bundled.tools.settings import edit_settings as settings
+    from agentflow_core.exceptions import ToolError
+    from agentflow_core.execution_contract import ExecutionType
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     db = await get_database()
     ids, _ = await _seed_family(db)
@@ -333,7 +333,7 @@ async def test_prompt_composition_publish_rolls_back_config_definition_history_a
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
 
-    from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
+    from agentflow_core.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
 
     db = await get_database()
     ids, _names = await _seed_family(db)

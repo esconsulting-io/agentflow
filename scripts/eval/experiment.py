@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from framework.evals.regression import IncomparableRuns, ProductRunReceipt, compare_product_runs
+from agentflow_core.evals.regression import IncomparableRuns, ProductRunReceipt, compare_product_runs
 from scripts.eval.product import ProductEvalClient, parse_object, read_product_receipt
 
 
@@ -97,7 +97,7 @@ def run(
     if expected_baseline_sha256 is not None and baseline_hash != expected_baseline_sha256:
         raise IncomparableRuns("Reviewed baseline changed before product admission")
     # Validate the reviewed baseline before starting anything. A completed but unversioned historical run cannot gate.
-    from framework.evals.regression import product_scoring_receipt
+    from agentflow_core.evals.regression import product_scoring_receipt
 
     product_scoring_receipt(baseline, candidate_position=args.baseline_position, require_request_settings=True)
     operation_path = args.output.with_suffix(".operation.json")

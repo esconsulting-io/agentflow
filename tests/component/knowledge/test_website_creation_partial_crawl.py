@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch.refresh import _refresh_website
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.sources.website import WebsiteIngestionError
-from framework.security.url_safety import UnsafeUrlError
+from agentflow_core.batch.refresh import _refresh_website
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.sources.website import WebsiteIngestionError
+from agentflow_core.security.url_safety import UnsafeUrlError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.asyncio]
@@ -93,8 +93,8 @@ def serve(monkeypatch, *, seed_status=200, robots_disallow=False, unsafe_seed=Fa
         )
         return SimpleNamespace(status=status, url=url, text=text, headers={"content-type": "text/html"})
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", allow)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", allow)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", fetch)
     return requested
 
 

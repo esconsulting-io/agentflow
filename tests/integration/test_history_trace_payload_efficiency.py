@@ -10,28 +10,28 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, select, text, update
 
-from config import settings as config_settings
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import (
+from agentflow_core.config import settings as config_settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.migration_models import (
     AgentLabTracePhaseBlob,
     AgentLabTracePhasePayload,
     Conversation,
     ConversationPart,
 )
-from framework.execution.recording import ExecutionService
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.observability.trace_payloads import encode_trace_phase_payload
-from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
-from framework.tenant_scope import current_tenant_id
-from framework.tool_results.result_bounding import (
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.observability.trace_payloads import encode_trace_phase_payload
+from agentflow_core.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
+from agentflow_core.tenant_scope import current_tenant_id
+from agentflow_core.tool_results.result_bounding import (
     count_tool_message_tokens,
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

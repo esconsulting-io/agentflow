@@ -6,10 +6,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from app.artifacts import custom_artifact_service
-from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
+from agentflow_core.app.artifacts import custom_artifact_service
+from agentflow_core.artifacts.custom_renderer import CustomArtifactAuthoringContext
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]

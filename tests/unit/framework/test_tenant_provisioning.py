@@ -34,11 +34,11 @@ from botocore.exceptions import ClientError
 import pytest
 from sqlalchemy.engine.url import make_url
 
-from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
-from framework.database import tenant_provisioning as tenant_provisioning_module
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.storage.s3_service import (
+from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+from agentflow_core.database import tenant_provisioning as tenant_provisioning_module
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.storage.s3_service import (
     S3Service,
     get_tenant_s3_bucket_name,
 )
@@ -62,7 +62,7 @@ def _clear_tenant_contextvar(monkeypatch: pytest.MonkeyPatch):
 def model_defaults(monkeypatch: pytest.MonkeyPatch):
     """Keep real model persistence at its PostgreSQL integration-test boundary."""
     monkeypatch.setattr(
-        "framework.database.tenant_provisioning.register_migrated_tenant", lambda _tenant, **_kwargs: None
+        "agentflow_core.database.tenant_provisioning.register_migrated_tenant", lambda _tenant, **_kwargs: None
     )
 
     @asynccontextmanager
@@ -131,8 +131,8 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
         patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", True))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
-        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_mock),
+        patch("agentflow_core.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_mock),
     ):
         result = await provisioner.provision_tenant("acme")
 
@@ -190,8 +190,8 @@ async def test_provision_tenant_propagates_bootstrap_failure(boom):
         patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
-        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=boom)),
+        patch("agentflow_core.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=boom)),
         pytest.raises(type(boom)) as raised,
     ):
         await provisioner.provision_tenant("acme")
@@ -210,8 +210,8 @@ async def test_seed_default_data_uses_tenant_context_without_mutating_env(monkey
         return BootstrapResult(agents_upserted=1)
 
     with (
-        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", _bootstrap_tenant),
+        patch("agentflow_core.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", _bootstrap_tenant),
     ):
         await provisioner.seed_default_data("Acme")
 
@@ -485,7 +485,7 @@ async def test_run_migrations_delegates_to_shared_migration_plan_cli(monkeypatch
 
     assert len(calls) == 1
     args, kwargs = calls[0]
-    assert args[1:] == ("-m", "scripts.db_migrate", "--migrations-only")
+    assert args[1:] == ("-m", "agentflow_core.scripts.db_migrate", "--migrations-only")
     assert "cwd" not in kwargs
     child_env = kwargs["env"]
     assert isinstance(child_env, dict)
@@ -533,8 +533,10 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
         patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
-        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=RuntimeError("boom"))),
+        patch("agentflow_core.database.connection.get_database", AsyncMock(return_value=fake_db)),
+        patch(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=RuntimeError("boom"))
+        ),
         pytest.raises(RuntimeError),
     ):
         await provisioner.provision_tenant("acme")

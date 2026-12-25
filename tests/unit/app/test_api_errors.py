@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 import pytest
 
-from app import asgi
-from app.middleware.public_routes import public_docs_enabled
-from main import app
+from agentflow_core.app import asgi
+from agentflow_core.app.middleware.public_routes import public_docs_enabled
+from agentflow_core.main import app
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 from tests.fixtures.sse_capacity import install_sse_capacity
 
@@ -123,7 +123,7 @@ def test_unhandled_error_keeps_generated_correlation_after_middleware_unwinds(mo
 
 def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
     """Fail-closed budget enforcement without Redis must name its cause, not 500."""
-    from framework.llm.litellm_service import BudgetEnforcementUnavailable
+    from agentflow_core.llm.litellm_service import BudgetEnforcementUnavailable
 
     route_path = "/_test/budget-unavailable"
 
@@ -144,7 +144,7 @@ def test_budget_enforcement_unavailable_maps_to_actionable_503(monkeypatch):
 
 def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch):
     """A missing tenant bucket is an operator problem without leaking its identifier."""
-    from framework.storage.s3_service import TenantStorageNotProvisioned
+    from agentflow_core.storage.s3_service import TenantStorageNotProvisioned
 
     route_path = "/_test/storage-unprovisioned"
 
@@ -165,7 +165,7 @@ def test_tenant_storage_not_provisioned_maps_to_safe_actionable_503(monkeypatch)
 
 
 def test_tenant_storage_policy_failure_maps_to_actionable_503(monkeypatch):
-    from framework.storage.s3_service import TenantStorageUnavailable
+    from agentflow_core.storage.s3_service import TenantStorageUnavailable
 
     route_path = "/_test/storage-unavailable"
 
@@ -197,12 +197,12 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     app_dependency_overrides, monkeypatch, stream, failure
 ):
     """Cold lookup errors cross the real registry/chat/HTTP boundary, freeing retries."""
-    from app import agent_start_service as execution
-    from app.endpoints import shared
-    from app.middleware.auth import get_current_principal, get_current_user
-    from framework.bootstrap import database_registry, tenant_bootstrap
-    from framework.execution import request_lock
-    from framework.streaming import capacity
+    from agentflow_core.app import agent_start_service as execution
+    from agentflow_core.app.endpoints import shared
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+    from agentflow_core.bootstrap import database_registry, tenant_bootstrap
+    from agentflow_core.execution import request_lock
+    from agentflow_core.streaming import capacity
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.fixtures.settings import user_settings_fixture
 
@@ -224,7 +224,9 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(
     factory = AsyncMock()
     monkeypatch.setattr(database_registry.AgentFactory, "create_from_db", factory)
     monkeypatch.setattr(execution, "load_user_settings", AsyncMock(return_value=user_settings_fixture()))
-    monkeypatch.setattr("app.endpoints.request_context.is_tenant_admin_principal", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.request_context.is_tenant_admin_principal", AsyncMock(return_value=False)
+    )
     # Own local admission state; Redis is an external boundary, not the failure under test.
     monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "")
     monkeypatch.setattr(request_lock, "get_shared_redis", AsyncMock(return_value=None))
@@ -332,7 +334,7 @@ def test_openapi_documents_request_validation_errors_as_api_error_body():
 
 
 def test_platform_credential_failure_maps_to_safe_retryable_503(caplog):
-    from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
+    from agentflow_core.llm.providers.secrets_manager import PlatformSecretUnavailable
 
     route_path = "/_test/platform-credential-unavailable"
 
@@ -361,8 +363,8 @@ def test_platform_credential_failure_maps_to_safe_retryable_503(caplog):
 def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatch):
     from types import SimpleNamespace
 
-    from framework import conversation_access
-    from framework.conversations import access_control_service
+    from agentflow_core import conversation_access
+    from agentflow_core.conversations import access_control_service
 
     monkeypatch.setattr(conversation_access, "ConversationGrantStore", lambda owner: owner)
     from tests.fixtures.principals import canonical_test_user_id
@@ -399,10 +401,10 @@ def test_domain_conversation_denial_preserves_http_not_found_contract(monkeypatc
 
 
 def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     from types import SimpleNamespace
 
-    from framework.agents import catalog as agent_catalog_service
+    from agentflow_core.agents import catalog as agent_catalog_service
 
     database = AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None)))
     monkeypatch.setattr(agent_catalog_service, "get_database", database)
@@ -440,8 +442,8 @@ def test_catalog_domain_lookup_failures_keep_public_400_and_404(monkeypatch):
 
 
 def test_expected_api_error_uses_correlated_core_envelope_in_every_environment(monkeypatch):
-    from app.api_errors import ApiError
-    from framework.error_codes import ErrorCode
+    from agentflow_core.app.api_errors import ApiError
+    from agentflow_core.error_codes import ErrorCode
 
     route_path = "/_test/expected-error-correlation"
     protected = {"resource_id": "owned-fixture", "gate": {"reason": "approval_required"}, "optional": None}

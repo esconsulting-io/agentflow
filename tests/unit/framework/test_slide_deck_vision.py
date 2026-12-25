@@ -14,20 +14,20 @@ from PIL import Image
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework import file_views
-from framework.agents.agent import Agent
-from framework.attachments import slide_deck_queue
-from framework.context.tool_context import clear_context
-from framework.document_parsing import pdf_render, slide_archive
-from framework.exceptions import ToolError
-from framework.knowledge.sources import slide_deck
-from framework.models.executable import ExecutionContext
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.vision.slide_context import AutomaticSlideContext
+from agentflow_core import file_views
+from agentflow_core.agents.agent import Agent
+from agentflow_core.attachments import slide_deck_queue
+from agentflow_core.bundled.tools.attachments.view_file import view_file as _view_file
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.document_parsing import pdf_render, slide_archive
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.sources import slide_deck
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.vision.slide_context import AutomaticSlideContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.attachments.view_file import view_file as _view_file
 
 
 async def view_pages(source, pages):
@@ -247,7 +247,7 @@ async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authoriz
 
 @pytest.mark.parametrize("recovery", ["none", "checkpoint"])
 async def test_first_provider_request_has_relevant_slides_without_a_tool_call(authorized_deck, recovery, monkeypatch):
-    from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+    from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
     requests = []
 
@@ -391,7 +391,7 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
         assert "data:image" not in json.dumps(context.conversation_history)
         return
     if recovery.endswith("oversized"):
-        from framework.agents.conversation_memory import OutboundContextBudgetExceeded
+        from agentflow_core.agents.conversation_memory import OutboundContextBudgetExceeded
 
         with pytest.raises(OutboundContextBudgetExceeded):
             async for _ in agent.chat(messages=history, context=context, tools=[]):
@@ -447,11 +447,11 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
     set_full_context_fixture(
         bearer_token=None, tenant_id="slide-test", user_id=canonical_test_user_id("reader"), agent_id=str(uuid4())
     )
-    from framework.context.tool_context import set_knowledge_bases
+    from agentflow_core.context.tool_context import set_knowledge_bases
 
     set_knowledge_bases([])
     reads = AsyncMock(side_effect=AssertionError("Denied reads must never reach the database"))
-    monkeypatch.setattr("framework.database.connection.get_database", reads)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", reads)
     with pytest.raises(ToolError) as error:
         await view_pages("kb://blocked/document", [1])
     assert error.value.error_type == "NOT_FOUND"
@@ -497,9 +497,9 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
     from pptx import Presentation
     from pptx.util import Inches
 
-    from framework.knowledge.chunking import ChunkingOverrides
-    from framework.knowledge.source_files import SourceFileInput
-    from framework.knowledge.sources.file import FileKnowledgeSource
+    from agentflow_core.knowledge.chunking import ChunkingOverrides
+    from agentflow_core.knowledge.source_files import SourceFileInput
+    from agentflow_core.knowledge.sources.file import FileKnowledgeSource
 
     path = tmp_path / "deck.pptx"
     presentation = Presentation()
@@ -531,7 +531,7 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
 
 
 async def test_large_native_evidence_still_supplies_requested_pixels(authorized_deck, monkeypatch):
-    from framework.tool_results.result_bounding import fit_tool_message_content
+    from agentflow_core.tool_results.result_bounding import fit_tool_message_content
 
     result = await view_pages(authorized_deck.source, [2])
     result["evidence"] = ["x" * 100_000]
@@ -584,9 +584,9 @@ async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_vi
 
 @pytest.mark.parametrize("outcome", ["completed", "deleted", "failed"])
 async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(authorized_deck, monkeypatch, outcome):
-    from framework.attachments import slide_deck_jobs
-    from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.attachments import slide_deck_jobs
+    from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+    from agentflow_core.workers.batch_worker import BatchJobWorker
     from tests.fixtures.batch_jobs import make_batch_job_ownership
 
     job_id = str(uuid4())

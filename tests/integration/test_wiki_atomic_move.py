@@ -8,11 +8,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, select
 
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import WikiPage
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, WikiStore
-from framework.identity.scope_partition import canonical_scope_partition
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import WikiPage
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, WikiStore
+from agentflow_core.identity.scope_partition import canonical_scope_partition
 
 pytestmark = [
     pytest.mark.integration,

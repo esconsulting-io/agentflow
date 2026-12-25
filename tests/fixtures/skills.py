@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.skills import Skill
-from framework.skills.defaults import SkillDefault
+from agentflow_core.skills import Skill
+from agentflow_core.skills.defaults import SkillDefault
 
 
 def build_skill(*, id: str, name: str, **overrides: Any) -> Skill:

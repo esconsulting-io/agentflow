@@ -1,5 +1,5 @@
-from app.endpoints.knowledge_bases.serialization import document_to_chunk
-from framework.knowledge.base import Document
+from agentflow_core.app.endpoints.knowledge_bases.serialization import document_to_chunk
+from agentflow_core.knowledge.base import Document
 
 
 def test_document_to_chunk_promotes_score_and_strips_embedding():

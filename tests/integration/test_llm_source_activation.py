@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
-from framework.llm.providers.bedrock_access import BedrockDiscoveredModel
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.utils.encryption import EncryptionService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import LLMConfigurationModel, TenantConfigModel
+from agentflow_core.llm.providers.bedrock_access import BedrockDiscoveredModel
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.utils.encryption import EncryptionService
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

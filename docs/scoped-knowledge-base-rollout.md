@@ -1,7 +1,7 @@
 # Scoped knowledge-base ownership rollout
 
 Knowledge-base owner scope follows the same rule as skills, artifact types and
-prompt blocks (`framework/plugins/catalog_scope.py`):
+prompt blocks (`agentflow_core/plugins/catalog_scope.py`):
 
 - An ownerless KB (null owner tuple) is tenant-wide. Every caller may reach it,
   and a caller with no selected scope or with the directory root selected
@@ -27,8 +27,8 @@ changed outside a migration.
 Run both tools from the exact candidate checkout and retain their JSON output:
 
 ```bash
-python scripts/audit_tenant_migration_heads.py
-python scripts/kb_owner_inventory.py
+python agentflow_core/scripts/audit_tenant_migration_heads.py
+python agentflow_core/scripts/kb_owner_inventory.py
 ```
 
 The migration-head auditor opens each database with PostgreSQL
@@ -83,7 +83,7 @@ once:
 Apply it in bounded, rerunnable batches:
 
 ```bash
-python scripts/kb_owner_inventory.py \
+python agentflow_core/scripts/kb_owner_inventory.py \
   --tenant contoso \
   --manifest reviewed-kb-owners.json \
   --apply \
@@ -107,14 +107,14 @@ and never recursively deletes a directory that could contain another tenant's
 same-name files. Audit every resolved tenant before promotion:
 
 ```bash
-python scripts/quarantine_legacy_kb_uploads.py
+python agentflow_core/scripts/quarantine_legacy_kb_uploads.py
 ```
 
 After reviewing the JSON report, move only verified ownerless directories into
 a recoverable quarantine location (never delete them in place):
 
 ```bash
-python scripts/quarantine_legacy_kb_uploads.py --apply --change-id SEC-1234
+python agentflow_core/scripts/quarantine_legacy_kb_uploads.py --apply --change-id SEC-1234
 ```
 
 The apply mode leaves active names, names present in more than one tenant,
@@ -124,7 +124,7 @@ retention process.
 
 ## Promotion order
 
-1. Run `python scripts/audit_kb_binding_canonicalization.py` while services are
+1. Run `python agentflow_core/scripts/audit_kb_binding_canonicalization.py` while services are
    live. With no `--tenant`, the script requires full PostgreSQL discovery and
    refuses tenant-filtering environment variables. Resolve every reported
    policy conflict and unresolved deny by mapping it to a canonical UUID;

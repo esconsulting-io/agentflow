@@ -19,28 +19,28 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
-from app.api_errors import ApiError, api_error_handler
-from framework import conversation_part_store
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.llm.tenant_resolution import chat_model_waterfall
-from framework.models.executable import Event, EventType
-from framework.outbox_service import drain_outbox
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools import image_generation_service as images
-from framework.tools.tool_service import ToolService
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import conversation_part_store
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.internal import generate_image as image_tool
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools import image_generation_service as images
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_html_canvas_persistence import _OWNER, _artifacts, _canvas_writer
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal import generate_image as image_tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -71,7 +71,7 @@ class _Dispatched:
 
     def shown_input(self) -> dict[str, Any]:
         """The input of the conversation's latest tool call (this one) as the reloaded timeline shows it."""
-        from app.conversations.timeline_service import TimelineBuilder
+        from agentflow_core.app.conversations.timeline_service import TimelineBuilder
 
         *_earlier, start = [
             event
@@ -90,14 +90,14 @@ class _Dispatched:
 async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) -> AsyncIterator[_Workspace]:
     """A bootstrapped, funded tenant whose MainAgent has the image tool, with OpenAI, Anthropic and Gemini keys,
     both image models enabled and the Gemini image model as the workspace default image model."""
-    from config import settings as config_settings
-    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.utils import redis_pool
+    from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from agentflow_core.config import settings as config_settings
+    from agentflow_core.utils import redis_pool
 
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()
@@ -133,7 +133,7 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
         return images.GeneratedImage(b"generated-media", "image/png", "png", 1024, 1024, kwargs["model"])
 
     storage = SimpleNamespace(upload_file=AsyncMock(return_value="attachments/test-output"), delete_file=AsyncMock())
-    monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(image_tool, "generate_image_bytes", image_provider)
     try:
         yield runtime
@@ -145,9 +145,9 @@ async def workspace(processing_tenant, funded_processing_tenant, monkeypatch) ->
 
 async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, Any]) -> _Dispatched:
     """Run one call of ``tool_name`` through MainAgent's tool executor on a verbose stream, as a model's call runs."""
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.models.executable import ExecutionContext, reserve_owned_seq_block
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
 
     db = await get_database()
     message_id = RealTestDataFactory.create_unique_id("msg")
@@ -211,7 +211,7 @@ async def _dispatch(workspace: _Workspace, tool_name: str, arguments: dict[str, 
 
 async def _agent_schema(tool_name: str) -> dict[str, Any]:
     """The parameters schema MainAgent offers its model for ``tool_name``."""
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
 
     agent_row = await AgentDefinitionStore(await get_database()).get_agent_by_name("MainAgent")
     assert agent_row is not None
@@ -235,8 +235,8 @@ async def _catalog_model_argument(workspace: _Workspace, tool_name: str) -> dict
     from fastapi import FastAPI
     import httpx
 
-    from app.endpoints import tools as tools_endpoint
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.endpoints import tools as tools_endpoint
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     app = FastAPI()
@@ -362,7 +362,7 @@ async def test_locked_image_model_that_became_unavailable_is_reported_to_the_adm
 
 async def test_provider_rejecting_locked_image_model_reports_admin_action(workspace: _Workspace, monkeypatch) -> None:
     """A provider retirement must reach the agent as an actionable refusal, without an artifact."""
-    from framework.llm.image_generation import ImageModelUnavailableError
+    from agentflow_core.llm.image_generation import ImageModelUnavailableError
 
     await _lock("generate_image", {"model": _OPENAI_IMAGE})
     provider = AsyncMock(side_effect=ImageModelUnavailableError("The image provider no longer accepts this model."))
@@ -388,9 +388,9 @@ async def test_byo_key_workspace_without_a_usable_image_key_still_lists_its_tool
 
     import sqlalchemy as sa
 
-    from framework.credential_binding import secret_associated_data
-    from framework.database.migration_models import LLMConfigurationModel
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.credential_binding import secret_associated_data
+    from agentflow_core.database.migration_models import LLMConfigurationModel
+    from agentflow_core.utils.encryption import get_encryption_service
 
     transplanted_key = get_encryption_service().encrypt(
         "owned-image-key",

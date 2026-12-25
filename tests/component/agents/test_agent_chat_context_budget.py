@@ -19,19 +19,19 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
-from framework.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningReplayScope
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.tool_results.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager, OutboundContextBudgetExceeded
+from agentflow_core.agents.memory_checkpoint import MemoryCheckpoint, conversation_summary_message
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningReplayScope
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tool_results.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -626,7 +626,7 @@ async def test_agent_turn_without_catalog_output_limit_fails_before_dispatch(mon
 
 async def test_context_guard_fits_output_limit_for_an_unknown_context_window() -> None:
     """An unregistered window still leaves a positive input budget and a sendable output limit."""
-    with patch("framework.llm.memory_config.get_model_context_window", return_value=None):
+    with patch("agentflow_core.llm.memory_config.get_model_context_window", return_value=None):
         # 16_000-token fallback window -> 14_400 policy limit; the 128_000
         # catalog maximum would make the input budget negative.
         assert await _sent_output_limit("openai/gpt-5.4", {"temperature": 1.0}) == 7_200
@@ -664,7 +664,7 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
     """
     model = SUMMARY_MODEL
     store = _install_checkpoint_store(monkeypatch)
-    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 10_000)
+    monkeypatch.setattr("agentflow_core.llm.memory_config.get_model_context_window", lambda _model: 10_000)
     service = LiteLLMService()
     agent = _guard_agent(service, "LongConversationAgent")
     summarizer = _FakeSummarizerService()
@@ -735,7 +735,7 @@ async def test_long_conversation_compacts_once_and_keeps_replying(monkeypatch: p
 
 async def test_checkpoint_in_the_earlier_summary_format_loads_and_replies(monkeypatch: pytest.MonkeyPatch) -> None:
     """A conversation compacted before the handoff format still windows, replies, and is rewritten once."""
-    from framework.agents.root_history import root_history_checkpoint
+    from agentflow_core.agents.root_history import root_history_checkpoint
 
     store = _install_checkpoint_store(monkeypatch)
     conversation_id = "conv_earlier_format"
@@ -889,7 +889,7 @@ async def test_every_turns_encrypted_reasoning_is_counted_at_its_billed_size() -
 )
 async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, provenance, message_key, artifact) -> None:
     """Another account's encrypted items, or Fable 5.2 thinking from another tool set, are neither sent nor counted."""
-    from framework.llm.model_dispatch import _fence_reasoning_artifacts
+    from agentflow_core.llm.model_dispatch import _fence_reasoning_artifacts
 
     manager = ConversationMemoryManager()
     scope = ReasoningReplayScope(model=model, provider_account="scope-1", tools_digest="d")
@@ -913,13 +913,13 @@ async def test_reasoning_the_dispatch_fence_withholds_counts_nothing(model, prov
 @pytest.mark.asyncio
 async def test_replayed_native_compaction_counts_every_item_dispatch_sends() -> None:
     """A provider-kept assistant item is counted like the user items; the compaction item at its billed size."""
-    from framework.agents.memory_checkpoint import (
+    from agentflow_core.agents.memory_checkpoint import (
         MemoryCheckpoint,
         NativeCompactionProvenance,
         NativeCompactionRecord,
         conversation_summary_message,
     )
-    from framework.llm.reasoning import ReasoningReplayScope
+    from agentflow_core.llm.reasoning import ReasoningReplayScope
 
     model = "openai/gpt-5.4"
     scope = ReasoningReplayScope(model=model, provider_account="acct", tools_digest="d")

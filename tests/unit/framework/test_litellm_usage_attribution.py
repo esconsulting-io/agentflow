@@ -23,13 +23,13 @@ import types
 
 import pytest
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents import conversation_title_service
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import clear_context, current_auth_principal, set_tenant_context
-from framework.context.usage import LLMUsageContext
-from framework.observability.usage_context import (
+from agentflow_core.agents import conversation_title_service
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.context.tool_context import clear_context, current_auth_principal, set_tenant_context
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.observability.usage_context import (
     SYSTEM_USAGE_AGENT_NAME,
     get_agent_id,
     get_agent_name,
@@ -38,9 +38,9 @@ from framework.observability.usage_context import (
     set_agent_name,
     system_usage_attribution,
 )
-from framework.plugins.budget_context import budget_context_scope
-from framework.tenant_models import tenant_llm_service
-from framework.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name
+from agentflow_core.plugins.budget_context import budget_context_scope
+from agentflow_core.tenant_models import tenant_llm_service
+from agentflow_core.usage_attribution import resolve_usage_agent_id, resolve_usage_agent_name
 from tests.fixtures.principals import authenticated_principal_fixture
 
 AGENT_ID = "8f9e0d1c-2b3a-4c5d-9e6f-7a8b9c0d1e2f"
@@ -221,7 +221,7 @@ def test_utility_usage_context_falls_back_to_system_without_agent_id():
     """The ``/llm/*`` utility endpoints attribute to the requesting agent when
     the client supplies an id, and to the System bucket when it omits one
     (autocomplete, KB-creation helpers) — never "Unattributed"."""
-    from app.endpoints.llm import _utility_usage_context
+    from agentflow_core.app.endpoints.llm import _utility_usage_context
 
     budget_context = tenant_budget_context("tenant-a")
     with_agent = _utility_usage_context(AGENT_ID, budget_context=budget_context)
@@ -251,7 +251,7 @@ class _RecordingLLMService:
 
 @pytest.fixture
 async def _title_helper_enabled(monkeypatch):
-    from framework.database.connection import tenant_context
+    from agentflow_core.database.connection import tenant_context
 
     class _TenantService:
         async def resolve_helper_model(self, _tenant_id, _helper, *, principal=None):
@@ -276,8 +276,8 @@ async def test_title_generation_carries_conversation_id_and_call_id_into_usage_c
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr("framework.database.conversation_title_store.write_generated_title", _persist_title)
-    monkeypatch.setattr("framework.database.conversation_title_store.read_state", _no_existing_conversation)
+    monkeypatch.setattr("agentflow_core.database.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("agentflow_core.database.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("Quarterly Revenue Questions")
     service = ConversationTitleService(llm_service=llm)
@@ -317,8 +317,8 @@ async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch,
     async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
         return None
 
-    monkeypatch.setattr("framework.database.conversation_title_store.write_generated_title", _persist_title)
-    monkeypatch.setattr("framework.database.conversation_title_store.read_state", _no_existing_conversation)
+    monkeypatch.setattr("agentflow_core.database.conversation_title_store.write_generated_title", _persist_title)
+    monkeypatch.setattr("agentflow_core.database.conversation_title_store.read_state", _no_existing_conversation)
 
     llm = _RecordingLLMService("A Title")
     service = ConversationTitleService(llm_service=llm)

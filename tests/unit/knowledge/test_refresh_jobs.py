@@ -9,12 +9,12 @@ from uuid import UUID, uuid4
 from fastapi import Request
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import refresh as refresh_endpoint
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch import refresh
-from framework.budget.providers import tenant_budget_context
-from framework.knowledge.kb_config import KnowledgeBaseSettings
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import refresh as refresh_endpoint
+from agentflow_core.batch import refresh
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

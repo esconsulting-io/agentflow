@@ -8,15 +8,15 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app import agent_chat_execution
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import execution
-from framework import conversation_part_store
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.attachment_store import AttachmentStore
-from framework.database.base import AttachmentData
-from framework.database.connection import get_async_session, get_database
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import conversation_part_store
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import execution
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.base import AttachmentData
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_failed_turn_retry import (  # noqa: F401
     _failed_turn,
@@ -64,7 +64,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
         reads.append((file_id, tenant))
         return {"metadata": metadata, "content": {"text": "teal otter", "summary": "Evidence"}}
 
-    monkeypatch.setattr("framework.file_inputs.user_content.get_attachment_content", content)
+    monkeypatch.setattr("agentflow_core.file_inputs.user_content.get_attachment_content", content)
     captured = []
     start = agent_chat_execution.start_agent_chat
 
@@ -72,7 +72,7 @@ async def test_typed_turn_and_repeated_regeneration_keep_attachment_override_int
         captured.append((kwargs["id"], kwargs["request"].model_dump(exclude_unset=True)))
         return await start(**kwargs)
 
-    monkeypatch.setattr("app.agent_chat_execution.start_agent_chat", capture)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.start_agent_chat", capture)
     path = f"/api/v1/conversations/{harness.conversation_id}/turns"
     selected = harness.agent_ids["ResearchAgent"]
     original = "user_" + uuid4().hex
@@ -225,8 +225,8 @@ async def test_regeneration_cannot_inherit_original_actor_authority_or_replace_u
     chat,  # noqa: F811
     monkeypatch,
 ):
-    from framework.database.connection import get_current_tenant
-    from framework.database.migration_models import ConversationPart
+    from agentflow_core.database.connection import get_current_tenant
+    from agentflow_core.database.migration_models import ConversationPart
 
     client, agent, conversation = chat
     message, failed = await _failed_turn(client, agent, conversation, monkeypatch)

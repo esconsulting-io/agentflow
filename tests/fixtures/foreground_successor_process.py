@@ -10,21 +10,21 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from agents import register_agent_implementations
-from app.job_runtimes import register_app_job_runtimes
-from config import settings
-from framework import conversation_part_store, outbox_service
-from framework.approval_config import ApprovalConfig
-from framework.budget.funder_runtime import start_funder_runtime
-from framework.database.connection import tenant_context
-from framework.llm.litellm_service import LiteLLMService
-from framework.tools import foreground_approvals
-from framework.tools.discovery import import_tool_modules
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core import conversation_part_store, outbox_service
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.budget.funder_runtime import start_funder_runtime
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.config import settings
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.tools import foreground_approvals
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.fast_child import report_ready
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 
@@ -75,9 +75,9 @@ async def main() -> None:
     park = foreground_approvals.park_foreground_approval
 
     async def crash_after_park(job_id):
-        from framework.agents.response_write_fences import bind_response_root
-        from framework.database.job_control.root_turn_authority import current_root_turn
-        from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
+        from agentflow_core.agents.response_write_fences import bind_response_root
+        from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+        from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
 
         lease = current_root_turn()
         assert lease is not None
@@ -108,8 +108,8 @@ async def main() -> None:
         await asyncio.gather(*worker._async_job_tasks.values())
         import sqlalchemy as sa
 
-        from framework.conversation_management.conversation_service import ConversationService
-        from framework.database.connection import get_async_session
+        from agentflow_core.conversation_management.conversation_service import ConversationService
+        from agentflow_core.database.connection import get_async_session
 
         async with get_async_session() as session:
             run_id = await session.scalar(

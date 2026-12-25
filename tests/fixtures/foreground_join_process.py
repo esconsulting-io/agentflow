@@ -10,19 +10,19 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from agents import register_agent_implementations
-from app.endpoints import execution, shared
-from config import settings
-from framework.agents import foreground_continuations
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget.funder_runtime import start_funder_runtime
-from framework.database.connection import get_async_session, tenant_context
-from framework.llm.litellm_service import LiteLLMService
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.outbox_handlers import register_default_outbox_handlers
+from agentflow_core.agents import foreground_continuations
+from agentflow_core.app.endpoints import execution, shared
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget.funder_runtime import start_funder_runtime
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.config import settings
+from agentflow_core.database.connection import get_async_session, tenant_context
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 from tests.fixtures.fast_child import report_ready
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -65,7 +65,7 @@ async def main():
     )
     save = foreground_continuations.save_foreground_join
     if phase == "approval-after-recovery":
-        from framework.approval_config import ApprovalConfig
+        from agentflow_core.approval_config import ApprovalConfig
 
         tool_registry.register_tool(
             Tool(
@@ -83,8 +83,8 @@ async def main():
     async def save_and_lose(*args, **kwargs):
         await save(*args, **kwargs)
         if phase in {"joined", "live", "shutdown", "service-sync", "approval-after-recovery"}:
-            from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
-            from framework.outbox_service import enqueue_outbox
+            from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT
+            from agentflow_core.outbox_service import enqueue_outbox
 
             context = args[0]
             await enqueue_outbox(
@@ -145,13 +145,13 @@ async def main():
                 },
             )
             if phase == "shutdown":
-                from framework.conversation_management.conversation_service import ConversationService
+                from agentflow_core.conversation_management.conversation_service import ConversationService
 
                 [run] = await ConversationService.list_runs(conversation_id)
                 assert run.status == "running", run.error_info
                 os._exit(74)  # Cleanup already ran; preserve its resulting durable state for the successor.
             if phase == "user-catalog":
-                from framework.conversation_management.conversation_service import ConversationService
+                from agentflow_core.conversation_management.conversation_service import ConversationService
 
                 [run] = await ConversationService.list_runs(conversation_id)
                 assert run.status == "completed", run.error_info

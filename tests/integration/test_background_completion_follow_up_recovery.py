@@ -12,22 +12,22 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents import background_delivery
-from framework.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.child_notice_receipts import unconsumed_receipt_seqs
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.outbox_service import OutboxQueue, enqueue_outbox
-from framework.utils import async_tasks
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_worker import BatchJobWorker
-from framework.workers.outbox_worker import poll_tenant
+from agentflow_core import conversation_part_store
+from agentflow_core.agents import background_delivery
+from agentflow_core.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.child_notice_receipts import unconsumed_receipt_seqs
+from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.outbox_service import OutboxQueue, enqueue_outbox
+from agentflow_core.utils import async_tasks
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.batch_worker import BatchJobWorker
+from agentflow_core.workers.outbox_worker import poll_tenant
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent, provider_user_text
 
@@ -249,7 +249,7 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
             },
         )
         if answered:
-            from framework.utils.datetime_utils import utc_now_aware
+            from agentflow_core.utils.datetime_utils import utc_now_aware
 
             answered_at = utc_now_aware()
             await insert_historical_conversation_parts(
@@ -310,19 +310,19 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
 @pytest.fixture
 async def goal_runtime_catalog(processing_tool_catalog):
     """An active-goal run requires the catalog's goal tools and the ``goal-management`` skill."""
-    from framework.bootstrap.tenant_bootstrap import _sync_resource_catalog
+    from agentflow_core.bootstrap.tenant_bootstrap import _sync_resource_catalog
 
     await _sync_resource_catalog(await get_database(), get_current_tenant())
 
 
 async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
     """Fails if the active goal's contract enforcement runs after the root turn is released."""
-    from framework.agents import goal_turn_contract
-    from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.goal_runs.goal_service import GoalService
-    from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-    from framework.goals.models import GoalCreate
-    from framework.plugins.budget_context import BudgetContext, BudgetSubject
+    from agentflow_core.agents import goal_turn_contract
+    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+    from agentflow_core.goal_runs.goal_service import GoalService
+    from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+    from agentflow_core.goals.models import GoalCreate
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
 
     state = completion_intent
     budget = BudgetContext(

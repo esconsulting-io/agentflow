@@ -7,22 +7,22 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from config.database_pool import DB_POOL_SIZE_DEFAULT
-from framework.agent_catalog import shared_registry
-from framework.agents import agent_build_snapshot
-from framework.agents.agent_factory import AgentFactory
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents import agent_build_snapshot
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
-from framework.tools import assigned_catalog
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.config.database_pool import DB_POOL_SIZE_DEFAULT
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, AgentSubagents, AgentTools, ToolModel
+from agentflow_core.tools import assigned_catalog
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -142,7 +142,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
 
 
 async def test_snapshot_preserves_shared_edges_and_excludes_inactive_nodes_and_edges(processing_tenant):
-    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
+    from agentflow_core.agents.agent_build_snapshot import load_agent_build_snapshot
 
     db = await get_database()
     root, left, right, leaf, inactive, unlinked = [str(uuid4()) for _ in range(6)]
@@ -205,7 +205,7 @@ async def test_snapshot_relationship_fingerprints_equal_the_live_recheck(process
 
     Cache validation and dispatch compare the two, so they must stay byte-equal.
     """
-    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
+    from agentflow_core.agents.agent_build_snapshot import load_agent_build_snapshot
 
     db = await get_database()
     metadata = [
@@ -420,12 +420,12 @@ async def test_snapshot_copy_is_avoided_for_a_single_owner_and_overlapping_owner
 
 async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_root(processing_tenant, monkeypatch):
     """The snapshot reads the whole reachable graph, but only built agents may fail the build."""
-    monkeypatch.setattr("framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
 
     async def available(agent_name, **_kwargs):
         return not agent_name.startswith("Gated")
 
-    monkeypatch.setattr("framework.integrations.availability.agent_available_for_integrations", available)
+    monkeypatch.setattr("agentflow_core.integrations.availability.agent_available_for_integrations", available)
     db = await get_database()
     root, child, grandchild = (str(uuid4()) for _ in range(3))
     tool_id = uuid4()
@@ -475,10 +475,10 @@ async def test_malformed_rows_under_an_integration_gated_child_do_not_fail_the_r
 async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant, monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
-    from app.asgi import app
-    from app.endpoints import agents, shared
-    from app.middleware.auth import get_current_user
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.app.asgi import app
+    from agentflow_core.app.endpoints import agents, shared
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
@@ -533,10 +533,10 @@ async def test_cold_registry_build_needs_no_catalog_revision_marker(owned_tenant
 @pytest.mark.parametrize("caller", ["direct", "follow_up", "batch_fallback", "lazy_sub_agent"])
 async def test_all_build_callers_work_without_catalog_revision_selection(owned_tenant, monkeypatch, caller):
     """Registry, follow-up, batch and lazy builds require no deployment selection."""
-    from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.workers import agent_jobs as processor
+    from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.workers import agent_jobs as processor
     from tests.fixtures.principals import canonical_test_user_id
 
     db = await get_database()
@@ -672,10 +672,10 @@ async def test_archived_sub_agent_link_is_hidden_and_reassigning_restores_the_ro
     reaches a reader, including the handoff authority and the parent's build snapshot (composition), when assigning
     the sub-agent again does not restore the same row, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
-    from framework.agents.agent_build_snapshot import load_agent_build_snapshot
-    from framework.agents.configuration_service import AgentConfigurationService
-    from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_child_ids
-    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
+    from agentflow_core.agents.agent_build_snapshot import load_agent_build_snapshot
+    from agentflow_core.agents.configuration_service import AgentConfigurationService
+    from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_child_ids
+    from agentflow_core.catalog.evaluation_config_integrity import configuration_fingerprint
 
     db = await get_database()
     parent, child = str(uuid4()), str(uuid4())

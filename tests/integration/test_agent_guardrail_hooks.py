@@ -15,17 +15,17 @@ from uuid import uuid4
 
 import pytest
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.guardrails import catalog as guardrail_catalog
-from framework.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.guardrails import catalog as guardrail_catalog
+from agentflow_core.guardrails.catalog import GuardrailInstanceSettings, assign_agent_guardrail, create_guardrail
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
 )
-from framework.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
-from framework.guardrails.prompt_block import resolve_prompt_guardrail_turn
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan, resolve_guardrail_execution_plan
+from agentflow_core.guardrails.prompt_block import resolve_prompt_guardrail_turn
 from tests.fixtures.guardrail_chat import (
     ChatHarness,
     GuardrailModel,

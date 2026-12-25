@@ -6,14 +6,14 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import outbox_service
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management import conversation_service
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import connection, outbox_contract
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core import outbox_service
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management import conversation_service
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import connection, outbox_contract
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Agent,
     AgentSubagents,
     AgentTools,
@@ -21,10 +21,10 @@ from framework.database.migration_models import (
     ConversationPart,
     ToolModel,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers import outbox_handlers  # noqa: F401 - registers HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers import outbox_handlers  # noqa: F401 - registers HANDLER_CLEANUP_DELETED_CONVERSATIONS
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -56,9 +56,9 @@ async def test_experiment_deletion_commits_children_parent_and_cleanup_together(
     db = cleanup_database
     parent, child, other, part = [str(uuid4()) for _ in range(4)]
     owner = canonical_test_user_id(str(uuid4()))
-    from framework.conversations import history_rebuilder
-    from framework.result_cache.sources import CACHED_RESULTS_TABLE
-    from framework.tenant_scope import current_tenant_id
+    from agentflow_core.conversations import history_rebuilder
+    from agentflow_core.result_cache.sources import CACHED_RESULTS_TABLE
+    from agentflow_core.tenant_scope import current_tenant_id
 
     cached_id, unrelated_cached_id = ["cr_" + uuid4().hex[:12] for _ in range(2)]
     async with db.async_session_factory() as session, session.begin():
@@ -291,7 +291,7 @@ async def test_parent_reconciliation_cost_counts_and_cycle_rollback(processing_t
 
 @pytest.mark.parametrize("count", [1, 20])
 async def test_deleted_conversation_cache_rows_go_with_the_conversation(processing_tenant, cleanup_database, count):
-    from framework.result_cache.sources import CACHED_RESULTS_TABLE
+    from agentflow_core.result_cache.sources import CACHED_RESULTS_TABLE
 
     db = cleanup_database
     ids = [str(uuid4()) for _ in range(count)]

@@ -1,6 +1,6 @@
-# path: framework/workers/example_worker.py
-from framework.database.connection import tenant_context
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+# path: agentflow_core/workers/example_worker.py
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 
 async def poll_tenant(tenant: str) -> int:

@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 from typing import Any
 
-from framework.context.tool_context import clear_context
-from framework.knowledge import catalog as registry
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.knowledge import catalog as registry
 
 
 class _Result:

@@ -9,8 +9,8 @@ from alembic import command
 import pytest
 import sqlalchemy as sa
 
-from framework.database.base import PromptBlockDefinition
-from framework.execution.runtime_context import RuntimeContext
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.execution.runtime_context import RuntimeContext
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -4,7 +4,7 @@ Extensions register their read tools' summarizers in a shared module, not beside
 type that displays them; the probe reproduces that layout.
 """
 
-from framework.tools.result_summarizers import register_cached_tool
+from agentflow_core.tools.result_summarizers import register_cached_tool
 
 PROBE_TOOL = "cache_ref_probe_tool"
 

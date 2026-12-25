@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from framework.evals import dispatcher
-from framework.execution.runtime_context import RuntimeContext
-from framework.tools._execution import _next_event
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool
+from agentflow_core.evals import dispatcher
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.tools._execution import _next_event
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.streaming import AwaitableToolStream
+from agentflow_core.tools.tool import Tool
 from tests.unit.framework.eval_environment_test_support import (
     install_in_memory_eval_environment_dispatcher,
     register_test_eval_environment,
@@ -66,7 +66,7 @@ async def test_environment_without_live_tools_still_uses_live_external_research_
 
     async def live_search_web(query: str) -> dict[str, list]:
         nonlocal called
-        from framework.evals.context import guard_business_egress
+        from agentflow_core.evals.context import guard_business_egress
 
         guard_business_egress(boundary="test_live_search", operation=query)
         called = True
@@ -191,7 +191,7 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
 
 
 async def test_live_external_tool_scope_persists_through_execute_create_task():
-    from framework.evals.context import active_live_tool
+    from agentflow_core.evals.context import active_live_tool
 
     observed: list[str | None] = []
 
@@ -217,8 +217,8 @@ async def test_live_external_tool_scope_persists_through_execute_create_task():
 
 async def test_live_external_tool_scope_survives_drive_with_progress_anext_polling():
     """Mirror _drive_with_progress_emission's create_task(__anext__) polling."""
-    from framework.evals.context import active_live_tool
-    from framework.models.executable import EventMetadata, ExecutionContext
+    from agentflow_core.evals.context import active_live_tool
+    from agentflow_core.models.executable import EventMetadata, ExecutionContext
 
     observed: list[str | None] = []
 
@@ -271,7 +271,7 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
 
 
 async def test_live_external_tool_scope_persists_through_stream_consumption():
-    from framework.evals.context import active_live_tool
+    from agentflow_core.evals.context import active_live_tool
 
     observed: list[str | None] = []
 

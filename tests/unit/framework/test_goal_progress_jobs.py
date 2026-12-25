@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.agents import goal_progress_follow_up
-from framework.batch import goal_progress_jobs, internal_wake_jobs
-from framework.evals.context import active_eval_environment, eval_environment_scope
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.workers import agent_jobs as processor
+from agentflow_core.agents import goal_progress_follow_up
+from agentflow_core.batch import goal_progress_jobs, internal_wake_jobs
+from agentflow_core.evals.context import active_eval_environment, eval_environment_scope
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.workers import agent_jobs as processor
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_wake_jobs import internal_wake_backend  # noqa: F401
 from tests.fixtures.principals import set_full_context_fixture

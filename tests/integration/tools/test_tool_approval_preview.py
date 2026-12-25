@@ -18,23 +18,23 @@ import uuid
 
 import pytest
 
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, tenant_context
-from framework.database.migration_models import ArtifactInstance
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, tenant_context
+from agentflow_core.database.migration_models import ArtifactInstance
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalStatus,
     RequiredApproval,
     ToolApprovalEvidence,
 )
-from framework.models.executable import EventType
-from framework.tools.approval_manager import ApprovalManager, get_approval_manager
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.approval_manager import ApprovalManager, get_approval_manager
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [

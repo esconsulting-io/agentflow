@@ -18,26 +18,27 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.tool_runners import _background_child_context
-from framework.batch import async_job_recovery, internal_wake_jobs, job_store, subtree_cancellation
-from framework.budget.providers import tenant_budget_context
-from framework.cancellation import is_call_active
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database, set_current_tenant
-from framework.database.job_control import job_identity
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.job_admission import JobMetadata
-from framework.models.agent_models import AgentConfig
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.tool_runners import _background_child_context
+from agentflow_core.batch import async_job_recovery, internal_wake_jobs, job_store, subtree_cancellation
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.bundled.tools.internal.background_sub_agents import get_agent_progress
+from agentflow_core.cancellation import is_call_active
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database, set_current_tenant
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.tenant_model_policy import (
     platform_model_policy,
@@ -47,7 +48,6 @@ from tests.fixtures.tenant_model_policy import (
 from tests.integration.conftest import CompletionIntent, provider_user_text
 from tests.integration.test_parent_sub_agent_stop import parent_control_runtime, stop, subtree_jobs
 from tests.integration.test_root_background_cancellation import ROOT, statuses
-from tools.internal.background_sub_agents import get_agent_progress
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -239,7 +239,7 @@ async def manager_tree(completion_intent, monkeypatch) -> AsyncIterator[ManagerT
 
         return chunks()
 
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.aresponses", provider)
     try:
         yield tree
     finally:
@@ -343,8 +343,8 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     for finding in FINDINGS.values():
         assert notice_count(tree, finding) == 1
     assert "MANAGER_FINAL total=33" in await manager_output(tree)
-    from framework.conversations.sub_agent_messaging_service import load_owned_sub_agent_job
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.conversations.sub_agent_messaging_service import load_owned_sub_agent_job
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     manager = await AgentDefinitionStore(await get_database()).get_agent_by_name(tree.state.child_name)
     assert manager is not None
@@ -374,7 +374,7 @@ async def test_idle_manager_resumes_for_each_child_notice_without_redispatch(man
     assert tree.capacity.active_count == 0
 
     # Retrying a durable notice accepts a continuation of the same recipient, never another child.
-    from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+    from agentflow_core.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
 
     child_id = next(iter(children))
     part_id = f"msg_bg_{child_id}"
@@ -442,7 +442,7 @@ async def manager_output(tree: ManagerTree) -> str:
 
 async def test_stopping_an_idle_manager_stops_its_unfinished_subtree(manager_tree, monkeypatch):
     """Stop reaches the subtree and progress reports the conversation, not its completed earlier turn."""
-    from framework.conversations import sub_agent_messaging_service
+    from agentflow_core.conversations import sub_agent_messaging_service
 
     tree = manager_tree
     worker = await drive(
@@ -614,7 +614,7 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
     assistant-ending request is invalid. A fragment remains durable evidence
     while recovery asks the model to finish the invocation.
     """
-    from framework.workers import background_execution as processor
+    from agentflow_core.workers import background_execution as processor
 
     state = completion_intent
     configure_test_internal_proxy(monkeypatch)
@@ -648,8 +648,8 @@ async def test_reclaimed_child_reuses_only_a_committed_final_answer(
     async def unexpected_completion(**_kwargs):
         raise AssertionError("the reclaimed child called its model again")
 
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", unexpected_completion)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.aresponses", provider)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", unexpected_completion)
     original_await_result = processor.await_background_runner_result
     lost_once: list[bool] = []
 
@@ -779,7 +779,7 @@ async def test_reclaimed_child_cannot_restart_its_admitted_model_round_budget(
 
         return chunks()
 
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.aresponses", provider)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.aresponses", provider)
     capacity = BatchJobBackgroundCapacity(1)
     worker = BatchJobWorker(tenant=state.tenant, background_capacity=capacity)
     try:

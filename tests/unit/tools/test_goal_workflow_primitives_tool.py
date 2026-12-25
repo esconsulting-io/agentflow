@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 import pytest
 
-from framework.database import clock as database_clock
-from framework.exceptions import ToolError, ToolValidationError
-from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.workers.goal_wait_setup import GoalWorkflowPrimitiveResult
-from tools.goals import primitives
-from tools.goals.primitives import WaitBranchInput, delay, wait_for_any, wait_until
-from tools.workflows import events as workflow_events
+from agentflow_core.bundled.tools.goals import primitives
+from agentflow_core.bundled.tools.goals.primitives import WaitBranchInput, delay, wait_for_any, wait_until
+from agentflow_core.bundled.tools.workflows import events as workflow_events
+from agentflow_core.database import clock as database_clock
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.workers.goal_wait_setup import GoalWorkflowPrimitiveResult
 
 
 def _now() -> datetime:

@@ -11,10 +11,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-import app.endpoints.usage as usage_endpoint
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+import agentflow_core.app.endpoints.usage as usage_endpoint
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 
 @pytest.mark.parametrize("stop", ["deadline", "cancel"])

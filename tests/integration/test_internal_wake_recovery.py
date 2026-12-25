@@ -6,17 +6,17 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import async_job_recovery, job_store
-from framework.database.connection import get_async_session
-from framework.database.job_control import job_recovery
-from framework.job_admission import JobMetadata
+from agentflow_core.batch import async_job_recovery, job_store
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control import job_recovery
+from agentflow_core.job_admission import JobMetadata
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_short_lease_root_wakes_cannot_escape_the_failed_attempt_cap(processing_tenant, monkeypatch):
-    monkeypatch.setattr("config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr("agentflow_core.config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
     operations = (
         "artifact_action_follow_up",
         "goal_progress_after_artifact_action",

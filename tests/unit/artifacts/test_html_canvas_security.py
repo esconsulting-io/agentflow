@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from tests.fixtures.html_canvas_security import _ACCEPTED_CONTROLS, _REJECTED, _motion
 
 

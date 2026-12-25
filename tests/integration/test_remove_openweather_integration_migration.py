@@ -11,8 +11,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.integrations.availability import filter_required_integration_tools
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.integrations.availability import filter_required_integration_tools
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id
 

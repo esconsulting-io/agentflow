@@ -13,28 +13,28 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from framework import conversation_part_store
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context, set_tools
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.integrations.action_requests import (
+from agentflow_core import conversation_part_store
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context, set_tools
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.integrations.action_requests import (
     dismiss_integration_action,
     offer_integrations,
     parse_action_request_id,
 )
-from framework.integrations.failure_ledger import record_integration_failure, record_integration_success
-from framework.integrations.states import resolve_integration_states
-from framework.mcp.service import McpService
-from framework.models.agent_models import AgentConfig
-from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
-from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.integrations.failure_ledger import record_integration_failure, record_integration_success
+from agentflow_core.integrations.states import resolve_integration_states
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from agentflow_core.provider_catalog.directory import get_integration_directory, record_catalog_install
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -43,12 +43,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixt
 
 @pytest_asyncio.fixture
 async def directory_world(processing_tenant, monkeypatch):
-    from framework.database.connection import set_current_tenant
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.database.connection import set_current_tenant
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules(raise_on_failure=True)
     providers = dict(CONNECTION_PROVIDERS)
@@ -530,8 +530,8 @@ async def test_member_http_states_and_dismiss_contract(directory_world):
     from fastapi import FastAPI
     import httpx
 
-    from app.endpoints.integration_actions import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.endpoints.integration_actions import router
+    from agentflow_core.app.middleware.auth import get_current_user
 
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -590,13 +590,13 @@ async def test_live_model_indirect_need_dispatches_durable_card(
     import json
     from unittest.mock import AsyncMock
 
-    from framework.context.tool_context import current_auth_principal
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-    from framework.llm.tenant_model_policy import TenantModelPolicy
-    from framework.models.executable import EventType
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-    from tools.internal.suggest_integrations import suggest_integrations
+    from agentflow_core.bundled.tools.internal.suggest_integrations import suggest_integrations
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     key = qualification_openrouter_key
     budget, _, _ = funded_processing_tenant
@@ -679,9 +679,9 @@ async def test_live_model_indirect_need_dispatches_durable_card(
 
 
 async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete(directory_world, monkeypatch):
-    from config import settings as deployment_settings
-    from config.settings import settings
-    from framework.bootstrap import startup
+    from agentflow_core.bootstrap import startup
+    from agentflow_core.config import settings as deployment_settings
+    from agentflow_core.config.settings import settings
 
     monkeypatch.setattr(startup, "AGENTFLOW_ALLOW_NO_DATABASE", False)
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "https://api.example.com/api/v1/mcp/oauth/callback")
@@ -693,9 +693,9 @@ async def test_explicit_oauth_configuration_fails_before_startup_when_incomplete
 
 
 async def test_installed_oauth_tenant_cannot_become_ready_without_oauth_configuration(directory_world, monkeypatch):
-    from config import settings as deployment_settings
-    from config.settings import settings
-    from framework.bootstrap.startup import Application
+    from agentflow_core.bootstrap.startup import Application
+    from agentflow_core.config import settings as deployment_settings
+    from agentflow_core.config.settings import settings
 
     await server(directory_world, auth="oauth")
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
@@ -712,9 +712,9 @@ async def test_installed_oauth_tenant_cannot_become_ready_without_oauth_configur
 async def test_oauth_configuration_derives_tenant_urls_and_rejects_invalid_explicit_origin(
     directory_world, monkeypatch
 ):
-    from config import settings as deployment_settings
-    from config.settings import settings
-    from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
+    from agentflow_core.config import settings as deployment_settings
+    from agentflow_core.config.settings import settings
+    from agentflow_core.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
 
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
@@ -732,10 +732,10 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(d
     from fastapi import FastAPI
     import httpx
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.integration_actions import router
-    from app.endpoints.mcp_servers import router as mcp_router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.integration_actions import router
+    from agentflow_core.app.endpoints.mcp_servers import router as mcp_router
+    from agentflow_core.app.middleware.auth import get_current_user
 
     item = await server(directory_world)
     installed = await server(directory_world, name="linear", endpoint="https://mcp.linear.app/mcp")
@@ -805,8 +805,8 @@ async def test_custom_topic_update_invalidates_rendered_directory_after_commit(d
         raise RuntimeError("injected audit persistence failure")
 
     with monkeypatch.context() as failure:
-        failure.setattr("framework.database.admin_audit_store.record_audit_event_in_session", fail_audit)
-        failure.setattr("app.endpoints.integration_actions.record_audit_event_in_session", fail_audit)
+        failure.setattr("agentflow_core.database.admin_audit_store.record_audit_event_in_session", fail_audit)
+        failure.setattr("agentflow_core.app.endpoints.integration_actions.record_audit_event_in_session", fail_audit)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
         ) as client:
@@ -844,10 +844,10 @@ async def test_catalog_install_records_provenance_atomically_and_preserves_custo
     from fastapi import FastAPI
     import httpx
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.mcp_servers import router
-    from app.middleware.auth import get_current_user
-    from config.settings import settings
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.mcp_servers import router
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.config.settings import settings
 
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "https://api.example.com/api/v1/mcp/oauth/callback")
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
@@ -931,7 +931,7 @@ async def test_initial_catalog_assignment_waits_for_import_without_hiding_connec
 async def test_expired_oauth_preflight_offers_reconnect_only_when_refresh_is_impossible(directory_world, refreshable):
     from datetime import timedelta
 
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     item = await server(directory_world, auth="oauth", assigned=True)
     credential = await McpService.upsert_credential(

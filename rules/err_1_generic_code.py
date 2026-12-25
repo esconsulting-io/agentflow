@@ -11,7 +11,7 @@ import ast
 from rules._ast import call_name
 from rules.engine.api import Rule, SourceFile, Visitor
 
-# The member names of framework.error_codes.TRANSITIONAL_GENERIC_CODES; a unit test keeps them in step.
+# The member names of agentflow_core.error_codes.TRANSITIONAL_GENERIC_CODES; a unit test keeps them in step.
 GENERIC_ERROR_CODE_NAMES = frozenset(
     {
         "AUTHENTICATION_REQUIRED",
@@ -60,10 +60,10 @@ RULE = Rule(
     detector=Visitor(check),
     fix=(
         "Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a "
-        "member to framework/error_codes.py with its owner and description. The per-status codes in "
+        "member to agentflow_core/error_codes.py with its owner and description. The per-status codes in "
         "TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md."
     ),
-    example="app/endpoints/document_viewer.py:118",
+    example="agentflow_core/app/endpoints/document_viewer.py:118",
     rationale=(
         "A generic code says no more than the HTTP status, so clients branch on the message text instead. Each site "
         "gets a stable, documented code (x-error-codes in OpenAPI)."

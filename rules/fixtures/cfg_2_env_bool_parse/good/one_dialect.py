@@ -1,5 +1,5 @@
-from config import environment as envvars
-from config.env_types import env_bool
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.env_types import env_bool
 
 TRACING = env_bool("DD_TRACE_ENABLED", default=False)
 MODE = envvars.ENVIRONMENT.get("") == "production"

@@ -35,9 +35,9 @@ def _repo(tmp_path: Path) -> Repo:
     files = {
         rule.MODELS: _MODELS,
         rule.SQL_MANAGED: _SQL_MANAGED,
-        "framework/database/table_lifecycle.py": "CATALOG = ['dead_table']\n",
-        "framework/live.py": 'QUERY = "SELECT * FROM live_table JOIN revived_table USING (id)"\n',
-        "framework/orm_user.py": "from framework.database.migration_models import Mapped\n",
+        "agentflow_core/database/table_lifecycle.py": "CATALOG = ['dead_table']\n",
+        "agentflow_core/live.py": 'QUERY = "SELECT * FROM live_table JOIN revived_table USING (id)"\n',
+        "agentflow_core/orm_user.py": "from agentflow_core.database.migration_models import Mapped\n",
         "tests/unit/test_dead.py": 'QUERY = "SELECT * FROM dead_table"\n',
     }
     for path, text in files.items():

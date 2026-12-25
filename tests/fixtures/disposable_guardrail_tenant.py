@@ -8,13 +8,13 @@ import uuid
 
 from sqlalchemy.engine import make_url
 
-from framework.database.connection import (
+from agentflow_core.database.connection import (
     _tenant_database_registry,
     get_database,
     tenant_context,
 )
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.observability.enhanced_logger import get_logger
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.session_database import clone_migrated_tenant
 

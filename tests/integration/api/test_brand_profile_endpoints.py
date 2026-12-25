@@ -23,9 +23,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.first_party.brand.overview import _SINGLETON_ID as PROFILE_SINGLETON
-from framework.first_party.brand.website import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.first_party.brand.overview import _SINGLETON_ID as PROFILE_SINGLETON
+from agentflow_core.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandLinkSuggestion,
     BrandSuggestion,
@@ -33,11 +33,11 @@ from framework.first_party.brand.website import (
     DesignTokensSuggestion,
     WebsiteSuggestion,
 )
-from framework.integrations import web_search as web_search_selection
-from framework.security import url_safety
-from framework.settings.tenant_config_service import invalidate_tenant_cache
-from framework.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.integrations import web_search as web_search_selection
+from agentflow_core.security import url_safety
+from agentflow_core.settings.tenant_config_service import invalidate_tenant_cache
+from agentflow_core.settings.tenant_web_search import _SINGLETON_ID as CONFIG_SINGLETON
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.workspace_keys import converge_platform_keys
 from tests.utils.principal_fakes import principal_namespace
 
@@ -173,7 +173,7 @@ async def test_put_partial_update_persists_and_renders(admin_client):
 
 async def test_scoped_brand_is_visible_to_the_session_and_excluded_from_the_saved_skill(admin_client, monkeypatch):
 
-    from framework.first_party.brand import brand_profile_service
+    from agentflow_core.first_party.brand import brand_profile_service
 
     scope = principal_namespace(
         runtime_provider="external",
@@ -440,14 +440,14 @@ async def test_regenerate_overwrites_profile(admin_client, public_website):
         )
     )
     async with admin_client as client:
-        with patch("framework.first_party.brand.assets.suggest_brand_profile_from_url", new=autofill):
+        with patch("agentflow_core.first_party.brand.assets.suggest_brand_profile_from_url", new=autofill):
             saved = await client.put("/api/v1/tenant/brand-assets", json={"website_url": "https://example.com/"})
             await drain_background_tasks()
         assert saved.status_code == 200, saved.text
         autofill.assert_awaited_once_with("https://example.com/")
         assert (await client.get("/api/v1/brand-profile")).json()["company_name"] == "Scanned"
         with patch(
-            "framework.first_party.brand.brand_profile_service.suggest_brand_profile_from_url",
+            "agentflow_core.first_party.brand.brand_profile_service.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ):
             resp = await client.post("/api/v1/brand-profile/regenerate")
@@ -479,13 +479,13 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
     """Optional contribution removal hides its catalog row, retaining durable user decisions and bytes."""
     import uuid
 
-    from config import settings
-    from framework import content_paths
-    from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
-    from framework.content_sources import registry as registries
-    from framework.content_sources.first_party import BRAND_MODULE, default_content_roots
-    from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import list_skills
+    from agentflow_core import content_paths
+    from agentflow_core.bootstrap.tenant_bootstrap import _upsert_resource_defaults
+    from agentflow_core.config import settings
+    from agentflow_core.content_sources import registry as registries
+    from agentflow_core.content_sources.first_party import BRAND_MODULE, default_content_roots
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.skills.skill import list_skills
 
     db = await get_database()
     brand_id = skill_id_for("brand")
@@ -599,14 +599,14 @@ async def test_disabled_brand_preserves_storage_and_grants_and_reenables_without
 async def test_independent_static_brand_survives_disabled_pack_and_template_refuses_before_write(
     admin_client, monkeypatch, tmp_path
 ):
-    from config import settings
-    from framework import content_paths
-    from framework.bootstrap.tenant_bootstrap import _upsert_resource_defaults
-    from framework.content_sources import registry
-    from framework.content_sources.first_party import default_content_roots
-    from framework.first_party.brand import BrandUnavailableError
-    from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
-    from framework.skills.defaults import clear_skill_defaults_cache
+    from agentflow_core import content_paths
+    from agentflow_core.bootstrap.tenant_bootstrap import _upsert_resource_defaults
+    from agentflow_core.config import settings
+    from agentflow_core.content_sources import registry
+    from agentflow_core.content_sources.first_party import default_content_roots
+    from agentflow_core.first_party.brand import BrandUnavailableError
+    from agentflow_core.first_party.brand.brand_profile_service import is_managed_brand_skill
+    from agentflow_core.skills.defaults import clear_skill_defaults_cache
 
     root = tmp_path / "skills" / "brand"
     root.mkdir(parents=True)

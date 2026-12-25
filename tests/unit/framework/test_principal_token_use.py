@@ -2,8 +2,8 @@
 
 import pytest
 
-from framework.identity.principal import AuthenticatedPrincipal, parse_token_use
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.identity.principal import AuthenticatedPrincipal, parse_token_use
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

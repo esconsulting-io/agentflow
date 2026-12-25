@@ -15,27 +15,27 @@ import uuid
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
-from app.endpoints.prompts import preview_agent_prompt
-from app.endpoints.shared import SystemPromptPreviewRequest
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.tool_runners import _apply_delegated_agent_memory
-from framework.artifacts import specs as artifact_specs
-from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.tool_action_execution import ArtifactToolUnavailableError
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
-from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
-from framework.models.settings_patch import SettingsPatch
-from framework.prompts.block_registry import prompt_block_registry
-import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory
-from framework.settings.settings_service import SettingsService
-from framework.tools.artifact_actions import execute_artifact_tool
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.tool_runners import _apply_delegated_agent_memory
+from agentflow_core.app.endpoints.prompt_blocks import PromptBlockPreviewRequest, preview_prompt_block
+from agentflow_core.app.endpoints.prompts import preview_agent_prompt
+from agentflow_core.app.endpoints.shared import SystemPromptPreviewRequest
+from agentflow_core.artifacts import specs as artifact_specs
+from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
+from agentflow_core.artifacts.tool_action_execution import ArtifactToolUnavailableError
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.context.tool_context import clear_context, memory_policy_scope, set_auth_principal, set_tools
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
+from agentflow_core.execution.request_preparation import _isolate_evaluation_settings, build_request_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.prompts.block_registry import prompt_block_registry
+import agentflow_core.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including memory_guidance and user_memory
+from agentflow_core.settings.settings_service import SettingsService
+from agentflow_core.tools.artifact_actions import execute_artifact_tool
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant
 
@@ -127,7 +127,7 @@ async def test_user_memory_block_fails_without_a_resolved_policy(tenant: Tenant)
 @pytest.fixture
 def preview_registry(monkeypatch):
     """Install the ordinary startup registry for direct HTTP-handler calls."""
-    from framework.agent_catalog import shared_registry
+    from agentflow_core.agent_catalog import shared_registry
 
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry())
 

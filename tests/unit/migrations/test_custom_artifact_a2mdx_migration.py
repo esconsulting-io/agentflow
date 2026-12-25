@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
 
 MIGRATION = importlib.import_module("agentflow_core.migrations.versions.0431_custom_artifact_a2mdx")
 

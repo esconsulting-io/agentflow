@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.attachments.slide_deck_queue import OPERATION, enqueue_slide_deck
-from framework.batch.job_store import get_status
-from framework.database.connection import get_async_session
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.attachments.slide_deck_queue import OPERATION, enqueue_slide_deck
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import BatchJobWorker
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

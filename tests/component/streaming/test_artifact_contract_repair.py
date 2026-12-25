@@ -20,14 +20,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.agents.agent import Agent
-from framework.database.base import ConversationPartData
-from framework.database.connection import tenant_context
-from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.models.executable import Event, EventType
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import (
     no_prompt_block_sources,  # noqa: F401
     nonpersistent_agent_admission,
@@ -150,10 +150,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _DurableRowStore:
         )
         return "outbox_durable_begin"
 
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", _outboxed_begin)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", s.begin)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", s.checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.supersede_assistant_message_state", s.supersede)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", _outboxed_begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", s.begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", s.checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.supersede_assistant_message_state", s.supersede)
     return s
 
 
@@ -169,13 +169,17 @@ def _reset_services():
 def _persistence_patches():
     """No-DB stubs for side-channels that are not the durable text row."""
     return (
-        patch("framework.agents.agent.ExecutionService.record_agent_text_segment", new=AsyncMock(return_value=None)),
         patch(
-            "framework.agents.agent.ExecutionService.record_agent_reasoning_segment", new=AsyncMock(return_value=None)
+            "agentflow_core.agents.agent.ExecutionService.record_agent_text_segment", new=AsyncMock(return_value=None)
         ),
-        patch("framework.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock(return_value=None)),
         patch(
-            "framework.agents.agent.ConversationService.get_pending_conversation_inputs", new=AsyncMock(return_value=[])
+            "agentflow_core.agents.agent.ExecutionService.record_agent_reasoning_segment",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("agentflow_core.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
+            new=AsyncMock(return_value=[]),
         ),
     )
 
@@ -203,11 +207,11 @@ async def _run(llm: MockLLMService) -> list[Event]:
             p3,
             p4,
             patch(
-                "framework.streaming.artifact_middleware.ArtifactWriter.present_artifact",
+                "agentflow_core.streaming.artifact_middleware.ArtifactWriter.present_artifact",
                 new=AsyncMock(side_effect=lambda artifact_id, **_kwargs: artifact_id),
             ),
             patch(
-                "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
+                "agentflow_core.streaming.artifact_middleware.ArtifactWriter.get_artifact",
                 new=AsyncMock(return_value=None),
             ),
         ):

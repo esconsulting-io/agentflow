@@ -18,21 +18,22 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.wiki_store import WikiStore
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.models.approval_models import ApprovalStatus
-from framework.wiki import WikiPageConflict, WikiPageExists, WikiPageNotFound, get_wiki_page
-from framework.wiki.history_service import (
+from agentflow_core.bundled.tools.wiki.wiki_tools import delete_wiki, edit_wiki, move_wiki, write_wiki
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.wiki_store import WikiStore
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.wiki import WikiPageConflict, WikiPageExists, WikiPageNotFound, get_wiki_page
+from agentflow_core.wiki.history_service import (
     WikiPageVersionNotFound,
     get_wiki_page_version,
     list_wiki_page_history_page,
     list_wiki_trash_page,
     restore_wiki_page_version,
 )
-from framework.wiki.wiki_service import wiki_version_token
-from framework.workers.scheduled_job_handlers import handle_wiki_page_version_reaper
+from agentflow_core.wiki.wiki_service import wiki_version_token
+from agentflow_core.workers.scheduled_job_handlers import handle_wiki_page_version_reaper
 from tests.integration.tools.memory_wiki_harness import (
     UNPARTITIONED_WIKI,
     Tenant,
@@ -40,7 +41,6 @@ from tests.integration.tools.memory_wiki_harness import (
     tool_error,
     tool_result,
 )
-from tools.wiki.wiki_tools import delete_wiki, edit_wiki, move_wiki, write_wiki
 
 pytestmark = [
     pytest.mark.integration,

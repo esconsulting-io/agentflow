@@ -1,4 +1,4 @@
-skills/html-template-registry/source-templates/** linguist-generated=true linguist-vendored=true -diff
+agentflow_core/bundled/skills/html-template-registry/source-templates/** linguist-generated=true linguist-vendored=true -diff
 
 packages/sdk-ts/src/generated/** linguist-generated=true
 packages/sdk-python/src/agentflow/generated/** linguist-generated=true

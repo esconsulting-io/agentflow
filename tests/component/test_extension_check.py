@@ -11,7 +11,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 def _check(tmp_path: Path, modules: str):
     return run_fast_child(
         "-m",
-        "framework.bootstrap.check_extensions",
+        "agentflow_core.bootstrap.check_extensions",
         warm=False,
         cwd=_ROOT,
         env={
@@ -180,7 +180,7 @@ extension = AgentFlowExtension(id="view-pack", version="1.0.0", content_root=Pat
 
 
 def test_cache_coverage_warns_without_recording_provider(tmp_path, monkeypatch):
-    from framework.extensions.api.testing import check_extension
+    from agentflow_core.extensions.api.testing import check_extension
 
     (tmp_path / "cache_dates.py").write_text("""
 from datetime import date

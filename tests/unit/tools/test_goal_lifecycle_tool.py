@@ -6,18 +6,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.budget import tenant_budget_context
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals import feature_policy
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.goals import lifecycle
-from tools.goals.lifecycle import start_goal
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.bundled.tools.goals import lifecycle
+from agentflow_core.bundled.tools.goals.lifecycle import start_goal
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goals import feature_policy
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from agentflow_core.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 @pytest.fixture(autouse=True)

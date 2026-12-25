@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.skills.defaults import load_skill_defaults
-from framework.tools.discovery import import_tool_modules
-from framework.tools.registry import tool_registry
-from framework.tools.result_summarizers import _REGISTRY as cached_tool_registry
-from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.skills.defaults import load_skill_defaults
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.result_summarizers import _REGISTRY as cached_tool_registry
+from agentflow_core.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 _EXTENSION_AGENT_NAMES = frozenset(
     {
@@ -150,10 +150,10 @@ _EXTENSION_SKILL_NAMES = frozenset(
 
 
 def test_generic_distribution_excludes_extension_owned_runtime_surface() -> None:
-    from agents import register_agent_implementations
-    from agents.default_sub_agent import DefaultSubAgent
-    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.bundled.agents import register_agent_implementations
+    from agentflow_core.bundled.agents.default_sub_agent import DefaultSubAgent
+    from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 
     register_agent_implementations()
     import_tool_modules()
@@ -181,7 +181,7 @@ def test_generic_distribution_excludes_extension_owned_runtime_surface() -> None
         {"account_news_refresh", "account_summary_refresh", "recommendation_generation"}
     )
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     route_paths = {route.path for route in app.routes}
     assert "/api/v1/activity/timeline" not in route_paths

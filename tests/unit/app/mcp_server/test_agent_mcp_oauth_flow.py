@@ -19,10 +19,10 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from app.mcp_server.oauth import clients, routes
-from app.mcp_server.oauth.upstream import UpstreamLoginError, UpstreamUser
-from framework.agent_mcp.grant_service import AgentMcpGrant, GrantAuthority, GrantRejected
-from framework.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
+from agentflow_core.agent_mcp.grant_service import AgentMcpGrant, GrantAuthority, GrantRejected
+from agentflow_core.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
+from agentflow_core.app.mcp_server.oauth import clients, routes
+from agentflow_core.app.mcp_server.oauth.upstream import UpstreamLoginError, UpstreamUser
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_CALLBACK,
     AUTH0_ISSUER,
@@ -637,7 +637,7 @@ async def test_unexposed_resource_is_denied_after_login(world: _World) -> None:
 
 @pytest.mark.protected_behavior("agent-mcp-upstream-refresh-token-is-encrypted")
 async def test_the_upstream_session_is_kept_encrypted_for_read_only_and_execution_grants(world: _World) -> None:
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     async with _browser() as browser:
         client_id = await _register(browser)

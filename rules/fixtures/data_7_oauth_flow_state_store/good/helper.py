@@ -1,4 +1,4 @@
-from framework.oauth.flow_states import consume_flow_state, new_flow_state
+from agentflow_core.oauth.flow_states import consume_flow_state, new_flow_state
 
 NOTE = "oauth_flow_states is described here, but no query runs"
 

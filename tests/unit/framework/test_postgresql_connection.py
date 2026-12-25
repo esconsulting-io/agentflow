@@ -4,10 +4,10 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from framework.database import operator
-from framework.database.base import DatabaseConfig
-import framework.database.postgresql as postgresql_module
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database import operator
+from agentflow_core.database.base import DatabaseConfig
+import agentflow_core.database.postgresql as postgresql_module
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 async def test_initialize_passes_pool_hygiene_options_to_sqlalchemy(monkeypatch):

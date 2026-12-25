@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch.job_store import create_job_in_session
-from framework.budget.providers import tenant_budget_context
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.job_admission import JobMetadata
+from agentflow_core.batch.job_store import create_job_in_session
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.job_admission import JobMetadata
 
 pytestmark = [pytest.mark.asyncio]
 

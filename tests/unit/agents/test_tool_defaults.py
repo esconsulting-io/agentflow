@@ -1,5 +1,5 @@
-from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
 
 _DOMAIN_AGENT_NAMES = frozenset(
     {
@@ -48,7 +48,7 @@ def test_special_purpose_utility_tools_are_catalog_opt_ins_not_bundled_defaults(
 
 def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:
     """An over-budget result names ``get_cached_result``; the dependency graph grants it to every agent."""
-    from framework.tool_catalog import BASELINE_TOOL_LABELS
+    from agentflow_core.tool_catalog import BASELINE_TOOL_LABELS
 
     assert BASELINE_TOOL_LABELS["get_cached_result"] == ("Conversation history",)
     assert not any("get_cached_result" in tool_names for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())

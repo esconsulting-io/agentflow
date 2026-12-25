@@ -21,24 +21,25 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
 
-from app.endpoints import settings as settings_endpoint
-from app.middleware.auth import get_current_user
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.providers import tenant_budget_context
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import build_internal_proxy_principal, clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.settings.settings_service import get_settings_service
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.app.endpoints import settings as settings_endpoint
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import build_internal_proxy_principal, clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -46,7 +47,6 @@ from tests.fixtures.principals import (
 )
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.settings.edit_settings import edit_settings
 
 pytestmark = [
     pytest.mark.integration,
@@ -389,8 +389,8 @@ async def test_settings_patch_applies_the_same_background_allowlist(edit_setting
 async def test_resource_approval_names_scope_changes_and_refuses_stale_replacement(
     edit_settings_tenant: Tenant, change_while_waiting
 ):
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.database.migration_models import SkillModel
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.database.migration_models import SkillModel
 
     skill_a, skill_b, skill_c = [str(uuid.uuid4()) for _ in range(3)]
     async with tenant_context(edit_settings_tenant.name):
@@ -452,11 +452,11 @@ async def test_resource_approval_names_scope_changes_and_refuses_stale_replaceme
 
 async def test_an_edit_under_an_evaluated_setup_saves_only_the_edit(edit_settings_tenant: Tenant) -> None:
     """An agent running with a proposed setup edits its saved assignments, not the proposed ones."""
-    from app.candidate_setup import resolve_candidate_setup
-    from framework.database.migration_models import SkillModel
-    from framework.database.proposed_assignments import proposed_setup_scope
-    from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.app.candidate_setup import resolve_candidate_setup
+    from agentflow_core.database.migration_models import SkillModel
+    from agentflow_core.database.proposed_assignments import proposed_setup_scope
+    from agentflow_core.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
+    from agentflow_core.tools.tool_service import ToolService
 
     saved_skill, proposed_skill, edited_skill = [str(uuid.uuid4()) for _ in range(3)]
     tenant = edit_settings_tenant
@@ -542,8 +542,8 @@ async def _saved_tool_rows(agent_id: str) -> list[str]:
 async def test_an_edit_cannot_put_another_creators_private_tool_on_the_agent(edit_settings_tenant: Tenant) -> None:
     """Fails when the approved edit saves, or fails with anything but a refusal naming the tool, for a private tool
     whose creator did not create the agent."""
-    from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+    from agentflow_core.tools.tool_service import ToolService
 
     async with tenant_context(edit_settings_tenant.name):
         private = await ToolService.create_tool(

@@ -9,10 +9,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import integrations
-from framework.connections.key_provider import ConnectionSecretDecryptionError
-from framework.connections.workspace_keys import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import integrations
+import agentflow_core.bundled.tools.research.search_web  # noqa: F401 - registers search_web
+import agentflow_core.bundled.tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools
+from agentflow_core.connections.key_provider import ConnectionSecretDecryptionError
+from agentflow_core.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
     INTEGRATION_STATUS_UNCONFIGURED,
     IntegrationFieldStatus,
@@ -20,14 +22,14 @@ from framework.connections.workspace_keys import (
     WorkspaceApiKey,
     WorkspaceApiKeyUnavailable,
 )
-from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id
-from framework.database.connection import get_current_tenant
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations import probes
-from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
-from framework.integrations.native_provisioners import (
+from agentflow_core.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations import probes
+from agentflow_core.integrations.custom_api_catalog import CustomApiIntegrationRecord
+from agentflow_core.integrations.native_provisioners import (
     NativeAgentBindingState,
     NativeIntegrationAvailability,
     NativeIntegrationInstallResult,
@@ -36,9 +38,9 @@ from framework.integrations.native_provisioners import (
     NativeProvisioningState,
     NativeToolBindingState,
 )
-from framework.integrations.probes import ProbeResult
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import (
+from agentflow_core.integrations.probes import ProbeResult
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import (
     INTEGRATION_MANIFESTS,
     INTEGRATION_SPECS,
     IntegrationAgentBinding,
@@ -46,10 +48,8 @@ from framework.provider_catalog.integrations import (
     IntegrationProbeBinding,
     IntegrationToolBinding,
 )
-from framework.tools.custom_api_service import get_custom_api_integration_service
+from agentflow_core.tools.custom_api_service import get_custom_api_integration_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-import tools.research.search_web  # noqa: F401 - registers search_web
-import tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools
 
 _NATIVE_PROVIDER_ID = "managed_warehouse"
 _NATIVE_PROVIDER_NAME = "Managed Warehouse"
@@ -1558,11 +1558,11 @@ def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
     slack_service.test_installation_connection = AsyncMock(return_value=MagicMock(ok=True, error=None))
     monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
     monkeypatch.setattr(
-        "framework.slack.slack_integration_service.get_slack_integration_service",
+        "agentflow_core.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     monkeypatch.setattr(
-        "app.endpoints.integrations.get_slack_integration_service",
+        "agentflow_core.app.endpoints.integrations.get_slack_integration_service",
         lambda: slack_service,
     )
 
@@ -1599,11 +1599,11 @@ def test_test_slack_shared_connection_uses_shared_read_action(monkeypatch):
     monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
     monkeypatch.setattr(integrations, "execute_shared_integration_action", shared_action, raising=False)
     monkeypatch.setattr(
-        "framework.slack.slack_integration_service.get_slack_integration_service",
+        "agentflow_core.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     monkeypatch.setattr(
-        "app.endpoints.integrations.get_slack_integration_service",
+        "agentflow_core.app.endpoints.integrations.get_slack_integration_service",
         lambda: slack_service,
     )
 
@@ -1974,7 +1974,7 @@ def test_delete_native_integration_rejects_external_key_storage(monkeypatch):
 def test_only_true_custom_api_revision_conflicts_return_409(
     monkeypatch, method, suffix, payload, service_method, revision_conflict
 ):
-    from framework.tools.custom_api_service import CustomApiRevisionConflict
+    from agentflow_core.tools.custom_api_service import CustomApiRevisionConflict
 
     app = _build_test_app()
     app.dependency_overrides[integrations.get_current_principal] = _user_principal
@@ -2018,7 +2018,7 @@ def test_custom_api_delete_redacts_validation_diagnostics(monkeypatch):
 def test_native_install_audit_errors_distinguish_unstarted_from_possibly_committed(
     monkeypatch, _stub_native_integration_service, intent_failed
 ):
-    from framework.integrations.native_provisioning import (
+    from agentflow_core.integrations.native_provisioning import (
         NativeIntegrationAuditUnavailable,
         NativeIntegrationInstallUnconfirmed,
     )

@@ -6,11 +6,11 @@ import zipfile
 from fastapi.testclient import TestClient
 import pytest
 
-from app.asgi import app
-from app.middleware.auth import get_current_user
-from framework.database.connection import set_current_tenant
-from framework.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.knowledge.upload_staging import ARCHIVE_ENTRY_INVALID_DETAIL
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module

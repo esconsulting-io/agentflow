@@ -1,12 +1,12 @@
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

@@ -18,9 +18,9 @@ from typing import Any
 
 import pytest
 
-from app.endpoints import chat_preparation as prep_mod
-from framework.evals.context import evaluation_prompt_active
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.app.endpoints import chat_preparation as prep_mod
+from agentflow_core.evals.context import evaluation_prompt_active
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 
 def _agent(name: str, *, sub_agent_ids: list[str] | None = None) -> Any:

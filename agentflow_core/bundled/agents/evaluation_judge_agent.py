@@ -1,13 +1,13 @@
 """The private AgentFlow agent used to judge one evaluation candidate."""
 
-from framework.agents.sub_agent import SubAgent
-from framework.decorators import sub_agent
-from framework.evals.judge_contract import (
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.decorators import sub_agent
+from agentflow_core.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_ID,
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_ROLE,
 )
-from framework.prompts.block_registry import static_block
+from agentflow_core.prompts.block_registry import static_block
 
 static_block(
     "evaluation_judge_role",

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.billing import usage_cache_metrics
+from agentflow_core.billing import usage_cache_metrics
 
 
 def test_uncached_input_tokens_clamps_and_logs_inconsistent_cache_counters(monkeypatch):

@@ -1,10 +1,10 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.agents import AgentUpdateRequest
-from app.endpoints.artifact_types import ArtifactTypeUpdateRequest
-from app.endpoints.mention_types import MentionTypeUpdateRequest
-from app.endpoints.tools import ToolUpdateRequest
+from agentflow_core.app.endpoints.agents import AgentUpdateRequest
+from agentflow_core.app.endpoints.artifact_types import ArtifactTypeUpdateRequest
+from agentflow_core.app.endpoints.mention_types import MentionTypeUpdateRequest
+from agentflow_core.app.endpoints.tools import ToolUpdateRequest
 
 
 @pytest.mark.parametrize(

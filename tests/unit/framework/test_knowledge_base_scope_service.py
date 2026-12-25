@@ -2,12 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_base_scope
-from framework.knowledge.knowledge_base_scope_service import (
+from agentflow_core.context.tool_context import clear_context, set_auth_principal, set_knowledge_base_scope
+from agentflow_core.knowledge.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
 )
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.utils.principal_fakes import principal_namespace
 
 PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")
@@ -95,8 +95,8 @@ async def test_worker_without_saved_scope_only_sees_tenant_wide_knowledge_bases(
 async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypatch) -> None:
     from unittest.mock import AsyncMock
 
-    from framework.agents import agent as agent_module
-    from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
+    from agentflow_core.agents import agent as agent_module
+    from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
 
     catalog = [
         KnowledgeBaseCatalogEntry(id=HQ_KB, name="Inherited but excluded", description=None, owner_scope=HQ),
@@ -125,9 +125,9 @@ async def test_agent_recall_uses_saved_exact_ids_within_the_owner_path(monkeypat
 async def test_authorization_rejects_malformed_ids_before_database_access(monkeypatch, surface) -> None:
     from unittest.mock import AsyncMock
 
-    from app.endpoints.knowledge_bases import authorization
-    from framework.database import connection as database_connection
-    from framework.knowledge import knowledge_base_scope_service
+    from agentflow_core.app.endpoints.knowledge_bases import authorization
+    from agentflow_core.database import connection as database_connection
+    from agentflow_core.knowledge import knowledge_base_scope_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
     clear_context()

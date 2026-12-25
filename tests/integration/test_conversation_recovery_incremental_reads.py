@@ -7,19 +7,19 @@ import pytest
 from sqlalchemy import delete
 
 from agentflow_core._migration_imports import migration_imports
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints import (
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints import (
     conversation_stream_projection as stream_projection,
     conversation_streams,
     conversation_views,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import conversation_part_queries, conversation_run_store
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
-from framework.database.migration_models import Conversation, ConversationPart, ConversationRun
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import conversation_part_queries, conversation_run_store
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_recovery import ConversationStreamStore, get_conversation_recovery_source
+from agentflow_core.database.migration_models import Conversation, ConversationPart, ConversationRun
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -29,8 +29,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 def recovery_wake_redis(monkeypatch):
     import os
 
-    from config import settings
-    from framework.utils import redis_pool
+    from agentflow_core.config import settings
+    from agentflow_core.utils import redis_pool
 
     monkeypatch.setattr(
         settings.settings,
@@ -112,7 +112,7 @@ async def test_recovery_tracks_reverse_commit_savepoints_and_tombstones(processi
 
     from sqlalchemy import select, text, update
 
-    from framework.database.migration_models import ConversationRecoveryChange, ExecutionMetric
+    from agentflow_core.database.migration_models import ConversationRecoveryChange, ExecutionMetric
 
     owner = canonical_test_user_id("recovery-commit-order")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -261,8 +261,8 @@ async def test_recovery_populated_upgrade_preserves_rows_and_indexes(processing_
     from alembic.script import ScriptDirectory
     import sqlalchemy as sa
 
-    from framework.database.conversation_recovery import RECOVERY_CHANGE_IDS_SQL
-    from framework.database.migration_models import ConversationRecoveryChange
+    from agentflow_core.database.conversation_recovery import RECOVERY_CHANGE_IDS_SQL
+    from agentflow_core.database.migration_models import ConversationRecoveryChange
 
     schema = "recovery_upgrade_" + uuid4().hex
     with migration_imports():
@@ -348,8 +348,8 @@ async def test_recovery_populated_upgrade_preserves_rows_and_indexes(processing_
 async def test_metric_only_recovery_refreshes_receipt_and_independent_trace_payload(processing_tenant, monkeypatch):
     from sqlalchemy import update
 
-    from framework.database.migration_models import ExecutionMetric
-    from framework.observability.trace_payloads import TracePhasePayloadWrite
+    from agentflow_core.database.migration_models import ExecutionMetric
+    from agentflow_core.observability.trace_payloads import TracePhasePayloadWrite
 
     owner = canonical_test_user_id("receipt-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -462,11 +462,11 @@ async def test_live_subscribers_project_only_tail_and_reuse_historical_sidecars(
     from sqlalchemy import text, update
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.conversation_stream_notifications import (
+    from agentflow_core.database.conversation_stream_notifications import (
         capture_conversation_stream_wake_cursor,
         notify_conversation_stream_changed,
     )
-    from framework.observability.trace_payloads import TracePhasePayloadWrite
+    from agentflow_core.observability.trace_payloads import TracePhasePayloadWrite
 
     owner = canonical_test_user_id("tail-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -772,9 +772,9 @@ async def test_sidecar_only_changes_wake_recovery_without_noop_or_cascade_regres
     from alembic.operations import Operations
     from sqlalchemy import select
 
-    from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
-    from framework.database.migration_models import AgentLabTracePhasePayload
-    from framework.observability.trace_payloads import TracePhasePayloadWrite
+    from agentflow_core.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+    from agentflow_core.database.migration_models import AgentLabTracePhasePayload
+    from agentflow_core.observability.trace_payloads import TracePhasePayloadWrite
 
     owner = canonical_test_user_id("sidecar-only-recovery")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -929,7 +929,7 @@ async def test_tail_projection_refreshes_independent_historical_artifact_visibil
 
     from sqlalchemy import update
 
-    from framework.database.migration_models import ArtifactInstance
+    from agentflow_core.database.migration_models import ArtifactInstance
 
     owner = canonical_test_user_id("recovery-artifact-visibility")
     conversation = await ConversationService.create_conversation(owner_user_id=owner)
@@ -1042,7 +1042,7 @@ async def test_run_recovery_populated_upgrade_late_commit_rollback_and_delete(pr
     from alembic.operations import Operations
     from sqlalchemy import select, text, update
 
-    from framework.database.migration_models import ConversationRecoveryChange
+    from agentflow_core.database.migration_models import ConversationRecoveryChange
 
     db = await get_database()
     owner = canonical_test_user_id("run-recovery")
@@ -1183,9 +1183,9 @@ async def test_artifact_controls_populated_upgrade_late_decision_rollback_and_de
     from alembic.operations import Operations
     from sqlalchemy import text, update
 
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.database.migration_models import ArtifactInstance
-    from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.database.migration_models import ArtifactInstance
+    from agentflow_core.models.approval_models import ApprovalRequest, ApprovalStatus
 
     db = await get_database()
     owner = canonical_test_user_id("artifact-control-recovery")

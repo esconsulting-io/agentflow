@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from framework.utils import http_headers
-from framework.utils.http_headers import parse_retry_after
+from agentflow_core.utils import http_headers
+from agentflow_core.utils.http_headers import parse_retry_after
 
 _NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
 

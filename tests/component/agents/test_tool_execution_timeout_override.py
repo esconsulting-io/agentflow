@@ -10,12 +10,12 @@ from uuid import uuid4
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.context.tool_context import clear_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
@@ -37,7 +37,7 @@ def _timeout_override_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", resolve_model)
 
 
 async def _run_slow_tool(

@@ -2,12 +2,12 @@
 import os
 from unittest.mock import patch
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 
 def test_admin_route(monkeypatch):
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)  # expect: AF-6/dev-auth-bypass
-    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)  # expect: AF-6/dev-auth-bypass
+    monkeypatch.setattr("agentflow_core.config.settings.settings.DEV_AUTH_BYPASS", True)  # expect: AF-6/dev-auth-bypass
     monkeypatch.setenv("DEV_AUTH_BYPASS", "true")  # expect: AF-6/dev-auth-bypass
     os.environ.setdefault("DEV_AUTH_BYPASS", "true")  # expect: AF-6/dev-auth-bypass
     os.environ["DEV_AUTH_BYPASS"] = "true"  # expect: AF-6/dev-auth-bypass

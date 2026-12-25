@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from framework.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

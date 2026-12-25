@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI
 
-from app.endpoints import budget
+from agentflow_core.app.endpoints import budget
 
 
 def test_budget_openapi_keeps_saved_and_effective_caps_separate():

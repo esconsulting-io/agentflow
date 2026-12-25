@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from framework.observability.datadog_monitors import ALERT_ROUTE_ENV_VAR, GUARDRAIL_ROUTE_ENV_VAR
+from agentflow_core.observability.datadog_monitors import ALERT_ROUTE_ENV_VAR, GUARDRAIL_ROUTE_ENV_VAR
 from scripts import manage_datadog_monitors
 
 ARGS = ["--deployment=customer-a", "--env=production", "--service=agentflow-worker"]

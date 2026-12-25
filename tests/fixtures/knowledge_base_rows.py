@@ -7,10 +7,10 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
-from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import get_processing_status, with_processing_status
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge.kb_persistence import build_kb_config_dict
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processing_status import get_processing_status, with_processing_status
 
 
 async def write_kb_row(

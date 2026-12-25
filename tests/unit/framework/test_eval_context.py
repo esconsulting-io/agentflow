@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.evals.context import (
+from agentflow_core.evals.context import (
     active_eval_environment,
     active_eval_tool_catalog,
     active_prompt_eval_environment,
@@ -14,7 +14,7 @@ from framework.evals.context import (
     evaluation_prompt_active,
     guard_business_egress,
 )
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 
 def test_eval_environment_tool_catalog_scope_is_exact_and_resets_after_exception() -> None:

@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import text
 
 from agentflow_core._migration_imports import migration_imports
+from agentflow_core.database.connection import get_database
 from agentflow_core.migrations.irreversible import IrreversibleMigration
-from framework.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

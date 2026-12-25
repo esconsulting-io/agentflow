@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from framework.mention_resolvers import core_mentions
-from framework.mentions.models import MentionHydrationResult
+from agentflow_core.mention_resolvers import core_mentions
+from agentflow_core.mentions.models import MentionHydrationResult
 
 _REF = {"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}
 

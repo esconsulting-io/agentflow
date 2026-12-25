@@ -2,7 +2,8 @@
 
 Usage: ``uv run --no-project --python 3.14.8 python -I scripts/build_pyodide_bytecode.py [--check]``
 
-``sandbox/pyodide/assets.json`` names each archive's upstream original and its sha256. This script downloads those
+``agentflow_core/sandbox/pyodide/assets.json`` names each archive's upstream original and its
+sha256. This script downloads those
 originals, adds the compiled form of every Python file, and writes the archives and their new sha256 values. With
 ``--check`` it writes nothing and fails if a rebuild differs from the committed archives or the manifest.
 
@@ -27,7 +28,7 @@ from typing import Any, cast
 import urllib.request
 import zipfile
 
-PYODIDE_SOURCE_DIR = Path(__file__).resolve().parent.parent / "sandbox" / "pyodide"
+PYODIDE_SOURCE_DIR = Path(__file__).resolve().parent.parent / "agentflow_core/sandbox" / "pyodide"
 MANIFEST_PATH = PYODIDE_SOURCE_DIR / "assets.json"
 DOWNLOAD_TIMEOUT_SECONDS = 120
 ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)

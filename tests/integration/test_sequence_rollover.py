@@ -6,12 +6,12 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.models.executable import (
+from agentflow_core import conversation_part_store
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.models.executable import (
     ExecutionContext,
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
@@ -74,7 +74,7 @@ async def test_durable_rollovers_coalesce_and_exclude_an_interleaved_child_range
 
 
 async def test_root_model_stream_crosses_durable_ranges_without_replay_or_child_overlap(monkeypatch, prepared_catalog):
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
     from tests.integration.tools.background_children import background_children
 
     pieces = [f"rollover-{index:03d} " for index in range(320)]

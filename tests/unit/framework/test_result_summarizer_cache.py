@@ -6,13 +6,18 @@ import sys
 
 import pytest
 
-from framework.artifacts.result_preview import _ClientBoundedToolResult
-from framework.tools import result_summarizers
-from framework.tools.result_cache import CachedResultRef
+from agentflow_core.artifacts.result_preview import _ClientBoundedToolResult
+from agentflow_core.tools import result_summarizers
+from agentflow_core.tools.result_cache import CachedResultRef
 
 _CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
 _EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)
-_DISCOVERY_MODULE_PREFIXES = ("tools", "framework.artifacts._discovered")
+_DISCOVERY_MODULE_PREFIXES = (
+    "tools",
+    "agentflow_core.bundled.tools",
+    "framework.artifacts._discovered",
+    "agentflow_core.artifacts._discovered",
+)
 
 
 def _is_discovery_module(module_name: str) -> bool:
@@ -90,7 +95,7 @@ def test_register_cached_tool_rejects_invalid_minimum_items(minimum_items: objec
 
 
 def _snapshot_artifact_registries():
-    from framework.artifacts import (
+    from agentflow_core.artifacts import (
         defaults as artifact_defaults,
         specs as artifact_specs,
         summarizers as artifact_summarizers,
@@ -109,7 +114,7 @@ def _snapshot_artifact_registries():
 
 
 def _restore_artifact_registries(snapshot) -> None:
-    from framework.artifacts import (
+    from agentflow_core.artifacts import (
         defaults as artifact_defaults,
         specs as artifact_specs,
         summarizers as artifact_summarizers,
@@ -140,9 +145,9 @@ def _restore_discovery_modules(previous_modules: set[str]) -> None:
 
 
 def test_cached_tool_catalog_matches_summarizer_registry() -> None:
-    from framework.artifacts.defaults import load_artifact_defaults
-    from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import tool_registry
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.tools.discovery import import_tool_modules
+    from agentflow_core.tools.registry import tool_registry
 
     tool_registry_snapshot = _snapshot_tool_registry(tool_registry)
     result_registry_snapshot = dict(result_summarizers._REGISTRY)

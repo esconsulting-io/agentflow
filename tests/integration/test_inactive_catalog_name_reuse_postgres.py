@@ -8,13 +8,13 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from framework.agent_tool_requirements import read_resource_graph
-from framework.artifacts import get_artifact, list_artifacts
-from framework.artifacts.catalog import get_artifact_labels
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.catalog_origins import read_active_definition_id
-from framework.database.connection import get_database
-from framework.skills import get_skill_by_id, list_skills
+from agentflow_core.agent_tool_requirements import read_resource_graph
+from agentflow_core.artifacts import get_artifact, list_artifacts
+from agentflow_core.artifacts.catalog import get_artifact_labels
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.catalog_origins import read_active_definition_id
+from agentflow_core.database.connection import get_database
+from agentflow_core.skills import get_skill_by_id, list_skills
 from tests.utils.catalog_writes import CatalogWrites
 
 pytestmark = [

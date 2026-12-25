@@ -7,7 +7,12 @@ import ast
 from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
 # The public extension API and package facades re-export on purpose: they are the API.
-EXEMPT = ["**/__init__.py", "framework/extensions/**", "app/extension_api.py", "app/extension_artifacts.py"]
+EXEMPT = [
+    "**/__init__.py",
+    "agentflow_core/extensions/**",
+    "agentflow_core/app/extension_api.py",
+    "agentflow_core/app/extension_artifacts.py",
+]
 
 
 def _is_docstring(node: ast.stmt) -> bool:
@@ -44,9 +49,10 @@ RULE = Rule(
     fix=(
         "Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch "
         "targets included) at that module, then delete the re-export. A name an extension needs belongs in the "
-        "public API: `framework/extensions/**`, `app/extension_api.py` or `app/extension_artifacts.py`."
+        "public API: `agentflow_core/extensions/**`, `agentflow_core/app/extension_api.py` or "
+        "`agentflow_core/app/extension_artifacts.py`."
     ),
-    example="framework/knowledge/sources/slide_deck.py:21",
+    example="agentflow_core/knowledge/sources/slide_deck.py:21",
     rationale=(
         "A shim gives one name two import paths. Patches aimed at the shim miss the code that runs, moving the "
         "definition silently keeps dead paths alive, and readers cannot tell which module owns the name."

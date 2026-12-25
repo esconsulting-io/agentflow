@@ -179,7 +179,7 @@ RULE = Rule(
         "(`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A "
         "registry filled by decorators at import time should freeze after import. Never `global` from a function."
     ),
-    example="framework/llm/capacity.py:21",
+    example="agentflow_core/llm/capacity.py:21",
     rationale=(
         "Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth "
         "refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing "

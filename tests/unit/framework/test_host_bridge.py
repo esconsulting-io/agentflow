@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.exceptions import ToolError
-from framework.integrations.tool_dependencies import (
+from agentflow_core.connections.workspace_keys import WorkspaceApiKey
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
 )
-from framework.tools.sandbox.host_bridge import (
+from agentflow_core.tools.sandbox.host_bridge import (
     SandboxHostBridge,
     SandboxHostContext,
     integration_dependencies_from_configuration,
@@ -25,7 +25,7 @@ def legacy_saved_tool_capability(monkeypatch):
     async def admitted(*args, **kwargs):
         yield
 
-    monkeypatch.setattr("framework.tools.sandbox.host_bridge.raw_credential_admission", admitted)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.host_bridge.raw_credential_admission", admitted)
 
 
 def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
@@ -84,7 +84,7 @@ async def test_host_bridge_does_not_inherit_static_registry_without_config_deps(
 ) -> None:
     """A sandbox tool must not inherit first-party integration deps by tool-name collision."""
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        "agentflow_core.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
         AsyncMock(return_value=_workspace_key({"api_key": "secret"})),
     )
 
@@ -116,7 +116,7 @@ async def test_from_tool_configuration_allows_only_declared_integration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        "agentflow_core.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
         AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
     )
 
@@ -135,7 +135,7 @@ async def test_from_tool_configuration_allows_only_declared_integration(
 
 async def test_host_bridge_returns_declared_integration_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        "agentflow_core.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
         AsyncMock(return_value=_workspace_key({"api_key_id": "key-id", "secret_key": "secret"})),
     )
 
@@ -174,8 +174,8 @@ async def test_declared_custom_api_resolves_only_its_tenant_credentials(
         )
     )
     keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
-    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {
@@ -201,7 +201,7 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
 ) -> None:
     from types import SimpleNamespace
 
-    from framework.context.tool_context import get_auth_principal, set_auth_principal
+    from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
 
     integration_id = "3612cdfe-9e6c-4396-97ef-499012fc1974"
     service = SimpleNamespace(
@@ -217,8 +217,8 @@ async def test_custom_api_bridge_enforces_canonical_scope_before_credentials(
         )
     )
     keys = AsyncMock(return_value=_workspace_key({"api_key": "private-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
-    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {"integration_dependencies": [{"integration_id": reference, "mode": "required"}]},
@@ -275,8 +275,8 @@ async def test_custom_api_bridge_fails_before_secret_lookup(monkeypatch: pytest.
     definition = None if active is None else SimpleNamespace(is_active=active)
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock()
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
-    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     bridge = SandboxHostBridge.from_tool_configuration(
         "call_api",
         {

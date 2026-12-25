@@ -18,12 +18,12 @@ from unittest.mock import AsyncMock, patch
 from litellm.llms.vertex_ai.gemini.vertex_and_google_ai_studio_gemini import VertexGeminiConfig
 import pytest
 
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
-from framework.llm.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import LiteLLMService
+from agentflow_core.bundled.tools.wiki.wiki_tools import load_wiki
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
+from agentflow_core.llm.billing.provider_receipts import provider_for_model, requires_exact_provider_cost_receipt
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.litellm_service import LiteLLMService
 from tests.fixtures.fake_llm import in_memory_tenant_llm
-from tools.wiki.wiki_tools import load_wiki
 
 _MODEL = "gemini/gemini-3.5-flash-lite"
 
@@ -76,14 +76,14 @@ def _non_stream_dispatch():
         pricing_authorization="standard_list",
     )
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
         in_memory_tenant_llm(credentials=credentials),
         patch(
-            "framework.llm.billing.provider_charge_plan.capture_provider_charge_plan",
+            "agentflow_core.llm.billing.provider_charge_plan.capture_provider_charge_plan",
             new=AsyncMock(return_value=_local_charge_plan()),
         ),
-        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
     ):
         yield mock_litellm, usage_event
 
@@ -151,7 +151,7 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(gemini_cache_serv
         yield SimpleNamespace(model="gemini-3.5-flash-lite", choices=[], usage=usage)
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_event,
     ):
         async for _ in gemini_cache_service._wrap_stream_with_metrics(
             stream_generator=provider_stream(),

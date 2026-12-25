@@ -23,5 +23,5 @@ RULE = Rule(
         'Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed '
         'out", event="scheduler.poll.timeout", data={"tenant": name})`.'
     ),
-    example="app/endpoints/llm.py:400",
+    example="agentflow_core/app/endpoints/llm.py:400",
 )

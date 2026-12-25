@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.execution_contract import ExecutionType
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.catalog import build_prompt_block_catalog
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.catalog import build_prompt_block_catalog
 
 
 def test_registered_for_all_agents_and_listed_in_agent_catalog():

@@ -20,32 +20,37 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.providers import tenant_budget_context
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.runtime_context import RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals import feature_policy
-from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.settings.settings_service import get_settings_service
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.bundled.tools.goals.lifecycle import (
+    checkpoint_goal,
+    complete_goal,
+    start_goal,
+    update_goal_criteria,
+)
+from agentflow_core.bundled.tools.goals.primitives import wait_for_any
+from agentflow_core.bundled.tools.internal.planning import planning
+from agentflow_core.bundled.tools.internal.update_artifact import update_artifact
+from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals import feature_policy
+from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.goals.lifecycle import checkpoint_goal, complete_goal, start_goal, update_goal_criteria
-from tools.goals.primitives import wait_for_any
-from tools.internal.planning import planning
-from tools.internal.update_artifact import update_artifact
-from tools.settings.edit_settings import edit_settings
 
 pytestmark = [
     pytest.mark.integration,

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
-from framework.first_party.brand.assets import _run_brand_autofill
-from framework.first_party.brand.website import (
+from agentflow_core.first_party.brand.assets import _run_brand_autofill
+from agentflow_core.first_party.brand.website import (
     BrandAssetSuggestion,
     BrandSuggestion,
     ColorRoleSuggestion,
@@ -21,17 +21,17 @@ async def _run_autofill_with(
 ) -> AsyncMock:
     with (
         patch(
-            "framework.first_party.brand.assets.suggest_brand_profile_from_url",
+            "agentflow_core.first_party.brand.assets.suggest_brand_profile_from_url",
             new=AsyncMock(return_value=suggestion),
         ),
         patch(
-            "framework.first_party.brand.assets.get_persisted_brand_profile",
+            "agentflow_core.first_party.brand.assets.get_persisted_brand_profile",
             new=AsyncMock(return_value=current_profile),
         ),
-        patch("framework.first_party.brand.assets.update_brand_profile", new=AsyncMock()) as mock_update_profile,
-        patch("framework.first_party.brand.assets.render_and_persist_brand_skill", new=AsyncMock()),
+        patch("agentflow_core.first_party.brand.assets.update_brand_profile", new=AsyncMock()) as mock_update_profile,
+        patch("agentflow_core.first_party.brand.assets.render_and_persist_brand_skill", new=AsyncMock()),
         patch(
-            "framework.first_party.brand.assets.get_persisted_brand_assets",
+            "agentflow_core.first_party.brand.assets.get_persisted_brand_assets",
             new=AsyncMock(
                 return_value={
                     "website_url": "https://example.com/",
@@ -41,7 +41,7 @@ async def _run_autofill_with(
                 }
             ),
         ),
-        patch("framework.first_party.brand.assets.update_brand_assets", new=AsyncMock()),
+        patch("agentflow_core.first_party.brand.assets.update_brand_assets", new=AsyncMock()),
     ):
         await _run_brand_autofill(None, "https://example.com/", "user-1")
     return mock_update_profile

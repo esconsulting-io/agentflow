@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.attachments import collect_file_ids_from_artifact_content
+from agentflow_core.attachments import collect_file_ids_from_artifact_content
 
 
 def test_collects_top_level_audio_file_id() -> None:

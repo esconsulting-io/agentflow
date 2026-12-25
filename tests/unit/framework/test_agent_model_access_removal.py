@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 
-from framework.database.migration_models import TenantConfigModel
-from framework.tenant_models.model_settings import ModelAccessReferenced, _TenantModelPolicyState
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.database.migration_models import TenantConfigModel
+from agentflow_core.tenant_models.model_settings import ModelAccessReferenced, _TenantModelPolicyState
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
 _RETIRED = datetime(2026, 1, 1, tzinfo=UTC)
 

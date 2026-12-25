@@ -12,7 +12,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
+from agentflow_core.evals.regression import ProductRunReceipt, product_scoring_receipt
 from scripts.eval.product import ProductEvalClient
 
 if TYPE_CHECKING:

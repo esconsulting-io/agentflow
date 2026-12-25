@@ -2,10 +2,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents._models import ChatTurnPayload
-from framework.agents.agent import Agent
-from framework.models.executable import Event, EventType
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents._models import ChatTurnPayload
+from agentflow_core.agents.agent import Agent
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources, nonpersistent_agent_admission  # noqa: F401
 
 pytestmark = [
@@ -97,7 +97,7 @@ async def test_stream_preserves_text_and_tool_order_but_returns_only_the_final_r
     agent = _MarkerOnlyAgent()
     events = []
 
-    with patch("framework.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute):
+    with patch("agentflow_core.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute):
         async for event in agent.run(
             input="open the guide",
             stream=True,
@@ -152,21 +152,22 @@ async def test_marker_only_path_persists_both_text_segments_for_timeline_rehydra
 
     with (
         nonpersistent_agent_admission(),
-        patch("framework.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute),
-        patch("framework.agents.agent.enqueue_outbox_and_apply", new=AsyncMock(side_effect=outbox_segment)),
-        patch("framework.agents.turn_loop.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
-        patch("framework.agents.turn_response.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
+        patch("agentflow_core.agents.tool_executor.ToolExecutor.execute", new=_fake_tool_execute),
+        patch("agentflow_core.agents.agent.enqueue_outbox_and_apply", new=AsyncMock(side_effect=outbox_segment)),
+        patch("agentflow_core.agents.turn_loop.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
+        patch("agentflow_core.agents.turn_response.enqueue_outbox", new=AsyncMock(side_effect=outbox_segment)),
         patch(
-            "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+            "agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state",
             new=AsyncMock(side_effect=checkpoint),
         ),
         patch(
-            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            "agentflow_core.agents.agent.ExecutionService.record_agent_text_segment",
             new=AsyncMock(side_effect=final_segment),
         ),
-        patch("framework.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock()),
+        patch("agentflow_core.agents.agent.ExecutionService.log_execution_metrics", new=AsyncMock()),
         patch(
-            "framework.agents.agent.ConversationService.get_pending_conversation_inputs", new=AsyncMock(return_value=[])
+            "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
+            new=AsyncMock(return_value=[]),
         ),
     ):
         events = [

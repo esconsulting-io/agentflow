@@ -20,21 +20,21 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework import conversation_part_store
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
-from framework.context.tool_context import clear_context
-from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
-from framework.database.base import ConversationPartData
-from framework.execution.runtime_context import RuntimeContext
-from framework.llm.reasoning import ReasoningConfig
-from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.background_execution import process_sub_agent_job
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversations.history_rebuilder import build_sub_agent_scoped_history
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.model_requests.message_seq import SEQ_KEY, strip_seq_keys
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.background_execution import process_sub_agent_job
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
@@ -56,7 +56,7 @@ def mocked_sub_agent_persistence():
     """
     with (
         nonpersistent_agent_admission(),
-        patch("framework.execution.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
+        patch("agentflow_core.execution.trace_phases.persist_trace_phase_completion", new=AsyncMock()),
     ):
         yield
 
@@ -226,7 +226,7 @@ class TestInitialSeqPropagation:
             return start
 
         with patch(
-            "framework.conversation_part_store.reserve_conversation_part_seq_block",
+            "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
             side_effect=_reserve,
         ):
             yield
@@ -292,7 +292,7 @@ class TestInitialSeqPropagation:
         parent_seq_before = parent_ctx.seq_counter
 
         with patch(
-            "framework.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
+            "agentflow_core.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
             new_callable=AsyncMock,
             return_value=[],
         ):
@@ -392,20 +392,20 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 _get_history,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 _start_execution_part,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.conversation_part_store.reserve_conversation_part_seq_block",
+                "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
                 _reserve_block,
             ),
         ):
@@ -519,30 +519,30 @@ class TestInitialSeqPropagation:
         reserve_block = AsyncMock(return_value=reserved_block_start)
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 _start_execution_part,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.agents.tool_runners.get_status",
+                "agentflow_core.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_runners.create_job",
+                "agentflow_core.agents.tool_runners.create_job",
                 create_job_mock,
             ),
             patch(
-                "framework.conversation_part_store.reserve_conversation_part_seq_block",
+                "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
                 reserve_block,
             ),
         ):
@@ -633,32 +633,32 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("delegated query write failed"),
             ),
             patch(
-                "framework.conversation_part_store.reserve_conversation_part_seq_block",
+                "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
                 new_callable=AsyncMock,
                 return_value=300_000,
             ),
             patch(
-                "framework.agents.tool_runners.get_status",
+                "agentflow_core.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_runners.create_job", create_job_mock),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_runners.create_job", create_job_mock),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             pytest.raises(ToolExecutionPersistenceError) as raised,
         ):
             events = []
@@ -730,18 +730,18 @@ class TestInitialSeqPropagation:
             return []
 
         with (
-            patch("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
+            patch("agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
                 pass
@@ -847,31 +847,31 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 new_callable=AsyncMock,
                 return_value=([], []),
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 _record_delegated_query,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
             patch(
-                "framework.agents.tool_runners.get_status",
+                "agentflow_core.agents.tool_runners.get_status",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_runners.create_job",
+                "agentflow_core.agents.tool_runners.create_job",
                 AsyncMock(side_effect=_create_job),
             ),
             patch(
-                "framework.conversation_part_store.reserve_conversation_part_seq_block",
+                "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
                 side_effect=_reserve,
             ),
         ):
@@ -929,15 +929,21 @@ class TestInitialSeqPropagation:
 
         with (
             patch(
-                "framework.workers.background_execution.mark_processing",
+                "agentflow_core.workers.background_execution.mark_processing",
                 new=AsyncMock(side_effect=make_batch_job_ownership),
             ),
-            patch("framework.workers.background_execution.save_results", new_callable=AsyncMock, return_value=None),
-            patch("framework.workers.background_execution.mark_completed", new_callable=AsyncMock, return_value=True),
-            patch("framework.workers.background_execution.mark_failed", new_callable=AsyncMock, return_value=None),
-            patch("framework.workers.background_execution.mark_cancelled", new_callable=AsyncMock, return_value=None),
             patch(
-                "framework.workers.background_execution.ExecutionService.complete_execution_part",
+                "agentflow_core.workers.background_execution.save_results", new_callable=AsyncMock, return_value=None
+            ),
+            patch(
+                "agentflow_core.workers.background_execution.mark_completed", new_callable=AsyncMock, return_value=True
+            ),
+            patch("agentflow_core.workers.background_execution.mark_failed", new_callable=AsyncMock, return_value=None),
+            patch(
+                "agentflow_core.workers.background_execution.mark_cancelled", new_callable=AsyncMock, return_value=None
+            ),
+            patch(
+                "agentflow_core.workers.background_execution.ExecutionService.complete_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1015,7 +1021,7 @@ class TestScopedHistoryCaching:
             return start
 
         with patch(
-            "framework.conversation_part_store.reserve_conversation_part_seq_block",
+            "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
             side_effect=_reserve,
         ):
             yield
@@ -1079,20 +1085,20 @@ class TestScopedHistoryCaching:
 
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             # Two turns of the same run. Both contexts start at the same seq so
             # both sub-agent dispatches ask the shared cache helper for the same
@@ -1171,18 +1177,18 @@ class TestScopedHistoryCaching:
                 pass
 
         with (
-            patch("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
+            patch("agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached", _get_history),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async with asyncio.timeout(5):
                 await asyncio.gather(_run(50, "r1"), _run(80, "r2"))
@@ -1221,20 +1227,20 @@ class TestScopedHistoryCaching:
 
         with (
             patch(
-                "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+                "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
                 get_history,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.start_execution_part",
+                "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+                "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("framework.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
+            patch("agentflow_core.agents.tool_executor.enqueue_outbox", new_callable=AsyncMock, return_value="outbox"),
         ):
             async for _ in executor.execute(tool_calls=self._tool_calls("MemoSubEmpty", "e1"), context=_ctx()):
                 pass

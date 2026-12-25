@@ -143,7 +143,7 @@ async def test_mixed_cutoff_versions_converge_without_reopening_cohort(monkeypat
 
 
 async def test_opening_projection_uses_bounded_ledger_scan_work(monkeypatch):
-    from framework.budget.funder_opening import opening_settled_in_session
+    from agentflow_core.budget.funder_opening import opening_settled_in_session
     from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
     from tests.integration.test_funder_enrollment import enrollment_stack
 
@@ -211,9 +211,9 @@ async def test_failed_concurrent_index_build_is_repaired_on_retry(monkeypatch):
 
 
 async def test_user_admission_scales_with_settled_history(monkeypatch):
-    from framework.budget.attempt_funding import AttemptFundingEvidence
-    from framework.budget.user_admission import user_cap_in_session
-    from framework.database.migration_models import UserBudgetConfig
+    from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+    from agentflow_core.budget.user_admission import user_cap_in_session
+    from agentflow_core.database.migration_models import UserBudgetConfig
     from tests.integration.test_funder_enrollment import enrollment_stack
 
     async with enrollment_stack(monkeypatch, user_cap=1, opening_ledger=False) as (

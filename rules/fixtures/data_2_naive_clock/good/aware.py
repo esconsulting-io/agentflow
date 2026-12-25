@@ -1,4 +1,4 @@
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 
 def stamp(row, value):

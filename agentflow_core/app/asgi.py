@@ -1,0 +1,846 @@
+import asyncio
+from datetime import datetime, timezone
+import logging
+import math
+import re
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import JsonValue
+from redis.exceptions import RedisError
+from sqlalchemy.exc import IntegrityError
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
+
+from agentflow_core.agent_chat_error_classifier import (
+    PLATFORM_SECRET_RETRY_AFTER_SECONDS,
+    PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
+    PROMPT_CONFIG_RETRY_AFTER_SECONDS,
+    PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+    REASONING_BUDGET_TOO_LARGE_MESSAGE,
+)
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.app.api_errors import (
+    AGENTFLOW_ERROR_CODE_HEADER,
+    STATUS_DEFAULT_ERROR_CODES,
+    ApiError,
+    api_error_handler,
+    api_error_response,
+    default_error_code,
+    document_error_codes,
+    document_request_validation_errors,
+    legacy_detail_message,
+    request_validation_error_handler,
+    retry_after_from_headers,
+)
+from agentflow_core.app.domain_errors import domain_http_exception
+from agentflow_core.app.lifespan import lifespan
+from agentflow_core.app.mcp_server.oauth.config import load_oauth_server_config
+from agentflow_core.app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
+from agentflow_core.app.mcp_server.routes import router as agent_mcp_router
+from agentflow_core.app.middleware.compression_middleware import SelectiveGZipMiddleware
+from agentflow_core.app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
+from agentflow_core.app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
+from agentflow_core.app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
+from agentflow_core.app.middleware.tracing_middleware import TracingMiddleware
+from agentflow_core.app.openapi_schema import build_openapi_off_event_loop, document_json_values, document_sse_models
+from agentflow_core.app.router_catalog import INTERNAL_ROUTERS, V1_ROUTERS
+from agentflow_core.app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
+from agentflow_core.bootstrap.readiness import check_migrations_current
+from agentflow_core.bootstrap.startup import database_configured
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+from agentflow_core.budget.errors import (
+    BudgetEnforcementUnavailable,
+    BudgetLimitReached,
+    RunBudgetReached,
+    UserBudgetLimitReached,
+)
+from agentflow_core.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
+from agentflow_core.config.settings import (
+    Settings,
+    local_development_features_enabled,
+    production_like_environment,
+    settings,
+)
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.database.connection import DATABASE_CONNECTIVITY_ERRORS, health_check_database
+from agentflow_core.database.errors import DatabaseBusyError, TenantSchemaNotReady
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.request_lock import (
+    REQUEST_LOCK_UNAVAILABLE_MESSAGE,
+    RequestLockUnavailable,
+)
+from agentflow_core.knowledge.upload_staging import UploadValidationError
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded
+from agentflow_core.llm.providers.secrets_manager import PlatformSecretUnavailable
+from agentflow_core.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
+    ReasoningNotSupportedError,
+)
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.mcp.errors import McpReauthRequiredError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeDirectoryLoadingError
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from agentflow_core.tools.sandbox.probe import customer_sandbox_required
+from agentflow_core.utils.redis_pool import get_shared_redis
+from agentflow_core.workers import (  # noqa: F401
+    outbox_handlers,  # registers the default outbox handlers in the API process
+)
+
+logger = get_logger()
+
+
+class _UvicornAccessFilter(logging.Filter):
+    """Drop access logs for health/docs paths to reduce noise."""
+
+    _NOISY_PATHS = ("/health", "/ready", "/docs", "/redoc", "/openapi.json")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not any(path in msg for path in self._NOISY_PATHS)
+
+
+logging.getLogger("uvicorn.access").addFilter(_UvicornAccessFilter())
+
+
+logger.set_verbosity(settings.LOG_LEVEL)
+logger.info(f"Log level set to {settings.LOG_LEVEL}")
+
+app = FastAPI(
+    title="AgentFlow API",
+    description="AI agent orchestration framework with knowledge base integration and streaming support.",
+    version="1.0.0",
+    docs_url="/docs" if public_api_docs_enabled() else None,
+    redoc_url="/redoc" if public_api_docs_enabled() else None,
+    openapi_url="/openapi.json" if public_api_docs_enabled() else None,
+    lifespan=lifespan,
+)
+
+
+_DEFAULT_CORS_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1):\d+$"
+# Response headers the API contract tells cross-origin browser clients to read.
+_CORS_EXPOSE_HEADERS = (
+    "Retry-After",
+    AGENTFLOW_ERROR_CODE_HEADER,
+    "X-Next-Cursor",
+    "X-Request-ID",
+    "Mcp-Revocation-Status",
+)
+
+
+def cors_middleware_options(config: Settings, *, local_development: bool) -> dict[str, Any]:
+    """``CORSMiddleware`` options for one installation; the application installs them for ``settings``."""
+    origins = [origin.strip() for origin in config.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+    origin_regex = config.CORS_ALLOWED_ORIGIN_REGEX
+    if origin_regex is None:
+        origin_regex = _DEFAULT_CORS_ORIGIN_REGEX if local_development else ""
+    return {
+        "allow_origins": origins,
+        "allow_origin_regex": origin_regex,
+        "allow_credentials": "*" not in origins,
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+        "expose_headers": list(_CORS_EXPOSE_HEADERS),
+    }
+
+
+_CORS_OPTIONS = cors_middleware_options(settings, local_development=local_development_features_enabled())
+_cors_origins: list[str] = _CORS_OPTIONS["allow_origins"]
+_CORS_ORIGIN_REGEX: str = _CORS_OPTIONS["allow_origin_regex"]
+
+# Gzip JSON/text >1KB. SSE (text/event-stream) is skipped — buffering
+# events to compress adds latency for ~zero savings on tiny payloads.
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+
+app.add_middleware(TracingMiddleware)
+
+app.add_middleware(RequestSizeLimitMiddleware, max_body_bytes=get_max_request_body_bytes())
+
+app.add_middleware(HeavyRouteRateLimitMiddleware, routes=app.routes)
+
+# Add CORS last so Starlette wraps it around all other user middleware.
+# Browser clients then receive CORS headers even for middleware-generated
+# errors such as the request-size guard's 413 response.
+app.add_middleware(CORSMiddleware, **_CORS_OPTIONS)
+
+
+app.add_exception_handler(ApiError, api_error_handler)
+app.add_exception_handler(RequestValidationError, request_validation_error_handler)
+
+_fastapi_openapi = app.openapi
+
+
+def _openapi() -> dict:
+    """FastAPI's generated schema with 422 responses documented as ``ApiErrorBody``."""
+    if app.openapi_schema is None:
+        app.openapi_schema = document_json_values(
+            document_error_codes(document_sse_models(document_request_validation_errors(_fastapi_openapi())))
+        )
+    return app.openapi_schema
+
+
+app.openapi = _openapi  # type: ignore[method-assign]
+build_openapi_off_event_loop(app)
+
+
+@app.exception_handler(DomainOperationError)
+async def domain_operation_error_handler(request: Request, exc: DomainOperationError) -> JSONResponse:
+    return await api_error_handler(request, domain_http_exception(exc))
+
+
+def _adapter_error_code(status_code: int) -> str:
+    # Router errors can carry statuses with no registered default (e.g. 415); keep their historical http_<status>.
+    if status_code in STATUS_DEFAULT_ERROR_CODES or status_code >= 500:
+        return default_error_code(status_code)
+    return f"http_{status_code}"
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    """Adapt an ``HTTPException`` that is not an ``ApiError`` (framework-raised, or a site ERR-1 has not converted)."""
+    headers = dict(exc.headers or {})
+    detail = exc.detail
+    response = api_error_response(
+        request,
+        status_code=exc.status_code,
+        code=Headers(headers).get(AGENTFLOW_ERROR_CODE_HEADER) or _adapter_error_code(exc.status_code),
+        message=legacy_detail_message(detail),
+        details=detail if isinstance(detail, dict) else None,
+        headers=headers,
+        retry_after_seconds=retry_after_from_headers(headers),
+        detail=detail,
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(PrivateToolAssignmentError)
+async def private_tool_assignment_error_handler(request: Request, exc: PrivateToolAssignmentError) -> JSONResponse:
+    """Every route that assigns tools refuses a private tool on another person's agent the same way."""
+    return await api_error_handler(
+        request, ApiError(409, ErrorCode.TOOL_PRIVATE_TO_CREATOR, str(exc), {"tool_ids": list[JsonValue](exc.tool_ids)})
+    )
+
+
+@app.exception_handler(UploadValidationError)
+async def upload_validation_error_handler(request: Request, exc: UploadValidationError):
+    """Render a rejected knowledge-base upload as the standard ``ApiError`` body."""
+    return await api_error_handler(
+        request, ApiError(exc.status_code, ErrorCode.KNOWLEDGE_BASE_UPLOAD_INVALID, exc.detail)
+    )
+
+
+@app.exception_handler(AgentRegistryUnavailable)
+async def agent_registry_unavailable_handler(request: Request, exc: AgentRegistryUnavailable):
+    response = api_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.AGENT_REGISTRY_UNAVAILABLE,
+        message="Agent registry unavailable",
+        details=exc.to_details(),
+        detail=str(exc),
+    )
+    return _attach_cors_headers(request, response)
+
+
+_CORS_ORIGIN_REGEX_COMPILED = re.compile(_CORS_ORIGIN_REGEX)
+
+# CORS spec forbids `Allow-Origin: *` with `Allow-Credentials: true`.
+# CORSMiddleware disables credentials in wildcard mode; mirror that here.
+_CORS_ALLOW_WILDCARD = "*" in _cors_origins
+_CORS_ALLOW_CREDENTIALS = not _CORS_ALLOW_WILDCARD
+
+
+def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONResponse:
+    """Set CORS headers on error responses where CORSMiddleware may not run.
+
+    Some exception paths (notably handler-emitted responses on early
+    server crashes) bypass the middleware chain. The SPA drops bodies
+    without ``Access-Control-Allow-Origin``, so we set them defensively
+    — idempotent when the middleware would have set them anyway.
+    """
+    origin = request.headers.get("origin")
+    if not origin:
+        return response
+    if _CORS_ALLOW_WILDCARD:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Expose-Headers"] = ", ".join(_CORS_EXPOSE_HEADERS)
+        return response
+    allowed = origin in _cors_origins or bool(_CORS_ORIGIN_REGEX_COMPILED.fullmatch(origin))
+    if not allowed:
+        return response
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Access-Control-Expose-Headers"] = ", ".join(_CORS_EXPOSE_HEADERS)
+    # Vary: Origin keeps proxies from caching the per-tenant header across origins.
+    existing_vary = response.headers.get("vary")
+    response.headers["Vary"] = f"{existing_vary}, Origin" if existing_vary else "Origin"
+    if _CORS_ALLOW_CREDENTIALS:
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+    return response
+
+
+def _retry_after_seconds(period_resets_at: datetime) -> int:
+    now = datetime.now(timezone.utc)
+    return max(int(math.ceil((period_resets_at - now).total_seconds())), 1)
+
+
+def _structured_error_response(
+    request: Request,
+    *,
+    status_code: int,
+    code: ErrorCode,
+    category: str,
+    message: str,
+    retryable: bool,
+    retry_after_seconds: int | None = None,
+    extra_fields: dict[str, object] | None = None,
+) -> JSONResponse:
+    legacy_fields: dict[str, object] = {"error": code, "error_source": "agentflow", "error_category": category}
+    legacy_fields.update(extra_fields or {})
+    response = api_error_response(
+        request,
+        status_code=status_code,
+        code=code,
+        message=message,
+        retryable=retryable,
+        retry_after_seconds=retry_after_seconds,
+        legacy_fields=legacy_fields,
+    )
+    return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(ScopeDirectoryLoadingError)
+async def scope_directory_loading_handler(request: Request, exc: ScopeDirectoryLoadingError):
+    """Expose background directory hydration as an expected, retryable condition."""
+    retry_after_seconds = max(1, math.ceil(exc.retry_after_seconds))
+    logger.info(
+        f"Scope directory loading at {request.url.path}",
+        event="scope.directory.loading",
+        data={"path": request.url.path, "retry_after_seconds": retry_after_seconds},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.SCOPE_DIRECTORY_LOADING,
+        category="scope_directory",
+        message="Scope directory options are still loading. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=retry_after_seconds,
+    )
+
+
+@app.exception_handler(TenantSchemaNotReady)
+async def tenant_schema_not_ready_handler(request: Request, _exc: TenantSchemaNotReady):
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.TENANT_SCHEMA_NOT_READY,
+        category="service_unavailable",
+        message="The tenant database is being upgraded. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=5,
+    )
+
+
+@app.exception_handler(DatabaseBusyError)
+async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
+    """Map opt-in database admission saturation to a bounded retryable response."""
+    logger.warning(
+        f"Database admission saturated at {request.url.path}",
+        event="database.admission.saturated",
+        data={
+            "scope": exc.scope,
+            "retry_after_seconds": exc.retry_after_seconds,
+            "path": request.url.path,
+        },
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.DATABASE_BUSY,
+        category="database_capacity",
+        message="Database capacity is temporarily unavailable. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+        extra_fields={"scope": exc.scope},
+    )
+
+
+@app.exception_handler(TenantBootstrapDeferred)
+async def tenant_bootstrap_deferred_handler(request: Request, exc: TenantBootstrapDeferred):
+    """Expose transient catalog contention during explicit provisioning."""
+    logger.warning(
+        f"Tenant bootstrap deferred at {request.url.path}",
+        event="tenant.bootstrap.deferred",
+        data={"tenant": exc.tenant, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.TENANT_BOOTSTRAP_DEFERRED,
+        category="tenant_bootstrap",
+        message="Tenant catalog convergence is already in progress. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+    )
+
+
+@app.exception_handler(PromptConfigReadTimeout)
+async def prompt_config_read_timeout_handler(request: Request, _exc: PromptConfigReadTimeout):
+    """Report a bounded required-context read failure as retryable."""
+    logger.warning(
+        f"Prompt configuration read timed out at {request.url.path}",
+        event="prompt_config.read_timeout",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.PROMPT_CONFIG_UNAVAILABLE,
+        category="required_context",
+        message=PROMPT_CONFIG_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=PROMPT_CONFIG_RETRY_AFTER_SECONDS,
+    )
+
+
+@app.exception_handler(RequestLockUnavailable)
+async def request_lock_unavailable_handler(request: Request, exc: RequestLockUnavailable):
+    """Reject work when distributed request ownership cannot be confirmed."""
+    logger.warning(
+        f"Request coordination unavailable at {request.url.path}",
+        event="request_dedup.unavailable",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.REQUEST_COORDINATION_UNAVAILABLE,
+        category="request_coordination",
+        message=REQUEST_LOCK_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+    )
+
+
+@app.exception_handler(PlatformSecretUnavailable)
+async def platform_secret_unavailable_handler(request: Request, exc: PlatformSecretUnavailable):
+    logger.error(
+        "Platform credential authority unavailable",
+        event="platform_credentials.unavailable",
+        exc_info=False,
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.PLATFORM_CREDENTIAL_UNAVAILABLE,
+        category="required_context",
+        message=PLATFORM_SECRET_UNAVAILABLE_MESSAGE,
+        retryable=True,
+        retry_after_seconds=PLATFORM_SECRET_RETRY_AFTER_SECONDS,
+    )
+
+
+@app.exception_handler(TenantStorageNotProvisioned)
+async def tenant_storage_not_provisioned_handler(request: Request, exc: TenantStorageNotProvisioned):
+    """Map a missing tenant S3 bucket to an actionable 503.
+
+    Bucket creation is owned by tenant provisioning, never by request paths,
+    so a missing bucket is an operator problem — not a client error and not a
+    generic 500.
+    """
+    logger.error(
+        f"Tenant storage not provisioned at {request.url.path}: {exc}",
+        event="tenant_storage.not_provisioned",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.TENANT_STORAGE_NOT_PROVISIONED,
+        category="tenant_storage",
+        message="Tenant storage is not configured for durable knowledge-base uploads. Contact an administrator.",
+        retryable=False,
+    )
+
+
+@app.exception_handler(TenantStorageUnavailable)
+async def tenant_storage_unavailable_handler(request: Request, exc: TenantStorageUnavailable):
+    """Map storage-policy validation failures to an actionable 503."""
+    logger.error(
+        f"Tenant storage unavailable at {request.url.path}: {exc}",
+        event="tenant_storage.unavailable",
+        data={"tenant": exc.tenant, "bucket_name": exc.bucket_name, "path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.TENANT_STORAGE_UNAVAILABLE,
+        category="tenant_storage",
+        message=(
+            "Tenant storage is temporarily unavailable. Try again shortly."
+            if exc.retryable
+            else "Tenant storage configuration requires administrator attention."
+        ),
+        retryable=exc.retryable,
+        retry_after_seconds=30 if exc.retryable else None,
+    )
+
+
+@app.exception_handler(BudgetEnforcementUnavailable)
+async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEnforcementUnavailable):
+    """Map a missing budget-enforcement Redis to an actionable 503.
+
+    Budget enforcement is fail-closed: without Redis no LLM or embedding
+    request may dispatch. Surfacing the misconfiguration as a generic 500
+    hid the root cause from operators during live testing.
+    """
+    logger.error(
+        f"Budget enforcement unavailable at {request.url.path}: {exc}",
+        event="budget_enforcement.unavailable",
+        data={"path": request.url.path},
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code=ErrorCode.BUDGET_ENFORCEMENT_UNAVAILABLE,
+        category="budget_enforcement",
+        message=str(exc),
+        retryable=False,
+    )
+
+
+@app.exception_handler(BudgetLimitReached)
+async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached):
+    """Return one privacy-safe denial for every provider-defined workspace budget tier."""
+
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code=ErrorCode.BUDGET_LIMIT_REACHED,
+        category="tenant_budget",
+        message=f"Monthly LLM budget reached. Try again after {reset_iso}.",
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
+        extra_fields={"period_resets_at": reset_iso},
+    )
+
+
+@app.exception_handler(UserBudgetLimitReached)
+async def user_budget_limit_reached_handler(request: Request, exc: UserBudgetLimitReached):
+    """Return the caller's own monthly cap denial, distinct from the workspace budget."""
+
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
+    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code=ErrorCode.USER_BUDGET_LIMIT_REACHED,
+        category="user_budget",
+        message=f"Your monthly LLM budget has been reached. Try again after {reset_iso}.",
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
+        extra_fields={"period_resets_at": reset_iso},
+    )
+
+
+@app.exception_handler(RunBudgetReached)
+async def run_budget_reached_handler(request: Request, exc: RunBudgetReached):
+    """Return a run spend-cap denial; no provider request was sent."""
+
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code=ErrorCode.RUN_BUDGET_REACHED,
+        category="run_budget",
+        message=str(exc),
+        retryable=False,
+    )
+
+
+@app.exception_handler(LLMRateLimitExceeded)
+async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExceeded):
+    """Map configured shared tenant/user RPM exhaustion to HTTP 429."""
+    message = f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds."
+    logger.warning(
+        f"LLM rate limit exceeded: scope={exc.scope} tenant={exc.tenant_id} user={exc.user_id} limit={exc.limit}/min",
+        event="llm_rate_limit.exceeded",
+        data={
+            "scope": exc.scope,
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "limit_per_minute": exc.limit,
+            "retry_after_seconds": exc.retry_after_seconds,
+            "path": request.url.path,
+        },
+    )
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code=ErrorCode.LLM_RATE_LIMIT_EXCEEDED,
+        category="agent_rate_limit",
+        message=message,
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+        extra_fields={
+            "scope": exc.scope,
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "limit_per_minute": exc.limit,
+        },
+    )
+
+
+@app.exception_handler(TenantModelPolicyError)
+async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPolicyError):
+    """Map BYO model policy violations to a structured 403."""
+    message = str(exc)
+    logger.warning(
+        f"Tenant model policy blocked LLM request at {request.url.path}: {exc}",
+        event="tenant_model_policy.blocked",
+        data={"path": request.url.path, "error": str(exc)},
+    )
+    return _structured_error_response(
+        request,
+        status_code=403,
+        code=ErrorCode.TENANT_MODEL_POLICY_VIOLATION,
+        category="model_policy",
+        message=message,
+        retryable=False,
+    )
+
+
+@app.exception_handler(ReasoningNotSupportedError)
+async def reasoning_not_supported_handler(request: Request, exc: ReasoningNotSupportedError):
+    """Map a reasoning control the effective model cannot honour to a structured 422.
+
+    The resolver's message names the model and its supported values, so it is
+    returned verbatim (as the chat error classifier does) instead of the generic
+    500 an unhandled ``ValueError`` would produce.
+    """
+    message = redact_text(str(exc), max_chars=512)
+    logger.warning(
+        f"Reasoning control rejected at {request.url.path}: {message}",
+        event="llm.reasoning_unsupported",
+        data={"path": request.url.path, "error": message},
+    )
+    return _structured_error_response(
+        request,
+        status_code=422,
+        code=ErrorCode.REASONING_NOT_SUPPORTED,
+        category="model_policy",
+        message=message,
+        retryable=False,
+    )
+
+
+@app.exception_handler(ReasoningBudgetTooLargeError)
+async def reasoning_budget_too_large_handler(request: Request, exc: ReasoningBudgetTooLargeError):
+    message = redact_text(str(exc), max_chars=512)
+    logger.warning(
+        f"Reasoning budget rejected at {request.url.path}: {message}",
+        event="llm.reasoning_budget_too_large",
+        data={"path": request.url.path, "error": message},
+    )
+    return _structured_error_response(
+        request,
+        status_code=422,
+        code=ErrorCode.VALIDATION_ERROR,
+        category="validation_error",
+        message=REASONING_BUDGET_TOO_LARGE_MESSAGE,
+        retryable=False,
+    )
+
+
+@app.exception_handler(McpReauthRequiredError)
+async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredError):
+    """Render a dead MCP OAuth grant as a 409 ``ApiErrorBody`` with code ``mcp_reauth_required``.
+
+    ``details.mcp_server_id`` and ``details.credential_scope`` let clients route the re-auth prompt:
+    tenant-scoped grants to a tenant admin, user-scoped grants to the affected user.
+    """
+    logger.warning(
+        f"MCP OAuth credential requires re-authorization at {request.url.path}: {exc}",
+        event="mcp.oauth.reauth_required",
+        data={"path": request.url.path, "server_id": str(exc.server_id), "credential_scope": exc.credential_scope},
+    )
+    return await api_error_handler(
+        request,
+        ApiError(
+            409,
+            ErrorCode.MCP_REAUTH_REQUIRED,
+            str(exc),
+            {"mcp_server_id": exc.server_id, "credential_scope": exc.credential_scope},
+        ),
+    )
+
+
+@app.exception_handler(IntegrityError)
+async def icon_reference_error_handler(request: Request, exc: IntegrityError):
+    if constraint_name(exc) == "fk_icon_asset_reference":
+        return await api_error_handler(
+            request, ApiError(422, ErrorCode.ICON_UNAVAILABLE, "Choose an icon from this tenant's library.")
+        )
+    return await global_exception_handler(request, exc)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error(
+        f"Unhandled exception in {request.url.path}: {exc}", event="api.request.unhandled_exception", exc_info=exc
+    )
+    response = api_error_response(
+        request, status_code=500, code=ErrorCode.SERVER_ERROR, message="Internal server error"
+    )
+    return _attach_cors_headers(request, response)
+
+
+def _mount_routers() -> None:
+    """Attach every router to the FastAPI app under its canonical prefix."""
+    for router in V1_ROUTERS:
+        app.include_router(router, prefix="/api/v1")
+    for router in INTERNAL_ROUTERS:
+        app.include_router(router)
+    if settings.AGENT_MCP_SERVER_ENABLED:
+        # Agent MCP servers and their OAuth authorization server live at the origin root (/mcp/x/..., /oauth/...,
+        # /.well-known/...) because MCP clients derive RFC 9728 / RFC 8414 metadata URLs from the resource URL.
+
+        # Fail at startup, not on the first request, when the issuer, token secret, or upstream login is misconfigured.
+        load_oauth_server_config()
+        app.include_router(agent_mcp_router)
+        app.include_router(agent_mcp_oauth_router)
+
+
+_mount_routers()
+
+
+@app.get("/", response_model=RootResponse, tags=["system"], summary="Health Check")
+async def root():
+    return {
+        "status": "ok",
+        "message": "AgentFlow API is running",
+        "version": "1.0.0",
+        "docs_url": "/docs" if public_api_docs_enabled() else None,
+        "redoc_url": "/redoc" if public_api_docs_enabled() else None,
+    }
+
+
+@app.get("/health", response_model=HealthResponse, tags=["system"], summary="Health Check Endpoint")
+async def health_check():
+    """Liveness probe. The process answering at all is the signal the LB
+    needs, so this stays a constant 200 with no per-call work — readiness
+    (DB reachability, app init) belongs on ``/ready``.
+    """
+    return JSONResponse(content={"status": "healthy"}, status_code=200)
+
+
+def _unready(content: dict[str, object]) -> JSONResponse:
+    """503 with the reason surfaced in logs, not just the response body.
+
+    The body only reaches the health checker that killed the task, so an
+    operator diagnosing a failed rollout could never see why replicas were
+    unready. One log line per probe while unready is bounded and cheap.
+    """
+    logger.info(
+        f"Readiness probe not ready: {content.get('reason')}",
+        event="readiness.unready",
+        data=content,
+    )
+    return JSONResponse(content=content, status_code=503)
+
+
+@app.get("/ready", response_model=ReadinessResponse, tags=["system"], summary="Readiness Probe for ALB Target Health")
+async def readiness_check():
+    """200 only when the replica can actually serve chat traffic.
+
+    A replica is ready when all configured runtime dependencies are usable:
+    1. The application has finished its lazy bootstrap
+       (``app.state.application.is_initialized()``). This gate keeps the
+       ALB from routing the first chat request to a replica whose
+       lifespan has only just started, so users don't pay the full
+       agent-graph bootstrap on the request hot path.
+    2. A database is configured, and the tenant database is reachable and
+       fully migrated.
+    3. When a global model-catalog database is configured, the accounting
+       authority is reachable and the catalog service has a validated active
+       snapshot. A local LKG cannot make paid execution ready by itself.
+    4. Production-like replicas can reach the Redis authority used for admission.
+
+    ``/health`` stays the cheap liveness probe and is intentionally
+    unchanged.
+    """
+    application = getattr(app.state, "application", None)
+    # ``is_initialized`` is called unguarded: ``app.state.application`` is
+    # always an ``Application`` (set in the lifespan). A missing method means
+    # the wrong object was assigned — that must surface as a 500, not be
+    # masked into a "not ready" response.
+    if application is None or not application.is_initialized():
+        return _unready({"ready": False, "reason": "application not initialized"})
+
+    # Health/docs-only mode (``AGENTFLOW_ALLOW_NO_DATABASE``) starts without a
+    # database: the replica is alive but cannot serve chat traffic.
+    if not database_configured():
+        return _unready({"ready": False, "reason": "database not configured"})
+
+    # Only true connectivity loss is reported as "database unavailable" (retry).
+    # A misconfiguration/capacity ``RuntimeError`` must propagate to the global
+    # handler as a 500 rather than be masked as a transient DB-down probe.
+    try:
+        db_ok = await health_check_database()
+    except DATABASE_CONNECTIVITY_ERRORS:
+        db_ok = False
+
+    if not db_ok:
+        return _unready({"ready": False, "reason": "database unavailable"})
+
+    migrations_ok = await check_migrations_current()
+    if not migrations_ok:
+        return _unready({"ready": False, "reason": "pending migrations"})
+
+    if production_like_environment():
+        try:
+            async with asyncio.timeout(1):
+                redis = await get_shared_redis()
+                redis_ready = redis is not None and await redis.ping()
+        except (RedisError, OSError, TimeoutError):
+            redis_ready = False
+        if not redis_ready:
+            return _unready({"ready": False, "reason": "redis unavailable"})
+
+    sandbox_readiness = getattr(app.state, "customer_toolkit_sandbox", None)
+    if customer_sandbox_required() and (
+        not isinstance(sandbox_readiness, dict) or sandbox_readiness.get("ready") is not True
+    ):
+        return _unready(
+            {
+                "ready": False,
+                "reason": "customer toolkit sandbox unavailable",
+                "sandbox": sandbox_readiness
+                or {"ready": False, "mode": "javascript", "error": "sandbox probe not run"},
+            }
+        )
+
+    tenant_readiness = application.startup_tenant_readiness()
+    unready_tenants = {tenant: state for tenant, state in tenant_readiness.items() if state["ready"] is not True}
+    if unready_tenants:
+        return _unready(
+            {
+                "ready": False,
+                "reason": "startup tenant unavailable",
+                "tenants": tenant_readiness,
+            }
+        )
+
+    content: dict[str, object] = {"ready": True}
+    if tenant_readiness:
+        content["tenants"] = tenant_readiness
+    return JSONResponse(content=content, status_code=200)

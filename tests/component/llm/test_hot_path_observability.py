@@ -19,13 +19,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from framework.cancellation import OperationCancelled
-from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.llm import litellm_service, provider_stream
-from framework.llm.billing import usage_recording
-from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
-from framework.llm.provider_stream import _LLMSlotStream
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from agentflow_core.llm import litellm_service, provider_stream
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
+from agentflow_core.llm.provider_stream import _LLMSlotStream
+from agentflow_core.utils.async_tasks import fire_and_forget
 from tests.fixtures.llm_clock import FakeLLMClock, fake_llm_clock
 
 
@@ -55,7 +55,7 @@ async def test_emit_llm_histograms_async_runs_in_background():
     """Emission is deferred: the helper returns before histograms land."""
     recording = _RecordingClient()
 
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=recording):
+    with patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=recording):
         _emit_llm_histograms_async(
             model="openai/gpt-5.4",
             histograms={"llm.input_tokens": 42.0, "llm.output_tokens": 7.0},
@@ -89,7 +89,7 @@ async def test_emit_llm_histograms_async_tolerates_metrics_client_error():
         def increment(self, *args, **kwargs):  # noqa: ARG002
             raise ConnectionError("dogstatsd socket closed")
 
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=BoomClient()):
+    with patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=BoomClient()):
         _emit_llm_histograms_async(
             model="openai/gpt-5.4",
             histograms={"llm.input_tokens": 100.0},
@@ -174,7 +174,7 @@ async def test_wrap_stream_with_metrics_fallback_token_counter_uses_to_thread():
 
     with (
         patch("litellm.token_counter", side_effect=fake_counter),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=empty_stream(),
@@ -220,7 +220,7 @@ async def test_stream_observability_failure_does_not_mask_completed_stream():
     with (
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
         patch.object(service, "_finalize_stream_llmobs", side_effect=RuntimeError("llmobs unavailable")),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=text_stream(),
@@ -257,7 +257,7 @@ async def test_stream_accounting_cancellation_wins_over_stream_failure():
 
     with (
         patch.object(service, "_record_stream_usage_accounting", side_effect=asyncio.CancelledError()),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=failed_stream(),
@@ -336,7 +336,7 @@ async def test_stream_processing_closes_when_teardown_is_cancelled(cancel_at):
             "_finalize_stream_llmobs",
             side_effect=asyncio.CancelledError() if cancel_at == "observability" else None,
         ) as observability,
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=ProviderIterator(),
@@ -415,7 +415,7 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
 
     with (
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=text_stream(),
@@ -496,8 +496,8 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
     the LLMObs output a single time at stream end — and the final
     serialized arguments must be the fully reassembled JSON.
     """
-    from framework.observability import llmobs as llmobs_mod
-    from framework.observability.llmobs import start_llm_span
+    from agentflow_core.observability import llmobs as llmobs_mod
+    from agentflow_core.observability.llmobs import start_llm_span
 
     arg_fragments = [f'"k{i}":{i},' for i in range(200)]
     expected_arguments = '{"city":"Paris",' + "".join(arg_fragments) + '"done":true}'
@@ -563,9 +563,9 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
 
     with (
         patch.object(llmobs_mod, "build_output_data", side_effect=counting_build_output_data),
-        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=tool_call_stream(),
@@ -606,8 +606,8 @@ async def test_wrap_stream_serializes_streamed_tool_call_once():
 @pytest.mark.asyncio
 async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot():
     """Provider continuation deltas can omit both tool-call index and id."""
-    from framework.observability import llmobs as llmobs_mod
-    from framework.observability.llmobs import start_llm_span
+    from agentflow_core.observability import llmobs as llmobs_mod
+    from agentflow_core.observability.llmobs import start_llm_span
 
     async def tool_call_stream():
         yield SimpleNamespace(
@@ -653,9 +653,9 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=tool_call_stream(),
@@ -676,8 +676,8 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
 
 @pytest.mark.asyncio
 async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
-    from framework.observability import llmobs as llmobs_mod
-    from framework.observability.llmobs import start_llm_span
+    from agentflow_core.observability import llmobs as llmobs_mod
+    from agentflow_core.observability.llmobs import start_llm_span
 
     async def tool_call_stream():
         for index, name in [(2, "second"), (10, "tenth")]:
@@ -712,9 +712,9 @@ async def test_wrap_stream_preserves_numeric_tool_call_order_for_llmobs():
     llmobs_handle = start_llm_span(name="llm", model_name="openai/gpt-5.4")
 
     with (
-        patch("framework.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span", side_effect=recording_annotate),
         patch.object(llmobs_mod, "llmobs_capture_content_enabled", return_value=True),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=tool_call_stream(),
@@ -780,7 +780,7 @@ async def test_stream_drain_measures_the_tail_after_the_last_content_chunk():
     with (
         fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=paced_stream(clock),
@@ -847,7 +847,7 @@ async def test_post_answer_generation_starts_at_visible_text_before_tool_argumen
     with (
         fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
             stream_generator=paced_tool_stream(clock),
@@ -908,7 +908,7 @@ async def test_post_answer_generation_is_not_charged_to_our_drain():
     with (
         fake_llm_clock() as clock,
         patch.object(usage_recording, "record_llm_usage_event", new=_async_noop),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         heartbeat = provider_stream._ResponsesEventHeartbeat()
         wrapped = service._wrap_stream_with_metrics(

@@ -16,37 +16,37 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import asgi
-from app.api_errors import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.app import asgi
+from agentflow_core.app.api_errors import (
     LEGACY_TOP_LEVEL_FIELDS,
     ApiError,
     ApiErrorBody,
     document_error_codes,
     legacy_detail_message,
 )
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-from framework.budget.errors import (
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+from agentflow_core.budget.errors import (
     BudgetEnforcementUnavailable,
     BudgetLimitReached,
     RunBudgetReached,
     UserBudgetLimitReached,
 )
-from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
-from framework.database.errors import DatabaseBusyError, TenantSchemaNotReady
-from framework.domain_errors import DomainOperationError
-from framework.error_codes import ErrorCode, registered_error_codes
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.knowledge.upload_staging import UploadValidationError
-from framework.llm.litellm_service import LLMRateLimitExceeded
-from framework.llm.providers.secrets_manager import PlatformSecretUnavailable
-from framework.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.mcp.errors import McpReauthRequiredError
-from framework.plugins.contracts import ScopeDirectoryLoadingError
-from framework.prompts.prompt_config_service import PromptConfigReadTimeout
-from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
-from main import app
+from agentflow_core.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
+from agentflow_core.database.errors import DatabaseBusyError, TenantSchemaNotReady
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.error_codes import ErrorCode, registered_error_codes
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.knowledge.upload_staging import UploadValidationError
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded
+from agentflow_core.llm.providers.secrets_manager import PlatformSecretUnavailable
+from agentflow_core.llm.reasoning import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.main import app
+from agentflow_core.mcp.errors import McpReauthRequiredError
+from agentflow_core.plugins.contracts import ScopeDirectoryLoadingError
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout
+from agentflow_core.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 
 _RESETS_AT = datetime.now(UTC) + timedelta(days=3)
 

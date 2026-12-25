@@ -8,12 +8,12 @@ are properly streamed to the client for full observability.
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools.tool import Tool
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 from tests.utils.mock_services import MockLLMService
 

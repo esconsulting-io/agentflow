@@ -10,11 +10,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.database.connection import parse_database_url
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.tools import customer_toolkit_service as service, tool_service
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.tools import customer_toolkit_service as service, tool_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

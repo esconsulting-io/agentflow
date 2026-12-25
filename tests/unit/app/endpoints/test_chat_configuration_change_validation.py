@@ -14,9 +14,9 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_start_service as execution_module
-from app.endpoints import chat_configuration_events
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.app import agent_start_service as execution_module
+from agentflow_core.app.endpoints import chat_configuration_events
+from agentflow_core.llm.reasoning import ReasoningConfig
 
 NO_REASONING_FROM = "openrouter/meta-llama/llama-3.3-70b-instruct"
 NO_REASONING_TO = "openrouter/mistralai/mistral-large-2512"

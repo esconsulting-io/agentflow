@@ -14,16 +14,16 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import get_status
-from framework.batch.processor import process_kb_ingest_job
-from framework.batch.source_jobs import submit_failed_source_retry_job, submit_uploaded_source_job
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_async_session
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor
-from framework.knowledge.source_files import (
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.batch.processor import process_kb_ingest_job
+from agentflow_core.batch.source_jobs import submit_failed_source_retry_job, submit_uploaded_source_job
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processors.contextual_processor import ContextualChunkProcessor
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     SourceProcessingFailure,
     begin_source_processing,
@@ -83,7 +83,8 @@ async def field_vector_kb(processing_tenant, monkeypatch, tmp_path):
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=_CONTEXT))])
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     monkeypatch.setattr(

@@ -7,13 +7,13 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog.mcp_tools import ToolPersistence
-from framework.database.connection import get_database
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService
-from framework.mcp_contract import index_imported_mcp_tools
-from framework.tools.tool_service import ToolService
+from agentflow_core.catalog.mcp_tools import ToolPersistence
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import index_imported_mcp_tools
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -196,8 +196,8 @@ async def test_approval_edit_preserves_catalog_metadata_committed_while_waiting_
 ) -> None:
     import asyncio
 
-    from framework.database.catalog_locks import acquire_locks, tool_lock_key
-    from framework.tools import tool_service as tool_service_module
+    from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+    from agentflow_core.tools import tool_service as tool_service_module
 
     server = await McpService.create_server(
         name=f"approval_{uuid.uuid4().hex[:12]}",
@@ -323,8 +323,8 @@ async def test_concurrent_bulk_catalog_import_has_constant_round_trips_and_no_ag
 
 
 async def test_bulk_import_exposure_and_corrupt_saved_import_fail_before_any_new_rows(processing_tenant):
-    from framework.extensions import register_catalog_exposure_policy
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions import register_catalog_exposure_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     server = await McpService.create_server(
         name=f"policy_{uuid.uuid4().hex[:12]}",

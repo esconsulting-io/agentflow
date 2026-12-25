@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.utils.startup_slot import StartupSlot
 
 
 def test_get_raises_the_slot_message_until_startup_sets_a_value() -> None:

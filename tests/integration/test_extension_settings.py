@@ -8,21 +8,21 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.contributions import (
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_scoped_budget_definition_validator,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.connections.key_provider import get_key_provider
-from framework.database.connection import tenant_context, tenant_session_scope, tenant_write_scope
-from framework.extension_settings import TENANT, sections
-from framework.extensions import ScopeRef, SettingsField, SettingsSection, read_settings, register_settings_section
-from framework.installation.contributions import extension_contribution_registry, registering_owner
-from framework.plugins.budget_context import BudgetSubject
-from framework.scoping.extension_settings import InvalidSettings, describe_settings, save_settings
-from framework.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.database.connection import tenant_context, tenant_session_scope, tenant_write_scope
+from agentflow_core.extension_settings import TENANT, sections
+from agentflow_core.extensions import ScopeRef, SettingsField, SettingsSection, read_settings, register_settings_section
+from agentflow_core.installation.contributions import extension_contribution_registry, registering_owner
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.scoping.extension_settings import InvalidSettings, describe_settings, save_settings
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

@@ -6,8 +6,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.api_errors import ApiError
-from app.endpoints import skills
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import skills
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

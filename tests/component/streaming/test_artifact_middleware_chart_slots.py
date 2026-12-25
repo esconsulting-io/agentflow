@@ -12,14 +12,14 @@ from typing import Any
 
 import pytest
 
-from framework.artifact_authoring import ArtifactAuthoringScope
-from framework.database.base import ConversationPartData
-from framework.dataset_store import PublicCachedSource
-from framework.streaming.artifact_middleware import (
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.dataset_store import PublicCachedSource
+from agentflow_core.streaming.artifact_middleware import (
     ArtifactMiddleware,
     ArtifactWriter,
 )
-from framework.streaming.artifact_parsers import get_artifact_types
+from agentflow_core.streaming.artifact_parsers import get_artifact_types
 
 
 def _known_artifact_types() -> frozenset[str]:
@@ -75,7 +75,7 @@ def make_middleware(monkeypatch):
         )
         mw._fake_artifact_store = artifact_store
 
-        monkeypatch.setattr("framework.streaming.artifact_middleware.resolve_public_cached_sources", cache.read)
+        monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.resolve_public_cached_sources", cache.read)
 
         async def fake_create_artifact(**kwargs):
             artifact_store.created.append(kwargs)
@@ -128,23 +128,23 @@ def make_middleware(monkeypatch):
             return artifact
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact",
             fake_create_artifact,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
             fake_create_artifact_with_context,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
             fake_update_artifact_content,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
             fake_update_artifact_content_state_with_context,
         )
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
             fake_update_artifact_state,
         )
         return mw, cache

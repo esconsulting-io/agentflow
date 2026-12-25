@@ -11,12 +11,12 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 import pytest
 
-import framework
-from framework.agents.agent import Agent
-import framework.agents.sub_agent as sub_agent_module
-from framework.agents.sub_agent import SubAgent
-from framework.decorators.sub_agent import sub_agent
-from framework.tools.registry import tool_registry
+import agentflow_core as framework
+from agentflow_core.agents.agent import Agent
+import agentflow_core.agents.sub_agent as sub_agent_module
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.decorators.sub_agent import sub_agent
+from agentflow_core.tools.registry import tool_registry
 
 # Mark all tests in this module
 
@@ -399,12 +399,12 @@ class TestSubAgentCapabilityParameters:
 
 
 def test_fresh_sub_agent_instances_reuse_schema_compilation_with_independent_definitions(monkeypatch):
-    from framework.agents.sub_agent import _catalog_input_schema_openai
-    from framework.tool_arguments import get_parameter_schema_clean
+    from agentflow_core.agents.sub_agent import _catalog_input_schema_openai
+    from agentflow_core.tool_arguments import get_parameter_schema_clean
 
     _catalog_input_schema_openai.cache_clear()
     compile_schema = Mock(wraps=get_parameter_schema_clean)
-    monkeypatch.setattr("framework.agents.sub_agent.get_parameter_schema_clean", compile_schema)
+    monkeypatch.setattr("agentflow_core.agents.sub_agent.get_parameter_schema_clean", compile_schema)
     first = TypedHandoffSubAgentForTest().get_tool_definition()
     second = TypedHandoffSubAgentForTest().get_tool_definition()
     assert first == second

@@ -20,14 +20,14 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import mcp_servers
-from app.middleware.auth import get_current_user
-from config.settings import settings
-from framework.database.connection import get_database
-from framework.mcp.client import McpDiscoveryResult
-from framework.mcp.oauth_flow import _DiscoveredAuthorizationServer
-from framework.mcp.service import McpService
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import mcp_servers
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp.client import McpDiscoveryResult
+from agentflow_core.mcp.oauth_flow import _DiscoveredAuthorizationServer
+from agentflow_core.mcp.service import McpService
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -84,10 +84,10 @@ def oauth_provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
     async def public_url(url: str) -> str:
         return url
 
-    monkeypatch.setattr("framework.mcp.oauth_flow.discover_authorization_server", discover)
-    monkeypatch.setattr("framework.mcp.oauth_flow.assert_url_fetch_allowed", public_url)
+    monkeypatch.setattr("agentflow_core.mcp.oauth_flow.discover_authorization_server", discover)
+    monkeypatch.setattr("agentflow_core.mcp.oauth_flow.assert_url_fetch_allowed", public_url)
     monkeypatch.setattr(
-        "framework.mcp.oauth_flow.oauth_http_client",
+        "agentflow_core.mcp.oauth_flow.oauth_http_client",
         lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)),
     )
     monkeypatch.setattr(McpService, "discover_url", discover_mcp)
@@ -340,7 +340,7 @@ async def test_matching_callback_issuer_allows_completion(
 async def test_callback_and_completion_configuration_derive_from_public_origins(
     monkeypatch: pytest.MonkeyPatch, oauth_server: Any, browsers: dict[str, _Browser]
 ) -> None:
-    from config import settings as deployment_settings
+    from agentflow_core.config import settings as deployment_settings
 
     monkeypatch.setattr(settings, "MCP_OAUTH_PUBLIC_CALLBACK_URL", "")
     monkeypatch.setattr(settings, "MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS", "")
@@ -374,9 +374,9 @@ async def test_cimd_document_is_public_and_matches_configured_callback(browsers:
 async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
     browsers, oauth_server, oauth_provider, monkeypatch
 ):
-    from framework.mcp import oauth_flow
-    from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.mcp import oauth_flow
+    from agentflow_core.oauth.flow_states import DELETE_EXPIRED_BATCH
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)
@@ -439,13 +439,13 @@ async def test_late_claim_gets_processing_window_without_allowing_a_second_code(
 async def test_standalone_pending_grant_status_outlives_authorization_deadline_only_for_current_grant(
     browsers, oauth_server, oauth_provider, outcome
 ):
-    from framework.integrations.mcp_projection_refresh import refresh_user_projection
-    from framework.mcp.oauth_flow import (
+    from agentflow_core.integrations.mcp_projection_refresh import refresh_user_projection
+    from agentflow_core.mcp.oauth_flow import (
         OAUTH_STATE_TTL_SECONDS,
         exchange_authorization_pending_completion,
     )
-    from framework.oauth.flow_states import DELETE_EXPIRED_BATCH
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.oauth.flow_states import DELETE_EXPIRED_BATCH
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)
@@ -511,7 +511,7 @@ async def test_standalone_pending_grant_status_outlives_authorization_deadline_o
 
 
 async def test_unclaimed_expired_state_still_cannot_exchange_any_code(browsers, oauth_server, oauth_provider):
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.utils.datetime_utils import utc_now_aware
 
     browser = browsers["initiator"]
     flow = await _start(browser, oauth_server.id)

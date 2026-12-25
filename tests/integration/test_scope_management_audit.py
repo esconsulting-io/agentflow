@@ -7,13 +7,13 @@ from uuid import UUID
 import pytest
 from sqlalchemy import event
 
-from app.api_errors import ApiError
-from app.endpoints.scope_management import create_scope
-from config.settings import settings
-from framework.database.admin_audit_store import list_audit_events
-from framework.database.connection import get_database
-from framework.extensions import ManagedScope, ScopeCreate, ScopeLevel, ScopeManagement, ScopeRef
-from framework.plugins.registry import plugin_registry
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_management import create_scope
+from agentflow_core.config.settings import settings
+from agentflow_core.database.admin_audit_store import list_audit_events
+from agentflow_core.database.connection import get_database
+from agentflow_core.extensions import ManagedScope, ScopeCreate, ScopeLevel, ScopeManagement, ScopeRef
+from agentflow_core.plugins.registry import plugin_registry
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

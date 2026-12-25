@@ -5,8 +5,8 @@ a conversation-backed direct tool/sub-agent or standalone invocation, or a
 background follow-up (goal start, goal wake, goal progress, artifact action,
 background completion, child-message wake). Ownership is the
 PostgreSQL lease in `conversation_root_turn_leases`
-(`framework/execution/root_turn_leases.py`), held through
-`hold_root_turn` (`framework/execution/root_turn.py`).
+(`agentflow_core/execution/root_turn_leases.py`), held through
+`hold_root_turn` (`agentflow_core/execution/root_turn.py`).
 
 ## Contract
 
@@ -57,7 +57,7 @@ A background tool or sub-agent completion, and a child's message to its parent,
 reach the root agent as a durable batch job (`background_completion_follow_up`,
 `child_message_wake`). The outbox handler only commits the job; the job runs the
 root turn under `hold_root_turn`. Both jobs share one lifecycle
-(`framework/batch/internal_wake_jobs.py`): claim, cancellation registration,
+(`agentflow_core/batch/internal_wake_jobs.py`): claim, cancellation registration,
 heartbeat, a bounded turn, and completed / cancelled / deferred / retried / failed
 outcomes. A child message wake carries only the saved message part's id.
 

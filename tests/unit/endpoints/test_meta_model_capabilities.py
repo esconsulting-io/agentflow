@@ -5,13 +5,13 @@ from decimal import Decimal
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import meta
-from framework.llm import tenant_resolution
-from framework.llm.model_registry import ModelSpec
-from framework.llm.provider_model_access import ProviderModelAccess
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.model_settings import ResolvedModelPricing
+from agentflow_core.app.endpoints import meta
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.model_registry import ModelSpec
+from agentflow_core.llm.provider_model_access import ProviderModelAccess
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.model_settings import ResolvedModelPricing
 from tests.fixtures.tenant_model_policy import helper_assignments
 from tests.utils.principal_fakes import principal_namespace
 

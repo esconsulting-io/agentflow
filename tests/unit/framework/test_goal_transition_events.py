@@ -5,15 +5,15 @@ from typing import Any
 
 import pytest
 
-from framework.database.goal_vocabulary import GoalEventType
-from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalRunData, GoalSnapshot
-from framework.goals.transition_events import (
+from agentflow_core.database.goal_vocabulary import GoalEventType
+from agentflow_core.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalRunData, GoalSnapshot
+from agentflow_core.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,
     render_goal_state,
     render_goal_transition,
 )
-from framework.models.system_events import SystemEventKind, build_system_event
+from agentflow_core.models.system_events import SystemEventKind, build_system_event
 
 
 def _now() -> datetime:

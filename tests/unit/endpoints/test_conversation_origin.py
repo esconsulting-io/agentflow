@@ -10,22 +10,22 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import (
+from agentflow_core.app.agent_start_service import (
     _conversation_creation_payload_from_request,
     _managed_access_grant_sources_for_request,
 )
-from app.endpoints import conversation_views
-from app.endpoints.conversation_views import ConversationCreateRequest
-import app.endpoints.conversations as conversations_endpoint
-from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_ALL_SCOPE
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints import conversation_views
+from agentflow_core.app.endpoints.conversation_views import ConversationCreateRequest
+import agentflow_core.app.endpoints.conversations as conversations_endpoint
+from agentflow_core.app.endpoints.principal_guards import MACHINE_CONVERSATIONS_ALL_SCOPE
+from agentflow_core.app.endpoints.shared import (
     BaseAgentRequest,
     ConversationAccessPolicy,
     ToolCallRequest,
     conversation_access_policy_to_grants,
 )
-from framework.database.base import ConversationData, validate_conversation_origin_type_filter
-from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE
+from agentflow_core.database.base import ConversationData, validate_conversation_origin_type_filter
+from agentflow_core.execution_contract import AGENT_CHAT_ORIGIN_TYPE
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

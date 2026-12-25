@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.slack.agent_bridge import (
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.slack.agent_bridge import (
     DEFAULT_SLACK_AGENT_REF,
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
@@ -14,7 +14,7 @@ from framework.slack.agent_bridge import (
     _assistant_status_text,
     build_runtime_request,
 )
-from framework.slack.events import normalize_slack_event
+from agentflow_core.slack.events import normalize_slack_event
 
 
 def test_build_runtime_request_uses_slack_turn_metadata_without_app_imports() -> None:
@@ -667,8 +667,8 @@ async def test_regenerate_rerun_failure_notice_targets_override_part_not_origina
     Otherwise a retry-of-a-retry decodes to the original part id, which the cascade has
     marked replaced, and the new Regenerate button is permanently dead.
     """
-    from framework.slack.interactive import SlackRegenerateRequest, decode_regenerate_value
-    from framework.slack.turn_handler import _regenerate_turn
+    from agentflow_core.slack.interactive import SlackRegenerateRequest, decode_regenerate_value
+    from agentflow_core.slack.turn_handler import _regenerate_turn
 
     override_id = "slack_msg_override_rerun"
     original_user_part_id = "slack_msg_user_original"
@@ -709,7 +709,7 @@ async def test_regenerate_rerun_failure_notice_targets_override_part_not_origina
 @pytest.mark.asyncio
 async def test_regenerate_conflict_posts_already_updated_notice() -> None:
     """A losing/stale regenerate (409 conflict) shows the already-updated copy, not a generic error."""
-    from framework.slack.interactive import REGENERATE_ALREADY_UPDATED_TEXT
+    from agentflow_core.slack.interactive import REGENERATE_ALREADY_UPDATED_TEXT
 
     class _ConflictRuntime:
         async def stream_turn(self, request):  # noqa: ANN001
@@ -800,7 +800,7 @@ async def test_file_response_keeps_following_text_with_artifact_and_preserves_qu
         artifact_callback=delivered,
     )
     if delivery_fails:
-        from framework.slack.agent_bridge import SlackOutputDeliveryError
+        from agentflow_core.slack.agent_bridge import SlackOutputDeliveryError
 
         with pytest.raises(SlackOutputDeliveryError, match="Saved output files could not be queued"):
             await bridge.handle_turn(turn)
@@ -823,7 +823,7 @@ async def test_file_response_keeps_following_text_with_artifact_and_preserves_qu
 async def test_image_placeholder_is_handed_to_delivery_or_removed_on_failure(outcome, existing_progress):
     from unittest.mock import AsyncMock
 
-    from framework.slack.agent_bridge import SlackOutputDeliveryError
+    from agentflow_core.slack.agent_bridge import SlackOutputDeliveryError
 
     marker = (
         '<artifact-marker type="generated_image" id="art_image123" '

@@ -1,4 +1,4 @@
-# path: framework/database/example_store.py
+# path: agentflow_core/database/example_store.py
 from sqlalchemy import text
 
 # The #3021 shape: a portability query moved into a store kept the pre-expand flag on a paired link table.

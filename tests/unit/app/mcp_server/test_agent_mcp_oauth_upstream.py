@@ -11,8 +11,8 @@ import httpx
 import jwt
 import pytest
 
-from app.mcp_server.oauth.config import load_oauth_server_config
-from app.mcp_server.oauth.upstream import (
+from agentflow_core.app.mcp_server.oauth.config import load_oauth_server_config
+from agentflow_core.app.mcp_server.oauth.upstream import (
     UpstreamDelegationError,
     UpstreamLoginError,
     UpstreamTokens,
@@ -22,11 +22,11 @@ from app.mcp_server.oauth.upstream import (
     revoke_upstream_refresh_token,
     upstream_authorize_url,
 )
-from app.middleware.auth import principals as auth_principals, routing as auth_routing
-from app.middleware.auth.claims import CLAIM_KEY_PREFIX
-from config.settings import settings
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.middleware.auth import principals as auth_principals, routing as auth_routing
+from agentflow_core.app.middleware.auth.claims import CLAIM_KEY_PREFIX
+from agentflow_core.config.settings import settings
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_ISSUER,
@@ -305,9 +305,9 @@ def verified_token(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         return AuthenticatedPrincipal(identity=identity, tenant_name=TENANT, email=None, name=None)
 
     monkeypatch.setattr(auth_routing, "verify_token_for_request", verify)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream.verify_token_for_request", verify)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.upstream.verify_token_for_request", verify)
     monkeypatch.setattr(auth_principals, "build_user_principal", build)
-    monkeypatch.setattr("app.mcp_server.oauth.upstream.build_user_principal", build)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.upstream.build_user_principal", build)
     return verified
 
 

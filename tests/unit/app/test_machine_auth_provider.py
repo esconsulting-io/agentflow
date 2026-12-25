@@ -17,22 +17,22 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.middleware.auth import (
+from agentflow_core.agent_mcp.tokens import mint_access_token
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
     routing as auth_routing,
     tenant as auth_tenant,
     verifiers as auth_verifiers,
 )
-import config.settings as config_settings
-from config.settings import Settings
-from framework.agent_mcp.tokens import mint_access_token
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE, runtime_session_issuers
-from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopePath
-from framework.plugins.registry import plugin_registry
-from framework.utils.principal_ref import PrincipalRef
+import agentflow_core.config.settings as config_settings
+from agentflow_core.config.settings import Settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE, runtime_session_issuers
+from agentflow_core.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopePath
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer, signing_jwks
 
 ISSUER = "https://idp.example.test/realms/acme"

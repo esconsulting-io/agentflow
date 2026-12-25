@@ -15,12 +15,12 @@ from typing import Any
 import httpx
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
-from app.mcp_server import delegation, tools
-from app.mcp_server.context import AgentMcpRequestContext
-from app.mcp_server.oauth.upstream import UpstreamDelegationError, UpstreamUser
-from framework.agent_mcp.run_service import AgentMcpRun
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.agent_mcp.run_service import AgentMcpRun
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.mcp_server import delegation, tools
+from agentflow_core.app.mcp_server.context import AgentMcpRequestContext
+from agentflow_core.app.mcp_server.oauth.upstream import UpstreamDelegationError, UpstreamUser
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_ISSUER,
     OIDC_TOKEN_URL,
@@ -103,9 +103,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     for name in ("start_or_reuse_run", "finish_run", "get_run"):
         monkeypatch.setattr(tools, name, getattr(state.runs, name))
     monkeypatch.setattr(delegation, "delegated_user", delegated_user)
-    monkeypatch.setattr("app.mcp_server.tools.delegated_user", delegated_user)
-    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", chat)
-    monkeypatch.setattr("app.mcp_server.tools.execute_agent_chat", chat)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.delegated_user", delegated_user)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.execute_agent_chat", chat)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.execute_agent_chat", chat)
     return state
 
 

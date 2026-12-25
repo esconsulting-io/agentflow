@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn, load_answered_questions
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn, load_answered_questions
 
 
 def _scenario(scenario_id: str, *turns: tuple[str, str]) -> dict:
@@ -51,8 +51,8 @@ def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_
 
 
 def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:
-    from app.endpoints.eval_run_responses import EvaluationSavedQuestionTurn
-    from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+    from agentflow_core.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
+    from agentflow_core.app.endpoints.eval_run_responses import EvaluationSavedQuestionTurn
 
     dataset = tmp_path / "scenarios.json"
     scenario = _scenario("source-id", ("Read the account.", "Its owner is Alex."))

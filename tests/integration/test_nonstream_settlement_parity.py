@@ -10,13 +10,13 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.policy import exact_usd
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import get_database
-from framework.llm import litellm_service as llm
-from framework.llm.billing import dispatch_admission, usage_recording
-from framework.outbox_service import drain_outbox
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.budget.policy import exact_usd
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import dispatch_admission, usage_recording
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_provider_cost_persistence import (

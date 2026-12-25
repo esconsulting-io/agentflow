@@ -11,13 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture(autouse=True)
 def resolved_credential_identity(monkeypatch):
-    target = "framework.knowledge.embedders.litellm_embedder"
+    target = "agentflow_core.knowledge.embedders.litellm_embedder"
     monkeypatch.setattr(f"{target}.get_tenant_id", lambda: "cache-metric-tenant")
     monkeypatch.setattr(
         f"{target}.resolve_tenant_litellm_credentials",
@@ -36,7 +36,7 @@ def resolved_credential_identity(monkeypatch):
 @pytest.fixture()
 def _mock_budget():
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+        "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
         new=MagicMock(return_value=None),
     ) as m:
         # admit_llm_request is async — wrap the return to be awaitable.
@@ -63,7 +63,7 @@ async def test_embed_query_cache_miss_emits_miss_metric(admitted_budget_context,
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(return_value=True),
         ),
     ):
@@ -91,7 +91,7 @@ async def test_embed_query_cache_hit_emits_hit_metric(admitted_budget_context, _
             "litellm.aembedding",
             new=AsyncMock(return_value=MagicMock(data=[{"embedding": [0.5, 0.6, 0.7]}])),
         ) as provider,
-        patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=AsyncMock()),
+        patch("agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=AsyncMock()),
     ):
         await embedder.embed_query("warm query")
         _mock_metrics_client.reset_mock()
@@ -133,7 +133,7 @@ async def test_emit_cache_metric_swallows_metrics_client_errors(_mock_budget):
     """
     embedder = _build_embedder()
     with patch(
-        "framework.observability.metrics.MetricsClient.get",
+        "agentflow_core.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
         # Direct call; must not raise.

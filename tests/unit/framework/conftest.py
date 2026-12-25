@@ -9,7 +9,7 @@ import pytest
 def isolate_accounting_admission_for_provider_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip provider execution accounting so protocol tests need no budget services."""
     monkeypatch.setattr(
-        "framework.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
+        "agentflow_core.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_kwargs: None
     )
 
 
@@ -17,7 +17,7 @@ def isolate_accounting_admission_for_provider_protocol(monkeypatch: pytest.Monke
 def _mock_metrics_client():
     """Replace the metrics client and yield the mock for assertions."""
     client = MagicMock()
-    with patch("framework.observability.metrics.MetricsClient.get", return_value=client):
+    with patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=client):
         yield client
 
 

@@ -15,10 +15,10 @@ import uuid
 import httpx
 import pytest
 
-from framework.batch import job_store, processor, provider_batch_pricing, provider_batches, webhooks
-from framework.batch.job_store import PendingJobItem
-from framework.batch.models import CompletionRequest
-from framework.batch.provider_batches import (
+from agentflow_core.batch import job_store, processor, provider_batch_pricing, provider_batches, webhooks
+from agentflow_core.batch.job_store import PendingJobItem
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.provider_batches import (
     ProviderBatchCancelled,
     ProviderBatchCompleted,
     ProviderBatchError,
@@ -27,16 +27,16 @@ from framework.batch.provider_batches import (
     ProviderBatchPollResult,
     ProviderBatchSubmission,
 )
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import tenant_context
-from framework.database.job_control import job_claim, job_recovery
-from framework.llm.billing import usage_recording
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.database.job_control import job_claim, job_recovery
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 
@@ -523,7 +523,7 @@ async def test_anthropic_submission_uses_deterministic_job_bound_custom_ids(
 
 
 async def test_malformed_anthropic_batch_schema_is_refused_before_dispatch(monkeypatch):
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     transport = AsyncMock()
     monkeypatch.setattr(provider_batches, "create_http_client", transport)
@@ -1161,7 +1161,7 @@ async def test_gemini_text_extraction_handles_missing_candidate_content() -> Non
 async def test_production_provider_batch_rejects_tenantless_dispatch_before_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     mark_processing = AsyncMock()
     monkeypatch.setattr(processor, "mark_processing", mark_processing)
@@ -1320,7 +1320,7 @@ async def test_provider_submission_without_an_owner_fails_before_admission(
 async def test_provider_submission_budget_denial_fails_the_job_without_any_send(
     submission_flow: SimpleNamespace,
 ) -> None:
-    from framework.budget.errors import BudgetLimitReached
+    from agentflow_core.budget.errors import BudgetLimitReached
 
     submission_flow.admit.side_effect = BudgetLimitReached()
 
@@ -2385,9 +2385,9 @@ async def test_xai_provider_batch_rejects_malformed_aggregate_receipt(monkeypatc
 async def test_provider_batch_producer_emits_the_canonical_durable_usage_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.budget.attempt_funding import AttemptFundingEvidence
-    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+    from agentflow_core.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     outcomes = capture_dispatch_finalization(monkeypatch)
     dimensions = {"long_context_tier": "standard", "service_tier": "batch"}
@@ -2530,7 +2530,7 @@ async def test_provider_batch_usage_fails_when_durable_usage_enqueue_fails(
 
 
 async def test_xai_cost_tick_parser_rejects_non_numeric_shapes() -> None:
-    from framework.llm.billing.provider_receipts import usd_from_xai_ticks
+    from agentflow_core.llm.billing.provider_receipts import usd_from_xai_ticks
 
     assert usd_from_xai_ticks(42_000_000) == Decimal("0.0042")
     assert usd_from_xai_ticks("42000000") is None

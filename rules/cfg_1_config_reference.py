@@ -27,7 +27,7 @@ RULE = Rule(
     detector=Script(run),
     mode="block",
     waivers="none",
-    scope=Scope(include=("config/**", OUTPUT), suffixes=(".py", ".md")),
+    scope=Scope(include=("agentflow_core/config/**", OUTPUT), suffixes=(".py", ".md")),
     fix=reference.STALE_FIX,
     example=OUTPUT,
     rationale=(

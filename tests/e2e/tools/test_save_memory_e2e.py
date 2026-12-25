@@ -19,7 +19,7 @@ import uuid
 import httpx
 import pytest
 
-from tools.memory.memory_tools import save_memory
+from agentflow_core.bundled.tools.memory.memory_tools import save_memory
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

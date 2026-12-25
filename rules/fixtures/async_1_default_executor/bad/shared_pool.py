@@ -1,7 +1,7 @@
-# path: framework/storage/bucket_lifecycle.py
+# path: agentflow_core/storage/bucket_lifecycle.py
 import asyncio
 
-from framework.utils.timeout_utils import run_with_timeout
+from agentflow_core.utils.timeout_utils import run_with_timeout
 
 
 async def upload(client, body) -> None:

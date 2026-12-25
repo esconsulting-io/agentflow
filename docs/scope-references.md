@@ -1,6 +1,6 @@
 # Formal scope references
 
-`framework.scoping.scope_reference_service.has_scope_references_in_session`
+`agentflow_core.scoping.scope_reference_service.has_scope_references_in_session`
 checks whether any supplied `ScopeRef` still owns a current core record:
 
 ```python
@@ -48,7 +48,7 @@ closes. Handlers must durably record retryable work before returning those IDs.
 Delivery failure does not undo an already committed definition. Unchanged sections
 are untouched, including older documents whose provider validator is unavailable.
 
-`framework.budget.scoped_config` owns budget validation, actor requirements,
+`agentflow_core.budget.scoped_config` owns budget validation, actor requirements,
 old/new audit evidence and the existing funder-policy outbox/delivery. It is
 available to direct service/worker callers before extension startup. Provider
 budget validators and funding resolvers remain authoritative; changing an

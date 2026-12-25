@@ -4,11 +4,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.cancellation import OperationCancelled
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.executable import ExecutionContext
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.async_tasks import drain_background_tasks
 
 
 @pytest.mark.asyncio
@@ -83,8 +83,8 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
     accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.0123456789))
     semaphore = asyncio.BoundedSemaphore(1)
     await semaphore.acquire()
-    from framework.llm.litellm_service import _ManagedStream
-    from framework.llm.provider_stream import _LLMSlotStream
+    from agentflow_core.llm.litellm_service import _ManagedStream
+    from agentflow_core.llm.provider_stream import _LLMSlotStream
 
     slot = _LLMSlotStream(provider(), semaphore.release)
     wrapped = service._wrap_stream_with_metrics(
@@ -135,10 +135,10 @@ async def test_stop_returns_before_silent_receipt_without_losing_billing_or_disp
 
 @pytest.mark.asyncio
 async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatch):
-    from framework.chat_runs import agent_chat_runtime
-    from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream
-    from framework.execution.executable import Executable
-    from framework.models.executable import Event, ExecutionType
+    from agentflow_core.chat_runs import agent_chat_runtime
+    from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream
+    from agentflow_core.execution.executable import Executable
+    from agentflow_core.models.executable import Event, ExecutionType
 
     writing_usage = asyncio.Event()
     release_usage = asyncio.Event()
@@ -241,7 +241,7 @@ async def test_paid_early_close_bounds_receipt_drain_and_preserves_partial_usage
     service = LiteLLMService()
     accounting = AsyncMock(return_value=SimpleNamespace(input_tokens=8, output_tokens=2, total_cost=0.01))
     metadata = {}
-    monkeypatch.setattr("config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.01)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.01)
     monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)
     stream = service._wrap_stream_with_metrics(

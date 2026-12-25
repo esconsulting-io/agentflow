@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SCRIPT_PATH = PROJECT_ROOT / "scripts" / "migrate_tenants.py"
+SCRIPT_PATH = PROJECT_ROOT / "agentflow_core" / "scripts" / "migrate_tenants.py"
 
 _SPEC = importlib.util.spec_from_file_location("migrate_tenants", SCRIPT_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
@@ -363,7 +363,7 @@ def test_compose_rollout_forwards_storage_identity_to_the_migration_task() -> No
     migration_service = compose["services"]["db-migrate"]
     runtime_services = [compose["services"]["agentflow"], compose["services"]["agentflow-dev"]]
 
-    assert migration_service["command"] == ["python", "scripts/migrate_tenants.py"]
+    assert migration_service["command"] == ["python", "agentflow_core/scripts/migrate_tenants.py"]
     for service in [migration_service, *runtime_services]:
         assert (
             "AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}"

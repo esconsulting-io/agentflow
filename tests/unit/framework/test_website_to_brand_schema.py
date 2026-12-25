@@ -17,8 +17,8 @@ from unittest.mock import AsyncMock, patch
 import aiohttp
 import pytest
 
-from framework.first_party.brand.structured_data import extract_semantic_metadata
-from framework.first_party.brand.website import (
+from agentflow_core.first_party.brand.structured_data import extract_semantic_metadata
+from agentflow_core.first_party.brand.website import (
     _BRAND_LINK_SCHEMA,
     _BRAND_SUGGESTION_SCHEMA,
     _COLOR_BLEND_SCHEMA,
@@ -46,7 +46,7 @@ from framework.first_party.brand.website import (
     _format_search_context,
     suggest_brand_profile_from_url,
 )
-from framework.security.url_safety import UnsafeUrlError
+from agentflow_core.security.url_safety import UnsafeUrlError
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 
@@ -209,9 +209,9 @@ async def test_extract_profile_round_trips_richer_payload() -> None:
     }
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -277,9 +277,9 @@ async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
     }
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -310,9 +310,9 @@ async def test_company_information_invokes_model_without_becoming_fallback() -> 
     }
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -357,9 +357,9 @@ async def test_extract_profile_uses_typography_hints_when_llm_omits_typography()
     ]
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -391,9 +391,9 @@ async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_o
     tokens = DesignTokensSuggestion(radius_px=[8], spacing_px=[16], shadow_tokens=["0 1px 2px #000"])
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -430,9 +430,9 @@ async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_e
     }
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -463,9 +463,9 @@ async def test_extract_profile_returns_empty_on_non_json_body() -> None:
         choices = [_Choice()]
 
     with (
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -774,19 +774,19 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
 
     with (
         patch(
-            "framework.first_party.brand.website.assert_url_fetch_allowed",
+            "agentflow_core.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.integrations.web_search_client.search_web_text",
+            "agentflow_core.integrations.web_search_client.search_web_text",
             new=AsyncMock(return_value={"sources": []}),
         ),
         patch(
-            "framework.first_party.brand.website.get_llm_service",
+            "agentflow_core.first_party.brand.website.get_llm_service",
         ) as get_service,
         patch(
-            "framework.first_party.brand.website.get_tenant_id",
+            "agentflow_core.first_party.brand.website.get_tenant_id",
             return_value="test-tenant",
         ),
     ):
@@ -840,16 +840,16 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
 
     with (
         patch(
-            "framework.first_party.brand.website.assert_url_fetch_allowed",
+            "agentflow_core.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.integrations.web_search_client.search_web_text",
+            "agentflow_core.integrations.web_search_client.search_web_text",
             new=AsyncMock(return_value={"sources": []}),
         ),
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
-        patch("framework.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
     ):
         get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response({}))
         await suggest_brand_profile_from_url("https://contoso.com/")
@@ -879,12 +879,12 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
 
     with (
         patch(
-            "framework.first_party.brand.website.assert_url_fetch_allowed",
+            "agentflow_core.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
         ),
-        patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
+        patch("agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
-            "framework.integrations.web_search_client.search_web_text",
+            "agentflow_core.integrations.web_search_client.search_web_text",
             new=AsyncMock(
                 return_value={
                     "sources": [
@@ -899,8 +899,8 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
                 }
             ),
         ) as mock_search,
-        patch("framework.first_party.brand.website.get_llm_service") as get_service,
-        patch("framework.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
+        patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
+        patch("agentflow_core.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
     ):
         get_service.return_value.create_chat_completion = AsyncMock(
             return_value=_fake_llm_response({"company_name": "Contoso"})
@@ -1014,7 +1014,7 @@ async def test_fetch_linked_stylesheet_texts_resolves_relative_urls_and_extracts
             return _FakeResponse(".a{color:rgb(81,251,165)}")
         return _FakeResponse(".b{color:#ff00aa}")
 
-    with patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+    with patch("agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
         stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
@@ -1065,7 +1065,7 @@ async def test_fetch_linked_stylesheet_texts_skips_failures_without_aborting() -
             return _FakeResponse(".a{color:#abcdef}")
         raise aiohttp.ClientError("unexpected url")
 
-    with patch("framework.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
+    with patch("agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects", side_effect=fake_fetch):
         stylesheet_texts = await _fetch_linked_stylesheet_texts(
             html=html,
             base_url="https://example.com/",
@@ -1080,7 +1080,7 @@ async def test_fetch_linked_stylesheet_texts_returns_empty_when_no_links() -> No
     html = "<html><head><style>.x{color:#f0f0f0}</style></head></html>"
 
     with patch(
-        "framework.first_party.brand.website.fetch_text_with_safe_redirects",
+        "agentflow_core.first_party.brand.website.fetch_text_with_safe_redirects",
         new_callable=AsyncMock,
     ) as mock_fetch:
         result = await _fetch_linked_stylesheet_texts(

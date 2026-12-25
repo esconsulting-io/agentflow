@@ -1,4 +1,4 @@
-# path: framework/services/example_service.py
+# path: agentflow_core/services/example_service.py
 from typing import Annotated, Any, TypeAlias
 
 from pydantic import BaseModel, Field

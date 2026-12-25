@@ -8,17 +8,17 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import build_internal_proxy_principal
-from framework.execution.mcp_runtime_cache import McpRuntimeCache
-from framework.execution.runtime_context import RuntimeContext
-from framework.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
-from framework.integrations.action_requests import parse_action_request_id
-from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
-from framework.mcp.service import McpService
-from framework.tools.mcp_runtime import _McpAuthRequiredError, resolve_mcp_server_credentials
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.context.tool_context import build_internal_proxy_principal
+from agentflow_core.execution.mcp_runtime_cache import McpRuntimeCache
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
+from agentflow_core.integrations.action_requests import parse_action_request_id
+from agentflow_core.integrations.oauth_continuation import _mint_oauth_continuation_authority
+from agentflow_core.mcp.service import McpService
+from agentflow_core.tools.mcp_runtime import _McpAuthRequiredError, resolve_mcp_server_credentials
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_integration_action_completion import card as card
 
@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture(autouse=True)
 def local_model_availability(monkeypatch):
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     monkeypatch.setattr(
         get_tenant_llm_service(), "platform_credentialed_providers", AsyncMock(return_value=frozenset({"openai"}))

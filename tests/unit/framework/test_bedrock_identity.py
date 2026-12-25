@@ -11,9 +11,9 @@ from botocore import UNSIGNED
 from botocore.config import Config
 import pytest
 
-from framework.llm.providers import bedrock_identity as identity
-from framework.observability.enhanced_logger import get_logger
-from framework.tenant_models.tenant_llm_service import _platform_bedrock_default_chain_components as resolve
+from agentflow_core.llm.providers import bedrock_identity as identity
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tenant_models.tenant_llm_service import _platform_bedrock_default_chain_components as resolve
 
 
 def test_owned_aws_client_bounds_io_and_preserves_signing_and_service_options():

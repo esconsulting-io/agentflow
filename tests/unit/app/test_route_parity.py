@@ -1,6 +1,6 @@
 """Route-parity guard for the agent-execution endpoint split.
 
-``app/endpoints/execution.py`` was split into focused modules
+``agentflow_core/app/endpoints/execution.py`` was split into focused modules
 (``chat_preparation``, ``detached_stream``, ``direct_runs``,
 ``conversation_compression``, ``internal_evals``). The split's only safety
 guarantee is route parity: every agent-execution route must keep its exact
@@ -44,7 +44,7 @@ _NON_API_METHODS = frozenset({"HEAD", "OPTIONS"})
 
 def _route_tuples() -> set[tuple[str, str, str, str | None]]:
     """Collect ``(method, path, name, operation_id)`` for every mounted route."""
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     tuples: set[tuple[str, str, str, str | None]] = set()
     for route in app.routes:
@@ -72,7 +72,7 @@ def route_tuples() -> set[tuple[str, str, str, str | None]]:
 
 def _agent_execution_route_tuples() -> set[tuple[str, str, str, str | None]]:
     """Collect route tuples for routes carrying the ``agent-execution`` tag."""
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     tuples: set[tuple[str, str, str, str | None]] = set()
     for route in app.routes:

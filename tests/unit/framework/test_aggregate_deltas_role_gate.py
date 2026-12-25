@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 import pytest
 
-from framework.execution.executable import Executable
-from framework.execution_contract import ExecutionType
-from framework.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
 
 
 class _MultiDeltaExecutable(Executable):
@@ -71,7 +71,7 @@ async def test_agent_markdown_answer_is_not_json_reparsed():
     joined string AND never invokes the JSON parser."""
     agent = _AgentExecutable(name="a", parts=('{"answer":', ' "42"}'))
 
-    with patch("framework.execution.executable.safe_json_loads") as parser:
+    with patch("agentflow_core.execution.executable.safe_json_loads") as parser:
         result = await _final_result(agent)
 
     parser.assert_not_called()
@@ -82,7 +82,7 @@ async def test_agent_markdown_answer_is_not_json_reparsed():
 async def test_sub_agent_markdown_answer_is_not_json_reparsed():
     sub_agent = _SubAgentExecutable(name="sa", parts=("# Title\n", "body text"))
 
-    with patch("framework.execution.executable.safe_json_loads") as parser:
+    with patch("agentflow_core.execution.executable.safe_json_loads") as parser:
         result = await _final_result(sub_agent)
 
     parser.assert_not_called()
@@ -93,7 +93,7 @@ async def test_sub_agent_markdown_answer_is_not_json_reparsed():
 async def test_agent_empty_string_deltas_are_joined_with_markdown_answer():
     agent = _AgentExecutable(name="a-empty", parts=("", "visible answer"))
 
-    with patch("framework.execution.executable.safe_json_loads") as parser:
+    with patch("agentflow_core.execution.executable.safe_json_loads") as parser:
         result = await _final_result(agent)
 
     parser.assert_not_called()
@@ -104,7 +104,7 @@ async def test_agent_empty_string_deltas_are_joined_with_markdown_answer():
 async def test_agent_all_empty_string_deltas_return_empty_string():
     agent = _AgentExecutable(name="a-all-empty", parts=("", ""))
 
-    with patch("framework.execution.executable.safe_json_loads") as parser:
+    with patch("agentflow_core.execution.executable.safe_json_loads") as parser:
         result = await _final_result(agent)
 
     parser.assert_not_called()
@@ -118,8 +118,8 @@ async def test_tool_json_result_is_still_parsed():
     tool = _ToolExecutable(name="t", parts=('{"rows": [1, ', "2, 3]}"))
 
     with patch(
-        "framework.execution.executable.safe_json_loads",
-        wraps=__import__("framework.utils.serialization", fromlist=["safe_json_loads"]).safe_json_loads,
+        "agentflow_core.execution.executable.safe_json_loads",
+        wraps=__import__("agentflow_core.utils.serialization", fromlist=["safe_json_loads"]).safe_json_loads,
     ) as parser:
         result = await _final_result(tool)
 
@@ -132,8 +132,8 @@ async def test_sub_tool_json_result_is_still_parsed():
     sub_tool = _SubToolExecutable(name="st", parts=('{"ok":', " true}"))
 
     with patch(
-        "framework.execution.executable.safe_json_loads",
-        wraps=__import__("framework.utils.serialization", fromlist=["safe_json_loads"]).safe_json_loads,
+        "agentflow_core.execution.executable.safe_json_loads",
+        wraps=__import__("agentflow_core.utils.serialization", fromlist=["safe_json_loads"]).safe_json_loads,
     ) as parser:
         result = await _final_result(sub_tool)
 

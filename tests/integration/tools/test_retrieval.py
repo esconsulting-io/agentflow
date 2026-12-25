@@ -45,50 +45,51 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
-from config import settings as config
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_reconciliation import reconcile_users
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.citations.handles import build_kb_citation, citation_handle_ordinal
-from framework.citations.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import (
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_reconciliation import reconcile_users
+from agentflow_core.bundled.tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.citations.handles import build_kb_citation, citation_handle_ordinal
+from agentflow_core.citations.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
+from agentflow_core.config import settings as config
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import (
     _build_tenant_database_url,
     get_async_session,
     get_database,
     tenant_context,
 )
-from framework.database.migration_models import Agent, ConversationCitationHandle, KnowledgeBaseModel
-from framework.execution.runtime_context import RuntimeContext
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.knowledge import kb_registry
-from framework.knowledge.internals.timeout_utils import TimeoutConfig
-from framework.knowledge.kb_persistence import kb_cache_fingerprint
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.storage.s3_service import get_s3_service
-from framework.tool_results.response_content import format_tool_response_content
-from framework.tool_results.result_bounding import (
+from agentflow_core.database.migration_models import Agent, ConversationCitationHandle, KnowledgeBaseModel
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.internals.timeout_utils import TimeoutConfig
+from agentflow_core.knowledge.kb_persistence import kb_cache_fingerprint
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import search_multiple_kbs
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.tool_results.result_bounding import (
     count_tool_message_tokens,
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.serialization import safe_json_serialize
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.serialization import safe_json_serialize
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.retrieval_metrics import labelled_relevance_metrics
@@ -98,7 +99,6 @@ from tests.integration.tools.kb_files_world import (
     embedding_response,
 )
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="function")]
 
@@ -256,7 +256,7 @@ async def budget_runtime(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]
 
 @pytest_asyncio.fixture(scope="function", loop_scope="function")
 async def retrieval_provider(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DeterministicEmbeddingProvider]:
-    from framework.llm import http_client as provider_http
+    from agentflow_core.llm import http_client as provider_http
 
     embedding_provider = DeterministicEmbeddingProvider()
     previous = litellm.aclient_session
@@ -1304,7 +1304,9 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
     """Fails when resolving KBs (here blocked on a real table lock held by another session) is not bounded by the
     retrieval budget, or when running out of budget is not reported as a retryable RETRIEVAL_TIMEOUT."""
     budget = 1.0
-    monkeypatch.setattr("tools.internal.retrieval.TIMEOUT_CONFIG", TimeoutConfig(search_timeout=budget))
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.retrieval.TIMEOUT_CONFIG", TimeoutConfig(search_timeout=budget)
+    )
     blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
     transaction = blocker.transaction()
     await transaction.start()
@@ -1337,7 +1339,7 @@ async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
 
 async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded) -> None:
     """A copied kb:// locator must exclude competing documents and assigned KBs."""
-    from framework.citations.citation_locator import build_kb_document_locator
+    from agentflow_core.citations.citation_locator import build_kb_document_locator
 
     document_id = "original/原本"
     async with tenant_context(seeded.tenant):

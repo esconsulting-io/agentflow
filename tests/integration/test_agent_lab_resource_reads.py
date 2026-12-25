@@ -8,17 +8,17 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, event
 
-from app import agent_lab_promotion, candidate_config
-from app.endpoints import agent_lab
-from framework.agent_lab.agent_lab_resource_reads import (
+from agentflow_core.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_available_resource_ids,
     get_agent_lab_resource_options,
 )
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.app import agent_lab_promotion, candidate_config
+from agentflow_core.app.endpoints import agent_lab
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Agent,
     AgentArtifacts,
     AgentSkills,
@@ -27,7 +27,7 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.tools.tool_service import ToolService
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -242,11 +242,11 @@ async def test_lab_promotion_preserves_source_owned_prompts_and_runtime_resource
     """Manual and evaluated promotion retain private prompts and active hidden assignments without reviving others."""
     from sqlalchemy import select, update
 
-    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
-    from framework.database.migration_models import PromptBlock, PromptConfig, TenantConfigModel
-    from framework.extensions import register_catalog_exposure_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.catalog.evaluation_config_integrity import configuration_fingerprint
+    from agentflow_core.database.migration_models import PromptBlock, PromptConfig, TenantConfigModel
+    from agentflow_core.extensions import register_catalog_exposure_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
     from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "XAI_API_KEY")

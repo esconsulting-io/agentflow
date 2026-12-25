@@ -11,16 +11,16 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import delete, func, select, text
 
-from app.endpoints.eval_run_again import run_again_configurations
-from app.endpoints.evals import EvaluationRunCreateRequest
-from framework.database.connection import get_database, parse_database_url
-from framework.database.migration_models import Agent, BatchJob, EvaluationRun
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration
+from agentflow_core.app.endpoints.eval_run_again import run_again_configurations
+from agentflow_core.app.endpoints.evals import EvaluationRunCreateRequest
+from agentflow_core.database.connection import get_database, parse_database_url
+from agentflow_core.database.migration_models import Agent, BatchJob, EvaluationRun
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.evaluation_configuration import EvaluationAgentConfiguration
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

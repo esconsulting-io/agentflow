@@ -7,11 +7,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from app.endpoints import mcp_servers as mcp_endpoint
-from framework.database.connection import get_database
-from framework.mcp.service import McpService
-from framework.tools.tool_service import ToolService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.app.endpoints import mcp_servers as mcp_endpoint
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp.service import McpService
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [

@@ -11,9 +11,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.endpoints.knowledge_bases import filter as metadata_routes, list_get
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.app.endpoints.knowledge_bases import filter as metadata_routes, list_get
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture

@@ -1,0 +1,256 @@
+"""Shared payload helpers for durable background completion follow-ups."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from html import escape as html_escape
+import json
+from typing import Any
+
+from sqlalchemy import Select, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agentflow_core import outbox_service
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.migration_models import BatchJob, Conversation
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution_contract import (
+    TERMINAL_OUTCOME_BLOCKED,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.utils.validation import require_trimmed_str
+
+
+def background_follow_up_seed_part_id(job_id: str) -> str:
+    return f"msg_bg_{require_trimmed_str(job_id, 'job_id')}"
+
+
+def background_follow_up_call_id(job_id: str) -> str:
+    return f"agent_bg_follow_up_{require_trimmed_str(job_id, 'job_id')}"
+
+
+def build_background_completion_follow_up_payload(
+    *,
+    job_id: str,
+    conversation_id: str,
+    role: str,
+    tool_name: str,
+    tool_call_id: str,
+    success: bool,
+    result: Any,
+    trigger_type: str | None = None,
+    trigger_display: str | None = None,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
+) -> dict[str, Any]:
+    if not isinstance(success, bool):
+        raise ValueError("success must be a bool")
+    resolved_role = require_trimmed_str(role, "role")
+    normalized_role = resolved_role.replace("-", "_")
+    payload: dict[str, Any] = {
+        "job_id": require_trimmed_str(job_id, "job_id"),
+        "conversation_id": require_trimmed_str(conversation_id, "conversation_id"),
+        "role": resolved_role,
+        "tool_name": require_trimmed_str(tool_name, "tool_name"),
+        "tool_call_id": require_trimmed_str(tool_call_id, "tool_call_id"),
+        "success": success,
+        "result": result,
+        "trigger_type": require_trimmed_str(trigger_type or f"background_{normalized_role}", "trigger_type"),
+        "trigger_display": require_trimmed_str(
+            trigger_display or f"Background {resolved_role} {'completed' if success else 'failed'}",
+            "trigger_display",
+        ),
+    }
+    if knowledge_base_scope is not None:
+        payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
+    return payload
+
+
+def knowledge_base_scope_from_async_job_config(config: Mapping[str, Any]) -> KnowledgeBaseScopeProjection | None:
+    """Restore the KB authority carried by a sub-agent or tool job snapshot."""
+
+    for field_name in ("request_context", "tool_runtime"):
+        snapshot = config.get(field_name)
+        if not isinstance(snapshot, Mapping):
+            continue
+        raw_scope = snapshot.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
+        if raw_scope is not None:
+            return KnowledgeBaseScopeProjection.from_payload(raw_scope)
+    return None
+
+
+def owned_background_source(*, source_job_id: str, user_id: str) -> Select:
+    """The background job and its conversation, while its owner may still edit that conversation."""
+
+    return (
+        select(
+            BatchJob.status,
+            BatchJob.job_metadata.label("metadata"),
+            Conversation.agent_id.label("conversation_agent_id"),
+            Conversation.scope_partition_key,
+        )
+        .join(Conversation, Conversation.id == BatchJob.job_metadata["config"]["conversation_id"].astext)
+        .where(
+            BatchJob.id == source_job_id,
+            BatchJob.created_by_user_id == user_id,
+            or_(
+                Conversation.owner_user_id == user_id,
+                ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
+            ),
+        )
+    )
+
+
+def is_cancelled_background_result(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        result.get("cancelled") is True
+        or result.get("terminal_outcome") in {TERMINAL_OUTCOME_USER_STOPPED, TERMINAL_OUTCOME_BLOCKED}
+        or result.get("error_type") == "OperationCancelled"
+    )
+
+
+_CANCELLED_SUB_AGENT_RESULT_GUIDANCE = (
+    "This notice establishes the cancelled terminal status, not a complete inventory of earlier work. "
+    "Completed tool effects may remain; cancellation does not undo them. "
+    "Before reporting effects or closing the assignment, inspect this original task_id with "
+    "get_agent_progress when available and reconcile its retained activity. "
+    "If that activity cannot be inspected, disclose the coverage limit instead of claiming a complete "
+    "effects inventory. Use recorded results and tool contracts; do not infer zero effects from a "
+    "missing terminal result or an incomplete activity excerpt. "
+)
+
+
+def _completion_status(result: Any, success: bool) -> str:
+    if isinstance(result, dict) and result.get("terminal_outcome") == TERMINAL_OUTCOME_INCOMPLETE:
+        return "incomplete"
+    return "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+
+
+def background_completion_prompt(
+    *,
+    role: str,
+    tool_name: str,
+    tool_call_id: str,
+    job_id: str,
+    result: Any,
+    success: bool,
+    recipient_task_id: str | None = None,
+) -> str:
+    """The hidden receipt that asks the root agent to report one finished background call."""
+    status = _completion_status(result, success)
+    result_guidance = (
+        _CANCELLED_SUB_AGENT_RESULT_GUIDANCE
+        if status == "cancelled" and role == "sub-agent"
+        else "The tool/sub-agent output is already in conversation history. "
+    )
+    prompt = (
+        f"A non-blocking {role} call you initiated has finished.\n"
+        f"- name: {tool_name}\n"
+        f"- call_id: {tool_call_id}\n"
+        f"- task_id: {recipient_task_id if recipient_task_id is not None else job_id}\n"
+        f"- status: {status}\n\n"
+        f"{result_guidance}"
+        "Incorporate this result into the ongoing conversation. "
+        "Only send a user-facing message when there is a useful update or a requested deliverable; "
+        "do not repeat an answer already provided. "
+        "If the delegated work was one step of a larger request, continue it now "
+        "(dispatch the next tool/sub-agent or produce the deliverable). "
+        "Do not re-run work that already succeeded or is still running. "
+        "Do not dump raw JSON."
+    )
+    if status == "incomplete" and role == "sub-agent":
+        prompt += (
+            " This attempt exhausted its execution budget; the task is NOT complete. "
+            "Use message_agent with a task recipient and this task_id to continue from its saved history. "
+            "Keep this task_id for subsequent messages. Verify the actual result before claiming completion."
+        )
+    return prompt
+
+
+# The parent job id in SQL: ``async_job_id("sub_agent", conversation_id, parent_call_id)``.
+_PARENT_JOB_ID_SQL = (
+    "'sub_agent_xp_' || left(encode(sha256(convert_to("
+    "(batch_jobs.metadata->'config'->>'conversation_id') || E'\\n'"
+    " || (batch_jobs.metadata->'config'->>'parent_call_id')"
+    ", 'UTF8')), 'hex'), 32)"
+)
+
+
+async def enqueue_cancelled_child_notice_in_session(session: AsyncSession, *, job_id: str, user_id: str) -> None:
+    """Tell a still-running manager's conversation that its nested child was cancelled.
+
+    Cancelled root children send nothing: the root itself issued the Stop. The
+    source must still be owned in an editable conversation, its parent sub-agent
+    must still be running, and its root must not have been Stopped.
+    """
+
+    source = (
+        await session.execute(
+            owned_background_source(source_job_id=job_id, user_id=user_id)
+            .add_columns(BatchJob.completed_at)
+            .where(
+                BatchJob.status == "cancelled",
+                BatchJob.operation == "sub_agent_async",
+                text(f"""EXISTS (
+                    SELECT 1 FROM batch_jobs parent
+                    WHERE parent.id = {_PARENT_JOB_ID_SQL}
+                      AND parent.created_by_user_id = batch_jobs.created_by_user_id
+                      AND parent.status IN ('queued', 'processing')
+                      AND parent.metadata->'config'->>'conversation_id'
+                          = batch_jobs.metadata->'config'->>'conversation_id'
+                      AND parent.metadata->'config'->>'tool_call_id' = batch_jobs.metadata->'config'->>'parent_call_id'
+                )"""),  # noqa: S608  # QRY-5[module-constant]: `_PARENT_JOB_ID_SQL` is a module-level JSON path expression
+                text("""NOT EXISTS (
+                    SELECT 1 FROM conversation_runs root
+                    WHERE root.conversation_id = batch_jobs.metadata->'config'->>'conversation_id'
+                      AND root.root_call_id = batch_jobs.metadata->'config'->>'root_call_id'
+                      AND root.user_id = batch_jobs.created_by_user_id
+                      AND root.extra_metadata->'background_cancelled' = 'true'::jsonb
+                )"""),
+            )
+        )
+    ).one_or_none()
+    if source is None:
+        return
+    job_config = source.metadata["config"]
+    payload = build_background_completion_follow_up_payload(
+        job_id=job_id,
+        conversation_id=job_config["conversation_id"],
+        role="sub-agent",
+        tool_name=job_config["tool_name"],
+        tool_call_id=job_config["tool_call_id"],
+        success=False,
+        result={
+            "cancelled": True,
+            "status": "cancelled",
+            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+            "completed_at": source.completed_at.isoformat(),
+        },
+        trigger_display="Background sub-agent cancelled",
+        knowledge_base_scope=knowledge_base_scope_from_async_job_config(job_config),
+    )
+    await outbox_service.enqueue_outbox_in_session(session, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)
+
+
+def manager_completion_notice(
+    *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
+) -> str:
+    """Ordinary completion input, including the result missing from a delegated recipient's scoped history."""
+
+    status = _completion_status(result, success)
+    result_block = named_context_block(
+        "background_result",
+        data_provenance_disclosure(
+            html_escape(json.dumps(result, ensure_ascii=False, default=str), quote=False),
+            source="background task result",
+        ),
+        attrs={"tool_name": tool_name, "call_id": tool_call_id, "task_id": job_id, "status": status},
+    )
+    return (
+        background_completion_prompt(
+            role=role, tool_name=tool_name, tool_call_id=tool_call_id, job_id=job_id, result=result, success=success
+        )
+        + f"\n\n{result_block}"
+    )

@@ -13,9 +13,9 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
-from framework.database.migration_models import KnowledgeBaseModel, usage_summary_dirty
-from framework.storage.s3_service import get_tenant_s3_bucket_name
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import KnowledgeBaseModel, usage_summary_dirty
+from agentflow_core.storage.s3_service import get_tenant_s3_bucket_name
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.seeded_tenants import seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import cleanup_created_knowledge_bases as cleanup_created_knowledge_bases

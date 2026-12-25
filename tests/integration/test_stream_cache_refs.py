@@ -14,22 +14,22 @@ from typing import Any
 
 import pytest
 
-from framework import conversation_part_store
-from framework.artifacts import artifact
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import get_artifact_default, register_default
-from framework.artifacts.markers import iter_artifact_markers
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import set_tenant_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.extensions.contributions import extension_contribution_registry, register_streaming_tags
-from framework.streaming.artifact_middleware import INLINE_RESULT_REVISION_UNSUPPORTED, ArtifactMiddleware
-from framework.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches
-from framework.tools import result_summarizers
-from framework.tools.result_cache import get_result_cache
+from agentflow_core import conversation_part_store
+from agentflow_core.artifacts import artifact
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import get_artifact_default, register_default
+from agentflow_core.artifacts.markers import iter_artifact_markers
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.extensions.contributions import extension_contribution_registry, register_streaming_tags
+from agentflow_core.streaming.artifact_middleware import INLINE_RESULT_REVISION_UNSUPPORTED, ArtifactMiddleware
+from agentflow_core.streaming.artifact_parsers import get_artifact_types, invalidate_artifact_type_caches
+from agentflow_core.tools import result_summarizers
+from agentflow_core.tools.result_cache import get_result_cache
 from tests.fixtures.cache_ref_probe_summarizers import PROBE_TOOL, register_probe_summarizer
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.utils.real_data_factory import RealTestDataFactory

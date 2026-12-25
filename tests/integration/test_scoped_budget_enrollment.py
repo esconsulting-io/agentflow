@@ -10,20 +10,20 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget import funder_enrollment_requests as requests
-from framework.budget.contributions import (
+from agentflow_core.budget import funder_enrollment_requests as requests
+from agentflow_core.budget.contributions import (
     register_budget_policy_template_default,
     register_budget_primary_context_provider,
 )
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_first_use import ensure_runtime_fence
-from framework.budget.funder_runtime import load_runtime_fence
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.policy import BudgetPolicyDocument
-from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.plugins.contracts import ScopeRef
-from framework.workers import funder_recovery_worker as worker
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_first_use import ensure_runtime_fence
+from agentflow_core.budget.funder_runtime import load_runtime_fence
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.config import settings as config
+from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.workers import funder_recovery_worker as worker
 from tests.integration.test_budget_repair_cli import operator_stack, scoped_context, setup_scope
 from tests.integration.test_durable_attempt_evidence import upgrade_opening_ledger
 from tests.integration.test_funder_enrollment import historical_event

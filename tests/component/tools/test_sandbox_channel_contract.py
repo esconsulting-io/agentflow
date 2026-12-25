@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Callable
 
 import pytest
 
-from framework.tools.sandbox.sugarbun_pool import SugarbunToolLimitError, SugarbunToolTimeout, SugarbunWorkerPool
+from agentflow_core.tools.sandbox.sugarbun_pool import SugarbunToolLimitError, SugarbunToolTimeout, SugarbunWorkerPool
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 from tests.fixtures.sandbox_channel_runtimes import (
     CONTRACT_POOL_LIMITS,

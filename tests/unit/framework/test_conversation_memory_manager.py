@@ -4,24 +4,24 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents import conversation_memory as conversation_memory_module
-from framework.agents.conversation_memory import (
+from agentflow_core.agents import conversation_memory as conversation_memory_module
+from agentflow_core.agents.conversation_memory import (
     ConversationMemoryManager,
     build_memory_checkpoint_fingerprint,
     checkpoint_extends_incrementally,
 )
-from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
-from framework.context.system_context import conversation_summary_event
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.execution.trace_phases import TracePhaseRecorder
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.reasoning import (
+from agentflow_core.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
+from agentflow_core.context.system_context import conversation_summary_event
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.execution.trace_phases import TracePhaseRecorder
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     background_reasoning_for_model,
 )
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.executable import ExecutionContext
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.executable import ExecutionContext
 
 
 class _FakeLLMService:
@@ -741,7 +741,7 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
         ("user", "u4"),
     )
 
-    from framework.utils.async_tasks import _background_tasks
+    from agentflow_core.utils.async_tasks import _background_tasks
 
     tasks_before = set(_background_tasks.get())
 
@@ -905,7 +905,7 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         config=MemoryConfig(summary_max_tokens=200),
         llm_service=_LongSummaryLLMService(summary_chars=1_200),
     )
-    monkeypatch.setattr("framework.llm.memory_config.get_model_context_window", lambda _model: 5_000)
+    monkeypatch.setattr("agentflow_core.llm.memory_config.get_model_context_window", lambda _model: 5_000)
     monkeypatch.setattr(
         conversation_memory_module,
         "count_local_tokens",
@@ -914,7 +914,9 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         ),
     )
 
-    monkeypatch.setattr("framework.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens)
+    monkeypatch.setattr(
+        "agentflow_core.message_tokens.count_local_tokens", conversation_memory_module.count_local_tokens
+    )
 
     messages: list[dict[str, object]] = []
     for index in range(6):
@@ -1610,7 +1612,7 @@ async def test_compaction_waits_for_complete_coverage_in_the_same_turn(stale_che
 
 @pytest.mark.asyncio
 async def test_native_checkpoint_hands_off_decisions_without_provider_state_or_tool_preambles():
-    from framework.llm.model_dispatch import _fence_reasoning_artifacts
+    from agentflow_core.llm.model_dispatch import _fence_reasoning_artifacts
 
     model = "openai/gpt-5.4"
 

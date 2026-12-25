@@ -21,23 +21,23 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config_settings
-from framework.batch import subtree_cancellation
-from framework.cancellation import (
+from agentflow_core.batch import subtree_cancellation
+from agentflow_core.cancellation import (
     OperationCancelled,
     cancelled_outcome,
     deregister_call,
     is_call_active,
     wait_for_call_inactive,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.call_registration import register_call
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import ClientRequestCancellationFence
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.utils import redis_pool
-from framework.workers.agent_jobs import process_async_job
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config import settings as config_settings
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import ClientRequestCancellationFence
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from agentflow_core.utils import redis_pool
+from agentflow_core.workers.agent_jobs import process_async_job
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable
 from tests.integration.test_root_background_cancellation import background_child, live_call, statuses
@@ -213,10 +213,10 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
     """A lost Redis registration cannot bypass a live PG owner; a killed owner can eventually settle."""
     from sqlalchemy.engine import make_url
 
-    from framework.batch.client_request_cancellation import cancel_client_request_scope
-    from framework.cancellation import _active_key
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.runtime_partition import bound_scope_partition
+    from agentflow_core.batch.client_request_cancellation import cancel_client_request_scope
+    from agentflow_core.cancellation import _active_key
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.runtime_partition import bound_scope_partition
 
     state = funded_agent_runtime
     with bound_scope_partition(None):
@@ -331,15 +331,15 @@ async def test_client_stop_recovers_killed_producer_without_inventing_its_cleanu
 
 async def test_stop_recovers_admission_lost_before_execution_and_permanently_suppresses_it(funded_agent_runtime):
     """A crash between durable admission and registration cannot strand Stop or admit later work."""
-    from framework.batch.client_request_cancellation import (
+    from agentflow_core.batch.client_request_cancellation import (
         ClientRequestSuppressed,
         admit_client_request_root,
         begin_client_request_execution,
         cancel_client_request_scope,
         prepare_client_request_scope,
     )
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.runtime_partition import bound_scope_partition
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.runtime_partition import bound_scope_partition
 
     state = funded_agent_runtime
     with bound_scope_partition(None):

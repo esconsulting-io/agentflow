@@ -11,25 +11,25 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     BatchJobAlreadyExists,
     create_job_in_session,
     get_results,
     get_status,
     mark_processing,
 )
-from framework.batch.processor import process_kb_ingest_job
-from framework.batch.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_async_session, get_database
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.domain_errors import SourceGenerationConflict
-from framework.job_admission import JobMetadata
-from framework.knowledge.base import Document
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.source_files import (
+from agentflow_core.batch.processor import process_kb_ingest_job
+from agentflow_core.batch.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     SourceIngestItem,
     SourceProcessingFailure,
@@ -183,7 +183,7 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
             ),
         )
         await session.commit()
-    monkeypatch.setattr("framework.batch.source_jobs.uuid4", lambda: UUID(job_id))
+    monkeypatch.setattr("agentflow_core.batch.source_jobs.uuid4", lambda: UUID(job_id))
     try:
         with pytest.raises(BatchJobAlreadyExists, match="identity is already in use"):
             await _retry(kb.id, versions, processing_tenant)
@@ -304,7 +304,8 @@ async def test_retry_worker_reads_stored_original_after_reload(
         return [[0.1] * 1536 for _ in documents]
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     submission = await _retry(kb.id, failed_versions, processing_tenant)
@@ -315,7 +316,7 @@ async def test_retry_worker_reads_stored_original_after_reload(
             0 if empty_unavailable else 1,
             None if empty_unavailable else versions[0].generation,
         )
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry.clear()
         await process_kb_ingest_job(submission.job_id, {"kb_id": kb.id}, processing_tenant)
@@ -504,7 +505,8 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
         return [[0.1] * 1536 for _ in documents]
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     metadata = JobMetadata(
@@ -625,7 +627,7 @@ async def test_worker_rejects_invalid_attempt_before_embedding_and_preserves_pub
         return [[0.1] * 1536 for _ in documents]
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service",
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
         lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
@@ -743,8 +745,8 @@ async def test_orphan_chunk_deletion_uses_one_guarded_transaction_at_both_cardin
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    import framework.knowledge.vectordb.pgvector_db as vector_module
-    from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+    import agentflow_core.knowledge.vectordb.pgvector_db as vector_module
+    from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch
 
     kb, database = source_kb
     selected = [f"orphan-{index}" for index in range(document_count)]
@@ -798,7 +800,7 @@ async def test_orphan_chunk_deletion_uses_one_guarded_transaction_at_both_cardin
 
 
 async def test_orphan_chunk_batch_preserves_all_rows_when_any_source_generation_requires_ownership(source_kb):
-    from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+    from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch
 
     kb, database = source_kb
     identities = ["untracked", "managed"]

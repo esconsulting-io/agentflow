@@ -5,14 +5,14 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.prompts.user_templates import (
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.prompts.user_templates import (
     prompt_template_values,
     render_prompt_block_templates,
     render_user_prompt_template,
     validate_user_prompt_template,
 )
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 
@@ -58,7 +58,7 @@ def test_user_template_renders_only_declared_values() -> None:
 def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_escape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import framework.prompts.user_templates as user_templates
+    import agentflow_core.prompts.user_templates as user_templates
 
     monkeypatch.setattr(user_templates, "get_user_id", lambda: 'user-<admin>&"')
     request_context = RuntimeContext(
@@ -89,7 +89,7 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
 
 
 def test_prompt_template_values_hide_user_context_for_delegated_invocations(monkeypatch) -> None:
-    import framework.prompts.user_templates as user_templates
+    import agentflow_core.prompts.user_templates as user_templates
 
     monkeypatch.setattr(user_templates, "get_user_id", lambda: "user-123")
     values = prompt_template_values(
@@ -129,7 +129,7 @@ def test_user_template_caps_source_value_and_rendered_output() -> None:
 
 
 def test_only_dynamic_db_override_bodies_are_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.prompts.user_templates as user_templates
+    import agentflow_core.prompts.user_templates as user_templates
 
     monkeypatch.setattr(
         user_templates,
@@ -154,7 +154,7 @@ def test_only_dynamic_db_override_bodies_are_rendered(monkeypatch: pytest.Monkey
 
 
 def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent() -> None:
-    from framework.prompts.user_templates import render_runtime_prompt_block_bodies
+    from agentflow_core.prompts.user_templates import render_runtime_prompt_block_bodies
 
     request_context = RuntimeContext(
         memory_enabled=True,

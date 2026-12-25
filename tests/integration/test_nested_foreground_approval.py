@@ -13,9 +13,9 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import OWNER, chat  # noqa: F401
@@ -55,27 +55,27 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
     tmp_path,  # noqa: F811
     scenario,
 ):
-    from app.endpoints import approval, conversations, execution, runs, shared
-    from app.job_runtimes import register_app_job_runtimes
-    from config import settings
-    from framework.agents.configuration_service import AgentConfigurationService
-    from framework.approval_config import ApprovalConfig
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.batch.async_job_recovery import recover_stale_async_jobs
-    from framework.batch.job_store import get_status
-    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.connection import get_async_session, get_database
-    from framework.database.migration_models import ToolModel
-    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.models.agent_models import AgentConfig
-    from framework.tools.approval_manager import get_approval_manager
-    from framework.tools.registry import tool_registry
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
-    from framework.utils.service_registry import ServiceRegistry
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.agents.configuration_service import AgentConfigurationService
+    from agentflow_core.app.endpoints import approval, conversations, execution, runs, shared
+    from agentflow_core.app.job_runtimes import register_app_job_runtimes
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+    from agentflow_core.batch.job_store import get_status
+    from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from agentflow_core.config import settings
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.connection import get_async_session, get_database
+    from agentflow_core.database.migration_models import ToolModel
+    from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from agentflow_core.llm.litellm_service import LiteLLMService
+    from agentflow_core.models.agent_models import AgentConfig
+    from agentflow_core.tools.approval_manager import get_approval_manager
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool import Tool
+    from agentflow_core.utils.service_registry import ServiceRegistry
+    from agentflow_core.workers.batch_worker import BatchJobWorker
     from tests.fixtures.internal_proxy import configure_test_internal_proxy
     from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -99,7 +99,7 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
         assert runtime.execution.user_approved is True
         assert runtime.identity.user_id == OWNER
         if scenario == "internal-proxy":
-            from framework.context.tool_context import get_auth_principal, get_bearer_token
+            from agentflow_core.context.tool_context import get_auth_principal, get_bearer_token
 
             assert get_auth_principal().token_use == "internal_proxy"
             assert get_bearer_token() is None
@@ -431,9 +431,9 @@ async def test_nested_approval_restores_child_then_parent_after_worker_and_redis
             await start_funder_runtime()
             from datetime import datetime, timezone
 
-            from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
-            from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
-            from framework.budget.user_reconciliation import reconcile_users
+            from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+            from agentflow_core.budget.funder_runtime import load_runtime_fence, runtime_authority
+            from agentflow_core.budget.user_reconciliation import reconcile_users
 
             fence = await load_runtime_fence(
                 get_async_session, context=principal.runtime_budget_context, instant=datetime.now(timezone.utc)

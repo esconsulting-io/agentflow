@@ -16,21 +16,21 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.tool_executor import ToolExecutor
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.context.message_roles import MessageRole, normalize_role
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.llm.model_dispatch import _strip_internal_message_keys
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.models.executable import ExecutionContext
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
+from agentflow_core.context.message_roles import MessageRole, normalize_role
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.llm.model_dispatch import _strip_internal_message_keys
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 

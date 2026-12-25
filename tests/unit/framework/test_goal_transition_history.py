@@ -11,16 +11,16 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from framework.context.message_roles import MessageRole
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.transition_events import (
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.transition_events import (
     GoalTransitionState,
     goal_state_digest,
     render_goal_state,
     render_goal_transition,
 )
-from framework.models.system_events import SystemEventKind, build_system_event
+from agentflow_core.models.system_events import SystemEventKind, build_system_event
 
 
 def _goal(*, status: str = "in_progress", summary: str | None = None) -> GoalRunData:
@@ -125,7 +125,7 @@ def _goal_conversation_parts() -> list[ConversationPartData]:
 
 
 def _rebuild(parts: list[ConversationPartData]) -> list[dict]:
-    from framework.conversations.history_rebuilder import _HistoryRebuilder
+    from agentflow_core.conversations.history_rebuilder import _HistoryRebuilder
 
     return _HistoryRebuilder(conversation_id="conv_1", parent_call_id=None, all_parts=parts).run()
 

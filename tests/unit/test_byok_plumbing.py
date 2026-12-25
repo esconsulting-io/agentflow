@@ -19,11 +19,11 @@ import uuid
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.context.tool_context import clear_context
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.utils import extract_provider
-from framework.tenant_models.model_settings import _TenantModelPolicyState
-from framework.tenant_scope import current_tenant_id
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.tenant_models.model_settings import _TenantModelPolicyState
+from agentflow_core.tenant_scope import current_tenant_id
 
 _TEST_CREDENTIALS = ResolvedLiteLLMCredentials(
     billing_scope_id="billing-scope-test",
@@ -48,10 +48,10 @@ async def _committing_begin(session):
 def _registry_supports_bedrock_models(monkeypatch: pytest.MonkeyPatch, supported: Callable[[str], bool]) -> None:
     """Bedrock discovery keeps a model the registry has a spec for; make the registry know exactly ``supported``."""
     monkeypatch.setattr(
-        "framework.llm.providers.bedrock_access.get_model_spec",
+        "agentflow_core.llm.providers.bedrock_access.get_model_spec",
         lambda model_id: SimpleNamespace(model_id=model_id) if supported(model_id) else None,
     )
-    monkeypatch.setattr("framework.llm.providers.bedrock_access.get_model_category", lambda _model_id: "chat")
+    monkeypatch.setattr("agentflow_core.llm.providers.bedrock_access.get_model_category", lambda _model_id: "chat")
 
 
 class TestExtractProvider:
@@ -89,8 +89,8 @@ class TestResolveLiteLLMCredentials:
 
     @pytest.fixture
     def tenant_llm_service(self, monkeypatch):
-        from config import settings as config
-        from framework.tenant_models.tenant_llm_service import TenantLLMService
+        from agentflow_core.config import settings as config
+        from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
         monkeypatch.setattr(config.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
         svc = TenantLLMService()
@@ -177,7 +177,7 @@ class TestResolveLiteLLMCredentials:
         assert "sk-platform" not in rotated.credential_version_id
 
     async def test_deployed_resolution_needs_no_installation_identity(self, tenant_llm_service, monkeypatch):
-        from config import settings as config_settings
+        from agentflow_core.config import settings as config_settings
 
         monkeypatch.setattr(config_settings.settings, "ENVIRONMENT", "production")
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=False)
@@ -239,7 +239,7 @@ class TestResolveLiteLLMCredentials:
         assert resolved.pricing_authorization == "standard_list"
 
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -265,7 +265,10 @@ class TestResolveLiteLLMCredentials:
         assert resolved.params == {"aws_region_name": "us-east-1", "api_key": "bedrock-api-key"}
 
     async def test_bedrock_byo_aws_credentials_return_aws_fields(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -298,7 +301,10 @@ class TestResolveLiteLLMCredentials:
         }
 
     async def test_bedrock_byo_rotation_preserves_scope_and_changes_credential_version(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         tenant_llm_service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         tenant_llm_service._fetch_active_provider_config = AsyncMock(
@@ -382,7 +388,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
+            "agentflow_core.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -432,7 +438,7 @@ class TestResolveLiteLLMCredentials:
             ]
         )
         monkeypatch.setattr(
-            "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
+            "agentflow_core.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
             payer_components,
         )
 
@@ -448,7 +454,7 @@ class TestResolveLiteLLMCredentials:
     def test_platform_bedrock_default_chain_components_come_from_frozen_credentials_and_sts(
         self, monkeypatch, tmp_path
     ):
-        from framework.tenant_models.tenant_llm_service import _platform_bedrock_default_chain_components
+        from agentflow_core.tenant_models.tenant_llm_service import _platform_bedrock_default_chain_components
 
         # The process reuses SDK sessions per AWS environment and STS identities per frozen credential material.
         # A unique AWS config path and session token give this test its own cold entries in both caches.
@@ -514,7 +520,10 @@ class TestResolveLiteLLMCredentials:
         ]
 
     def test_bedrock_foundation_model_discovery_filters_and_prefixes_model_ids(self, tenant_llm_service, monkeypatch):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         captured_client_kwargs = {}
 
@@ -591,7 +600,7 @@ class TestResolveLiteLLMCredentials:
             captured_client_kwargs.update({"service_name": service_name, **kwargs})
             return FakeBedrockClient()
 
-        monkeypatch.setattr("framework.llm.providers.bedrock_access.create_aws_client", fake_boto3_client)
+        monkeypatch.setattr("agentflow_core.llm.providers.bedrock_access.create_aws_client", fake_boto3_client)
 
         models = tenant_llm_service._bedrock_discovery._discover_bedrock_foundation_models_sync(
             BedrockCredentialPayload(
@@ -614,7 +623,10 @@ class TestResolveLiteLLMCredentials:
         assert [model.id for model in models] == ["bedrock/anthropic.claude-sonnet-5-5"]
 
     def test_bedrock_foundation_model_discovery_rejects_malformed_modalities(self, tenant_llm_service, monkeypatch):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         class FakeBedrockClient:
             close = Mock()
@@ -664,7 +676,10 @@ class TestResolveLiteLLMCredentials:
         tenant_llm_service,
         monkeypatch,
     ):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         calls: list[dict[str, object]] = []
 
@@ -728,7 +743,10 @@ class TestResolveLiteLLMCredentials:
         tenant_llm_service,
         monkeypatch,
     ):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         calls: list[tuple[str, str]] = []
 
@@ -799,7 +817,10 @@ class TestResolveLiteLLMCredentials:
     ):
         import threading
 
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS, BedrockCredentialPayload
+        from agentflow_core.llm.providers.bedrock_access import (
+            BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BedrockCredentialPayload,
+        )
 
         target_ids = [f"bedrock/vendor.model-{index}" for index in range(16)]
         barrier = threading.Barrier(8)
@@ -851,7 +872,7 @@ class TestResolveLiteLLMCredentials:
             await tenant_llm_service.discover_tenant_bedrock_models("tenant-a", refresh=True)
 
     async def test_save_bedrock_credentials_requires_successful_model_discovery(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
+        from agentflow_core.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_AWS_CREDENTIALS
 
         tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(
             side_effect=ValueError("Bedrock model discovery failed for AWS credentials.")
@@ -869,7 +890,7 @@ class TestResolveLiteLLMCredentials:
             )
 
     async def test_save_bedrock_credentials_rejects_whitespace_structured_fields(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY
+        from agentflow_core.llm.providers.bedrock_access import BEDROCK_AUTH_MODE_API_KEY
 
         tenant_llm_service.discover_bedrock_models_from_payload = AsyncMock(return_value=[])
 
@@ -903,13 +924,13 @@ class TestResolveTenantApiKeyModuleLevel:
     """Test the module-level resolve_tenant_litellm_credentials() function."""
 
     async def test_litellm_credentials_forwards_explicit_credential_mode(self):
-        from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
+        from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials
 
         expected = ResolvedLiteLLMCredentials(params={"api_key": "sk-byo"}, billing_scope_kind="byo")
         mock_service = MagicMock()
         mock_service.resolve_litellm_credentials = AsyncMock(return_value=expected)
 
-        with patch("framework.tenant_models.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
+        with patch("agentflow_core.tenant_models.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
             resolved = await resolve_tenant_litellm_credentials(
                 "tenant-123",
                 "openai/gpt-5.4-mini",
@@ -935,7 +956,7 @@ class TestKeyCaching:
 
     @pytest.fixture
     def tenant_llm_service(self):
-        from framework.tenant_models.tenant_llm_service import TenantLLMService
+        from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
         svc = TenantLLMService()
         svc.secrets_manager = MagicMock()
@@ -1003,7 +1024,7 @@ class TestKeyCaching:
             )
         )
 
-        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
+        with patch("agentflow_core.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
@@ -1060,7 +1081,7 @@ class TestKeyCaching:
         tenant_llm_service._validate_model_list.assert_not_called()
 
     async def test_bedrock_rotation_without_allowed_models_preserves_existing_unavailable_id(self, tenant_llm_service):
-        from framework.llm.providers.bedrock_access import (
+        from agentflow_core.llm.providers.bedrock_access import (
             BEDROCK_AUTH_MODE_API_KEY,
             BedrockCredentialPayload,
             BedrockDiscoveredModel,
@@ -1154,7 +1175,7 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
-        from framework.utils.encryption import EncryptionService
+        from agentflow_core.utils.encryption import EncryptionService
 
         monkeypatch.setenv("ENCRYPTION_KEY", "3" * 64)
         cipher = EncryptionService()
@@ -1170,7 +1191,7 @@ class TestKeyCaching:
         )
         tenant_llm_service._validate_active_byo_policy_in_session = AsyncMock()
 
-        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
+        with patch("agentflow_core.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             saved = await tenant_llm_service.save_tenant_key(
                 "t1",
                 "openai",
@@ -1213,7 +1234,7 @@ class TestKeyCaching:
             )
         )
 
-        with patch("framework.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
+        with patch("agentflow_core.tenant_models.model_settings.get_database", AsyncMock(return_value=mock_db)):
             deleted = await tenant_llm_service.delete_tenant_key("t1", "cfg-uuid", "user-1")
 
         assert deleted is True
@@ -1269,7 +1290,7 @@ class TestAutoResolveTenantId:
 
     @staticmethod
     def _make_litellm_service():
-        from framework.llm.litellm_service import LiteLLMService
+        from agentflow_core.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4-mini"
@@ -1325,7 +1346,7 @@ class TestAutoResolveTenantId:
         assert [call.tenant_id for call in stopping_tenant_llm.model_calls] == ["explicit-tenant"]
 
     async def test_missing_tenant_is_rejected_before_model_policy_or_provider_access(self, fake_tenant_llm):
-        from framework.llm.litellm_service import LLMUsageAccountingError
+        from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
         svc = self._make_litellm_service()
         with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
@@ -1357,29 +1378,29 @@ class TestEmbedderErrorPropagation:
     @pytest.fixture(autouse=True)
     def _patch_provider_dispatch_attempt(self):
         with patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ):
             yield
 
     async def test_runtime_error_propagates_through_embed_documents(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("byok-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1388,23 +1409,23 @@ class TestEmbedderErrorPropagation:
             await embedder.embed_documents(["some text"])
 
     async def test_runtime_error_propagates_through_embed_query(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("byok-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'openai'"),
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1414,23 +1435,23 @@ class TestEmbedderErrorPropagation:
 
     async def test_non_runtime_error_wrapped_in_embed_documents(self):
         """Non-RuntimeError exceptions are caught and wrapped in RuntimeError."""
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("some-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1441,23 +1462,23 @@ class TestEmbedderErrorPropagation:
 
     async def test_non_runtime_error_wrapped_in_embed_query(self):
         """Non-RuntimeError in embed_query is caught and wrapped."""
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("some-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1479,18 +1500,18 @@ class TestRerankerErrorPropagation:
     @pytest.fixture(autouse=True)
     def _patch_provider_dispatch_attempt(self):
         with patch(
-            "framework.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ):
             yield
 
     def _make_documents(self, n: int = 3):
-        from framework.knowledge.document import Document
+        from agentflow_core.knowledge.document import Document
 
         return [Document(content=f"Document {i} content") for i in range(n)]
 
     async def test_runtime_error_propagates_through_rerank(self):
-        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+        from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
         docs = self._make_documents()
@@ -1498,16 +1519,16 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.admit_llm_request",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("No key for provider 'cohere'"),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -1518,8 +1539,8 @@ class TestRerankerErrorPropagation:
     @pytest.mark.usefixtures("reviewed_rerank_test_price")
     async def test_arerank_failure_raises(self):
         """Reranker API failures propagate so misconfigured rerank models surface."""
-        from framework.knowledge.rerankers import litellm_reranker as reranker_module
-        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+        from agentflow_core.knowledge.rerankers import litellm_reranker as reranker_module
+        from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0", top_n=2)
         docs = self._make_documents(5)
@@ -1528,16 +1549,16 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.admit_llm_request",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
@@ -1568,11 +1589,11 @@ class TestBudgetGating:
     def _patch_provider_dispatch_attempt(self):
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+                "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
                 new=AsyncMock(return_value=None),
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.arm_provider_dispatch_accounting",
                 new=AsyncMock(return_value=None),
             ),
         ):
@@ -1593,12 +1614,12 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_identity,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -1606,7 +1627,7 @@ class TestBudgetGating:
             yield
 
     async def test_embed_documents_calls_budget_check(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("budget-tenant")
@@ -1616,25 +1637,25 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+                "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+                "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
                 new_callable=AsyncMock,
                 return_value=mock_embedding_response,
             ),
@@ -1643,7 +1664,7 @@ class TestBudgetGating:
             mock_budget.assert_awaited_once_with("budget-tenant")
 
     async def test_embed_query_calls_budget_check(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("budget-tenant")
@@ -1653,25 +1674,25 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+                "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+                "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
                 new_callable=AsyncMock,
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+                "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
                 new_callable=AsyncMock,
                 return_value=mock_embedding_response,
             ),
@@ -1682,8 +1703,8 @@ class TestBudgetGating:
     async def test_rerank_calls_budget_check(self):
         from litellm.types.rerank import RerankResponse
 
-        from framework.knowledge.document import Document
-        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+        from agentflow_core.knowledge.document import Document
+        from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-v4.0-fast")
         docs = [Document(content="doc 1"), Document(content="doc 2")]
@@ -1697,21 +1718,21 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.admit_llm_request",
                 new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
                 new_callable=AsyncMock,
                 return_value=_TEST_CREDENTIALS,
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.record_llm_usage_event",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.record_llm_usage_event",
                 new=AsyncMock(return_value=True),
             ),
             patch("litellm.arerank", new_callable=AsyncMock, return_value=mock_rerank_response),
@@ -1720,14 +1741,14 @@ class TestBudgetGating:
             mock_budget.assert_awaited_once_with("budget-tenant")
 
     async def test_budget_exceeded_propagates_through_embed_documents(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("over-budget-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1736,18 +1757,18 @@ class TestBudgetGating:
             await embedder.embed_documents(["test"])
 
     async def test_budget_exceeded_propagates_through_embed_query(self):
-        from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+        from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
         embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
         current_tenant_id.set("over-budget-tenant")
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+                "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
                 new=AsyncMock(return_value=_TEST_CREDENTIALS),
             ),
             patch(
-                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1756,8 +1777,8 @@ class TestBudgetGating:
             await embedder.embed_query("test")
 
     async def test_budget_exceeded_propagates_through_rerank(self):
-        from framework.knowledge.document import Document
-        from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+        from agentflow_core.knowledge.document import Document
+        from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker
 
         reranker = LiteLLMReranker(model="cohere/rerank-english-v3.0")
         docs = [Document(content="doc")]
@@ -1765,12 +1786,12 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.resolve_tenant_model",
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                "agentflow_core.knowledge.rerankers.litellm_reranker.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1788,7 +1809,7 @@ class TestSingleton:
     """Verify get_tenant_llm_service returns the same instance."""
 
     def test_singleton_returns_same_instance(self):
-        import framework.tenant_models.tenant_llm_service as mod
+        import agentflow_core.tenant_models.tenant_llm_service as mod
 
         # Reset the cached singleton so the test is hermetic.
         mod.get_tenant_llm_service.cache_clear()
@@ -1804,9 +1825,9 @@ class TestSingleton:
 def reviewed_rerank_test_price(monkeypatch):
     from decimal import Decimal
 
-    from framework.llm import operation_catalog
-    from framework.llm.billing import code_pricing
-    from framework.llm.operation_catalog import OperationPrice
+    from agentflow_core.llm import operation_catalog
+    from agentflow_core.llm.billing import code_pricing
+    from agentflow_core.llm.operation_catalog import OperationPrice
 
     prices = {
         **operation_catalog.OPERATION_PRICES,

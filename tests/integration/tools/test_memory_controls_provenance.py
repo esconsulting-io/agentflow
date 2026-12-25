@@ -10,23 +10,23 @@ import pytest
 from sqlalchemy import event
 
 from agentflow_core._migration_imports import migration_imports
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.execution.request_preparation import _isolate_evaluation_settings, build_request_context
-from framework.execution.scoped_runtime import effective_memory_policy
-from framework.first_party.builtins.read_conversation import read_conversation
-from framework.first_party.builtins.search_past_conversations import search_past_conversations
-from framework.memory.provenance import accessible_memory_sources
-from framework.memory.sleep_time import _memory_learning_enabled
-from framework.memory_policy import MemoryPolicy
-from framework.models.settings_patch import SettingsPatch
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
-from framework.settings.settings_service import SettingsService
-from framework.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory, save_memory
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context
+from agentflow_core.execution.request_preparation import _isolate_evaluation_settings, build_request_context
+from agentflow_core.execution.scoped_runtime import effective_memory_policy
+from agentflow_core.first_party.builtins.read_conversation import read_conversation
+from agentflow_core.first_party.builtins.search_past_conversations import search_past_conversations
+from agentflow_core.memory.provenance import accessible_memory_sources
+from agentflow_core.memory.sleep_time import _memory_learning_enabled
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.settings.settings_service import SettingsService
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result
-from tools.memory.memory_tools import recall_memory, save_memory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 

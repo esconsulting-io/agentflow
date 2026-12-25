@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import conversations
-from framework.dataset_store import DatasetNotDeclaredError, DatasetSourceMismatchError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.dataset_store import DatasetNotDeclaredError, DatasetSourceMismatchError
 from tests.fixtures.principals import authenticated_principal_fixture
 
 CACHE_ID = "cr_123456789abc"

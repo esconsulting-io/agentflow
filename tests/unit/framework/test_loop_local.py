@@ -6,7 +6,7 @@ import asyncio
 import gc
 import weakref
 
-from framework.utils.loop_local import LoopKeyed, LoopLocal
+from agentflow_core.utils.loop_local import LoopKeyed, LoopLocal
 
 
 def _in_new_loop(coroutine_factory):

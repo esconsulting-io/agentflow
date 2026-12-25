@@ -10,26 +10,26 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.manifests import tools as manifest_tools
-from framework.agent_tool_requirements import (
+from agentflow_core.agent_tool_requirements import (
     REQUIREMENT_CONFIG_KEY,
     USER_DISABLED_CONFIG_KEY,
     sync_agent_tool_requirements,
 )
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.endpoints.manifests import tools as manifest_tools
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import close_database, get_database
-from framework.models.agent_models import AgentConfig
-from framework.tool_catalog import KB_CAPABILITY_TOOL_NAMES
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import close_database, get_database
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tool_catalog import KB_CAPABILITY_TOOL_NAMES
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
@@ -129,10 +129,10 @@ async def _delete_lifecycle_state(db, *, agent_id: str, kb_id: str) -> None:
 async def _fresh_db_with_kb_tools(requires_database):
     await close_database()
     for module in (
-        "tools.internal.retrieval",
-        "framework.first_party.builtins.attachment_reads",
-        "tools.knowledge.read_kb_document",
-        "tools.attachments.view_file",
+        "agentflow_core.bundled.tools.internal.retrieval",
+        "agentflow_core.first_party.builtins.attachment_reads",
+        "agentflow_core.bundled.tools.knowledge.read_kb_document",
+        "agentflow_core.bundled.tools.attachments.view_file",
     ):
         importlib.import_module(module)
     await tenant_tools.ensure_system_tools_synced_to_db(await get_database())
@@ -203,7 +203,7 @@ async def test_kb_pause_restores_implicit_tools_without_changing_saved_owners(
 
 
 async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecycle_state):
-    from framework.agent_tool_requirements import RequiredToolError
+    from agentflow_core.agent_tool_requirements import RequiredToolError
 
     db, state = lifecycle_state
     await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
@@ -237,8 +237,8 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
     from datetime import datetime, timedelta, timezone
     from unittest.mock import AsyncMock
 
-    from framework.execution.runtime_sessions import issue_runtime_snapshot_in_session
-    from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
+    from agentflow_core.execution.runtime_sessions import issue_runtime_snapshot_in_session
+    from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
 
     db, state = lifecycle_state
     if independent_search:
@@ -287,18 +287,18 @@ async def test_kb_deletion_revokes_implicit_tools_and_only_its_binding_snapshots
                 )
             await session.commit()
         monkeypatch.setattr(
-            "framework.storage.s3_service.get_s3_service",
+            "agentflow_core.storage.s3_service.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
         monkeypatch.setattr(
-            "framework.batch.kb_purge.get_s3_service",
+            "agentflow_core.batch.kb_purge.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
         monkeypatch.setattr(
-            "framework.batch.kb_object_purge.get_s3_service",
+            "agentflow_core.batch.kb_object_purge.get_s3_service",
             lambda _tenant: SimpleNamespace(purge_kb_files=AsyncMock()),
         )
-        monkeypatch.setattr("framework.batch.kb_purge.cleanup_kb_data", AsyncMock())
+        monkeypatch.setattr("agentflow_core.batch.kb_purge.cleanup_kb_data", AsyncMock())
         if inactive:
             await AgentCatalogStore(db).update_agent(state.agent_id, {"is_active": False})
         result = await delete_kb_resources_by_identity(
@@ -346,7 +346,7 @@ async def test_kb_removal_waits_for_new_assignment_before_revoking_tools(lifecyc
 
     from sqlalchemy import event
 
-    from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state
+    from agentflow_core.knowledge_bases.kb_lifecycle import _delete_kb_database_state
 
     db, state = lifecycle_state
     requested = asyncio.Event()
@@ -396,8 +396,8 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
 
     from sqlalchemy import event
 
-    import framework.catalog_authoring.resource_assignments as assignments
-    from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state
+    import agentflow_core.catalog_authoring.resource_assignments as assignments
+    from agentflow_core.knowledge_bases.kb_lifecycle import _delete_kb_database_state
 
     db, state = lifecycle_state
     await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)
@@ -449,7 +449,7 @@ async def test_kb_delete_locks_owner_before_junction_writes_during_unassignment(
 
 @pytest.mark.asyncio
 async def test_kb_runtime_tools_follow_explicit_scope(lifecycle_state):
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
     db, state = lifecycle_state
     await AgentCatalogStore(db).assign_knowledge_base(state.agent_id, state.kb_id)

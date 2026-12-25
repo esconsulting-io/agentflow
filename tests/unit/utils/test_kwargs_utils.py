@@ -8,8 +8,8 @@ including the LLM override projection.
 from pydantic import BaseModel
 import pytest
 
-from framework.llm.reasoning import ReasoningConfig
-from framework.utils.kwargs_utils import (
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_continuation_ids,
 )

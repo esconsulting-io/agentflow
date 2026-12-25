@@ -15,39 +15,39 @@ import pytest
 from redis.asyncio import Redis
 import sqlalchemy as sa
 
-from app.endpoints import approval as approval_api
-from config import settings
-from framework.agents.agent import Agent
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
-from framework.cancellation import active_calls
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import ToolModel
-from framework.execution import dispatch_wait_queries
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.models.agent_models import AgentConfig
-from framework.models.approval_models import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app.endpoints import approval as approval_api
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch.job_store import fail_queued_job_if_generation, get_status, parse_job_metadata
+from agentflow_core.cancellation import active_calls
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.config import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import ToolModel
+from agentflow_core.execution import dispatch_wait_queries
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalPermissionError,
     ApprovalStatus,
     RequiredApproval,
 )
-from framework.models.executable import ExecutionContext
-from framework.tools import approval_manager
-from framework.tools.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
-from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
-from framework.tools.tool import Tool
-from framework.utils.redis_pool import close_shared_redis
-from framework.workers.background_execution import process_tool_job
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools import approval_manager
+from agentflow_core.tools.approval_manager import get_approval_manager, queue_resolved_dispatch_waits
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.redis_pool import close_shared_redis
+from agentflow_core.workers.background_execution import process_tool_job
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.prerequisites import require_binary
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -113,7 +113,7 @@ async def _dispatch(monkeypatch, tenant, *, with_evidence=False):
     # This journey owns approval dispatch through its terminal tool receipt.
     # Keep the real root-notice outbox intent; its separate root model turn is
     # qualified by the background-completion journeys.
-    monkeypatch.setattr("framework.workers.background_execution.schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr("agentflow_core.workers.background_execution.schedule_outbox_apply", lambda *_args: None)
     configure_test_internal_proxy(monkeypatch)
     monkeypatch.setattr(settings.settings, "AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED", True)
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id(f"approval-owner-{uuid4().hex}"))

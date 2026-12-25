@@ -5,7 +5,7 @@ import uuid
 from pydantic import ValidationError
 import pytest
 
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.contracts import ScopeRef, ScopeWriteRequest
 
 
 @pytest.mark.parametrize("related_id", ["", " padded "])

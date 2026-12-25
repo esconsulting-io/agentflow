@@ -265,7 +265,7 @@ cannot consume a scan slot. A claimed row is skipped and never stolen; claim
 reconciliation owns those.
 
 That predicate lives once, as `_CLAIMABLE_WORK` in
-`framework/maintenance_progress.py`, and is composed into all three places
+`agentflow_core/maintenance_progress.py`, and is composed into all three places
 that ask whether maintenance is pending: the `claim_maintenance` update, the
 post-run `has_claimable_maintenance` wake-up check, and this scan. The scan
 therefore cannot offer a conversation whose claim would immediately be refused,

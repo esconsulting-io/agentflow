@@ -6,8 +6,8 @@ import os
 import pytest
 from sqlalchemy import text
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

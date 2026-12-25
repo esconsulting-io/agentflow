@@ -13,14 +13,14 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.connections.key_provider import get_key_provider
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.workspace_keys import (
     WorkspaceApiKeyUnavailable,
     list_integration_statuses,
     resolve_tenant_workspace_api_key,
 )
-from framework.slack.app_provisioning import SlackAppProvisioningService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.slack.app_provisioning import SlackAppProvisioningService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import canonical_test_user_id
 

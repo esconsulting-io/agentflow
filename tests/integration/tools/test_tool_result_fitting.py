@@ -22,35 +22,35 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import MemoryMutationData
-from framework.database.connection import get_database, resolved_tenant_name, set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.memory.store import MemoryStore
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import EventType, ExecutionContext
-from framework.tool_results.response_content import format_tool_response_content
-from framework.tool_results.result_bounding import (
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import MemoryMutationData
+from agentflow_core.database.connection import get_database, resolved_tenant_name, set_current_tenant
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.tool_results.result_bounding import (
     SEARCH_MATCHED_VALUES_CHARS,
     count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.memory.memory_tools import recall_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -64,7 +64,9 @@ BUDGET = 2_000
 
 @pytest.fixture(autouse=True)
 def _small_result_budget(monkeypatch):
-    monkeypatch.setattr("framework.tool_results.result_bounding.get_model_context_window", lambda _model: BUDGET * 10)
+    monkeypatch.setattr(
+        "agentflow_core.tool_results.result_bounding.get_model_context_window", lambda _model: BUDGET * 10
+    )
 
 
 class _Executed:

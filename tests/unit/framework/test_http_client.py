@@ -11,10 +11,10 @@ from urllib.parse import urlparse
 import httpx
 import pytest
 
-from framework.llm import http_client
-from framework.llm.llm_clock import LLMClock, use_llm_clock_for_testing
-from framework.llm.providers import litellm_transport
-from framework.utils import http_client as owned_http
+from agentflow_core.llm import http_client
+from agentflow_core.llm.llm_clock import LLMClock, use_llm_clock_for_testing
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.utils import http_client as owned_http
 
 
 @pytest.fixture(autouse=True)
@@ -440,7 +440,7 @@ def test_generic_chat_path_warns_when_handler_falls_back_to_litellm(monkeypatch)
 
 
 def test_metadata_only_provider_chunk_is_not_first_token():
-    from framework.llm.stream_protocol import _chunk_has_model_payload
+    from agentflow_core.llm.stream_protocol import _chunk_has_model_payload
 
     assert not _chunk_has_model_payload(
         SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(role="assistant", content=None))])
@@ -571,7 +571,7 @@ async def test_concurrent_captures_do_not_cross_contaminate():
 def test_provider_open_timing_splits_local_work_from_provider_wait():
     """The split is what decides where to optimize, so it must be arithmetic,
     not a guess: pre-dispatch is ours to fix, provider TTFB is not."""
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     started = 100.0
     span: dict = {"_started_perf": started}
@@ -597,7 +597,7 @@ def test_provider_open_timing_splits_local_work_from_provider_wait():
 
 def test_provider_open_timing_omits_unmeasured_legs():
     """A hook that never fired must read as unknown, never as zero."""
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     started = 100.0
     span: dict = {"_started_perf": started}
@@ -612,7 +612,7 @@ def test_provider_open_timing_omits_unmeasured_legs():
 
 def test_provider_open_timing_is_a_noop_without_a_span():
     """Non-diagnostic requests must not pay for, or crash on, the split."""
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     litellm_service._record_provider_open_timing(None, {"dispatched_at": 1.0, "headers_at": 2.0})
 
@@ -632,10 +632,10 @@ def test_transport_debug_uses_accepted_startup_setting_not_later_environment(mon
 
 @pytest.mark.parametrize("operation", ["chat", "responses", "rerank"])
 async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(monkeypatch, operation):
-    from config.settings import LITELLM_TIMEOUT
-    from framework.llm.litellm_service import LiteLLMService
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.selection import chat_adapter_for_model
+    from agentflow_core.config.settings import LITELLM_TIMEOUT
+    from agentflow_core.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.selection import chat_adapter_for_model
 
     LiteLLMService()
     assert http_client.shared_http_pool.client is None
@@ -735,8 +735,8 @@ async def test_sdk_dispatch_configures_transport_and_reuses_native_first_pool(mo
 
 
 async def test_startup_prewarm_creates_the_native_pool_without_an_sdk_handler(monkeypatch):
-    from app.lifespan import _prewarm_llm_providers
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.app.lifespan import _prewarm_llm_providers
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     sent = []
 

@@ -157,9 +157,9 @@ services:
       - -c
       - |
         if [ "$$UVICORN_RELOAD" = "false" ]; then
-          exec python -m uvicorn main:app --host 0.0.0.0 --port 8000
+          exec python -m uvicorn agentflow_core.main:app --host 0.0.0.0 --port 8000
         else
-          exec python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+          exec python -m uvicorn agentflow_core.main:app --host 0.0.0.0 --port 8000 --reload
         fi
     volumes:
       # Mount source code for hot reload
@@ -284,7 +284,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["python", "scripts/migrate_tenants.py"]
+    command: ["python", "agentflow_core/scripts/migrate_tenants.py"]
     restart: "no"
 
   # Optional: Nginx reverse proxy for production

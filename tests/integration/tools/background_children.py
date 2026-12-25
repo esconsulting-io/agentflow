@@ -32,30 +32,30 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.agent_catalog import shared_registry
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.batch.job_store import create_job, get_results, get_status, is_terminal_async_job_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget import funder_runtime
-from framework.budget.funder_authority import FunderRedisAuthority
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.errors import DatabaseBusyError
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.job_admission import JobMetadata
-from framework.models.executable import EventType
-from framework.security.redaction import redact_value
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.batch.job_store import create_job, get_results, get_status, is_terminal_async_job_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.funder_authority import FunderRedisAuthority
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.executable import EventType
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import set_full_context_fixture
 from tests.fixtures.process_settings import configure_process_settings

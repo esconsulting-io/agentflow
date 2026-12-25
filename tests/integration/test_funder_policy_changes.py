@@ -5,14 +5,14 @@ from decimal import Decimal
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_policy_changes import (
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_policy_changes import (
     deliver_due_policy_changes,
     deliver_funder_policy_change,
     prepare_funder_policy_change_in_session,
     prepare_template_cap_changes_in_session,
 )
-from framework.budget.funder_rebuild import rebuild_funder
+from agentflow_core.budget.funder_rebuild import rebuild_funder
 from tests.integration.test_funder_recovery import enroll, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -83,7 +83,7 @@ async def test_worker_finishes_interrupted_cap_change_without_manual_retry(monke
         assert await deliver_due_policy_changes(sessions, authority) == {"applied": 1}
         assert await deliver_due_policy_changes(sessions, authority) == {}
         async with sessions() as session:
-            from framework.budget.funder_delivery import fence_from_row
+            from agentflow_core.budget.funder_delivery import fence_from_row
 
             row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
         state = await authority.read(fence_from_row(row))
@@ -103,7 +103,7 @@ async def test_policy_worker_recovers_missing_redis_after_owner_expires(monkeypa
         assert await deliver_due_policy_changes(sessions, authority) == {"checkpointed": 1}
         assert await deliver_due_policy_changes(sessions, authority) == {"applied": 1}
         async with sessions() as session:
-            from framework.budget.funder_delivery import fence_from_row
+            from agentflow_core.budget.funder_delivery import fence_from_row
 
             row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
             assert await session.scalar(sa.text("SELECT applied_at IS NOT NULL FROM funder_policy_changes"))

@@ -1,13 +1,13 @@
 ---
 description: Knowledge base system, RAG pipeline, vector storage, and document processing
-globs: ["framework/knowledge/**", "knowledge_bases/**", "app/endpoints/knowledge_bases/**", "tools/knowledge/**", "tests/**/knowledge/**"]
-paths: ["framework/knowledge/**", "knowledge_bases/**", "app/endpoints/knowledge_bases/**", "tools/knowledge/**", "tests/**/knowledge/**"]
+globs: ["agentflow_core/knowledge/**", "agentflow_core/bundled/knowledge_bases/**", "agentflow_core/app/endpoints/knowledge_bases/**", "agentflow_core/bundled/tools/knowledge/**", "tests/**/knowledge/**"]
+paths: ["agentflow_core/knowledge/**", "agentflow_core/bundled/knowledge_bases/**", "agentflow_core/app/endpoints/knowledge_bases/**", "agentflow_core/bundled/tools/knowledge/**", "tests/**/knowledge/**"]
 alwaysApply: false
 ---
 # Knowledge Bases
 
 ## Architecture
-Advanced RAG system under `framework/knowledge/`.
+Advanced RAG system under `agentflow_core/knowledge/`.
 
 ### Core Components
 - `knowledge_base.py` — core KB implementation (~1748 lines)
@@ -38,7 +38,7 @@ chunk index matches. Do not use content hashes, text similarity or document meta
 
 ### Subdirectories
 ```
-framework/knowledge/
+agentflow_core/knowledge/
   base/           # Document model, base processor
   embedders/      # Multi-model embedding support
   enrichment/     # Content enrichment models
@@ -53,7 +53,7 @@ framework/knowledge/
 
 ## Vector Database
 **PGVector only** — the sole production vector store:
-- `framework/knowledge/vectordb/pgvector_db.py` (~1525 lines)
+- `agentflow_core/knowledge/vectordb/pgvector_db.py` (~1525 lines)
 - PostgreSQL with PGVector extension
 - ACID compliance, integrated with tenant databases
 - FAISS is in requirements as a fallback dependency but has no vectordb backend implementation
@@ -192,7 +192,7 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 
 ## API Endpoints
 
-### Knowledge Base Sub-Package (`app/endpoints/knowledge_bases/`)
+### Knowledge Base Sub-Package (`agentflow_core/app/endpoints/knowledge_bases/`)
 21 Python modules:
 - **CRUD**: list, create, delete, details, get
 - **Content**: update files, browse, files listing, file metadata
@@ -201,7 +201,7 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 - **Config**: filter, settings
 
 ### Agent-Scoped
-- `app/endpoints/knowledge_bases_catalog.py` — `GET /agents/{agent_id}/knowledge-bases`, `PUT` / `DELETE /agents/{agent_id}/knowledge-bases/{knowledge_base_id}` (built by `agent_assignment_router`)
+- `agentflow_core/app/endpoints/knowledge_bases_catalog.py` — `GET /agents/{agent_id}/knowledge-bases`, `PUT` / `DELETE /agents/{agent_id}/knowledge-bases/{knowledge_base_id}` (built by `agent_assignment_router`)
 - Agent runtime `knowledge_bases` requests are checked twice before retrieval: every requested KB must be assigned
   to the agent, and the caller must pass the same owner/public/admin read policy as direct KB reads.
 
@@ -224,11 +224,11 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
   strings retain their offsets and compare lexically; no timezone or calendar-day interpretation is implicit.
   Array/object operands, nonfinite numbers, malformed operators and invalid fields are rejected. Metadata discovery
   marks unsupported field names unavailable and offers calendar-date controls only for canonical ISO date samples.
-  `framework/knowledge/metadata_filters.py` owns validation, memory evaluation and SQL compilation. Filters run before
+  `agentflow_core/knowledge/metadata_filters.py` owns validation, memory evaluation and SQL compilation. Filters run before
   ranking and LIMIT; `tests/integration/knowledge/test_metadata_typed_filters.py` proves exact stored chunk identities.
 
 - `alpha` is the semantic weight in hybrid fusion (0 = keyword only, 1 = semantic only).
-- Agent runs read KBs through `framework/knowledge/run_access.py`: `retrieval`, `read_kb_document`, `view_file`,
+- Agent runs read KBs through `agentflow_core/knowledge/run_access.py`: `retrieval`, `read_kb_document`, `view_file`,
   and KB mentions share one read policy. The `retrieval` tool uses the agent’s `kb_retrieval_options` defaults.
 - KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.
 - KB catalog `search` query text is escaped for literal substring matching of `%`, `_`, and `\`.
@@ -237,12 +237,12 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
 
 ## Storage
 - **Runtime**: `uploads/knowledge_bases/` — persistent KB data and artifacts
-- **System KBs**: registered in `framework/knowledge/system_kbs.py` and synced per tenant via `framework/bootstrap/tenant_bootstrap.py`
-- **Manifest**: `framework/knowledge/kb_persistence.py`
+- **System KBs**: registered in `agentflow_core/knowledge/system_kbs.py` and synced per tenant via `agentflow_core/bootstrap/tenant_bootstrap.py`
+- **Manifest**: `agentflow_core/knowledge/kb_persistence.py`
 
 ## Configuration
-- `config/search_defaults.yaml` — default search parameters
-- `config/chunking_defaults.yaml` — text segmentation settings
+- `agentflow_core/config/search_defaults.yaml` — default search parameters
+- `agentflow_core/config/chunking_defaults.yaml` — text segmentation settings
 
 ## Query Processing
 - **Query processing**: `query_processing.py` — rewrite, HyDE and multi-query expansion; one path for the retrieval tool and the search endpoints; a failing step fails the search

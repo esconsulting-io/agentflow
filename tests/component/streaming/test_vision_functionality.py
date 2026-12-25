@@ -2,8 +2,8 @@
 
 import pytest
 
-from framework.document_parsing.image_reader import ImageMetadata, detail_for_image, get_image_mime_type
-from framework.llm.model_registry import (
+from agentflow_core.document_parsing.image_reader import ImageMetadata, detail_for_image, get_image_mime_type
+from agentflow_core.llm.model_registry import (
     get_supported_model_ids,
     supports_vision,
 )

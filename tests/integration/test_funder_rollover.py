@@ -6,11 +6,11 @@ from decimal import Decimal
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.funder_rollover import roll_over_due_funders
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_delivery import fence_from_row
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.funder_rollover import roll_over_due_funders
+from agentflow_core.config import settings as config
 from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

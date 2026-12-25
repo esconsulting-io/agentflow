@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

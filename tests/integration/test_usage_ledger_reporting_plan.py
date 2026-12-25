@@ -10,11 +10,11 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-import app.endpoints.usage as usage_endpoint
-from framework.billing.usage_rows import usage_rows_cte
-from framework.budget.contributions import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
+import agentflow_core.app.endpoints.usage as usage_endpoint
+from agentflow_core.billing.usage_rows import usage_rows_cte
+from agentflow_core.budget.contributions import BudgetReportingEntitlement, get_budget_reporting_entitlement_provider
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.integration

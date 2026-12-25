@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from framework.skills.draft import SkillDraftContent, parse_skill_import
+from agentflow_core.skills.draft import SkillDraftContent, parse_skill_import
 
 
 def test_parse_skill_directory_preserves_nested_support_files() -> None:

@@ -18,8 +18,8 @@ from uuid import uuid4
 
 import pytest
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.execution_contract import AGENT_CHAT_ORIGIN_TYPE
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [

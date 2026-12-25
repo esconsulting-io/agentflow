@@ -26,23 +26,23 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import text
 
-from config import agent_identity
-from framework.agents.configuration_service import (
+from agentflow_core.agents.configuration_service import (
     AgentConfigurationService,
     InvalidToolAssignmentsError,
     validate_artifact_ids,
     validate_skill_ids,
     validate_tool_ids,
 )
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.memory_policy import MemoryPolicy
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.config import agent_identity
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.memory_policy import MemoryPolicy
 from tests.fixtures.agent_assignments import update_agent_configuration
 
 pytestmark = [
@@ -53,7 +53,7 @@ pytestmark = [
 
 
 async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch) -> None:
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     validate_model = AsyncMock()
     monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)
@@ -331,8 +331,8 @@ async def test_main_agent_configuration_is_editable_but_always_available(monkeyp
 
 
 async def test_non_main_system_subagent_can_change_parents() -> None:
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.sub_agent import SubAgent
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.sub_agent import SubAgent
 
     class HandoffSystemSubAgent(SubAgent):
         pass
@@ -376,14 +376,14 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
     processing_tool_catalog,
 ) -> None:
     """Adoption keeps tested private prompt/policy/delegation settings and explicit selection."""
-    from framework.database.migration_models import (
+    from agentflow_core.database.migration_models import (
         AgentArtifacts,
         AgentSubagents,
         AgentTools,
         PromptBlock,
         PromptConfig,
     )
-    from framework.guardrails.constants import PII_GUARDRAIL_ID
+    from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID
 
     db = await get_database()
     suffix = uuid4().hex
@@ -475,7 +475,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             )
             await session.commit()
         source = await AgentDefinitionStore(db).get_agent(parent_id)
-        from framework.catalog.evaluation_config_integrity import configuration_fingerprint
+        from agentflow_core.catalog.evaluation_config_integrity import configuration_fingerprint
 
         source_fingerprint = await configuration_fingerprint(parent_id, "clone-test")
         stale_name = f"StaleClone{suffix}"
@@ -630,7 +630,7 @@ async def test_clone_rejects_hidden_resources_without_an_active_available_source
     resource_kind: str, invalid_state: str
 ) -> None:
     """Cloning cannot grant hidden resources absent from its source's active runtime selection."""
-    from framework.database.migration_models import AgentArtifacts, AgentTools
+    from agentflow_core.database.migration_models import AgentArtifacts, AgentTools
 
     db = await get_database()
     suffix = uuid4().hex

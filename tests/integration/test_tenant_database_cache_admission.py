@@ -8,10 +8,10 @@ import uuid
 
 import pytest_asyncio
 
-from framework.database import connection
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.workers.outbox_worker import poll_tenant
+from agentflow_core.database import connection
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.workers.outbox_worker import poll_tenant
 from tests.fixtures.session_database import clone_migrated_tenant
 
 _TENANT_PREFIX = "cache-admission-"

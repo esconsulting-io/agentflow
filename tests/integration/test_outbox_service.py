@@ -27,19 +27,19 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.child_message_wake_jobs import child_message_wake_job_id
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.migration_models import Agent, Conversation
-from framework.database.outbox_contract import (
+from agentflow_core.agents.child_message_wake_jobs import child_message_wake_job_id
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.database.outbox_contract import (
     HANDLER_RECORD_LLM_USAGE,
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     TerminalOutboxError,
 )
-from framework.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
-from framework.outbox_service import (
+from agentflow_core.execution.runtime_partition import current_personal_scope_partition, current_runtime_scope_partition
+from agentflow_core.outbox_service import (
     _handlers,
     drain_outbox,
     enqueue_outbox,
@@ -141,7 +141,7 @@ class TestEnqueue:
 
     @pytest.mark.asyncio
     async def test_inline_apply_uses_stored_handler_and_payload(self):
-        from framework.outbox_service import _apply_with_claim
+        from agentflow_core.outbox_service import _apply_with_claim
 
         applied = []
 
@@ -352,11 +352,11 @@ class TestDrainOutbox:
     async def test_legacy_child_message_wake_drains_into_a_part_id_only_job(self, monkeypatch, scope_partition_key):
         """Fails if an intent persisted with message text and seq is lost, copies the text into its job,
         or runs its wake outside the conversation's durable partition."""
-        from framework import outbox_service
-        from framework.agents import child_message_wake_jobs
-        from framework.budget.providers import tenant_budget_context
-        from framework.workers.agent_jobs import process_async_job
-        from framework.workers.batch_worker import _request_payload_from_job
+        from agentflow_core import outbox_service
+        from agentflow_core.agents import child_message_wake_jobs
+        from agentflow_core.budget.providers import tenant_budget_context
+        from agentflow_core.workers.agent_jobs import process_async_job
+        from agentflow_core.workers.batch_worker import _request_payload_from_job
 
         def _capture_post_commit(coro, **_kwargs):
             coro.close()
@@ -441,7 +441,7 @@ class TestDrainOutbox:
                 assert current_personal_scope_partition() == scope_partition_key
                 return "completed"
 
-            monkeypatch.setattr("config.settings.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+            monkeypatch.setattr("agentflow_core.config.settings.settings.RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
             wake_parent = AsyncMock(side_effect=_wake_parent_in_conversation_partition)
             monkeypatch.setattr(child_message_wake_jobs, "wake_parent_with_child_message", wake_parent)
             # The batch worker runs each job inside its tick's tenant_context; the job clears context on exit.
@@ -504,10 +504,10 @@ def protected_writer():
 
 
 async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
-    from framework import outbox_service, request_capture
-    from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-    from framework.execution.recording import ExecutionService
-    from framework.execution_contract import (
+    from agentflow_core import outbox_service, request_capture
+    from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution_contract import (
         HANDLER_COMPLETE_EXECUTION_PART,
         HANDLER_RECORD_AGENT_REASONING_SEGMENT,
         HANDLER_RECORD_AGENT_TEXT_SEGMENT,
@@ -551,8 +551,8 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
             root_call_id=writer.call_id,
             seq=0,
         )
-        from app.endpoints.direct_runs import _complete_direct_tool_execution_part
-        from framework.utils.datetime_utils import utc_now_aware
+        from agentflow_core.app.endpoints.direct_runs import _complete_direct_tool_execution_part
+        from agentflow_core.utils.datetime_utils import utc_now_aware
         from tests.fixtures.principals import set_full_context_fixture
 
         set_full_context_fixture(None, get_current_tenant(), writer.user_id)
@@ -609,8 +609,8 @@ async def _queue_protected_intent(writer, kind, monkeypatch, *, seq=1):
 async def test_protected_intent_survives_its_real_normal_settlement(
     protected_writer, monkeypatch, producer, kind, outcome
 ):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
 
     terminal_outcome = "failed" if outcome == "unexpected" else outcome
     if producer == "root":
@@ -618,16 +618,16 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
             await ConversationService.finalize_run(writer.run_id, status=outcome)
     else:
-        from framework.batch.job_store import BatchJobDeletionConflict, create_job, delete_job, get_job
-        from framework.cancellation import wait_for_call_inactive
-        from framework.context.call_registration import register_call
-        from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
-        from framework.database.job_control.job_identity import sub_agent_async_job_id
-        from framework.database.job_control.root_turn_authority import current_root_turn
-        from framework.execution.recording import ExecutionService
-        from framework.job_admission import JobMetadata
-        from framework.models.executable import Event, EventType
-        from framework.workers.background_execution import _execute_background_job
+        from agentflow_core.batch.job_store import BatchJobDeletionConflict, create_job, delete_job, get_job
+        from agentflow_core.cancellation import wait_for_call_inactive
+        from agentflow_core.context.call_registration import register_call
+        from agentflow_core.database.job_control.job_claim import BatchJobOwnership, current_job_claim, job_claim_scope
+        from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+        from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+        from agentflow_core.execution.recording import ExecutionService
+        from agentflow_core.job_admission import JobMetadata
+        from agentflow_core.models.executable import Event, EventType
+        from agentflow_core.workers.background_execution import _execute_background_job
         from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
         async with protected_writer() as root:
@@ -676,7 +676,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             claim_ready: asyncio.Future[BatchJobOwnership] = asyncio.get_running_loop().create_future()
 
             async def produce_output():
-                from framework.models.executable import reserve_owned_seq_block
+                from agentflow_core.models.executable import reserve_owned_seq_block
 
                 set_full_context_fixture(None, tenant_id, writer.user_id, auth_principal=principal)
                 # Inherit the genuine lease while live, without rebinding it after release.
@@ -732,7 +732,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
             )
 
         if outcome == "save_failed":
-            from framework.workers import background_execution as processor
+            from agentflow_core.workers import background_execution as processor
 
             save_results = processor.save_results
 
@@ -757,7 +757,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         row_id, target = emitted[0]
         settled = await get_job(job_id)
         if outcome == "save_failed":
-            from framework.batch.job_store import get_results
+            from agentflow_core.batch.job_store import get_results
 
             assert settled["status"] == "processing" and settled["lease_expires_at"] is not None
             (phase,) = settled["metadata"]["_writer_intents"].values()
@@ -790,7 +790,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         assert response is not None and response.status == terminal_outcome
         assert "terminal_outcome" not in response.extra_metadata
         if outcome == "unexpected":
-            from framework.batch.job_store import get_results
+            from agentflow_core.batch.job_store import get_results
 
             expected_error = {"error_type": "LookupError", "error_message": "Provider failed with api_key=[REDACTED]"}
             assert response.output_data == expected_error
@@ -801,7 +801,7 @@ async def test_protected_intent_survives_its_real_normal_settlement(
         if outcome == "completed":
             assert response.output_data == {"ok": True, "terminal_outcome": "not_a_contract_value"}
         else:
-            from framework.batch.job_store import reset_failed_job_to_queued
+            from agentflow_core.batch.job_store import reset_failed_job_to_queued
 
             assert await reset_failed_job_to_queued(
                 job_id=job_id,
@@ -818,18 +818,18 @@ async def test_protected_intent_survives_its_real_normal_settlement(
                 ),
             )
             assert (await get_job(job_id))["metadata"]["_writer_intents"] == settled["metadata"]["_writer_intents"]
-        from app.endpoints.batches import _public_metadata
+        from agentflow_core.app.endpoints.batches import _public_metadata
 
         assert "_writer_intents" not in _public_metadata((await get_job(job_id))["metadata"])
     if (producer, kind, outcome) == ("claimed", "text", "completed"):
         from fastapi import Request
 
-        from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
-        from app.endpoints.conversations import get_conversation_timeline
-        from framework import outbox_service
-        from framework.conversations.access_control_service import require_conversation_access
-        from framework.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
-        from framework.utils.async_tasks import fire_and_forget
+        from agentflow_core import outbox_service
+        from agentflow_core.app.endpoints.conversation_changes import conversation_change_events, conversation_revision
+        from agentflow_core.app.endpoints.conversations import get_conversation_timeline
+        from agentflow_core.conversations.access_control_service import require_conversation_access
+        from agentflow_core.database.conversation_stream_notifications import capture_conversation_stream_wake_cursor
+        from agentflow_core.utils.async_tasks import fire_and_forget
 
         # The real claimed producer has already closed and sealed its retained
         # intent. Observe the later replay without acquiring a new writer lease.
@@ -931,8 +931,8 @@ async def test_protected_intent_survives_its_real_normal_settlement(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["text", "reasoning", "execution_part", "snapshot"])
 async def test_sealed_intent_cannot_restore_a_discarded_response(protected_writer, monkeypatch, kind):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution_contract import build_execution_response_part_id
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution_contract import build_execution_response_part_id
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, kind, monkeypatch)
@@ -978,7 +978,7 @@ async def test_sealed_intent_cannot_restore_a_discarded_response(protected_write
 
 @pytest.mark.asyncio
 async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_successor(protected_writer, monkeypatch):
-    from framework.execution_contract import RootTurnAuthorityLost
+    from agentflow_core.execution_contract import RootTurnAuthorityLost
 
     async with protected_writer() as writer:
         row_id, target = await _queue_protected_intent(writer, "text", monkeypatch)
@@ -993,9 +993,9 @@ async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_succes
     with pytest.raises(RootTurnAuthorityLost):
         await enqueue_outbox("record_text_segment", payload, apply_inline=False)
     # A new run on that same conversation cannot make the old envelope valid.
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
 
     successor = await ConversationService.create_run(
         conversation_id=writer.conversation_id,
@@ -1063,7 +1063,7 @@ async def test_unproven_protected_rows_park_without_invoking_their_writer(handle
 
 @pytest.mark.asyncio
 async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_path(monkeypatch):
-    from framework import outbox_service, request_capture
+    from agentflow_core import outbox_service, request_capture
 
     monkeypatch.setattr(request_capture, "LLM_REQUEST_SNAPSHOT_ENABLED", True)
 
@@ -1094,8 +1094,8 @@ async def test_explicit_standalone_snapshot_keeps_its_independent_diagnostic_pat
 @pytest.mark.asyncio
 async def test_unsealed_replay_hint_can_observe_actual_normal_seal_and_release(protected_writer, monkeypatch):
     """The unlocked hint cannot turn genuine normal completion into lost authority."""
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database import response_write_fences
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database import response_write_fences
 
     hint_read = asyncio.Event()
     continue_replay = asyncio.Event()

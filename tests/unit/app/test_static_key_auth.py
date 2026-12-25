@@ -22,17 +22,17 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.middleware.auth import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth import (
     dependencies as auth_dependencies,
     startup as auth_startup,
     tenant as auth_tenant,
 )
-from config.auth_static import StaticKeyConfiguration
-import config.settings as config_settings
-from config.settings import Settings
-from framework.execution.runtime_session_tokens import RUNTIME_LOCAL_SESSION_SECRET
-from framework.security.redaction import redact_text
+from agentflow_core.config.auth_static import StaticKeyConfiguration
+import agentflow_core.config.settings as config_settings
+from agentflow_core.config.settings import Settings
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_LOCAL_SESSION_SECRET
+from agentflow_core.security.redaction import redact_text
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer, signing_jwks
 
 ISSUER = "https://backend.example.test"

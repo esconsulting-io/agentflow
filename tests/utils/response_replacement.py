@@ -6,10 +6,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import response_write_fences
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.db_session import write_scope
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import response_write_fences
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.utils.db_session import write_scope
 
 
 async def mark_conversation_parts_replaced_by_root_call_ids(

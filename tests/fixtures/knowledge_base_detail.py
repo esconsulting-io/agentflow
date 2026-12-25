@@ -1,8 +1,8 @@
 """A valid ``KnowledgeBaseDetail`` for route tests that stub the catalog read."""
 
-from app.endpoints.knowledge_bases.list_get import _catalog_fields
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
+from agentflow_core.app.endpoints.knowledge_bases.list_get import _catalog_fields
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import stored_config
 
 

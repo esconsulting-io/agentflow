@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.connections.key_provider import get_key_provider
-from framework.connections.workspace_keys import resolve_tenant_workspace_api_key
-from framework.database.connection import get_database
-from framework.integrations.custom_api_models import custom_api_storage_integration_id
-from framework.tools import custom_api_service as custom
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.workspace_keys import resolve_tenant_workspace_api_key
+from agentflow_core.database.connection import get_database
+from agentflow_core.integrations.custom_api_models import custom_api_storage_integration_id
+from agentflow_core.tools import custom_api_service as custom
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

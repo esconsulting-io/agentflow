@@ -13,10 +13,10 @@ RULE = Rule(
     scope=PRODUCTION.but(
         # The session machinery opens raw sessions by design.
         exclude=[
-            "framework/database/connection.py",
-            "framework/database/tenant_registry.py",
-            "framework/utils/db_session.py",
-            "framework/database/bounded_transaction.py",
+            "agentflow_core/database/connection.py",
+            "agentflow_core/database/tenant_registry.py",
+            "agentflow_core/utils/db_session.py",
+            "agentflow_core/database/bounded_transaction.py",
         ]
     ),
     fix=(
@@ -26,7 +26,7 @@ RULE = Rule(
         "the caller owns the transaction. Only boundary code (endpoints, workers, the turn orchestrator) opens a "
         "session for others."
     ),
-    example="framework/utils/db_session.py:1",
+    example="agentflow_core/utils/db_session.py:1",
     rationale=(
         "A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool "
         "checkouts and N admission permits, and nesting them deadlocks tenant admission under load."

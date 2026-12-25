@@ -1,5 +1,5 @@
-# path: framework/workers/example.py
-from framework.logging import get_logger
+# path: agentflow_core/workers/example.py
+from agentflow_core.logging import get_logger
 
 logger = get_logger(__name__)
 

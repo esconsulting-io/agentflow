@@ -18,12 +18,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 
 import pytest
 
-from framework.streaming.artifact_middleware import (
+from agentflow_core.streaming.artifact_middleware import (
     INLINE_REVISION_UNSUPPORTED,
     MAX_BUFFER_SIZE,
     ArtifactMiddleware,
 )
-from framework.streaming.artifact_parsers import get_artifact_types
+from agentflow_core.streaming.artifact_parsers import get_artifact_types
 
 
 def _known_artifact_types() -> frozenset[str]:
@@ -114,19 +114,19 @@ def _install_artifact_fakes(
     captured["artifact_id"] = artifact_id
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact",
         fake_create_artifact,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
         fake_update_artifact_state,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         fake_update_artifact_content_state_with_context,
     )
     return captured
@@ -449,7 +449,7 @@ class TestRescueOnBufferOverflow:
         # multi-megabyte payload. MAX_BUFFER_SIZE is a module-level constant
         # read inside _process_tag_buffer.
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.MAX_BUFFER_SIZE",
+            "agentflow_core.streaming.artifact_middleware.MAX_BUFFER_SIZE",
             64,
         )
         # Sanity check that the module still exposes the symbol (guards against
@@ -490,10 +490,10 @@ class TestRescueOnBufferOverflow:
             assert data["tag_type"] == "report"
             warnings.append(str(message))
 
-        monkeypatch.setattr("framework.streaming.artifact_middleware.BUFFER_WARNING_SIZE", 20)
-        monkeypatch.setattr("framework.streaming.artifact_middleware.MAX_BUFFER_SIZE", 1024)
+        monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.BUFFER_WARNING_SIZE", 20)
+        monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.MAX_BUFFER_SIZE", 1024)
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.logger.warning",
+            "agentflow_core.streaming.artifact_middleware.logger.warning",
             record_warning,
         )
 

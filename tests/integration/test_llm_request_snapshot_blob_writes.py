@@ -28,20 +28,20 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.util import await_only
 
-from framework import request_capture as snapshot_service
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.nested_leases import allow_nested_lease
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.request_capture import (
+from agentflow_core import request_capture as snapshot_service
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.nested_leases import allow_nested_lease
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.request_capture import (
     BLOB_REAP_SLACK,
     SNAPSHOT_FORMAT_MANIFEST,
     record_llm_request_snapshot,
     upsert_request_blobs,
 )
-from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
-from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
+from agentflow_core.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
+from agentflow_core.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS
 from tests.integration import test_llm_request_snapshot_storage as storage
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("processing_tenant")]
@@ -324,7 +324,7 @@ async def test_first_capture_with_more_pieces_than_one_statement_binds_is_stored
 
 @pytest.mark.asyncio
 async def test_one_malformed_manifest_is_estimated_unavailable_without_stalling_the_batch(manifest_writes):
-    from framework.workers import prompt_composition_service as composition
+    from agentflow_core.workers import prompt_composition_service as composition
 
     for key in ("good", "malformed"):
         assert await record_llm_request_snapshot(

@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.initialization_status import BudgetInitializationStatus
-from framework.budget.policy_initialization import BudgetPolicyInitializationConflict
-from framework.budget.providers import tenant_budget_context
-from framework.workers import funder_recovery_worker as worker
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.initialization_status import BudgetInitializationStatus
+from agentflow_core.budget.policy_initialization import BudgetPolicyInitializationConflict
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.workers import funder_recovery_worker as worker
 
 
 @pytest.mark.parametrize(

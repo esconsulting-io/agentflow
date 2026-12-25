@@ -12,8 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.database.base import ConversationPartData, ConversationRunData
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.database.base import ConversationPartData, ConversationRunData
 
 _CONVERSATION_START = datetime(2026, 6, 22, 12, 0, tzinfo=timezone.utc)
 

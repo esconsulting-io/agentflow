@@ -6,9 +6,9 @@ from types import ModuleType
 
 import pytest
 
-from framework.slack import actions
-from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
-from framework.slack.socket_worker import SlackSocketWorker, run_bolt_socket_mode_worker
+from agentflow_core.slack import actions
+from agentflow_core.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
+from agentflow_core.slack.socket_worker import SlackSocketWorker, run_bolt_socket_mode_worker
 
 pytestmark = [pytest.mark.asyncio]
 

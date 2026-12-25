@@ -14,11 +14,11 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.batch import job_store
-from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core import conversation_part_store
+from agentflow_core.batch import job_store
+from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
@@ -39,18 +39,18 @@ from framework.batch.job_store import (
     retry_processing_job,
     save_results,
 )
-from framework.batch.provider_batch_recovery import (
+from agentflow_core.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control import job_identity
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.job_admission import JobMetadata
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.job_admission import JobMetadata
 from tests.utils.real_data_factory import RealTestDataFactory
 
 _TEST_USER_ID = RealTestDataFactory.create_unique_id("claim-owner")
@@ -95,7 +95,7 @@ async def _create_job(job_id: str, *, execution_mode: str = "local") -> None:
 async def test_heartbeat_only_allows_its_own_finished_attempt(
     batch_job_id: str, monkeypatch: pytest.MonkeyPatch, settlement: str
 ) -> None:
-    from framework.batch import processor
+    from agentflow_core.batch import processor
 
     await _create_job(batch_job_id)
     original = await mark_processing(batch_job_id)
@@ -708,7 +708,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
     batch_job_id: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.batch import provider_batch_recovery
+    from agentflow_core.batch import provider_batch_recovery
 
     await _create_job(batch_job_id, execution_mode="provider_batch")
     claim = await mark_processing(batch_job_id)
@@ -864,20 +864,20 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     """A reclaimed child retires interrupted waits without overwriting durable completions or siblings."""
     from uuid import uuid4
 
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.base import ConversationPartData
-    from framework.database.job_control.job_identity import (
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.base import ConversationPartData
+    from agentflow_core.database.job_control.job_identity import (
         TOOL_ASYNC_JOB_ID_PREFIX,
         async_job_id as build_async_job_id,
         sub_agent_async_job_id,
     )
-    from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, build_execution_response_part_id
-    from framework.outbox_service import _apply_with_claim, enqueue_outbox
-    from framework.workers.outbox_handlers import register_default_outbox_handlers
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, build_execution_response_part_id
+    from agentflow_core.outbox_service import _apply_with_claim, enqueue_outbox
+    from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
     db = await get_database()
@@ -1261,17 +1261,17 @@ async def test_repeated_stale_recovery_has_a_finite_replay_budget_and_preserves_
     operation: str,
     has_terminal_item: bool,
 ) -> None:
-    monkeypatch.setattr("config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
-    from framework.budget import tenant_budget_context
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.models.agent_models import AgentConfig
-    from framework.tools.runtime_context import ToolRuntimeSnapshot
+    monkeypatch.setattr("agentflow_core.config.settings.ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", 3)
+    from agentflow_core.budget import tenant_budget_context
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+    from agentflow_core.models.agent_models import AgentConfig
+    from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
 
     agent_id = f"recovery-{batch_job_id}"
     await AgentCatalogStore(await get_database()).create_agent(

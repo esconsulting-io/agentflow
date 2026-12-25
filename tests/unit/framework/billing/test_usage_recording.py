@@ -2,9 +2,9 @@
 
 import pytest
 
-from framework.llm.billing import usage_recording
-from framework.models.executable import ExecutionContext
-from framework.usage_attribution import usage_event_metadata
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.usage_attribution import usage_event_metadata
 
 
 async def test_pre_dispatch_admission_rejection_records_nothing():

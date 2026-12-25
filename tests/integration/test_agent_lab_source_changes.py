@@ -12,9 +12,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select, text
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import (
+from agentflow_core.agents import agent_lab_source_changes as source_changes
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import (
     agent_lab as lab,
     agent_lab_evaluations as improvement,
     agent_lab_evidence,
@@ -25,20 +27,18 @@ from app.endpoints import (
     evals,
     evaluation_configurations,
 )
-from framework.agents import agent_lab_source_changes as source_changes
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_database
-from framework.database.migration_models import AgentLabSourceChange, Base, ConversationPart
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration, configuration_fingerprint
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import AgentLabSourceChange, Base, ConversationPart
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_post_promotion import score_run
 

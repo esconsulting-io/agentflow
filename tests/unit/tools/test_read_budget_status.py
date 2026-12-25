@@ -5,16 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.providers import tenant_budget_context
-from framework.budget.status import ContextBudgetStatus
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_sessions import RuntimeSessionReplayError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.principal_ref import PrincipalRef
-from tools.settings import read_budget_status as read_budget_status_module
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.budget.status import ContextBudgetStatus
+from agentflow_core.bundled.tools.settings import read_budget_status as read_budget_status_module
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_sessions import RuntimeSessionReplayError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.asyncio]
 

@@ -17,18 +17,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.knowledge import base
-from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import document_id_for_source_identity
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.knowledge import base
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import document_id_for_source_identity
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy_for_tenant_a")
 
 
 def test_control_plane_metadata_never_reaches_chunks_or_the_cache_fingerprint() -> None:
-    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+    from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
 
     internal = make_knowledge_base(
         name="internal-metadata",
@@ -104,7 +104,7 @@ class _FakeSource:
         self.enrichment_schema = enrichment_schema
 
     async def _apply_batch_enrichment(self, *args, **kwargs):
-        from framework.knowledge.base import BaseKnowledgeSource
+        from agentflow_core.knowledge.base import BaseKnowledgeSource
 
         return await BaseKnowledgeSource._apply_batch_enrichment(self, *args, **kwargs)
 
@@ -128,7 +128,7 @@ async def test_apply_batch_enrichment_merges_results_into_files(monkeypatch: pyt
                 {"success": True, "metadata": {"topic": "beta"}},
             ]
 
-    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FakeProcessor, raising=False)
+    monkeypatch.setattr("agentflow_core.knowledge.enrichment.EnrichmentProcessor", FakeProcessor, raising=False)
 
     source = _FakeSource(enrichment_schema=MagicMock())
     await source._apply_batch_enrichment(items)
@@ -148,7 +148,7 @@ async def test_apply_batch_enrichment_skips_when_no_schema(monkeypatch: pytest.M
             called["n"] += 1
             raise AssertionError("EnrichmentProcessor must not be built when schema is None")
 
-    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", ExplodingProcessor, raising=False)
+    monkeypatch.setattr("agentflow_core.knowledge.enrichment.EnrichmentProcessor", ExplodingProcessor, raising=False)
 
     items = [{"path": "/tmp/a.pdf", "content": "alpha", "metadata": {"file_size": 1}}]
 
@@ -178,7 +178,7 @@ async def test_apply_batch_enrichment_propagates_wholesale_failure(
         async def enrich_batch(self, _batch_items):
             raise RuntimeError("transport blew up mid-batch")
 
-    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", FailingProcessor, raising=False)
+    monkeypatch.setattr("agentflow_core.knowledge.enrichment.EnrichmentProcessor", FailingProcessor, raising=False)
 
     source = _FakeSource(enrichment_schema=MagicMock())
     # The module logs through the framework EnhancedLogger, whose stdlib logger
@@ -202,8 +202,8 @@ async def test_apply_batch_enrichment_propagates_wholesale_failure(
 
 def test_build_operation_config_truncates_content_to_max_content_length() -> None:
     """Content beyond ``max_content_length`` chars is cut and marked; short content is untouched."""
-    from framework.knowledge.enrichment import EnrichmentProcessor
-    from framework.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
+    from agentflow_core.knowledge.enrichment import EnrichmentProcessor
+    from agentflow_core.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
 
     schema = EnrichmentSchema(
         fields=[EnrichmentField(name="topic", type=EnrichmentType.SUMMARY)],
@@ -241,7 +241,7 @@ async def test_apply_batch_enrichment_rejects_misaligned_results(monkeypatch: py
         async def enrich_batch(self, _batch_items):
             return [{"success": True, "metadata": {"topic": "alpha"}}]
 
-    monkeypatch.setattr("framework.knowledge.enrichment.EnrichmentProcessor", MisalignedProcessor, raising=False)
+    monkeypatch.setattr("agentflow_core.knowledge.enrichment.EnrichmentProcessor", MisalignedProcessor, raising=False)
 
     source = _FakeSource(enrichment_schema=MagicMock())
     with pytest.raises(ValueError, match="zip"):
@@ -251,7 +251,7 @@ async def test_apply_batch_enrichment_rejects_misaligned_results(monkeypatch: py
 def test_enrichment_schema_ignores_retired_include_context_key() -> None:
     """Persisted KB configs and old clients may still send ``include_context``;
     the retired no-op key is ignored, not rejected."""
-    from framework.knowledge.enrichment.models import EnrichmentSchema
+    from agentflow_core.knowledge.enrichment.models import EnrichmentSchema
 
     schema = EnrichmentSchema.from_dict({"fields": [{"name": "t", "type": "summary"}], "include_context": True})
 
@@ -259,7 +259,7 @@ def test_enrichment_schema_ignores_retired_include_context_key() -> None:
 
 
 def _make_schema():
-    from framework.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
+    from agentflow_core.knowledge.enrichment.models import EnrichmentField, EnrichmentSchema, EnrichmentType
 
     return EnrichmentSchema(
         fields=[EnrichmentField(name="topic", type=EnrichmentType.SUMMARY, prompt="topic")],
@@ -268,8 +268,8 @@ def _make_schema():
 
 async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two transient errors then success → 3 underlying invocations, success at the end."""
-    from framework.knowledge.enrichment.processor import EnrichmentProcessor
-    from framework.llm.retry_manager import RetryManager
+    from agentflow_core.knowledge.enrichment.processor import EnrichmentProcessor
+    from agentflow_core.llm.retry_manager import RetryManager
 
     configure_retry = RetryManager.configure_retry
 
@@ -279,7 +279,7 @@ async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.Mon
         return configure_retry(**kwargs)
 
     monkeypatch.setattr(
-        "framework.knowledge.enrichment.processor.get_tenant_id",
+        "agentflow_core.knowledge.enrichment.processor.get_tenant_id",
         lambda: "tenant-a",
     )
     monkeypatch.setattr(RetryManager, "configure_retry", _configure_without_wait)
@@ -293,7 +293,7 @@ async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.Mon
         return [{"index": 0, "id": "0", "success": True, "result": {"topic": "ok"}, "error": None}]
 
     monkeypatch.setattr(
-        "framework.knowledge.enrichment.processor.execute_operation",
+        "agentflow_core.knowledge.enrichment.processor.execute_operation",
         fake_execute_operation,
     )
 
@@ -308,10 +308,10 @@ async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.Mon
 
 async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Non-transient error → single invocation, no retries."""
-    from framework.knowledge.enrichment.processor import EnrichmentProcessor
+    from agentflow_core.knowledge.enrichment.processor import EnrichmentProcessor
 
     monkeypatch.setattr(
-        "framework.knowledge.enrichment.processor.get_tenant_id",
+        "agentflow_core.knowledge.enrichment.processor.get_tenant_id",
         lambda: "tenant-a",
     )
 
@@ -322,7 +322,7 @@ async def test_enrich_batch_does_not_retry_on_permanent_failure(monkeypatch: pyt
         raise ValueError("schema validation: bad field type")
 
     monkeypatch.setattr(
-        "framework.knowledge.enrichment.processor.execute_operation",
+        "agentflow_core.knowledge.enrichment.processor.execute_operation",
         fake_execute_operation,
     )
 
@@ -458,7 +458,7 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
         def async_session_factory(self) -> SessionContext:
             return SessionContext(self.session)
 
-    from framework.knowledge import knowledge_base as knowledge_base_module
+    from agentflow_core.knowledge import knowledge_base as knowledge_base_module
 
     committed_session = Session()
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
@@ -568,7 +568,7 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
     monkeypatch.setattr(kb, "_create_source", lambda: EmptySource())
     monkeypatch.setattr(kb, "_create_vector_db", lambda: MagicMock())
     mark_completed = AsyncMock()
-    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == set()
     assert kb.enrichment_completed_at is None
@@ -601,7 +601,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -734,7 +734,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
     monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
-    monkeypatch.setattr("framework.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.mark_enrichment_completed", mark_completed)
 
     assert await kb.build_or_load() == {document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
@@ -811,7 +811,7 @@ async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pyt
     fake_s3 = MagicMock()
     fake_s3.upload_bytes = AsyncMock(return_value=f"knowledge_bases/{kb.id}/source.txt")
 
-    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: fake_s3)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.get_s3_service", lambda _tenant: fake_s3)
 
     s3_key = await kb._upload_source_bytes("source content", filename="source.txt", content_type="text/plain")
 
@@ -955,8 +955,8 @@ async def test_fresh_instance_with_chunkless_path_rebuilds_once_then_converges(
 @pytest.mark.parametrize("source_type", ["file", "pdf", "docx", "powerpoint", "excel"])
 async def test_completed_empty_extraction_survives_persisted_runtime_reload(monkeypatch, tmp_path, source_type) -> None:
     """Adding an empty file must preserve old chunks and fresh search availability."""
-    from framework.knowledge import knowledge_base as kb_module
-    from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
+    from agentflow_core.knowledge import knowledge_base as kb_module
+    from agentflow_core.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
 
     readable = tmp_path / "readable.txt"
     empty = tmp_path / "empty.txt"
@@ -1052,7 +1052,7 @@ async def test_completed_empty_extraction_survives_persisted_runtime_reload(monk
 
 async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detached description task must update both DB and the registry-cached KB."""
-    from framework.knowledge_bases import creation_runtime
+    from agentflow_core.knowledge_bases import creation_runtime
 
     kb = SimpleNamespace(id="kb-1", description="")
     fake_llm = SimpleNamespace(
@@ -1062,7 +1062,7 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
             )
         )
     )
-    from framework.utils.service_registry import ServiceRegistry
+    from agentflow_core.utils.service_registry import ServiceRegistry
 
     monkeypatch.setattr(
         ServiceRegistry,
@@ -1071,9 +1071,9 @@ async def test_background_description_updates_in_memory_kb(monkeypatch: pytest.M
     )
     update_description = AsyncMock()
     invalidations: list[str] = []
-    monkeypatch.setattr("framework.knowledge_bases.creation_runtime.update_kb_description", update_description)
+    monkeypatch.setattr("agentflow_core.knowledge_bases.creation_runtime.update_kb_description", update_description)
     monkeypatch.setattr(
-        "framework.knowledge_bases.creation_runtime.invalidate_tenant_prompt_block_cache",
+        "agentflow_core.knowledge_bases.creation_runtime.invalidate_tenant_prompt_block_cache",
         lambda tenant_name: invalidations.append(tenant_name),
     )
 

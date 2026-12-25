@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from framework.usage_contracts.canonical_json import canonical_json_digest, validate_canonical_json_keys
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest, validate_canonical_json_keys
 
 
 @pytest.mark.parametrize(

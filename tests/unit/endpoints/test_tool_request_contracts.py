@@ -3,8 +3,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest, _is_editable_kind
-from framework.models.tool_data import ToolData
+from agentflow_core.app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest, _is_editable_kind
+from agentflow_core.models.tool_data import ToolData
 
 _BASE_PAYLOAD = {
     "name": "integration_dependency_tool",

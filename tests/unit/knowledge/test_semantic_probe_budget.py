@@ -1,8 +1,8 @@
 """KB semantic search caps its ANN probes (audit CQ-099)."""
 
-from config.settings import settings
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget
+from agentflow_core.config.settings import settings
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import ChunkSearchTarget
 
 
 def _target(field_alphas: dict[str, float]) -> ChunkSearchTarget:

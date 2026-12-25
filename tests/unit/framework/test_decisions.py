@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.decisions.models import DecisionRequest, validate_answers
+from agentflow_core.decisions.models import DecisionRequest, validate_answers
 
 
 def request():
@@ -78,8 +78,8 @@ def test_refusal_is_preserved_and_duplicate_item_identity_is_refused():
 def test_response_contract_requires_the_serialized_fields_consumers_validate():
     from fastapi import FastAPI
 
-    from app.endpoints.llm_decisions import router
-    from framework.decisions.models import DecisionResponse, DecisionResult
+    from agentflow_core.app.endpoints.llm_decisions import router
+    from agentflow_core.decisions.models import DecisionResponse, DecisionResult
 
     app = FastAPI()
     app.include_router(router)

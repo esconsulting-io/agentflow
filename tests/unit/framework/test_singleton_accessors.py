@@ -16,7 +16,7 @@ import pytest
 
 
 def test_metrics_client_get_returns_singleton():
-    from framework.observability.metrics import MetricsClient, _cached_metrics_client
+    from agentflow_core.observability.metrics import MetricsClient, _cached_metrics_client
 
     _cached_metrics_client.cache_clear()
     try:
@@ -28,7 +28,7 @@ def test_metrics_client_get_returns_singleton():
 
 
 def test_metrics_client_get_cache_clear_creates_fresh_instance():
-    from framework.observability.metrics import MetricsClient, _cached_metrics_client
+    from agentflow_core.observability.metrics import MetricsClient, _cached_metrics_client
 
     _cached_metrics_client.cache_clear()
     try:
@@ -41,7 +41,7 @@ def test_metrics_client_get_cache_clear_creates_fresh_instance():
 
 
 def test_get_approval_manager_returns_singleton():
-    from framework.tools.approval_manager import get_approval_manager
+    from agentflow_core.tools.approval_manager import get_approval_manager
 
     get_approval_manager.cache_clear()
     try:
@@ -53,7 +53,7 @@ def test_get_approval_manager_returns_singleton():
 
 
 def test_get_approval_manager_cache_clear_creates_fresh_instance():
-    from framework.tools.approval_manager import get_approval_manager
+    from agentflow_core.tools.approval_manager import get_approval_manager
 
     get_approval_manager.cache_clear()
     try:
@@ -67,7 +67,7 @@ def test_get_approval_manager_cache_clear_creates_fresh_instance():
 
 def test_get_encryption_service_returns_singleton(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     get_encryption_service.cache_clear()
     try:
@@ -80,7 +80,7 @@ def test_get_encryption_service_returns_singleton(monkeypatch):
 
 def test_get_encryption_service_cache_clear_creates_fresh_instance(monkeypatch):
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     get_encryption_service.cache_clear()
     try:
@@ -98,7 +98,7 @@ def test_get_encryption_service_propagates_missing_key_each_call(monkeypatch):
     swallow into a silent ``None`` on every subsequent call.
     """
     monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     get_encryption_service.cache_clear()
     try:
@@ -112,7 +112,7 @@ def test_get_encryption_service_propagates_missing_key_each_call(monkeypatch):
 
 
 def test_get_tenant_llm_service_returns_singleton():
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     get_tenant_llm_service.cache_clear()
     try:

@@ -13,7 +13,7 @@ import os
 
 import litellm
 
-from framework.llm.usage_helpers import extract_cache_tokens
+from agentflow_core.llm.usage_helpers import extract_cache_tokens
 
 _MODEL = os.getenv("GEMINI_PROMPT_CACHE_MODEL", "gemini/gemini-3.6-flash")
 _SYNTHETIC_PREFIX = "Synthetic immutable cache probe content. " * 1_400

@@ -9,14 +9,14 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import delete, select, update
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
-from app.endpoints import agent_lab, agent_lab_session_state
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_reads import get_agent_lab_run_states, list_available_agent_lab_agent_ids
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Agent,
     AgentSubagents,
     AgentTools,
@@ -151,8 +151,8 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
 
 @pytest.mark.parametrize("lane_count", [1, 4])
 async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_rows, lane_count):
-    from framework.agent_lab.conversations import agent_lab_lane_job_id
-    from framework.database.migration_models import BatchJob
+    from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+    from agentflow_core.database.migration_models import BatchJob
 
     db = await get_database()
     lanes = [uuid4().hex for _ in range(lane_count)]
@@ -208,7 +208,7 @@ async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_row
 
 
 async def test_lab_powerpoint_prompt_snapshots_survive_database_reload(lab_rows):
-    from app.endpoints.attachments import AttachmentFileMetadataResponse
+    from agentflow_core.app.endpoints.attachments import AttachmentFileMetadataResponse
 
     db = await get_database()
     session_id = f"lab_attachments_{uuid4().hex}"
@@ -387,10 +387,10 @@ async def test_mock_catalog_seek_survives_availability_change_without_borrowing_
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from framework.database.migration_models import ToolModel
-    from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import tool_registry
-    from framework.tools.tool import Tool
+    from agentflow_core.database.migration_models import ToolModel
+    from agentflow_core.tools.discovery import import_tool_modules
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.tool import Tool
 
     async def harmless() -> str:
         raise AssertionError("A catalog read executed a tool")

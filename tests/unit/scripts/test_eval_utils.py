@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from framework.evals.datasets import EvalDataset
+from agentflow_core.evals.datasets import EvalDataset
 from scripts.eval import utils as eval_utils
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
@@ -694,7 +694,7 @@ def test_fetch_remote_scenarios_parallel_includes_scenario_id_in_error(monkeypat
 
 
 def test_checked_in_local_smoke_dataset_uses_safe_namespace() -> None:
-    dataset_file = eval_utils.PROJECT_ROOT / "eval_datasets" / "local" / "demo_smoke.json"
+    dataset_file = eval_utils.PROJECT_ROOT / "agentflow_core/bundled/eval_datasets" / "local" / "demo_smoke.json"
 
     datasets = load_local_eval_scenarios(str(dataset_file))
 

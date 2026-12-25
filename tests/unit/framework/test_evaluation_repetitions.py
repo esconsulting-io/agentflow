@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from framework.evals.repetitions import repetition_summary
+from agentflow_core.evals.repetitions import repetition_summary
 
 
 def matrix(outcomes, k=3):

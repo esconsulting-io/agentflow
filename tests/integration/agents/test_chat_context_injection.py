@@ -4,21 +4,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import agent_chat_execution, agent_prewarm
-from app.endpoints import chat_preparation as prep_mod
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework import conversation_part_store
-from framework.execution_contract import ExecutionType
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.knowledge import kb_registry
-from framework.knowledge.knowledge_base import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app import agent_chat_execution, agent_prewarm
+from agentflow_core.app.endpoints import chat_preparation as prep_mod
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.knowledge_base import (
     KnowledgeBase as _RealKB,  # noqa: F401
 )
-from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
-from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.tools.tool_manager import ToolManager
+from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources
+from agentflow_core.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.tool_manager import ToolManager
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
@@ -73,7 +73,7 @@ class _DeterministicTestEmbedder:
 @pytest.fixture(autouse=True)
 def _stub_rehydrated_kb_embeddings(monkeypatch: pytest.MonkeyPatch):
     """Keep DB-rehydrated KB searches on the same local embedding contract."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     embedder = _DeterministicTestEmbedder()
 
@@ -191,7 +191,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         return None
 
     def _fake_build_request_context(**_kwargs):
-        from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+        from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
         return RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
 
@@ -207,11 +207,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     async def _fake_load_db_prompt_blocks(*_args, **_kwargs):
         return []
 
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_auth)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.init_authenticated_request", _fake_init_auth)
     if not persisted_conversation:
         monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prepare_prompt_guardrails",
+        "agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(exec_mod, "generate_title_background", _noop_title_background)
@@ -220,10 +220,10 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
-        "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
+        "agentflow_core.app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
         _fake_resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     if persisted_conversation:
         return
     # Stub-only callers have no persisted conversation or root-turn authority.
@@ -246,7 +246,7 @@ def _stub_attachment_authz_seam(monkeypatch):
     """
     from types import SimpleNamespace
 
-    from app.endpoints import attachment_access as authz_mod
+    from agentflow_core.app.endpoints import attachment_access as authz_mod
 
     @contextlib.asynccontextmanager
     async def metadata_session():
@@ -329,13 +329,13 @@ class FakeAgent:
 @pytest.mark.asyncio
 async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkeypatch):
     """A same-named block on another agent must not override this chat's body."""
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
     monkeypatch.setattr(
-        "framework.agents.prompt_composition.load_prompt_configs",
+        "agentflow_core.agents.prompt_composition.load_prompt_configs",
         AsyncMock(return_value={"agent-db-id": {"block_ids": ["communication"]}}),
     )
     monkeypatch.setattr(
@@ -383,7 +383,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
 @pytest.fixture
 def empty_prompt_block_registry():
     """Start with no registered prompt blocks; restore the process-wide registrations afterwards."""
-    from framework.prompts.block_registry import prompt_block_registry
+    from agentflow_core.prompts.block_registry import prompt_block_registry
 
     registered = prompt_block_registry.snapshot()
     prompt_block_registry.restore({})
@@ -401,16 +401,18 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from app import agent_start_service as exec_mod
-    from framework.evals.actor import DEFAULT_EVAL_ACTOR_EMAIL, DEFAULT_EVAL_ACTOR_NAME
-    from framework.evals.context import active_eval_environment, active_eval_tool_catalog
-    from framework.execution.request_preparation import build_request_context
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from agentflow_core.app import agent_start_service as exec_mod
+    from agentflow_core.evals.actor import DEFAULT_EVAL_ACTOR_EMAIL, DEFAULT_EVAL_ACTOR_NAME
+    from agentflow_core.evals.context import active_eval_environment, active_eval_tool_catalog
+    from agentflow_core.execution.request_preparation import build_request_context
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     agent = FakeAgent()
     agent.config.memory_policy = MemoryPolicy(archival_auto_recall=True, conversation_auto_recall=True)
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
-    monkeypatch.setattr("app.agent_chat_execution.has_runtime_scope_context", lambda _principal: scoped_admission)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.has_runtime_scope_context", lambda _principal: scoped_admission
+    )
     monkeypatch.setattr(exec_mod.ConversationService, "list_runs", AsyncMock(return_value=[]))
     init_auth = agent_chat_execution.init_authenticated_request
 
@@ -423,7 +425,9 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         settings["capabilities"]["memoryEnabled"] = True
         return settings, loaded_agent
 
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", init_with_private_settings)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.init_authenticated_request", init_with_private_settings
+    )
     monkeypatch.setattr(prep_mod, "build_request_context", build_request_context)
     profile = AsyncMock()
     archival = AsyncMock()
@@ -447,7 +451,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     monkeypatch.setattr(prep_mod, "fetch_user_profile", profile)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", past_conversations)
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", prompt_configs)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="eval-test-run"))
     monkeypatch.setattr(exec_mod.ConversationService, "find_conversation_by_origin", AsyncMock(return_value=None))
     origin_resolution = AsyncMock(
@@ -516,10 +520,10 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from app import agent_start_service as exec_mod
-    from framework.agents.sub_agent import SubAgent
-    from framework.models.executable import ExecutionContext
-    from framework.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.app import agent_start_service as exec_mod
+    from agentflow_core.models.executable import ExecutionContext
+    from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
 
     agent = SubAgent(name="TestAgent", llm_service=object())
     agent._db_agent_id = str(uuid4())
@@ -555,7 +559,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     ]
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=rows))
     monkeypatch.setattr(
-        "framework.agents.prompt_composition.load_prompt_configs",
+        "agentflow_core.agents.prompt_composition.load_prompt_configs",
         AsyncMock(
             return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure", "timezone_context"]}}
         ),
@@ -597,7 +601,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
 @pytest.mark.asyncio
 async def test_text_only_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -644,7 +648,7 @@ async def test_text_only_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.file_inputs import user_content as attach_mod
+    from agentflow_core.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -669,7 +673,7 @@ async def test_text_only_attachments_injected(monkeypatch):
 @pytest.mark.asyncio
 async def test_text_only_docx_attachments_injected(monkeypatch):
     # Arrange backend dependencies
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -711,7 +715,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
             },
         }
 
-    from framework.file_inputs import user_content as attach_mod
+    from agentflow_core.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -733,7 +737,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_processing_placeholder_injection(monkeypatch):
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -771,7 +775,7 @@ async def test_processing_placeholder_injection(monkeypatch):
             "content": {"text": "", "structured": {}, "summary": "Processing..."},
         }
 
-    from framework.file_inputs import user_content as attach_mod
+    from agentflow_core.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 
@@ -794,7 +798,7 @@ async def test_processing_placeholder_injection(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_image_attachment_uses_vision_parts(monkeypatch):
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
@@ -840,7 +844,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
             },
         }
 
-    from framework.file_inputs import user_content as attach_mod
+    from agentflow_core.file_inputs import user_content as attach_mod
 
     monkeypatch.setattr(attach_mod, "get_attachment_content", fake_get_attachment_content)
 

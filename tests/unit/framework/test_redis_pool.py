@@ -5,10 +5,10 @@ import asyncio
 import pytest
 import redis.asyncio as aioredis
 
-from config import settings as config_settings
-from framework.artifacts import artifact_view_service
-from framework.streaming import run_event_journal
-from framework.utils import redis_pool
+from agentflow_core.artifacts import artifact_view_service
+from agentflow_core.config import settings as config_settings
+from agentflow_core.streaming import run_event_journal
+from agentflow_core.utils import redis_pool
 
 
 def _reset_pool_state() -> None:

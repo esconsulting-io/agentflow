@@ -60,7 +60,7 @@ def test_upgrade_adds_nullable_provenance_without_guessing_historical_models() -
     assert fake_op.statements == []
     assert fake_op.created_indexes == []
 
-    from framework.database.migration_models import Memory
+    from agentflow_core.database.migration_models import Memory
 
     assert "idx_memories_archival_embedding_model" not in {index.name for index in Memory.__table__.indexes}
     assert "idx_memories_archival_missing_embedding" not in {index.name for index in Memory.__table__.indexes}

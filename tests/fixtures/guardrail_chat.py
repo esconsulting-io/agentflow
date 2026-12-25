@@ -14,22 +14,22 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_chat_execution
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.shared import BaseAgentRequest
-from framework.agent_catalog import shared_registry
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.guardrails import llm_evaluator
-from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.guardrails import llm_evaluator
+from agentflow_core.guardrails.llm_evaluator import GuardrailModelResponse
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.guardrail_conversations import conversation_messages
 from tests.fixtures.principals import (
     authenticated_principal_fixture,

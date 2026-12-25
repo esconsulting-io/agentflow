@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from scripts import reindex_system_kbs
+from agentflow_core.scripts import reindex_system_kbs
 
 
 def _stats(*, failed: int = 0) -> dict[str, int]:

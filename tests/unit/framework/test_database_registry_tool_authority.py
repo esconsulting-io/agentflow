@@ -7,24 +7,24 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.bootstrap.database_registry import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.bootstrap.database_registry import (
     DatabaseBackedRegistry,
     _cached_agent_integration_availability_is_current,
 )
-from framework.catalog.agent_relationship_authority_service import ActiveSubAgentRelationship
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations.dependency_metadata import ToolIntegrationDependency
+from agentflow_core.catalog.agent_relationship_authority_service import ActiveSubAgentRelationship
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.integrations.dependency_metadata import ToolIntegrationDependency
 
 
 @pytest.fixture(autouse=True)
 def bound_registry_tenant():
-    from framework.database.connection import get_current_tenant, set_current_tenant
+    from agentflow_core.database.connection import get_current_tenant, set_current_tenant
 
     previous = get_current_tenant()
     set_current_tenant("registry-authority")
@@ -134,13 +134,13 @@ async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
     with (
         patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch("agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
         ) as build,
     ):
         lookup = asyncio.create_task(registry.get_agent_by_id("root"))
@@ -168,7 +168,7 @@ async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agen
     with (
         patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", build_agent),
+        patch("agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", build_agent),
     ):
         lookup = asyncio.create_task(registry.get_agent_by_id("root"))
         await build_started.wait()
@@ -227,10 +227,10 @@ async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() ->
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
-        patch("framework.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
+        patch("agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch("agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("current cache entries must not rebuild")),
         ),
     ):
@@ -260,15 +260,15 @@ async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
         patch(
-            "framework.bootstrap.database_registry.get_active_agent_tool_assignments",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments",
             AsyncMock(return_value=live),
         ) as load_tools,
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(current=(), stale=())),
         ) as load_relationships,
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(return_value=rebuilt),
         ) as rebuild_agent,
     ):
@@ -289,19 +289,19 @@ async def test_batch_load_can_filter_active_relationship_children_before_constru
         patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=relationships),
         ) as load_relationships,
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_child_ids",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_child_ids",
             AsyncMock(return_value={"child"}),
         ) as load_child_ids,
         patch(
-            "framework.bootstrap.database_registry.get_active_agent_tool_assignments",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments",
             AsyncMock(side_effect=AssertionError("cold filtered loads do not need an authority tool read")),
         ),
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(return_value=parent),
         ) as build_agent,
     ):
@@ -322,7 +322,7 @@ async def test_batch_authority_read_failure_is_registry_unavailable() -> None:
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(side_effect=RuntimeError("database unavailable")),
         ),
         pytest.raises(AgentRegistryUnavailable) as exc_info,
@@ -347,19 +347,19 @@ async def test_malformed_batch_relationship_falls_back_per_agent_and_preserves_c
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             load_relationships,
         ),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_child_ids",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_child_ids",
             AsyncMock(return_value={"child"}),
         ) as load_child_ids,
         patch(
-            "framework.bootstrap.database_registry.get_active_agent_tool_assignments",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments",
             AsyncMock(return_value={"parent": _snapshot("parent", "ParentAgent")}),
         ) as load_tools,
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("the current parent must remain cached")),
         ),
     ):
@@ -394,10 +394,10 @@ async def test_malformed_batch_tool_metadata_isolates_per_agent_failure() -> Non
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
-        patch("framework.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
+        patch("agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch("agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
         patch(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("authority failures must not rebuild an unvalidated runtime")),
         ),
     ):
@@ -429,8 +429,8 @@ async def test_batch_tool_counts_exclude_policy_hidden_tools() -> None:
         register_catalog_exposure_policy("test.agent-listing", hidden_tools={"hidden_tool"})
         with (
             patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-            patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
-            patch("framework.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
+            patch("agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", load_tools),
+            patch("agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships", load_relationships),
         ):
             result = await registry.get_agents_by_id(["main"], include_tool_assignments=True)
     finally:
@@ -451,12 +451,16 @@ async def test_second_registry_rebuilds_after_global_disable_without_local_inval
     first._cache["registry-authority"].clear()  # mutation landed on this replica
     with (
         patch.object(second, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await second.get_agent_by_id("root")
 
@@ -472,12 +476,16 @@ async def test_name_lookup_revalidates_cached_runtime_after_global_disable() -> 
     with (
         patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_name("MainAgent")
 
@@ -499,12 +507,16 @@ async def test_cached_parent_rebuilds_when_embedded_child_assignment_changes() -
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=("child",), child=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -526,12 +538,16 @@ async def test_second_registry_rebuilds_when_active_sub_agent_relationship_disap
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=(), child=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -554,12 +570,16 @@ async def test_cached_parent_rebuilds_when_child_approval_policy_changes() -> No
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(version="v2", root=("child",), child=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -574,12 +594,16 @@ async def test_cached_runtime_rebuilds_when_tool_approval_policy_changes() -> No
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -594,12 +618,16 @@ async def test_cached_runtime_rebuilds_when_agent_configuration_changes() -> Non
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -615,12 +643,16 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
 
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
-        patch("framework.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", AsyncMock(return_value=live)
+        ),
+        patch(
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
+        patch(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ),
     ):
         result = await registry.get_agent_by_id("root")
 
@@ -631,8 +663,8 @@ async def test_assignment_snapshots_do_not_special_case_internal_capability_name
 async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_tool_precedence(
     monkeypatch: pytest.MonkeyPatch, persisted_count: int
 ) -> None:
-    from framework.tools.tool import Tool
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool import Tool
+    from agentflow_core.tools.tool_service import ToolService
 
     code_tool = Tool(name="code_tool", description="Code implementation", func=lambda: None)
     code_row = SimpleNamespace(name=code_tool.name, id="tenant-catalog-id")
@@ -640,14 +672,14 @@ async def test_cold_assignment_resolution_batches_catalog_and_preserves_code_too
     persisted = [SimpleNamespace(name=name, integration_dependencies=(), metadata={}) for name in names]
     load = AsyncMock(return_value=[code_row, *reversed(persisted)])
     monkeypatch.setattr(
-        "framework.tools.assigned_catalog.tool_registry.get_tool",
+        "agentflow_core.tools.assigned_catalog.tool_registry.get_tool",
         lambda name: code_tool if name == "code_tool" else None,
     )
     monkeypatch.setattr(ToolService, "list_tools_by_names", load)
     monkeypatch.setattr(
         ToolService, "get_tool_by_name", AsyncMock(side_effect=AssertionError("unbatched catalog read"))
     )
-    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
+    monkeypatch.setattr("agentflow_core.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
     agent = _agent("ColdAgent", "cold", set(names))
 
     resolved = await AgentFactory._resolve_assignment_tools(agent, [names[0], "code_tool", *names[1:]])
@@ -673,8 +705,8 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     data, authority reads, and external integration availability are substitutes.
     Revoking the integration must still force reconstruction.
     """
-    from framework.integrations import availability
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.integrations import availability
+    from agentflow_core.tools.tool_service import ToolService
 
     names = {f"persisted_tool_{index}" for index in range(tool_count)}
     tools = {
@@ -687,11 +719,13 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     }
     catalog_read = AsyncMock(side_effect=lambda names: [tools[name] for name in names])
     integration_read = AsyncMock(return_value=SimpleNamespace(available=initially_available))
-    monkeypatch.setattr("framework.bootstrap.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    monkeypatch.setattr(
+        "agentflow_core.bootstrap.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True
+    )
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-    monkeypatch.setattr("framework.tools.assigned_catalog.tool_registry.get_tool", lambda _name: None)
+    monkeypatch.setattr("agentflow_core.tools.assigned_catalog.tool_registry.get_tool", lambda _name: None)
     monkeypatch.setattr(ToolService, "list_tools_by_names", catalog_read)
-    monkeypatch.setattr("framework.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
+    monkeypatch.setattr("agentflow_core.tools.assigned_catalog.tool_runtime_from_data", lambda tool: tool)
     monkeypatch.setattr(availability, "get_integration_dependency_availability", integration_read)
 
     registry = DatabaseBackedRegistry()
@@ -707,11 +741,11 @@ async def test_warm_agent_rechecks_live_integrations_without_reloading_tool_cata
     with (
         patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
         patch(
-            "framework.bootstrap.database_registry.get_active_agent_tool_assignments",
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments",
             AsyncMock(return_value={"root": _snapshot("root", "MainAgent", *names)}),
         ),
         patch(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships",
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
         patch.object(AgentFactory, "create_from_db", AsyncMock(return_value=rebuilt)),
@@ -733,10 +767,10 @@ async def test_cached_runtime_rebuilds_when_required_child_integration_disappear
     relationships = _relationships(root=("child",))["root"]
 
     with (
-        patch("framework.bootstrap.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
-        patch("framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
+        patch("agentflow_core.bootstrap.database_registry.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
+        patch("agentflow_core.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True),
         patch(
-            "framework.integrations.availability.agent_available_for_integrations",
+            "agentflow_core.integrations.availability.agent_available_for_integrations",
             AsyncMock(return_value=False),
         ) as child_availability,
     ):

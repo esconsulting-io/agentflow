@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import LLMConfigurationModel
-from framework.llm import model_dispatch, tenant_resolution
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import LLMConfigurationModel
+from agentflow_core.llm import model_dispatch, tenant_resolution
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -109,8 +109,8 @@ async def test_bedrock_target_access_evidence_reuses_the_provider_snapshot(proce
     import json
     import time
 
-    from framework.llm import provider_model_access as access
-    from framework.tenant_models import tenant_llm_service as llm_module
+    from agentflow_core.llm import provider_model_access as access
+    from agentflow_core.tenant_models import tenant_llm_service as llm_module
 
     db = await get_database()
     tenant = get_current_tenant()

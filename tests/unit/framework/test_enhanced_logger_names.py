@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-from framework.observability.enhanced_logger import (
+from agentflow_core.observability.enhanced_logger import (
     FRAMEWORK_LOGGER_NAME,
     DatadogHandler,
     EnhancedJSONFormatter,

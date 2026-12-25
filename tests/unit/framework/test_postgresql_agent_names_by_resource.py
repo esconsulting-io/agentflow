@@ -9,8 +9,8 @@ keyed in the result, agents sorted by name within each".
 
 from __future__ import annotations
 
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.base import AgentRef
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.base import AgentRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

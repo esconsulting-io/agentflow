@@ -1,18 +1,10 @@
-"""Create and harden the S3 bucket of the tenant named by ``TENANT``; an existing bucket is kept."""
+"""Compatibility launcher for agentflow_core.scripts.create_tenant_bucket."""
 
-from __future__ import annotations
-
-import asyncio
-import os
-
-from framework.storage.s3_service import S3Service
-
-
-def main() -> None:
-    service = S3Service(os.environ["TENANT"])
-    created = asyncio.run(service.ensure_bucket_provisioned())
-    print(f"File storage bucket {'created' if created else 'ready'}: {service.bucket_name}", flush=True)
-
+from importlib import import_module
+import runpy
+import sys
 
 if __name__ == "__main__":
-    main()
+    runpy.run_module("agentflow_core.scripts.create_tenant_bucket", run_name="__main__")
+else:
+    sys.modules[__name__] = import_module("agentflow_core.scripts.create_tenant_bucket")

@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_lab_job_admission
-from framework.agent_chat_error_classifier import enrich_error_info
-from framework.domain_errors import DomainOperationError
-from framework.workers import agent_lab_dispatch_jobs
+from agentflow_core.agent_chat_error_classifier import enrich_error_info
+from agentflow_core.app import agent_lab_job_admission
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.workers import agent_lab_dispatch_jobs
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -64,9 +64,9 @@ async def test_lab_capacity_and_conflicting_intake_keep_http_contract_without_cl
 async def test_teams_profile_authority_failure_keeps_http_503_without_provider_diagnostics(monkeypatch):
     import httpx
 
-    from app.teams_operations import current_user_email
-    from framework.teams import identity
-    from framework.utils.principal_ref import PrincipalRef
+    from agentflow_core.app.teams_operations import current_user_email
+    from agentflow_core.teams import identity
+    from agentflow_core.utils.principal_ref import PrincipalRef
 
     principal_identity = PrincipalRef(
         provider="auth0", issuer="https://identity.example.test/", subject="member", kind="human"

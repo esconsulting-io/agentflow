@@ -12,24 +12,24 @@ import pytest
 from sqlalchemy import make_url, text
 from sqlalchemy.exc import IntegrityError
 
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     get_active_agent_tool_counts,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ToolModel
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.extensions.contributions import extension_contribution_registry
-from framework.tool_catalog import BASELINE_TOOL_LABELS
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
-from framework.tools.customer_toolkit_service import _archive_tool, _restore_tool
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Agent, ToolModel
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.tool_catalog import BASELINE_TOOL_LABELS
+from agentflow_core.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from agentflow_core.tools.customer_toolkit_service import _archive_tool, _restore_tool
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 
 pytestmark = [
@@ -191,7 +191,7 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
     state = create_tenant_tool_state()
 
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules",
+        "agentflow_core.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     _set_composed_tool_defaults({})
@@ -285,7 +285,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
     tool_name = f"assignment_authority_tool_{suffix}"
     runtime_tool = Tool(name=tool_name, description="Assignment authority probe", func=lambda: {"ok": True})
     state = create_tenant_tool_state()
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     contribution_snapshot = extension_contribution_registry.snapshot()
 
@@ -294,7 +294,7 @@ async def test_user_choices_override_extension_default_through_later_convergence
         await session.commit()
 
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules",
+        "agentflow_core.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     _set_composed_tool_defaults({})
@@ -361,7 +361,7 @@ async def test_removed_domain_default_prunes_only_system_owned_assignments(
         await session.commit()
 
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules",
+        "agentflow_core.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     _set_composed_tool_defaults({agent_name: frozenset({tool_name}) for agent_name in agent_names.values()})
@@ -465,7 +465,7 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
     await replace_agent_tools(database, full_agent_id, [str(assigned_tool_id), str(omitted_tool_id)])
 
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules",
+        "agentflow_core.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     _set_composed_tool_defaults(
@@ -568,7 +568,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     )
 
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules",
+        "agentflow_core.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     _set_composed_tool_defaults({agent_name: frozenset({future_tool_name})})
@@ -818,7 +818,7 @@ async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows
 
         # System convergence can still grant a brand-new manifest default afterwards.
         monkeypatch.setattr(
-            "framework.tools.discovery.import_tool_modules",
+            "agentflow_core.tools.discovery.import_tool_modules",
             lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
         )
         _set_composed_tool_defaults({agent_name: frozenset({future_tool_name})})

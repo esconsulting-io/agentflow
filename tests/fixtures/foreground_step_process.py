@@ -8,17 +8,17 @@ import sys
 
 import pytest
 
-from agents import register_agent_implementations
-from app import foreground_approval_runtime as runtime_module
-from app.job_runtimes import register_app_job_runtimes
-from config import settings
-from framework.database.connection import tenant_context
-from framework.streaming.run_event_journal import RunEventJournal
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.app import foreground_approval_runtime as runtime_module
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.config import settings
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.streaming.run_event_journal import RunEventJournal
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.fast_child import report_ready
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.utils.mock_services import MockLLMService

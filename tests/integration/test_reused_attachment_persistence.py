@@ -5,13 +5,13 @@ import uuid
 
 import pytest
 
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints.chat_message_persistence import _persist_user_message
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.attachment_store import AttachmentStore
-from framework.database.base import AttachmentData
-from framework.database.connection import get_database
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints.chat_message_persistence import _persist_user_message
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.base import AttachmentData
+from agentflow_core.database.connection import get_database
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 # The reused-attachment retry re-persists the message; it must keep the instant the caller chose.
 _SENT_AT = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)

@@ -7,10 +7,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from config.settings import settings
-from framework.exceptions import ToolError
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.http_requests import sandbox_http_request
+from agentflow_core.config.settings import settings
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge
+from agentflow_core.tools.sandbox.http_requests import sandbox_http_request
 
 
 def _bridge():
@@ -38,9 +38,10 @@ async def test_integration_client_injects_saved_auth_on_host_and_redacts_respons
             )
         )
     )
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     monkeypatch.setattr(
-        "framework.integrations.custom_api_connection.resolve_custom_api_key", AsyncMock(return_value="synthetic-key")
+        "agentflow_core.integrations.custom_api_connection.resolve_custom_api_key",
+        AsyncMock(return_value="synthetic-key"),
     )
     http = AsyncMock(
         return_value={
@@ -49,7 +50,7 @@ async def test_integration_client_injects_saved_auth_on_host_and_redacts_respons
             "body_base64": base64.b64encode(b'{"name":"Customer", "echo":"synthetic-key", "rows": [1,2,3]}').decode(),
         }
     )
-    monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", http)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.http_requests.sandbox_http_request", http)
     bridge = _bridge()
     result = await bridge.handle_async(
         "integration.request",
@@ -90,7 +91,7 @@ async def test_undeclared_integration_cannot_resolve_credentials(monkeypatch):
 
 async def test_http_host_refuses_destinations_outside_saved_network_permission(monkeypatch):
     validate = AsyncMock()
-    monkeypatch.setattr("framework.tools.sandbox.http_requests.assert_url_fetch_allowed", validate)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.http_requests.assert_url_fetch_allowed", validate)
     with pytest.raises(ValueError, match=r"allowlisted HTTP\(S\) destination"):
         await sandbox_http_request(
             "https://other.example.com/customers",

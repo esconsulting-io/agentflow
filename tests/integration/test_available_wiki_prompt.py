@@ -10,17 +10,17 @@ from xml.etree import ElementTree
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context, set_tools
-from framework.database.connection import get_database
-from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.execution import runtime_partition
-from framework.execution.runtime_partition import PersonalScopePartition, bound_scope_partition
-from framework.execution_contract import ExecutionType
-from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
-from framework.prompts.builtins.dynamic.available_wiki import PROMPT as available_wiki_prompt
-from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.wiki import upsert_wiki_page
+from agentflow_core.context.tool_context import clear_context, set_tools
+from agentflow_core.database.connection import get_database
+from agentflow_core.evals.context import eval_environment_prompt_catalog_scope
+from agentflow_core.execution import runtime_partition
+from agentflow_core.execution.runtime_partition import PersonalScopePartition, bound_scope_partition
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from agentflow_core.prompts.builtins.dynamic.available_wiki import PROMPT as available_wiki_prompt
+from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.wiki import upsert_wiki_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -154,7 +154,7 @@ async def test_available_wiki_keeps_strict_prompt_assembly_available_without_a_p
 
 async def test_available_wiki_propagates_errors_other_than_storage_and_partition(user: str) -> None:
     with (
-        patch("framework.wiki_summaries.get_database", AsyncMock(side_effect=RuntimeError("defect"))),
+        patch("agentflow_core.wiki_summaries.get_database", AsyncMock(side_effect=RuntimeError("defect"))),
         pytest.raises(RuntimeError, match="defect"),
     ):
         await _render(_DOWNTOWN)

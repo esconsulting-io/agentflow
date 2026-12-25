@@ -9,12 +9,12 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from framework.database import connection
-from framework.models.settings_patch import SettingsPatch
-from framework.settings import reader, settings_service as settings_service_module
-from framework.settings.reader import DEFAULT_SETTINGS
-from framework.settings.settings_service import SettingsService
-from framework.utils.settings_merge import merge_settings_objects
+from agentflow_core.database import connection
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings import reader, settings_service as settings_service_module
+from agentflow_core.settings.reader import DEFAULT_SETTINGS
+from agentflow_core.settings.settings_service import SettingsService
+from agentflow_core.utils.settings_merge import merge_settings_objects
 
 
 class _StubDB:

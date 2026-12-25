@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import config.settings as config_settings
-from framework.llm.billing import provider_charge_plan as charge_plans
+import agentflow_core.config.settings as config_settings
+from agentflow_core.llm.billing import provider_charge_plan as charge_plans
 
 
 @pytest.mark.parametrize("authorization", ["scope_bound", "standard_list", "unconfigured", None])
@@ -39,9 +39,9 @@ async def test_capture_code_prices_without_pricing_database(monkeypatch, authori
 def test_old_capture_remains_exact_after_catalog_changes(monkeypatch):
     from dataclasses import replace
 
-    from framework.llm.billing import code_pricing
-    from framework.llm.billing.code_pricing import code_catalog_rate_card
-    from framework.llm.billing.provider_rate_cards import price_provider_rate_card
+    from agentflow_core.llm.billing import code_pricing
+    from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+    from agentflow_core.llm.billing.provider_rate_cards import price_provider_rate_card
 
     old = code_catalog_rate_card(model="openai/gpt-5.4", provider="openai", operation="chat_completion")
     original = code_pricing.get_code_model_spec("openai/gpt-5.4")
@@ -67,7 +67,7 @@ def test_old_capture_remains_exact_after_catalog_changes(monkeypatch):
 
 @pytest.mark.parametrize("count", [1, 500])
 async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, count):
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
     blocked = AsyncMock(side_effect=AssertionError("Pricing must be in memory"))
@@ -87,8 +87,8 @@ async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, c
     ],
 )
 def test_missing_reviewed_prices_fail_closed(model, operation):
-    from framework.llm.billing.code_pricing import code_catalog_rate_card
-    from framework.llm.billing.provider_rate_cards import ProviderRateCardMissingEntryError
+    from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCardMissingEntryError
 
     with pytest.raises(ProviderRateCardMissingEntryError):
         code_catalog_rate_card(model=model, provider=model.split("/")[0], operation=operation)
@@ -103,8 +103,8 @@ def test_missing_reviewed_prices_fail_closed(model, operation):
     ],
 )
 def test_operation_schedule_settles_exact_units(operation, model, meter, quantity, expected):
-    from framework.llm.billing.code_pricing import code_catalog_rate_card
-    from framework.llm.billing.provider_rate_cards import price_provider_rate_card
+    from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+    from agentflow_core.llm.billing.provider_rate_cards import price_provider_rate_card
 
     card = code_catalog_rate_card(model=model, provider=model.split("/")[0], operation=operation)
     charge = price_provider_rate_card(
@@ -124,9 +124,9 @@ def test_operation_catalog_rejects_invalid_financial_metadata(tmp_path, field, v
     import json
     from pathlib import Path
 
-    from framework.llm.operation_catalog import load_operation_prices
+    from agentflow_core.llm.operation_catalog import load_operation_prices
 
-    payload = json.loads(Path("framework/llm/catalog/operations.json").read_text())
+    payload = json.loads(Path("agentflow_core/llm/catalog/operations.json").read_text())
     payload["models"]["xai/tts"][field] = value
     path = tmp_path / "invalid.json"
     path.write_text(json.dumps(payload))
@@ -136,7 +136,7 @@ def test_operation_catalog_rejects_invalid_financial_metadata(tmp_path, field, v
 
 @pytest.mark.parametrize("legacy", ["scope_bound", "unconfigured", "standard_list", None])
 def test_legacy_configuration_is_standard_for_future_execution(legacy):
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     config = SimpleNamespace(pricing_authorization=legacy)
     assert TenantLLMService.pricing_authorization_for_configuration(config) == "standard_list"
@@ -146,7 +146,7 @@ def test_legacy_configuration_is_standard_for_future_execution(legacy):
 def test_configuration_api_cannot_select_custom_prices():
     from pydantic import ValidationError
 
-    from app.endpoints.llm_config_models import SaveLLMConfigRequest
+    from agentflow_core.app.endpoints.llm_config_models import SaveLLMConfigRequest
 
     with pytest.raises(ValidationError):
         SaveLLMConfigRequest(provider="openai", pricing_authorization="scope_bound")
@@ -156,7 +156,7 @@ def test_configuration_api_cannot_select_custom_prices():
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4", "xai/grok-4"])
 async def test_receipt_authority_is_not_replaced_by_catalog_rates(monkeypatch, model):
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.code_catalog_rate_card",
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card",
         lambda **_kwargs: pytest.fail("Receipt replaced by rates"),
     )
     plan = await charge_plans.capture_provider_charge_plan(

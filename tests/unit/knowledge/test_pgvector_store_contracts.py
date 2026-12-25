@@ -4,10 +4,10 @@ from datetime import datetime
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.chunking import _document_metadata_fields
-from framework.knowledge.metadata_extractor import metadata_extractor
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.chunking import _document_metadata_fields
+from agentflow_core.knowledge.metadata_extractor import metadata_extractor
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
 
 
 def test_a_store_requires_its_kb_id():

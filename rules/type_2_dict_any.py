@@ -19,7 +19,7 @@ import re
 from rules.engine.api import PRODUCTION, Rule, Scope, SourceFile, Visitor
 
 _DICT_ANY = re.compile(r"\b(?:typing\.)?(?:dict|Dict)\[\s*str\s*,\s*(?:typing\.)?Any\s*\]")
-_SCOPE_ROOTS = ("framework/database/**", "framework/services/**", "app/endpoints/**")
+_SCOPE_ROOTS = ("agentflow_core/database/**", "agentflow_core/services/**", "agentflow_core/app/endpoints/**")
 
 
 def _public(name: str) -> bool:
@@ -64,11 +64,11 @@ RULE = Rule(
     scope=Scope(include=_SCOPE_ROOTS, exclude=PRODUCTION.exclude),
     fix=(
         "Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or "
-        "a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as framework/goals/models.py:19 "
+        "a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as agentflow_core/goals/models.py:19 "
         "declares) for genuinely open JSON such as a stored payload or provider metadata. "
         "Private helpers (`_name`) are not counted, but prefer the same types there."
     ),
-    example="framework/database/tenant_catalog.py:91",
+    example="agentflow_core/database/tenant_catalog.py:91",
     rationale=(
         "With `dict[str, Any]` a renamed or misspelt key still type-checks and turns into a `None` (or a dropped "
         "field) at runtime, on exactly the data paths where that loses data."

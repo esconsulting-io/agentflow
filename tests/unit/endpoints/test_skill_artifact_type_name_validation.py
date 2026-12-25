@@ -11,10 +11,10 @@ import json
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.artifact_types import ArtifactTypeCreateRequest
-from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
-from framework.skills.draft import SkillDraftContent, parse_skill_import
-from framework.skills.validation import (
+from agentflow_core.app.endpoints.artifact_types import ArtifactTypeCreateRequest
+from agentflow_core.app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
+from agentflow_core.skills.draft import SkillDraftContent, parse_skill_import
+from agentflow_core.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     MAX_SKILL_FILE_CONTENT_LENGTH,
     MAX_SKILL_TAG_LENGTH,

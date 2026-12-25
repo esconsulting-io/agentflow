@@ -20,17 +20,17 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
-from framework.llm.provider_model_access import ProviderModelAccess, _access_caches, remember_target_model_access
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_provider_model_access
-from framework.tenant_models.model_settings import resolve_model_access_availability
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.agent_chat_error_classifier import _source_for_category, classify_agent_chat_error
+from agentflow_core.llm.provider_model_access import ProviderModelAccess, _access_caches, remember_target_model_access
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_provider_model_access
+from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.provider_model_listing import ProviderModelListing
 
 _MODEL = "openai/gpt-5.4-mini"
-_PROVIDER_LISTING = "framework.llm.provider_model_access.get_provider_metadata_client"
+_PROVIDER_LISTING = "agentflow_core.llm.provider_model_access.get_provider_metadata_client"
 _ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 _BEDROCK_PROFILE = "bedrock/us.anthropic.claude-sonnet-4-6"
 
@@ -108,11 +108,11 @@ async def test_dispatch_is_refused_before_the_provider_call_when_the_probe_exclu
     service = TenantLLMService()
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": {"gpt-5.4"}}).client_for,
         ),
     ):
@@ -151,7 +151,7 @@ async def test_exact_bedrock_profile_inventory_feeds_the_cache_only_dispatch_gat
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-6"),
@@ -169,7 +169,7 @@ async def test_the_dispatch_gate_never_probes_a_provider_itself() -> None:
     listing = ProviderModelListing({"openai": {"gpt-5.4"}})
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(_PROVIDER_LISTING, listing.client_for),
@@ -182,11 +182,11 @@ async def test_the_dispatch_gate_never_probes_a_provider_itself() -> None:
 async def test_a_failed_probe_never_reports_a_model_as_excluded() -> None:
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": OSError("provider unreachable")}).client_for,
         ),
     ):
@@ -209,11 +209,11 @@ async def test_a_slow_provider_probe_degrades_to_unknown_rather_than_delaying_th
 
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": _never_answers}).client_for,
         ),
     ):
@@ -235,11 +235,11 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
     policy = TenantModelPolicy("platform", frozenset({"openai"}), frozenset(), enabled_models=frozenset({_MODEL}))
     with (
         patch(
-            "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+            "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_credentials()),
         ),
         patch(
-            "framework.llm.provider_model_access.get_provider_metadata_client",
+            "agentflow_core.llm.provider_model_access.get_provider_metadata_client",
             ProviderModelListing({"openai": {"gpt-5.4"}}).client_for,
         ),
         # The tenant policy allows the model, so only provider entitlement can refuse it.
@@ -267,7 +267,7 @@ async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io(monkeypatch: pyt
     service = TenantLLMService()
     resolve_credentials = AsyncMock(return_value=_credentials())
     with patch(
-        "framework.llm.tenant_resolution.resolve_tenant_litellm_credentials",
+        "agentflow_core.llm.tenant_resolution.resolve_tenant_litellm_credentials",
         new=resolve_credentials,
     ):
         await service._require_provider_model_entitlement(

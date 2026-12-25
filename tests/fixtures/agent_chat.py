@@ -3,8 +3,8 @@
 from dataclasses import replace
 from typing import Any
 
-from framework.agents.agent import Agent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.agents.agent import Agent
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 
 
 def model_turn_inputs(

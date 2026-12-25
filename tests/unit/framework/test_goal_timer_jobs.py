@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import goal_timer_jobs
-from framework.batch.goal_timer_jobs import goal_timer_job_id
-from framework.goal_runs import goal_service
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalContinuationData
+from agentflow_core.batch import goal_timer_jobs
+from agentflow_core.batch.goal_timer_jobs import goal_timer_job_id
+from agentflow_core.goal_runs import goal_service
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalContinuationData
 from tests.fixtures.principals import set_full_context_fixture
 
 

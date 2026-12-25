@@ -6,23 +6,18 @@ from zipfile import ZipFile
 
 # Shrink only. ES-1224 empties this set (step 2).
 # ES-1229 removes the placeholders too, leaving only agentflow_core (step 4).
-UNMOVED = {
+UNMOVED: set[str] = set()
+PLACEHOLDERS = {
+    "agents",
+    "connection_providers",
     "app",
-    "artifacts",
     "config",
-    "content_packs",
-    "eval_datasets",
-    "eval_environments",
     "framework",
-    "knowledge_bases",
-    "main.py",
-    "prompts",
-    "sandbox",
-    "scripts",
-    "skills",
     "tools",
+    "artifacts",
+    "prompts",
+    "content_packs",
 }
-PLACEHOLDERS = {"agents", "connection_providers"}
 
 
 def check(wheel: Path) -> None:
@@ -30,15 +25,22 @@ def check(wheel: Path) -> None:
     with ZipFile(wheel) as archive:
         files = set(archive.namelist())
     metadata = wheel.name.split("-")
-    expected = UNMOVED | PLACEHOLDERS | {"agentflow_core", f"{metadata[0]}-{metadata[1]}.dist-info"}
+    expected = (
+        UNMOVED | PLACEHOLDERS | {"agentflow_core", "main.py", "scripts", f"{metadata[0]}-{metadata[1]}.dist-info"}
+    )
     actual = {path.partition("/")[0] for path in files}
     assert actual == expected, (actual - expected, expected - actual)
+    package = root / "agentflow_core"
+    launchers = {"scripts/" + path.name for path in (package / "scripts").glob("*.py")}
+    assert {path for path in files if path.startswith("scripts/")} == launchers
     for name in PLACEHOLDERS:
-        assert {path for path in files if path.startswith(name + "/")} == {f"{name}/__init__.py"}
-        assert {p.name for p in (root / name).iterdir() if p.name != "__pycache__"} == {"__init__.py"}
-        package = root / "agentflow_core" / "bundled" / name
-        sources = {path.relative_to(root).as_posix() for path in package.rglob("*.py")}
-        assert len(sources) > 1 and sources <= files, (name, sources - files)
+        allowed = {"__init__.py"}
+        if name == "config":
+            allowed.add("uvicorn_logging.json")
+        assert {path for path in files if path.startswith(name + "/")} == {f"{name}/{file}" for file in allowed}
+        assert {p.name for p in (root / name).iterdir() if p.name != "__pycache__"} == allowed
+    sources = {path.relative_to(root).as_posix() for path in package.rglob("*.py")}
+    assert sources and sources <= files, sources - files
 
 
 if __name__ == "__main__":

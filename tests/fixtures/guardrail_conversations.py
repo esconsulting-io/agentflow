@@ -16,13 +16,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
-from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
-from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import ConversationPart
+from agentflow_core.app.endpoints import conversations as conversation_endpoints
+from agentflow_core.app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
+from agentflow_core.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.migration_models import ConversationPart
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

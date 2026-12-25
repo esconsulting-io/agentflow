@@ -9,14 +9,14 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, select, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import catalog_origins, prompt_block_versions as versions, prompt_blocks as blocks
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
-from framework.database.prompt_store import PromptStore
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import catalog_origins, prompt_block_versions as versions, prompt_blocks as blocks
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import AdminAuditEvent, PromptBlockDefinitionVersion
+from agentflow_core.database.prompt_store import PromptStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -191,7 +191,7 @@ async def test_prompt_first_history_write_retains_real_previous_revision_without
 
 
 async def test_owned_prompt_snapshot_history_is_batched_and_restore_preserves_composition(prompt_history_api):
-    from framework.models.agent_models import AgentConfig
+    from agentflow_core.models.agent_models import AgentConfig
 
     client, owner, _actor = prompt_history_api
     db = await get_database()
@@ -305,7 +305,7 @@ async def test_prompt_create_and_delete_join_content_free_audit_and_roll_back_on
 ):
     import hashlib
 
-    from framework.database.migration_models import PromptBlock
+    from agentflow_core.database.migration_models import PromptBlock
 
     client, owner, _actor = prompt_history_api
     db = await get_database()

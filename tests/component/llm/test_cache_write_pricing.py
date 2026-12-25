@@ -16,14 +16,14 @@ import httpx
 import litellm
 import pytest
 
-from framework.budget.request_price_ceiling import estimate_chat_reservation
-from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
-from framework.llm.providers.anthropic import AnthropicChatAdapter
-from framework.llm.providers.chat import ChatRequest
-from framework.llm.usage_helpers import extract_cache_tokens, usage_int
+from agentflow_core.budget.request_price_ceiling import estimate_chat_reservation
+from agentflow_core.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, _code_catalog_rate_card
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from agentflow_core.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+from agentflow_core.llm.providers.anthropic import AnthropicChatAdapter
+from agentflow_core.llm.providers.chat import ChatRequest
+from agentflow_core.llm.usage_helpers import extract_cache_tokens, usage_int
 
 _CLAUDE = "anthropic/claude-sonnet-4-5-20250929"
 _GEMINI = "gemini/gemini-3.1-pro-preview"

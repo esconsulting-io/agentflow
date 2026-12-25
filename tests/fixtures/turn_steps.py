@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-from framework.agents.turn_steps import (
+from agentflow_core.agents.turn_steps import (
     ChatTurnResult,
     FinalTranscriptRequest,
     ModelTurnRequest,
@@ -17,7 +17,7 @@ from framework.agents.turn_steps import (
     ToolCallsRequest,
     TurnSteps,
 )
-from framework.models.executable import Event
+from agentflow_core.models.executable import Event
 
 ModelTurn = Callable[[ModelTurnRequest], ModelTurnStream]
 ToolCalls = Callable[[ToolCallsRequest], AsyncIterator[Event]]

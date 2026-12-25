@@ -19,11 +19,7 @@ on:
   push:
     branches: [ main ]
     paths:
-      - "app/**"
-      - "framework/**"
       - "agentflow_core/**"
-      - "agents/**"
-      - "tools/**"
       - "agentflow_core/migrations/**"
       - "benchmarks/load/**"
       - "uv.lock"
@@ -33,11 +29,7 @@ on:
   # are a noisy PR signal.
   pull_request:
     paths:
-      - "app/**"
-      - "framework/**"
       - "agentflow_core/**"
-      - "agents/**"
-      - "tools/**"
       - "agentflow_core/migrations/**"
       - "benchmarks/load/**"
       - "uv.lock"

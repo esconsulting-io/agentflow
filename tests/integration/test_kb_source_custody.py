@@ -18,22 +18,22 @@ import asyncpg
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session, get_database, tenant_asyncpg_connection
-from framework.database.migration_models import KBSourceFileModel
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge import kb_registry
-from framework.knowledge.base import Document
-from framework.knowledge.kb_lookup import (
+from agentflow_core.database.connection import get_async_session, get_database, tenant_asyncpg_connection
+from agentflow_core.database.migration_models import KBSourceFileModel
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.kb_lookup import (
     load_knowledge_base_for_runtime,
     load_knowledge_base_without_initialization,
 )
-from framework.knowledge.kb_persistence import (
+from agentflow_core.knowledge.kb_persistence import (
     build_kb_cache_fingerprint,
     update_knowledge_base_row,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import get_processing_status, write_processing_status
-from framework.knowledge.source_files import (
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processing_status import get_processing_status, write_processing_status
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     SourceVersion,
     admit_initial_source_files_in_session,
@@ -41,8 +41,8 @@ from framework.knowledge.source_files import (
     read_source_file_page,
     register_source_files_in_session,
 )
-from framework.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
-from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
+from agentflow_core.knowledge.system_kbs import SystemKBSpec, sync_system_kb_catalog
+from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
 from tests.fixtures.vector_store import document_chunks
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -278,10 +278,10 @@ async def test_removed_source_and_recreated_kb_reject_previous_workers(source_kb
     from tests.integration.test_kb_object_purge import _run
 
     storage = SimpleNamespace(purge_kb_object_keys=AsyncMock())
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.refresh.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.kb_purge.get_s3_service", lambda _tenant: storage)
-    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.refresh.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.kb_purge.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.batch.kb_object_purge.get_s3_service", lambda _tenant: storage)
     await _run(removed.deletion_id, processing_tenant)
     storage.purge_kb_object_keys.assert_awaited_once_with(kb.id, [source.object_key])
     async with get_async_session() as session:

@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from framework.goals import goal_workflow_cancellation
-from framework.plugins.workflow_events import (
+from agentflow_core.goals import goal_workflow_cancellation
+from agentflow_core.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,

@@ -23,27 +23,32 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.tool_executor import ToolExecutor
-from framework.attachment_metadata import metadata_conversation_id
-from framework.attachments import get_attachment_metadata
-from framework.attachments.ingestion import ingest_file
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.citations.authority import admitted_citation_authority
-from framework.citations.egress import prepare_citation_invocation
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.first_party.builtins import attachment_reads as attachment_tools
-from framework.first_party.builtins.attachment_reads import read_attachment, search_attachment_text, search_attachments
-from framework.knowledge import kb_registry
-from framework.line_pages import READ_PAGE_CHARS
-from framework.models.executable import ExecutionContext
-from framework.stored_tool_results import tool_result_storage_metadata
-from framework.tools.registry import tool_registry
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.attachment_metadata import metadata_conversation_id
+from agentflow_core.attachments import get_attachment_metadata
+from agentflow_core.attachments.ingestion import ingest_file
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.basic.attachment_tools import edit_file, write_file
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.citations.authority import admitted_citation_authority
+from agentflow_core.citations.egress import prepare_citation_invocation
+from agentflow_core.citations.keys import CITATION_SOURCE_HINT_KEY
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.first_party.builtins import attachment_reads as attachment_tools
+from agentflow_core.first_party.builtins.attachment_reads import (
+    read_attachment,
+    search_attachment_text,
+    search_attachments,
+)
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.line_pages import READ_PAGE_CHARS
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.stored_tool_results import tool_result_storage_metadata
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.seeded_tenants import seeded_template, seeded_tenant
 from tests.integration.tools.kb_files_world import (
@@ -54,7 +59,6 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
-from tools.basic.attachment_tools import edit_file, write_file
 
 pytestmark = [
     pytest.mark.integration,
@@ -283,9 +287,9 @@ async def test_attachment_page_handle_is_admitted_only_with_the_complete_owned_p
     from fastapi import FastAPI
     import httpx
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.document_viewer import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.document_viewer import router
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     application = FastAPI()

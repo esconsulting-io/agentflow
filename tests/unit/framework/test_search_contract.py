@@ -1,13 +1,13 @@
 import pytest
 
-from framework.citations.citation_locator import (
+from agentflow_core.citations.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     parse_kb_document_locator,
 )
-from framework.knowledge.base import Document
-from framework.knowledge.multi_kb_search import _format_search_results
-from framework.knowledge.search_contract import (
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.multi_kb_search import _format_search_results
+from agentflow_core.knowledge.search_contract import (
     build_search_contract_metadata,
     score_kind_for_search,
     threshold_applied_to,

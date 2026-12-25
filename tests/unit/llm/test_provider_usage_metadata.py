@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from framework.llm.billing.provider_usage_recording import provider_usage_metadata
+from agentflow_core.llm.billing.provider_usage_recording import provider_usage_metadata
 
 
 def test_provider_usage_metadata_preserves_simple_namespace_usage_details():

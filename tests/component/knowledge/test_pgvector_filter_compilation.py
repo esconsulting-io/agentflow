@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from framework.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.search_models import SearchParams
 
 
 @pytest.mark.parametrize(

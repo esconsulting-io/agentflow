@@ -3,9 +3,9 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.custom_renderer import validate_custom_artifact_component_data
-from framework.artifacts.inline_visuals import TimelineContent
-from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
+from agentflow_core.artifacts.custom_renderer import validate_custom_artifact_component_data
+from agentflow_core.artifacts.inline_visuals import TimelineContent
+from agentflow_core.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 
 SOURCE = '@surface plan catalog=basic\n@root\n<Timeline id="events" label="Milestones" rows="{{/events}}" />'
 

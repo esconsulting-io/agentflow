@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 
-from framework.streaming.artifact_parsers import parse_artifact_xml
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 
 
 def test_self_closing_visual_reference_keeps_typed_attributes_and_quoted_tag_delimiters() -> None:
@@ -206,7 +206,7 @@ def test_xml_literal_metadata_does_not_manufacture_artifact_fields(kind: str) ->
 @pytest.mark.parametrize("transport", ["raw", "escaped", "cdata"])
 @pytest.mark.parametrize("script", [False, True])
 def test_xml_html_transport_preserves_validation_boundary(transport: str, script: bool) -> None:
-    from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+    from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 
     html = (
         '<section title="Literal </html> > R&amp;D">A &lt;B&gt;'
@@ -228,10 +228,10 @@ def test_xml_html_transport_preserves_validation_boundary(transport: str, script
 
 
 def test_parse_declared_content_attributes_preserves_only_the_artifact_contract(monkeypatch) -> None:
-    from framework.artifacts.defaults import ArtifactDefault
+    from agentflow_core.artifacts.defaults import ArtifactDefault
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_parsers.get_artifact_default",
+        "agentflow_core.streaming.artifact_parsers.get_artifact_default",
         lambda artifact_type: (
             ArtifactDefault(
                 name=artifact_type,
@@ -424,8 +424,8 @@ def test_parse_draft_email_promotes_opening_tag_attrs_and_plain_text_body() -> N
 
 
 async def test_authored_draft_email_allows_blank_recipient() -> None:
-    from framework.artifacts.authored_content import AuthoredArtifactContent
-    from framework.artifacts.specs import normalize_artifact_content
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+    from agentflow_core.artifacts.specs import normalize_artifact_content
 
     content = await AuthoredArtifactContent("conv_blank_recipient").prepare(
         "draft_email",

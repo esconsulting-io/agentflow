@@ -13,17 +13,17 @@ import uuid
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import require_resolved_tenant_name
-from framework.knowledge import multi_kb_search
-from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from framework.knowledge_errors import SearchError
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.knowledge import multi_kb_search
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.knowledge_errors import SearchError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.vector_store import new_knowledge_base_id
@@ -37,7 +37,7 @@ pytestmark = [
 @pytest.fixture(autouse=True)
 def _pin_embedding_model_for_storage_tests(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep retrieval-pipeline tests independent of tenant policy storage."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     async def _prepare_model(_self, _tenant_id: str | None) -> str:
         return DEFAULT_EMBEDDING_MODEL

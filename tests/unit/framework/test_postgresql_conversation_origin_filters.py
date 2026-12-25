@@ -10,10 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
-from framework.database.attachment_store import AttachmentStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.migration_models import (
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.migration_models import (
     Attachment,
     Conversation,
     ConversationPart,
@@ -21,7 +21,7 @@ from framework.database.migration_models import (
     Memory,
     visible_root_message_part_filter,
 )
-import framework.database.postgresql as postgresql_module
+import agentflow_core.database.postgresql as postgresql_module
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 

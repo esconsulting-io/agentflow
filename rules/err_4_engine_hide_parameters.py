@@ -35,7 +35,7 @@ RULE = Rule(
         "copies every bound parameter (row content, prompts, tokens) into DBAPIError text, which reaches logs and "
         "error reports."
     ),
-    example="framework/database/postgresql.py:242",
+    example="agentflow_core/database/postgresql.py:242",
     rationale=(
         "Exception text from a database error is logged and sometimes returned. With parameters hidden it names the "
         "statement and the failure, never the values."

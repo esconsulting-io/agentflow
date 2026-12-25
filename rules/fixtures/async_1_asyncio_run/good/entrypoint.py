@@ -1,4 +1,4 @@
-# path: framework/knowledge/parser_worker.py
+# path: agentflow_core/knowledge/parser_worker.py
 import asyncio
 
 

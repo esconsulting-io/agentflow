@@ -15,8 +15,8 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session, tenant_context
-from framework.tenant_discovery import build_tenant_database_url
+from agentflow_core.database.connection import get_async_session, tenant_context
+from agentflow_core.tenant_discovery import build_tenant_database_url
 from tests.fixtures import session_database
 from tests.fixtures.session_database import (
     RollbackBase,

@@ -1,4 +1,4 @@
-from app.endpoints.knowledge_bases.file_metadata import (
+from agentflow_core.app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_media_type,
     derive_document_viewer_media_type,

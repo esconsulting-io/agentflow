@@ -7,19 +7,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.turn_steps import ModelTurnRequest
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
-from framework.tools.tool import Tool
+from agentflow_core.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.turn_steps import ModelTurnRequest
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps
@@ -222,7 +222,7 @@ async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
         def __init__(self, *_args, **_kwargs):
             raise AssertionError("structured responses must bypass artifact markup processing")
 
-    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _UnexpectedArtifactMiddleware)
+    monkeypatch.setattr("agentflow_core.agents.model_stream.ArtifactMiddleware", _UnexpectedArtifactMiddleware)
 
     terminal_payloads = []
     async for _event, payload in agent.chat(
@@ -462,7 +462,7 @@ async def test_pre_resolved_tenant_model_reaches_llm_request():
 async def test_forced_tool_choice_is_consumed_only_after_productive_turn(fail_first):
     async def model_turn(_request: ModelTurnRequest):
         if fail_first and len(steps.model_requests) == 1:
-            from framework.llm.litellm_service import ResponsesPreOutputEOFError
+            from agentflow_core.llm.litellm_service import ResponsesPreOutputEOFError
 
             raise ResponsesPreOutputEOFError("Stream ended before output")
         yield (
@@ -521,7 +521,7 @@ async def test_unavailable_explicit_model_is_resolved_through_the_tenant_waterfa
         was_remapped=True,
     )
     resolver = AsyncMock(return_value=resolved)
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolver)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", resolver)
     assert await agent.resolve_turn_model("openai/gpt-5.4", response_format=None) is resolved
     assert resolver.await_args.args[1] == "openai/gpt-5.4"
     assert resolver.await_args.kwargs["allow_fallback"] is True
@@ -556,8 +556,8 @@ async def test_model_fallback_notice_persists_and_streams_one_stable_event(monke
         ),
     )
     persist = AsyncMock(return_value=SimpleNamespace(seq=1000))
-    monkeypatch.setattr("framework.agents.turn_loop.persist_built_system_event", persist)
-    monkeypatch.setattr("framework.agents.turn_loop.adopt_owned_seq_block", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.turn_loop.persist_built_system_event", persist)
+    monkeypatch.setattr("agentflow_core.agents.turn_loop.adopt_owned_seq_block", AsyncMock())
     agent._unloadable_tool_count = 1
     events = []
     for _ in range(2):

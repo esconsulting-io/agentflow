@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from framework import outbox_service
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.workers import outbox_handlers  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
+from agentflow_core import outbox_service
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.workers import outbox_handlers  # noqa: F401 - registers HANDLER_RECORD_LLM_USAGE
 
 
 class _FakeResult:

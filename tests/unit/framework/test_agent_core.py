@@ -7,11 +7,11 @@ testing patterns from the unified utilities and correct Agent APIs.
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.decorators.agent import agent
-from framework.models.agent_models import AgentConfig
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.decorators.agent import agent
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.utils.unified_test_utils import TestServiceFactory
 
 # Mark all tests in this module as unit tests
@@ -42,8 +42,8 @@ class TestAgentInitialization:
         assert agent.llm_service is mock_llm
 
     def test_startup_reuses_transport_of_a_standalone_agent(self, isolated_service_registry):
-        from framework.bootstrap.startup import Application
-        from framework.llm import litellm_service
+        from agentflow_core.bootstrap.startup import Application
+        from agentflow_core.llm import litellm_service
 
         # A standalone agent can run before the ASGI application starts in the same process.
         standalone = Agent(name="Standalone")

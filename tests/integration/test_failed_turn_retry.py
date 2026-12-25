@@ -18,26 +18,26 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app import agent_chat_execution, agent_start_service as execution_endpoint
-from app.api_errors import ApiError, api_error_handler
-from app.conversations.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app import agent_chat_execution, agent_start_service as execution_endpoint
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.conversations.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
+from agentflow_core.app.endpoints import (
     chat_message_persistence,
     execution as execution_routes,
     shared as shared_endpoint,
 )
-from framework import conversation_part_store
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_store import ConversationStore
-from framework.database.prompt_store import PromptStore
-from framework.database.user_settings_store import UserSettingsStore
-from framework.execution import root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.models.agent_models import AgentConfig
-from framework.prompts.prompt_config_service import PromptConfigService
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.user_settings_store import UserSettingsStore
+from agentflow_core.execution import root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts.prompt_config_service import PromptConfigService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.query_budget import measure_queries
 from tests.integration.conftest import assign_calculator
@@ -103,7 +103,7 @@ def _fail_after_admission(monkeypatch) -> None:
     async def fail(**_kwargs):
         raise RuntimeError("guardrail store unavailable")
 
-    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails", fail)
 
 
 def _body(conversation_id: str, message_id: str, **overrides: Any) -> dict[str, Any]:
@@ -252,7 +252,7 @@ async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatc
         targets.append(kwargs)
         raise RuntimeError("guardrail store unavailable")
 
-    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail_again)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails", fail_again)
     path = f"/api/v1/agents/{agent_id}/chat"
 
     retried = await client.post(path, json=_body(conversation_id, message_id, retry_failed_turn=True))
@@ -363,7 +363,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         prepared_ranges.append((prepared.initial_seq, prepared.seq_block_end, prepared.user_seq))
         return prepared
 
-    monkeypatch.setattr("app.agent_chat_execution.prepare_agent_chat_run", capture_preparation)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.prepare_agent_chat_run", capture_preparation)
 
     def script(call: ProviderCall) -> list[str | ToolUse] | ProviderError:
         if call.agent != "MainAgent" or "calculator" not in call.tool_names:
@@ -375,7 +375,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         return ["6 times 7 is 42."]
 
     harness: BackgroundChildren = await children(script)
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
     run_ranges = []
     run_agent = Agent.run
@@ -509,8 +509,8 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
 
 
 async def test_retry_recovers_a_completed_read_whose_result_was_not_durable(children, agent_registry, monkeypatch):
-    from framework.agents import tool_executor
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from agentflow_core.agents import tool_executor
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
 
     phase = {"retry": False, "calls": 0}
 
@@ -789,7 +789,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
                     {"body": "Use the newly approved policy.", "id": block.id},
                 )
         else:
-            from framework.settings.run_preferences import load_user_settings
+            from agentflow_core.settings.run_preferences import load_user_settings
 
             settings = await load_user_settings(OWNER)
             settings["personalization"]["aboutUser"] = "A changed execution persona"

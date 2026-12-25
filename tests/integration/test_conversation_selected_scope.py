@@ -7,19 +7,19 @@ from uuid import uuid4
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import conversations, scope_selection
-from app.endpoints.scope_payload import scope_path_payload
-from framework.context.tool_context import set_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Conversation
-from framework.execution.runtime_partition import (
+from agentflow_core.app.endpoints import conversations, scope_selection
+from agentflow_core.app.endpoints.scope_payload import scope_path_payload
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.execution.runtime_partition import (
     bind_request_selected_scope,
     bound_scope_partition,
     clear_request_selected_scope_for_testing,
 )
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ConversationScopePolicy, ScopeOption, ScopePath, ScopeRef
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import ConversationScopePolicy, ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
 

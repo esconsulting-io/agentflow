@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 async def asgi_client():
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -17,7 +17,7 @@ async def asgi_client():
 
 
 def _openapi_schema_from_app() -> dict:
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     return app.openapi()
 

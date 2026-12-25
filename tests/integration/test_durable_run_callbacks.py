@@ -11,24 +11,24 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from app.agent_run_callbacks import _register_completion_callback
-from app.endpoints.shared import BaseAgentRequest
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import conversation_run_store as run_rows
-from framework.database.connection import get_async_session, get_database
-from framework.database.job_control.root_turn_authority import RootTurnLease
-from framework.execution import run_callback_delivery as delivery
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.execution.run_callback_registry import (
+from agentflow_core.app.agent_run_callbacks import _register_completion_callback
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import conversation_run_store as run_rows
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
+from agentflow_core.execution import run_callback_delivery as delivery
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.execution.run_callback_registry import (
     read_callback_delivery,
     read_run_callback_for_testing,
     register_run_callback,
 )
-from framework.execution.run_writes import conversation_run_store
-from framework.outbox_service import drain_outbox
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.integration import (
     test_durable_approval_dispatch as approval_fixtures,
     test_root_turn_ownership as ownership_fixtures,

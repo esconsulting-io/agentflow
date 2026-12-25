@@ -59,7 +59,7 @@ RULE = Rule(
         "Bind the vector as a Python list of floats and cast through float4[]: `$1::float4[]::vector` (asyncpg) or "
         "`CAST(CAST(:embedding AS real[]) AS vector)` (SQLAlchemy text). Never format `'[0.1, 0.2, ...]'` yourself."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py:288",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py:288",
     rationale=(
         "A text literal turns every float into ~20 characters that Python formats and Postgres parses: a "
         "2000-dimension chunk costs ~40 KB of text per vector column instead of 8 KB of binary float4, on every row "

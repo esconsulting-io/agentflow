@@ -10,10 +10,10 @@ import zlib
 from PIL import Image
 import pytest
 
-from framework.attachments import parsers as parsers_module
-from framework.attachments.parsers import AttachmentParseError, ImageParser
-from framework.document_parsing.image_reader import inspect_image_file
-from framework.image_formats import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
+from agentflow_core.attachments import parsers as parsers_module
+from agentflow_core.attachments.parsers import AttachmentParseError, ImageParser
+from agentflow_core.document_parsing.image_reader import inspect_image_file
+from agentflow_core.image_formats import MAX_IMAGE_DIMENSION, MAX_IMAGE_FRAMES
 
 
 def _png_chunk(chunk_type: bytes, payload: bytes) -> bytes:

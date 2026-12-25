@@ -6,13 +6,13 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
@@ -40,12 +40,12 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
     isolate_tool_registry,
     model_name,
 ):
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.tools.discovery import import_tool_modules
 
     client, agent_id, conversation_id = chat
     db = await get_database()
     effects, requests = [], []
-    from framework.agents import model_stream
+    from agentflow_core.agents import model_stream
 
     accepted_scopes = []
     actual_scope = model_stream.reasoning_replay_scope
@@ -211,7 +211,7 @@ async def test_signed_and_encrypted_reasoning_survives_tool_continuation_rebuild
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as provider_client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider_client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider_client)
         for text, model in [
             ("Read once.", model_name),
             ("Recall the result.", model_name),

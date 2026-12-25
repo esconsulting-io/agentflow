@@ -19,16 +19,20 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import agent_mcp_exposure
-from app.mcp_server import routes, tools
-from app.mcp_server.context import AgentMcpRequestContext
-from app.mcp_server.server import agent_mcp_server
-from app.middleware.auth import dependencies as auth_dependencies, principals as auth_principals, tenant as auth_tenant
-import config.settings as config_settings
-from framework.agent_mcp.contract import default_server_name
-from framework.agent_mcp.exposure_service import AgentMcpExposure, validate_enabled_tools
-from framework.agent_mcp.tokens import agent_mcp_token_secret, mint_access_token
-from framework.models.executable import EventType
+from agentflow_core.agent_mcp.contract import default_server_name
+from agentflow_core.agent_mcp.exposure_service import AgentMcpExposure, validate_enabled_tools
+from agentflow_core.agent_mcp.tokens import agent_mcp_token_secret, mint_access_token
+from agentflow_core.app.endpoints import agent_mcp_exposure
+from agentflow_core.app.mcp_server import routes, tools
+from agentflow_core.app.mcp_server.context import AgentMcpRequestContext
+from agentflow_core.app.mcp_server.server import agent_mcp_server
+from agentflow_core.app.middleware.auth import (
+    dependencies as auth_dependencies,
+    principals as auth_principals,
+    tenant as auth_tenant,
+)
+import agentflow_core.config.settings as config_settings
+from agentflow_core.models.executable import EventType
 
 BASE_URL = "https://api.agentflow.test"
 AUTH0_ISSUER = "https://login.agentflow.test/"
@@ -176,17 +180,25 @@ def mcp_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _State]:
         }
 
     monkeypatch.setattr(routes, "get_active_grant_for_exposure", fake_grant_lookup)
-    monkeypatch.setattr("app.endpoints.shared.get_agent_by_id", fake_get_agent)
-    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", fake_get_agent)
-    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", fake_get_agent)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", fake_get_agent)
-    monkeypatch.setattr("app.endpoints.request_context.resolve_request_tool_context_admin", fake_admin)
-    monkeypatch.setattr("app.mcp_server.routes.resolve_request_tool_context_admin", fake_admin)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.resolve_request_tool_context_admin", fake_admin)
-    monkeypatch.setattr("app.endpoints.request_context.set_resolved_request_tool_context", lambda **_kwargs: None)
-    monkeypatch.setattr("app.mcp_server.routes.set_resolved_request_tool_context", lambda **_kwargs: None)
-    monkeypatch.setattr("app.mcp_server.context.set_resolved_request_tool_context", lambda **_kwargs: None)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.set_resolved_request_tool_context", lambda **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.app.endpoints.shared.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.routes.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.routes.get_agent_by_id", fake_get_agent)
+    monkeypatch.setattr("agentflow_core.app.endpoints.request_context.resolve_request_tool_context_admin", fake_admin)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.routes.resolve_request_tool_context_admin", fake_admin)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.routes.resolve_request_tool_context_admin", fake_admin)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.request_context.set_resolved_request_tool_context", lambda **_kwargs: None
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.mcp_server.routes.set_resolved_request_tool_context", lambda **_kwargs: None
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.mcp_server.context.set_resolved_request_tool_context", lambda **_kwargs: None
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.mcp_server.oauth.routes.set_resolved_request_tool_context", lambda **_kwargs: None
+    )
     monkeypatch.setitem(tools.TOOL_HANDLERS, "get_prompt", fake_get_prompt)
 
     @asynccontextmanager
@@ -687,7 +699,9 @@ async def test_knowledge_base_tools_run_the_agents_retrieval_and_document_tools(
         seen_agents.append(agent_id)
         return [SimpleNamespace(id="kb-1", name="Playbooks", description=None)]
 
-    monkeypatch.setattr("tools.internal.retrieval.available_knowledge_bases_for_agent", fake_available)
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.retrieval.available_knowledge_bases_for_agent", fake_available
+    )
 
     async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with open_client() as client:
@@ -723,7 +737,7 @@ async def test_knowledge_base_tools_respect_assignments_without_loading_optional
     original_import = builtins.__import__
 
     def without_retrieval(name, *args, **kwargs):
-        if name == "tools.internal.retrieval":
+        if name == "agentflow_core.bundled.tools.internal.retrieval":
             raise AssertionError("An unavailable retrieval capability must not import and register optional tools")
         return original_import(name, *args, **kwargs)
 

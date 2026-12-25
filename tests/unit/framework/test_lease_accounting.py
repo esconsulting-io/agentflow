@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.database import lease_accounting
-from framework.database.lease_accounting import request_lease_accounting, subsystem_of
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.database import lease_accounting
+from agentflow_core.database.lease_accounting import request_lease_accounting, subsystem_of
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 _ROOT = Path(lease_accounting.__file__).resolve().parents[2]
 
@@ -60,11 +60,11 @@ def _origin(relative: str):
 @pytest.mark.parametrize(
     ("relative", "expected"),
     [
-        ("framework/billing/usage_recording.py", "billing"),
-        ("framework/services/outbox_handlers.py", "services.outbox_handlers"),
-        ("app/endpoints/chat.py", "endpoints.chat"),
-        ("app/agent_start_service.py", "app"),
-        ("framework/knowledge/vectordb/pgvector_db.py", "knowledge"),
+        ("agentflow_core/billing/usage_recording.py", "billing"),
+        ("agentflow_core/services/outbox_handlers.py", "services.outbox_handlers"),
+        ("agentflow_core/app/endpoints/chat.py", "endpoints.chat"),
+        ("agentflow_core/app/agent_start_service.py", "app"),
+        ("agentflow_core/knowledge/vectordb/pgvector_db.py", "knowledge"),
     ],
 )
 def test_subsystem_labels_are_bounded_package_or_module_names(relative: str, expected: str) -> None:

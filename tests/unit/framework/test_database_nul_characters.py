@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.database.nul_characters import replace_nul_characters
+from agentflow_core.database.nul_characters import replace_nul_characters
 
 
 def test_replaces_every_nul_in_nested_strings_and_keys_and_keeps_other_values() -> None:

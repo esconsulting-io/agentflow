@@ -27,7 +27,7 @@ def test_shared_fixture_counts_each_module_of_a_name_defined_three_times(tmp_pat
             "tests/unit/b/test_b.py": FIXTURE.format(name="client"),
             "tests/component/test_c.py": FIXTURE.format(name="client") + FIXTURE.format(name="only_twice"),
             "tests/unit/test_d.py": FIXTURE.format(name="only_twice"),
-            "framework/not_a_test.py": FIXTURE.format(name="client"),
+            "agentflow_core/not_a_test.py": FIXTURE.format(name="client"),
         },
     )
 
@@ -56,15 +56,15 @@ def test_services_files_count_every_module_on_the_package_init(tmp_path: Path) -
     repo = _write(
         tmp_path,
         {
-            "framework/services/__init__.py": "",
-            "framework/services/a_service.py": "",
-            "framework/services/sub/b_service.py": "",
-            "framework/services/notes.md": "",
-            "framework/execution/c.py": "",
+            "agentflow_core/services/__init__.py": "",
+            "agentflow_core/services/a_service.py": "",
+            "agentflow_core/services/sub/b_service.py": "",
+            "agentflow_core/services/notes.md": "",
+            "agentflow_core/execution/c.py": "",
         },
     )
 
     findings = list(org_2_services_files.run(repo))
 
     assert org_2_services_files.RULE.mode == "block"
-    assert Counter(finding.baseline_key for finding in findings) == {"framework/services/__init__.py": 3}
+    assert Counter(finding.baseline_key for finding in findings) == {"agentflow_core/services/__init__.py": 3}

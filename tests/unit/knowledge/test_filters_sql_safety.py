@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.knowledge.metadata_filters import compile_metadata_filters
+from agentflow_core.knowledge.metadata_filters import compile_metadata_filters
 
 
 @pytest.mark.protected_behavior("security-0502")
