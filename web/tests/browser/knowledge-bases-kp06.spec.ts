@@ -52,10 +52,12 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  await expect(detail(page).getByRole('heading', { name: 'Created guide', exact: true })).toBeVisible();
  expect(posts(api)).toHaveLength(1);
 });
-for(const [label,expected] of [['Document text only','native-only'],['Alpha chat (openai)','openai/chat-a']] as const){
+for(const [label,expected] of [['Automatic — Alpha chat (openai)','auto'],['Document text only','native-only'],['Alpha chat (openai)','openai/chat-a']] as const){
  test('PDF creation submits '+label,async({context,page})=>{
   const models=modelAccessApi();
-  models.catalog.agentflow_catalog_models[0]!.supports_vision=true;
+  await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({json:{
+   model:'native-only',automatic:'openai/chat-a',choices:[{id:'openai/chat-a',name:'Alpha chat',provider:'openai'}],
+  }}));
   models.catalog.agentflow_catalog_models[1]!.supports_vision=true;
   models.catalog.agentflow_catalog_models[1]!.provider_accessible=false;
   models.config.available_chat_models=["openai/chat-a"];

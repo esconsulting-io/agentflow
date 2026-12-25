@@ -265,7 +265,7 @@ async function retrySettings(button: HTMLButtonElement) {
     <AcornStack v-if="state==='ready'&&catalog&&preview" :key="contextKey()" gap="--acorn-space-2xl" role="region" aria-label="Model Access settings">
      <ModelAccessSource ref="sourceSection" :mode="source.mode.value" :can-manage="host?.canManageTenant===true" :dirty="source.dirty.value" :saving="source.busy.value" :busy="settingsSaving||sourceBusy" :uncertain="source.uncertain.value" :readiness="source.readiness.value" :error="source.error.value" :status="source.status.value" :available="sourceAvailable" @clear="cancelSource" :request-mode="chooseSource" @reconcile="source.reconcile"/>
      <template v-if="host?.canManageTenant===true">
-      <ModelAccessEmbedding ref="embeddingSection" :state="embeddingEditor" @choose="embedding.choose" @reconcile="embedding.reconcile"/>
+      <ModelAccessEmbedding ref="embeddingSection" :state="embeddingEditor" :repository="repository" :revision="catalog" @choose="embedding.choose" @reconcile="embedding.reconcile"/>
       <ModelAccessOverview :config="preview" :catalog="catalog" :selected-provider="provider.value.value?.provider??null" :provider-disabled="embedding.busy.value||embedding.uncertain.value||source.busy.value||source.uncertain.value||probes.busy.value||providerSave.busy.value||providerSave.uncertain.value||providerRemove.busy.value||providerRemove.uncertain.value" @open-provider="openProvider">
        <ModelAccessAvailabilityStatus v-if="source.mode.value==='platform'&&!provider.value.value&&(availability.dirty.value||availability.busy.value||availability.uncertain.value||availability.view.value.error)" :state="availability.view.value" @retry="availability.retry" @reconcile="availability.reconcile"/>
       </ModelAccessOverview>

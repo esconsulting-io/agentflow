@@ -114,13 +114,13 @@ for(const width of viewportWidths([1440,390])){
   await expect(keyMode(page)).toHaveText('Bring your own keys');
   await expect(page.getByRole('heading',{name:'Model source',exact:true}).locator('xpath=ancestor::acorn-content-section[1]')).toHaveAttribute('layout','stacked');
   await expect(page.getByRole('region',{name:'Embedding settings',exact:true}).getByRole('button',{name:'Choose embedding model',exact:true})).toHaveText('Text Embedding 3 Small');
-  await expect(page.getByRole('heading',{name:'Knowledge base embedding',exact:true}).locator('xpath=ancestor::acorn-content-section[1]')).toHaveAttribute('layout','stacked');
+  await expect(page.getByRole('heading',{name:'Knowledge base models',exact:true}).locator('xpath=ancestor::acorn-content-section[1]')).toHaveAttribute('layout','stacked');
   await expect(providers(page).locator('tbody tr')).toHaveCount(5);
   await expect(page.getByRole('heading',{name:'Providers',exact:true}).locator('xpath=ancestor::acorn-content-section[1]')).toHaveAttribute('layout','stacked');
   await expect(page.getByRole('tablist',{name:'Model Access settings'})).toHaveCount(0);
   const settings=page.getByRole('region',{name:'Model Access settings',exact:true});
   const cards=settings.locator('acorn-content-section[body-surface="framed"] acorn-box > [data-acorn-settings-card]');
-  await expect(settings.getByRole('heading')).toHaveText(['Model source','Knowledge base embedding','Providers','External Provider Keys']);
+  await expect(settings.getByRole('heading')).toHaveText(['Model source','Knowledge base models','Providers','External Provider Keys']);
   await expect(cards).toHaveCount(4);
   for(const name of ['Model providers','External Provider Keys']){
    const table=cards.getByRole('table',{name,exact:true});

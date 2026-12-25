@@ -14,7 +14,7 @@ import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
 import { mayContainPdf } from '../../lib/knowledge-base-create';
-import type { ModelAccessModel } from '../../lib/model-access';
+import { visionOptions, type PdfVision } from '../../lib/pdf-vision';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
 const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
@@ -30,7 +30,19 @@ const appearanceOpen=ref(false),advancedOpen=ref(false),crawlOpen=ref(false);
 const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.length>0);
 
 const showVision=computed(()=>props.draft.source==='files'&&props.items.some(item=>mayContainPdf(item.file)));
-const visionModels=shallowRef<ModelAccessModel[]>([]);
+const vision=shallowRef<PdfVision|null>(null);
+const visionFailed=ref(false);
+watch(()=>[props.open && showVision.value,props.modelAccess] as const,async ([active,repository],_,cleanup)=>{
+ vision.value=null;
+ visionFailed.value=false;
+ if(!active||!repository?.readVision)return;
+ const controller=new AbortController();
+ cleanup(()=>controller.abort());
+ try{
+  const settings=await repository.readVision(controller.signal);
+  if(!controller.signal.aborted)vision.value=settings;
+ }catch{if(!controller.signal.aborted)visionFailed.value=true;}
+},{immediate:true});
 const embedding = shallowRef<{saved:string;choices:{id:string;name:string;provider:string}[]}|null>(null);
 const loadingModels = ref(false), modelLoadFailed = ref(false);
 const modelError = computed(()=>{
@@ -44,7 +56,7 @@ const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.val
 
 watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onCleanup)=>{
  embedding.value=null;
- visionModels.value=[];
+
  modelLoadFailed.value=false;
  loadingModels.value=false;
  if(!open||!repository)return;
@@ -59,8 +71,6 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
   const [config,catalog]=snapshot.config&&snapshot.catalog?[snapshot.config,snapshot.catalog]:
    await Promise.all([repository.readConfigurations(signal),repository.readModelOptions(signal)]);
   if(signal.aborted)return;
-  const catalogModels=config.mode==='platform'?catalog.agentflow_catalog_models:catalog.byo_credential_models;
-  visionModels.value=catalogModels.filter(m=>m.category==='chat'&&m.supports_vision&&m.available&&config.available_chat_models.includes(m.id));
   const saved=savedEmbedding(config);
   const choices=embeddingModels(config,catalog).filter(m=>m.available);
   embedding.value={saved,choices};
@@ -165,15 +175,16 @@ watch(()=>props.validationAttempt,async()=>{
       <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
        <div data-acorn-inline-alert-message>{{ modelError }}</div>
       </AcornInlineAlert>
-      <AcornFormField v-if="showVision" label="PDF vision model" help-text="Automatic reads images when a vision model is available. Document text only skips images and scanned pages.">
+      <AcornFormField v-if="showVision && vision" label="PDF vision model" help-text="Automatic reads images when a vision model is available. Document text only skips images and scanned pages.">
        <AcornSelect :value="draft.imageTextModel">
         <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
-         <option value="auto">Automatic</option>
-         <option value="native-only">Document text only</option>
-         <option v-for="model in visionModels" :key="model.id" :value="model.id">{{ model.name }} ({{ model.provider }})</option>
+         <option v-for="option in visionOptions(vision,true)" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
        </AcornSelect>
       </AcornFormField>
+      <AcornInlineAlert v-else-if="visionFailed" tone="warning" announcement="polite">
+       <div data-acorn-inline-alert-message>Unable to load PDF vision choices. The workspace default applies.</div>
+      </AcornInlineAlert>
       <div class="kb-create-metadata">
        <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
         <input name="group" :value="draft.group" @input="common('group',$event)">
