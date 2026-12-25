@@ -601,7 +601,7 @@ test("local/lab.evals.runs.browse New evaluation uses light text in the light th
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   const action = page.getByRole("button", { name: "New evaluation", exact: true });
   await expect(action).toBeVisible();
-  await expect(action).toHaveCSS("color", "rgb(250, 250, 250)");
+  await expect(action).toHaveCSS("color", "rgb(255, 255, 255)");
 });
 
 test("local/lab.evals.runs.browse shows the shared empty collection panel on desktop and phone", async ({ page, context }, info) => {

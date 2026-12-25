@@ -155,13 +155,14 @@ test('saved SDK tool calls open under the agent title while the reply stays visi
  const tool = turn.locator('acorn-tool-call-reader');
  await expect(answer).toBeVisible({ timeout: 15_000 });
  const chat = page.locator('.acorn-chat-workflow--workspace:visible');
- await expect(chat).toHaveCSS('background-color', 'rgb(244, 244, 245)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(252, 252, 252)');
  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
- await expect(chat).toHaveCSS('background-color', 'rgb(30, 30, 30)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(25, 25, 26)');
  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
- await expect(chat).toHaveCSS('background-color', 'rgb(244, 244, 245)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(252, 252, 252)');
  await expect(chat.locator('.acorn-chat-workflow__composer-frame')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
- await expect(chat.locator('[data-acorn-message-bubble]')).toHaveCSS('background-color', 'rgb(240, 240, 240)');
+ await expect(chat.locator('[data-acorn-message-bubble]')).toHaveCSS('background-color', 'rgb(243, 244, 246)');
+ await expect(answer).toHaveCSS('color', 'rgb(31, 41, 55)');
  await expect(chat.getByText('Check the project notes', { exact: true })).toHaveCSS('font-size', '14px');
  await expect(answer).toHaveCSS('font-size', '14px');
  const markdown = turn.locator('acorn-markdown');

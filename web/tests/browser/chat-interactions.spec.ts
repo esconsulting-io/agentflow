@@ -2,6 +2,50 @@ import { expect, test } from '@playwright/test';
 import { sdkChatApi, savedChatId } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
 
+for (const decision of ['approved', 'denied'] as const) {
+  test(`saved ${decision} tool request keeps its decision beside Input`, async ({ page, context }) => {
+    const wire = sdkChatApi();
+    const root = { call_id: 'root-call', root_call_id: 'root-call', call_type: 'agent' };
+    const tool = { ...root, call_id: 'calendar', parent_call_id: root.call_id, call_type: 'tool', metadata: { display_name: 'Check calendar' } };
+    const args = { calendar: 'Rehearsals' };
+    const events = [
+      { ...root, type: 'start', content: { role: 'agent' } },
+      { ...tool, type: 'start', content: { input: args } },
+      { ...root, type: 'approval_required', content: { id: 'review', call_id: tool.call_id, tool_name: 'Check calendar', arguments: args } },
+      { ...root, type: 'approval_' + decision, content: { id: 'review' } },
+      { ...tool, type: 'end', content: { result: 'Finished' } },
+      { ...root, type: 'delta', content: 'Done' },
+      { ...root, type: 'end', content: { result: 'Done' } },
+    ];
+    wire.messages.set(savedChatId, [{
+      id: 'saved', role: 'assistant', content: 'Done', status: 'completed', metadata: { root_call_id: root.call_id },
+      unifiedEvents: events.map((event, i) => ({ ...event, seq: i + 1 })),
+    }]);
+    const { close } = await connectLiveChat(context, page, wire);
+    try {
+      const approved = decision === 'approved';
+      const reader = page.locator('acorn-tool-call-reader');
+      await page.locator('summary:visible').filter({ hasText: 'Ran 1 step' }).click();
+      await expect(reader.getByText(approved ? 'Completed' : 'Skipped', { exact: true })).toBeVisible();
+      await reader.locator('summary:visible').first().click();
+      const input = reader.locator('[data-tool-section="input"] summary').first();
+      const outcome = reader.locator('[slot="input-status"]');
+      await expect(outcome).toHaveText(approved ? 'Approved' : 'Declined');
+      await expect(outcome).toBeVisible();
+      const code = reader.locator('[slot="input"] acorn-code-viewer');
+      await expect(code).toBeHidden();
+      await expect(reader.locator('[data-tool-section="output"]')).toBeVisible({ visible: approved });
+      await input.press('Enter');
+      await expect(outcome).toBeVisible();
+      await expect(code).toBeVisible();
+      await expect(code).toHaveJSProperty('content', JSON.stringify(args, null, 2));
+      await expect(reader.locator('acorn-approval-card')).toHaveCount(0);
+    } finally {
+      await close();
+    }
+  });
+}
+
 test('tool approval and question stay in the turn when nested activity is closed', async ({ page, context }, testInfo) => {
   const root = { call_id: 'root-call', root_call_id: 'root-call', call_type: 'agent' };
   const agent = { ...root, call_id: 'called-agent', parent_call_id: root.call_id, call_name: 'Default Sub-Agent', call_type: 'sub_agent' };
@@ -58,7 +102,7 @@ test('tool approval and question stay in the turn when nested activity is closed
     await expect(approval.getByText('Check calendar', { exact: true })).toBeVisible();
     await expect(approval.getByText('Rehearsals', { exact: true })).toBeVisible();
     const approvalSurface = approval.getByRole('group', { name: 'Approval required' });
-    await expect(approvalSurface).toHaveCSS('background-color', 'rgb(255, 247, 230)');
+    await expect(approvalSurface).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(approvalSurface).toHaveCSS('padding', '16px');
     await expect(approval.getByLabel('Complete tool parameters')).toBeHidden();
     await approvalSurface.screenshot({ path: testInfo.outputPath('tool-approval-summary.png') });
