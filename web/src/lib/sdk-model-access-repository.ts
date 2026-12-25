@@ -261,6 +261,25 @@ export function createSdkModelAccessRepository(options: Options): LiveRepository
     removeProvider(uuid, signal) { return write(signal, op => deleteLlmConfigurationApiV1LlmConfigConfigUuidDelete({...op.request(),path:{config_uuid:uuid}}).then(result=>record(result.data) && result.data.success===true)); },
     setSource(mode, signal) { return write(signal, async op => { await setLlmKeyModeApiV1LlmConfigModePut({...op.request(),body:{mode}}); await getLlmConfigurationsApiV1LlmConfigGet(op.request()); const saved=parseModelAccessConfiguration(op.tracking.configuration);if(saved.mode!==mode)throw Error('Model source was not confirmed.');return saved; }); },
     setAvailability(input: LLMModelAvailabilityOptions, signal) { return write(signal, async op => parseModelAccessConfiguration((await setLlmModelAvailabilityApiV1LlmConfigAvailabilityPut({...op.request(),body:{disabled_providers:input.disabled_providers,enabled_models:input.enabled_models}})).data)); },
+    readVision(signal) {
+      return read(signal, async op => {
+        const {identity} = await op.authorize();
+        if (acceptedIdentity !== null && acceptedIdentity !== identity) throw new ModelAccessReadError('denied');
+        const request = op.request();
+        const {data} = await request.client.get({...request,url:'/api/v1/llm/config/pdf-vision'});
+        if (identity !== observedIdentity) throw new ModelAccessReadError('denied');
+        if (!record(data) || !text(data.model) || !(data.automatic === null || text(data.automatic)) ||
+            !Array.isArray(data.choices) || !data.choices.every(item=>record(item)&&text(item.id)&&text(item.name)&&text(item.provider))) throw new ModelAccessReadError('unavailable');
+        return {model:data.model,automatic:data.automatic,choices:data.choices};
+      });
+    },
+    saveVision(model,signal) {
+      return write(signal, async op => {
+        const request = op.request();
+        const {data} = await request.client.put({...request,url:'/api/v1/llm/config/pdf-vision',headers:{'Content-Type':'application/json'},body:{model}});
+        if(!record(data)||data.model!==model) throw new Error('PDF vision save was not confirmed.');
+      });
+    },
     setEmbedding(input, signal) { return write(signal, async op => parseModelAccessConfiguration((await setLlmEmbeddingModelAvailabilityApiV1LlmConfigEmbeddingAvailabilityPut({...op.request(),body:{enabled_embedding_models:input.enabled_embedding_models}})).data)); },
     testCredentials(input: LLMKeyTestOptions, signal) { return read(signal, async op => { await authorized(op); const value = parseLLMKeyTestResult((await testApiKeyApiV1LlmConfigTestKeyPost({...op.request(),body:{...credentials(input),models:input.models ? [...input.models] : undefined}})).data); return { valid: value.valid, error: value.valid ? null : 'Credentials could not be verified.', tested_models: [...value.tested_models] }; }); },
     discoverModels(input: LLMModelDiscoveryOptions, signal) { return read(signal, async op => { await authorized(op); return safeCatalog((await discoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPost({...op.request(),body:providerFields(input)})).data); }); },

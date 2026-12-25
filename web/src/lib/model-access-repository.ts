@@ -2,6 +2,8 @@ import type { LLMConfigurationSaveOptions, LLMKeyTestOptions, LLMModelDiscoveryO
 import type { LLMProviderConfiguration, LLMKeyTestResult } from "./responses/models.ts";
 import type {ModelAccessConfiguration,ModelAccessCatalog,ModelAccessHost} from './model-access';
 export interface ModelAccessRepository {
+ readVision?(signal:AbortSignal):Promise<import('./pdf-vision').PdfVision>;
+ saveVision?(model:string,signal:AbortSignal):Promise<void>;
  readonly mode:'demo'|'live';
  readonly embeddingPolicy?:'provider-allowlist'|'tenant-selection';
  subscribeHost?(listener:(host:ModelAccessHost)=>void):()=>void;

@@ -8,7 +8,7 @@ export interface KnowledgeBaseCreateDraft {
   multiVector:boolean;multiVectorFields:string[];fieldAlphas:Record<string,string>;
 }
 export function defaultKnowledgeBaseDraft():KnowledgeBaseCreateDraft {
-  return {source:'files',embeddingModel:'',imageTextModel:'auto',name:'',description:'',group:'',tags:'',visibility:'private',icon:'book',iconColor:'blue',websiteUrl:'',maxDepth:'3',maxPages:'20',crawlDelay:'1',includePatterns:'',excludePatterns:'',chunkSize:'1200',chunkOverlap:'180',chunkStrategy:'',vectorDatabase:'pgvector',autoLabels:false,enrichmentSchema:'',metadata:'',multiVector:false,multiVectorFields:[],fieldAlphas:{}};
+  return {source:'files',embeddingModel:'',imageTextModel:'workspace',name:'',description:'',group:'',tags:'',visibility:'private',icon:'book',iconColor:'blue',websiteUrl:'',maxDepth:'3',maxPages:'20',crawlDelay:'1',includePatterns:'',excludePatterns:'',chunkSize:'1200',chunkOverlap:'180',chunkStrategy:'',vectorDatabase:'pgvector',autoLabels:false,enrichmentSchema:'',metadata:'',multiVector:false,multiVectorFields:[],fieldAlphas:{}};
 }
 export const mayContainPdf=(file:File)=>/\.(pdf|zip)$/i.test(file.name);
 export const knowledgeBaseFileAccept='.pdf,.txt,.md,.docx,.html,.json,.csv,.zip';
