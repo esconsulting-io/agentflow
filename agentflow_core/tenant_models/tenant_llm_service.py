@@ -181,7 +181,11 @@ class TenantLLMService(TenantModelSettings):
 
     async def set_pdf_vision_model(self, tenant_id: str, model: str, updated_by: str) -> None:
         async with self._tenant_scope(tenant_id, None, write=True) as session:
-            await self._lock_model_policy_state_in_session(session)
+            state = await self._lock_model_policy_state_in_session(session)
+            if model not in {"native-only", "auto"}:
+                policy = await self._get_model_policy_in_session(session, state)
+                if not policy.is_model_enabled(model):
+                    raise ValueError("PDF vision model is no longer enabled. Refresh and choose an available model.")
             await session.execute(
                 sa.text("""UPDATE tenant_config SET pdf_vision_model = :model,
                     updated_by_user_id = :actor, updated_at = NOW() WHERE id = CAST(:id AS UUID)"""),

@@ -1602,7 +1602,10 @@ async def set_pdf_vision_settings(
         _, choices = await pdf_vision_choices(tenant, include_explicit=True)
         if request.model not in choices:
             raise ApiError(422, ErrorCode.LLM_DEFAULT_MODEL_INVALID, "Choose an available PDF vision model.")
-    await get_tenant_llm_service().set_pdf_vision_model(tenant, request.model, current_user.user_id)
+    try:
+        await get_tenant_llm_service().set_pdf_vision_model(tenant, request.model, current_user.user_id)
+    except ValueError as exc:
+        raise ApiError(422, ErrorCode.LLM_DEFAULT_MODEL_INVALID, str(exc)) from exc
     return request
 
 
