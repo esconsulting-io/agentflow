@@ -449,10 +449,9 @@ class _ChatStream:
         if self.system_messages and (not finalized or finalized[0].get("role") != MessageRole.SYSTEM):
             finalized[0:0] = self.system_messages
         if (decision := self.context.reply_decision) and decision.optional:
-            if finalized and finalized[0].get("role") == MessageRole.SYSTEM:
-                finalized[0] = {**finalized[0], "content": f"{finalized[0]['content']}\n\n{OPTIONAL_REPLY_INSTRUCTION}"}
-            else:
-                finalized.insert(0, {"role": MessageRole.SYSTEM, "content": OPTIONAL_REPLY_INSTRUCTION})
+            # Keep the frozen agent prompt byte-identical to its stored provenance.
+            index = 1 if finalized and finalized[0].get("role") == MessageRole.SYSTEM else 0
+            finalized.insert(index, {"role": MessageRole.SYSTEM, "content": OPTIONAL_REPLY_INSTRUCTION})
         if artifact_history_facts:
             context_index = next(
                 (i for i, message in enumerate(finalized) if message.get("role") != MessageRole.SYSTEM),
