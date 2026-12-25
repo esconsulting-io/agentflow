@@ -176,7 +176,7 @@ async def test_connection_add_assigns_only_declared_provider_tools_to_requested_
     from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
 
     monkeypatch.setitem(CONNECTION_PROVIDERS, "notion", PROVIDER)
-    __import__("connection_providers.notion.tools")
+    __import__("agentflow_core.bundled.connection_providers.notion.tools")
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="connection-owner", tenant_name=owned_tenant)
     agent = await _agent(owner.user_id)

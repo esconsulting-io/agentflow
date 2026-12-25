@@ -71,6 +71,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-1/framework-mutual-pairs](#layer_1_framework_mutual_pairs) | two framework units import each other | block | script |
 | [LAYER-1/app-dependency](#layer_1_app_dependency) | framework/ or tools/ depends on app/ | block | script |
 | [LAYER-1/bundled-content](#layer_1_bundled_content) | reusable framework code imports bundled content | block | script |
+| [LAYER-1/legacy-imports](#layer_1_legacy_imports) | Core uses a legacy import name | block | visitor |
 | [LAYER-1/module-identity](#layer_1_module_identity) | Runtime module checks depend on literal first-party import names | block | visitor |
 | [LAYER-1/PLC0415](#layer_1_plc0415) | import inside a function | block | ruff |
 | [LAYER-1/startup-imports](#layer_1_startup_imports) | core startup loads a heavyweight package outside its budget | external | external |
@@ -3336,6 +3337,60 @@ def emit(metric) -> None:
 - Fix: Compose content through the declared registries and package sources (decorators, content roots, extensions) so framework/ never imports agents/, tools/, artifacts/, prompts/ or migrations/ by name.
 - Good example in the tree: `agentflow_core/tools/registry.py`
 
+<a id="layer_1_legacy_imports"></a>
+
+## LAYER-1/legacy-imports: Core uses a legacy import name
+
+- Mode: block
+- Detector: visitor in `rules/layer_1_legacy_imports.py`
+- Scope: **; excluding examples/**, rules/fixtures/**, agentflow_core/_legacy_names.py, main.py, framework/__init__.py, app/__init__.py, config/__init__.py, agents/__init__.py, connection_providers/__init__.py, tools/__init__.py, prompts/__init__.py, artifacts/__init__.py, content_packs/__init__.py
+- Waiver: none
+- Fix: Use agentflow_core names. Run uv run python scripts/move_to_agentflow_core.py and review the changes.
+- Good example in the tree: `agentflow_core/core_paths.py`
+
+Violation (`agentflow_core/service.py`):
+
+```python
+from framework.core_paths import PACKAGE_ROOT
+import config.settings as settings
+from scripts import af_rules, migrate_tenants
+
+patch("framework.core_paths.PACKAGE_ROOT")
+import_module("agents")
+server = "main:app"
+```
+
+Violation (`agentflow_core/migrations/env.py`):
+
+```python
+from migrations import schema_contract
+
+target = "migrations.schema_contract"
+```
+
+Violation (`tests/unit/test_service.py`):
+
+```python
+patch("app.extension_api")
+```
+
+Compliant (`scripts/check_service.py`):
+
+```python
+from agentflow_core.core_paths import PACKAGE_ROOT
+from scripts import af_rules
+
+patch("agentflow_core.core_paths.PACKAGE_ROOT")
+ForeignKey("agents.id")
+log(event="tools.started")
+```
+
+Compliant (`agentflow_core/migrations/backfill_v1.py`):
+
+```python
+from framework.core_paths import PACKAGE_ROOT
+```
+
 <a id="layer_1_module_identity"></a>
 
 ## LAYER-1/module-identity: Runtime module checks depend on literal first-party import names
@@ -3930,7 +3985,7 @@ def downgrade() -> None:
 - Scope: agentflow_core/migrations/versions/*.py
 - Waiver: none
 - Why: A frozen helper is replayed byte for byte by the revisions that already import it, so it keeps reading the schema of its time. A later revision that changes that schema (0480 replaced llm_configurations.deleted_at with archived_at) leaves the helper failing on any revision after it, and only a run against a migrated database would notice. The chain, not the file number, decides what comes after. No case to waive.
-- Fix: Import the successor the message names (migrations.model_retirement -> use migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer schema.
+- Fix: Import the successor the message names (agentflow_core.migrations.model_retirement -> use agentflow_core.migrations.model_retirement_v2). A frozen helper is hash-locked, so it is never edited to fit the newer schema.
 - Good example in the tree: `agentflow_core/migrations/model_retirement_v2.py`
 
 <a id="neut_1_customer_names"></a>

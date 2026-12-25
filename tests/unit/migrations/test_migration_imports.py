@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from agentflow_core._legacy_names import PREFIXES, runtime_name
+from agentflow_core._legacy_names import PREFIXES, old_name, runtime_name
 from scripts.check_migration_lock import LOCK_PATH, MIGRATIONS_DIR, parse_lock
 
 
@@ -40,11 +40,14 @@ def test_only_locked_names_resolve_and_are_removed_on_failure():
 
     assert historical_names() == CORE_IMPORTS
     before = sys.meta_path.copy()
-    with pytest.raises(ModuleNotFoundError, match="migrations.schema_contract"), migration_imports():
+    with (
+        pytest.raises(ModuleNotFoundError, match=old_name("agentflow_core.migrations.schema_contract")),
+        migration_imports(),
+    ):
         for name in CORE_IMPORTS:
             assert import_module(name) is import_module(runtime_name(name))
-        import_module("migrations.schema_contract")
+        import_module(old_name("agentflow_core.migrations.schema_contract"))
     assert sys.meta_path == before
     assert not any(key.split(".")[0] == "migrations" for key in sys.modules)
     with pytest.raises(ModuleNotFoundError):
-        import_module("migrations")
+        import_module(old_name("agentflow_core.migrations"))

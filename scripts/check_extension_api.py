@@ -94,7 +94,7 @@ def describe(obj: Any) -> dict[str, Any]:
 def current_surface() -> dict[str, dict[str, Any]]:
     surface: dict[str, dict[str, Any]] = {}
     # The test kit exposes its inspection operations on the returned object.
-    testing = importlib.import_module("framework.extensions.api.testing")
+    testing = importlib.import_module("agentflow_core.extensions.api.testing")
     result = testing.ExtensionCheckResult
     for target in (result.artifact_view, result.scope_levels, result.settings_section):
         surface[f"{old_name(testing.__name__)}.ExtensionCheckResult.{target.__name__}"] = describe(target)
@@ -105,7 +105,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
             raise SystemExit(f"{name} is a public extension root without __all__; declare its exports")
         for symbol in sorted(exported):
             surface[f"{name}.{symbol}"] = describe(getattr(module, symbol))
-    api = importlib.import_module("framework.extensions").AgentFlowAPI()
+    api = importlib.import_module("agentflow_core.extensions").AgentFlowAPI()
     for group_name, group in inspect.getmembers(api):
         if group_name.startswith("_"):
             continue
@@ -116,7 +116,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
 
 
 def _api_version() -> int:
-    return importlib.import_module("framework.extensions.contracts").EXTENSION_API_VERSION
+    return importlib.import_module("agentflow_core.extensions.contracts").EXTENSION_API_VERSION
 
 
 def breaking_changes(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> list[str]:
