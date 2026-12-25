@@ -90,6 +90,7 @@ from agentflow_core.evals.tool_behavior import blocks_live_tool, find_tool_mock
 from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
 from agentflow_core.execution.executable import Executable
 from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.response_policy import ReplyStream
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from agentflow_core.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
@@ -1396,6 +1397,8 @@ class _ChatTurn:
         self.outward_content_length = 0
 
     async def consume_chat(self) -> AsyncGenerator[tuple[Event | None, ChatTurnResult | None], None]:
+        decision = self.context.reply_decision
+        reply = ReplyStream(decision) if decision and decision.optional else None
         async with contextlib.aclosing(
             self.agent.chat(
                 messages=self.context.conversation_history,
@@ -1418,7 +1421,7 @@ class _ChatTurn:
                         self.turn_citations = self.context.citation_invocation
                     self.saw_terminal_payload = True
                     self.turn_completion_phase = payload.turn_completion_phase
-                    final_response = payload.final_response
+                    final_response = reply.finish(payload, self.content_buffer) if reply else payload.final_response
                     if final_response:
                         if not self.content_buffer:
                             synthetic_seq = self.context.next_seq()
@@ -1501,6 +1504,10 @@ class _ChatTurn:
                             self.reasoning_enclosing_phase.sample()
                             yield self._outward_delta(event, "reasoning"), None
                             continue
+                        if reply is not None:
+                            event = dataclasses.replace(event, content=reply.feed(event.content))
+                            if not event.content:
+                                continue
                         if not self.content_buffer:
                             self.content_segment_start_seq = (
                                 event.seq if type(event.seq) is int else self.context.next_seq()

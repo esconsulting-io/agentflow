@@ -4,7 +4,7 @@ import type { WireState } from "./state.ts";
 import { catalogRevision, config, promptBlock, subRow } from "./state.ts";
 import { createPromptRefusal } from "./instructions.ts";
 
-const configKeys = ["description", "icon", "llm_config", "voice", "style", "verbosity", "require_approval", "tool_ids", "knowledge_base_ids", "skill_ids", "artifact_type_ids", "guardrail_ids", "parent_ids"] as const;
+const configKeys = ["description", "icon", "llm_config", "voice", "style", "verbosity", "reply_mode", "require_approval", "tool_ids", "knowledge_base_ids", "skill_ids", "artifact_type_ids", "guardrail_ids", "parent_ids"] as const;
 
 /** A runtime model as `GET /api/v1/models` lists it (ModelInfo). `available` and `provider_accessible` decide whether it can run. */
 export function modelInfo(id: string, options: { name?: string; available?: boolean; providerAccessible?: boolean | null } = {}) {

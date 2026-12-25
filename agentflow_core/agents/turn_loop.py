@@ -64,6 +64,7 @@ from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
 from agentflow_core.execution.background_turn_priority import yield_to_foreground
 from agentflow_core.execution.delegation_events import DelegationResumeState, resumed_delegation
 from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.response_policy import prepare_reply
 from agentflow_core.execution.runtime_context import AgentInvocationMode
 from agentflow_core.execution.trace_phases import (
     TracePhase,
@@ -529,6 +530,10 @@ class TurnLoopMixin:
         async with contextlib.aclosing(turn.check_inputs()) as events:
             async for item in events:
                 yield item
+        decision = prepare_reply(context, self.config.metadata)
+        if decision and decision.declined:
+            yield None, TurnOutcome.COMPLETED
+            return
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
         # to be intermediate; opted-in structured previews are provisional and
@@ -548,6 +553,10 @@ class TurnLoopMixin:
             async with contextlib.aclosing(turn.assess_content()) as events:
                 async for item in events:
                     yield item
+            return
+
+        if decision and decision.declined:
+            yield None, TurnOutcome.COMPLETED
             return
 
         # No content, no tool calls — empty response.

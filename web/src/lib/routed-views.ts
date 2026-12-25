@@ -2112,7 +2112,7 @@ export const routedViews = {
           facts: { dialogPurpose: 'create', task: 'create', saves: 'itself', dismissal: 'header-icon', primaryAction: 'footer' },
           modes: {
             create: {
-              name: 'Enter name, description and optional icon',
+              name: 'Enter name, description, reply behavior and optional icon',
               facts: {
                 continues: 'agent-settings',
                 defaults: 'workspace',
@@ -2179,6 +2179,7 @@ export const routedViews = {
             edit: {
               name: 'Edit agent settings',
               facts: {
+                replyBehavior: 'agent-reply-mode',
                 controlWidths: 'by-type',
                 activation: 'inline',
               },

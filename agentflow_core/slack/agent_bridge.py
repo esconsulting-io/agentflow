@@ -23,6 +23,7 @@ from agentflow_core.database.conversation_stream_notifications import (
     wait_for_conversation_stream_change,
 )
 from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.response_policy import observe_reply
 from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
 from agentflow_core.models.executable import Event, EventType, is_reasoning_content_type
 from agentflow_core.observability.enhanced_logger import get_logger
@@ -154,28 +155,34 @@ class SlackAgentBridge:
 
         stream = None
         try:
-            stream = self._admitted_events(request, turn, message_id=effective_message_id)
-            async for event in stream:
-                if _starts_image_generation(event) and state.image_message_ts is None:
-                    state.image_message_ts = await self._post_image_placeholder(turn)
-                status = _assistant_status_text(event)
-                if status and status != state.last_status:
-                    state.last_status = status
-                    await self._emit_status_best_effort(status, turn, message_id=effective_message_id)
-                parent_call_id = event.parent_call_id if isinstance(event, Event) else event.get("parent_call_id")
-                if parent_call_id is not None:
-                    continue
-                delta = _answer_delta_text(event)
-                if delta:
-                    state.saw_answer_delta = True
-                    state.answer_parts.append(delta)
-                    if self._streaming_enabled and state.image_message_ts is None:
-                        await self._stream_visible_prose(state, sink)
-                    continue
-                if not state.saw_answer_delta:
-                    final_text = _final_text(event)
-                    if final_text:
-                        state.answer_parts.append(final_text)
+            with observe_reply(conversation_id, addressed=turn.route != "message.thread") as decision:
+                stream = self._admitted_events(request, turn, message_id=effective_message_id)
+                async for event in stream:
+                    if _starts_image_generation(event) and state.image_message_ts is None:
+                        state.image_message_ts = await self._post_image_placeholder(turn)
+                    status = _assistant_status_text(event)
+                    if status and status != state.last_status:
+                        state.last_status = status
+                        await self._emit_status_best_effort(status, turn, message_id=effective_message_id)
+                    parent_call_id = event.parent_call_id if isinstance(event, Event) else event.get("parent_call_id")
+                    if parent_call_id is not None:
+                        continue
+                    delta = _answer_delta_text(event)
+                    if delta:
+                        state.saw_answer_delta = True
+                        state.answer_parts.append(delta)
+                        if self._streaming_enabled and state.image_message_ts is None:
+                            await self._stream_visible_prose(state, sink)
+                        continue
+                    if not state.saw_answer_delta:
+                        final_text = _final_text(event)
+                        if final_text:
+                            state.answer_parts.append(final_text)
+            if decision.declined and not state.answer_parts:
+                logger.info(
+                    "Agent chose to listen", event="slack_thread_no_reply", data={"conversation_id": conversation_id}
+                )
+                return None
             return await self._deliver_answer(state, sink, turn)
         except SlackOutputDeliveryError:
             logger.exception("Slack saved-output delivery failed", event="slack_output_delivery_failed")

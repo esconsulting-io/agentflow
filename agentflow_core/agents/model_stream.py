@@ -55,6 +55,7 @@ from agentflow_core.context.message_roles import (
 )
 from agentflow_core.context.system_context import system_event_block
 from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.execution.response_policy import OPTIONAL_REPLY_INSTRUCTION
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from agentflow_core.execution.trace_phases import (
     TracePhase,
@@ -447,6 +448,8 @@ class _ChatStream:
                 }
         if self.system_messages and (not finalized or finalized[0].get("role") != MessageRole.SYSTEM):
             finalized[0:0] = self.system_messages
+        if (decision := self.context.reply_decision) and decision.optional:
+            finalized.insert(0, {"role": MessageRole.SYSTEM, "content": OPTIONAL_REPLY_INSTRUCTION})
         if artifact_history_facts:
             context_index = next(
                 (i for i, message in enumerate(finalized) if message.get("role") != MessageRole.SYSTEM),

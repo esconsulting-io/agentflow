@@ -259,6 +259,12 @@ class Kind1(StrEnum):
     sub_agent = 'sub_agent'
 
 
+class ReplyMode(StrEnum):
+    when_relevant = 'when_relevant'
+    mentions_only = 'mentions_only'
+    always = 'always'
+
+
 class Style(StrEnum):
     default = 'default'
     balanced = 'balanced'
@@ -18425,6 +18431,7 @@ class AgentCreateRequest(BaseModel):
     parent_ids: list[str] | None = Field(None, title='Parent Ids')
     prompt_block_ids: list[str] | None = Field(None, title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: Style | None = Field('default', title='Style')
@@ -18534,6 +18541,7 @@ class AgentDetail(BaseModel):
     performance_stats: AgentPerformanceStats
     prompt_chips: list[PromptChip] = Field(..., title='Prompt Chips')
     prompt_chips_source: PromptChipsSource = Field(..., title='Prompt Chips Source')
+    reply_mode: ReplyMode = Field(..., title='Reply Mode')
     require_approval: bool = Field(
         ...,
         description="Whether a parent's delegation to this agent requires approval.",
@@ -18877,6 +18885,7 @@ class AgentUpdateRequest(BaseModel):
     memory_policy: MemoryPolicy | None = Field(None, title='Memory Policy')
     name: str | None = Field(None, title='Name')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(None, title='Require Approval')
     style: Style | None = Field('default', title='Style')
     verbosity: Verbosity | None = Field('low', title='Verbosity')
@@ -21647,6 +21656,7 @@ class PortableAgentConfigurationInput(BaseModel):
     )
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,
@@ -21704,6 +21714,7 @@ class PortableAgentConfigurationOutput(BaseModel):
     )
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,

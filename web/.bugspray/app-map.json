@@ -4168,7 +4168,7 @@
       "modes": [
         {
           "id": "create",
-          "name": "Enter name, description and optional icon",
+          "name": "Enter name, description, reply behavior and optional icon",
           "facts": {
             "continues": "agent-settings",
             "defaults": "workspace",
@@ -4441,6 +4441,7 @@
           "id": "edit",
           "name": "Edit agent settings",
           "facts": {
+            "replyBehavior": "agent-reply-mode",
             "controlWidths": "by-type",
             "activation": "inline"
           }

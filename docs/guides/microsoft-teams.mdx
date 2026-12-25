@@ -8,6 +8,8 @@ keywords: ["microsoft teams", "teams bot", "azure bot", "bot framework", "teams 
 AgentFlow lets teams collaborate with their agents inside **Microsoft Teams standard channel threads**. Just like [Slack Runtime](/guides/slack-runtime), Teams bots are configured per agent in the agent's **Integrations** tab and route messages through the shared `AgentFlowChannelRuntimeService`, preserving each agent's tools, knowledge bases, memory, permissions, and usage budgets.
 
 <Note>
+When thread replies are enabled, the agent’s [Reply behavior setting](/getting-started/first-agent#choose-when-the-agent-replies) controls how it responds to follow-ups. The same policy applies to direct mentions.
+
 **Current transport scope:** This integration supports **standard Microsoft Teams channel threads** (starting a thread with an `@mention` and continuing with thread replies). Direct messages, group chats, private channels, and Teams file attachments require separate transport support and are not currently handled.
 </Note>
 

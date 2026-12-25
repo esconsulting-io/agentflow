@@ -998,3 +998,21 @@ test("p02/choosing a model closes the menu and returns focus", async ({ page, co
   await chooseModel(page, "Wide model");
   await expect(modelField(page)).toBeFocused();
 });
+
+test("Reply behavior changes save on the agent and survive a reload", async ({ page, context }) => {
+  const api = await openEdit(page, context);
+  await expandStyleMemory(page);
+  const label = "Reply behavior";
+  await expect(picker(page, label)).toContainText("Respond when relevant");
+  for (const [choice, mode] of [["Always respond", "always"], ["Only when mentioned", "mentions_only"]] as const) {
+    const since = mark(api);
+    await choose(page, label, choice);
+    await save(page);
+    await expectCalls(api, specialistPatch, 1, since);
+    expect(await expectBody(api, specialistPatch, since)).toEqual({ reply_mode: mode });
+  }
+  await reloadAndReadBack(page, api, async reloaded => {
+    await expandStyleMemory(reloaded);
+    await expect(picker(reloaded, label)).toContainText("Only when mentioned");
+  });
+});
