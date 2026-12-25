@@ -868,6 +868,39 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
     assert await redis.get(key) is None
 
 
+async def test_turn_exit_stops_renewal_whose_call_swallows_the_cancel(
+    conversation, processing_tenant, budget_redis, monkeypatch
+):
+    """Python 3.11's ``asyncio.wait_for`` (inside redis-py) can drop a cancel; the turn must still exit."""
+    _fast_renewal(monkeypatch)
+    real_renew = root_turn._LegacyTurnKey.renew
+    renewal_started = asyncio.Event()
+    swallowed: list[bool] = []
+
+    async def renew_that_swallows_cancel(bridge):
+        renewal_started.set()
+        try:
+            await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            if swallowed:
+                raise
+            # Once, the call completes instead of raising, as a swallowed cancel does.
+            task = asyncio.current_task()
+            assert task is not None
+            task.uncancel()
+            swallowed.append(True)
+        await real_renew(bridge)
+
+    monkeypatch.setattr(root_turn._LegacyTurnKey, "renew", renew_that_swallows_cancel)
+    redis = await redis_pool.get_shared_redis()
+    key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
+    async with asyncio.timeout(10):
+        async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):
+            await renewal_started.wait()
+    assert swallowed == [True]
+    assert await redis.get(key) is None
+
+
 async def test_renewal_after_redis_expiry_cannot_recreate_the_key(
     conversation, processing_tenant, budget_redis, monkeypatch
 ):
