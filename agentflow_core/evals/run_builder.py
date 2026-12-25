@@ -16,22 +16,22 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
     EvaluationQuestionSet,
     EvaluationRun,
 )
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.question_sets import PackagedEvaluationQuestionSet
-from framework.utils.json_types import JsonObject
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.question_sets import PackagedEvaluationQuestionSet
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.evals.run_models import EvaluationModelConfig
-    from framework.identity.principal import AuthenticatedPrincipal
-    from framework.models.skill_preview import SkillPreviewRun
+    from agentflow_core.evals.run_models import EvaluationModelConfig
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.models.skill_preview import SkillPreviewRun
 
 
 # The saved-configuration fields an evaluation request's idempotency fingerprint covers.

@@ -19,13 +19,13 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from framework import request_capture as snapshot_service
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.connection import get_current_tenant, get_database
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.request_capture import record_llm_request_snapshot
-from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
+from agentflow_core import request_capture as snapshot_service
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.request_capture import record_llm_request_snapshot
+from agentflow_core.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("processing_tenant")]
@@ -55,9 +55,9 @@ async def _clean_tables(processing_tenant):
 @pytest.fixture
 def root_turn():
     """Open a root turn on a new conversation whose history holds one user message."""
-    from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
     from tests.fixtures.principals import canonical_test_user_id
 
     user_id = canonical_test_user_id("auth0|snapshot-capture-reason")

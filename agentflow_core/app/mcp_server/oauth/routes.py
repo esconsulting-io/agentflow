@@ -24,45 +24,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 import jwt
 from starlette.datastructures import ImmutableMultiDict
 
-from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
-from app.endpoints.shared import get_agent_by_id
-from app.mcp_server.delegation import current_grant_permissions, encrypt_upstream_token, end_upstream_session
-from app.mcp_server.oauth.clients import (
-    ClientError,
-    ClientMetadataError,
-    ClientRegistration,
-    describe_redirect_destination,
-    redirect_uri_allowed_by_policy,
-    redirect_uri_matches_registration,
-    register_dcr_client,
-    resolve_client,
-)
-from app.mcp_server.oauth.config import (
-    AUTH0_CALLBACK_PATH,
-    OIDC_CALLBACK_PATH,
-    OAuthServerConfig,
-    load_oauth_server_config,
-)
-from app.mcp_server.oauth.pages import consent_page, error_page
-from app.mcp_server.oauth.tickets import (
-    BINDING_COOKIE_NAME,
-    BINDING_COOKIE_PATH,
-    TRANSACTION_TTL_SECONDS,
-    TicketError,
-    binding_hash,
-    binding_matches,
-    is_well_formed_binding,
-    new_binding_value,
-    sign_ticket,
-    verify_ticket,
-)
-from app.mcp_server.oauth.upstream import (
-    UpstreamLoginError,
-    exchange_upstream_code,
-    resolve_upstream_user,
-    upstream_authorize_url,
-)
-from framework.agent_mcp.contract import (
+from agentflow_core.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     AUTHORIZATION_SERVER_METADATA_PATH,
     MCP_ROUTE_PREFIX,
@@ -74,7 +36,7 @@ from framework.agent_mcp.contract import (
     SUPPORTED_SCOPES,
     agent_mcp_resource_url,
 )
-from framework.agent_mcp.grant_service import (
+from agentflow_core.agent_mcp.grant_service import (
     AgentMcpGrant,
     GrantAuthorizationError,
     GrantRejected,
@@ -85,7 +47,7 @@ from framework.agent_mcp.grant_service import (
     revoke_grant_by_refresh_token,
     rotate_refresh_token,
 )
-from framework.agent_mcp.tokens import (
+from agentflow_core.agent_mcp.tokens import (
     McpTokenError,
     hash_opaque_token,
     is_valid_pkce_verifier,
@@ -94,9 +56,54 @@ from framework.agent_mcp.tokens import (
     opaque_token_tenant,
     verify_access_token,
 )
-from framework.database.connection import set_current_tenant
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.app.endpoints.request_context import (
+    resolve_request_tool_context_admin,
+    set_resolved_request_tool_context,
+)
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.app.mcp_server.delegation import (
+    current_grant_permissions,
+    encrypt_upstream_token,
+    end_upstream_session,
+)
+from agentflow_core.app.mcp_server.oauth.clients import (
+    ClientError,
+    ClientMetadataError,
+    ClientRegistration,
+    describe_redirect_destination,
+    redirect_uri_allowed_by_policy,
+    redirect_uri_matches_registration,
+    register_dcr_client,
+    resolve_client,
+)
+from agentflow_core.app.mcp_server.oauth.config import (
+    AUTH0_CALLBACK_PATH,
+    OIDC_CALLBACK_PATH,
+    OAuthServerConfig,
+    load_oauth_server_config,
+)
+from agentflow_core.app.mcp_server.oauth.pages import consent_page, error_page
+from agentflow_core.app.mcp_server.oauth.tickets import (
+    BINDING_COOKIE_NAME,
+    BINDING_COOKIE_PATH,
+    TRANSACTION_TTL_SECONDS,
+    TicketError,
+    binding_hash,
+    binding_matches,
+    is_well_formed_binding,
+    new_binding_value,
+    sign_ticket,
+    verify_ticket,
+)
+from agentflow_core.app.mcp_server.oauth.upstream import (
+    UpstreamLoginError,
+    exchange_upstream_code,
+    resolve_upstream_user,
+    upstream_authorize_url,
+)
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -9,7 +9,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
+from agentflow_core.database.connection import get_database
 
 
 async def now_naive(session: AsyncSession | None = None) -> datetime:

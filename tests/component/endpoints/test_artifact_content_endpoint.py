@@ -10,16 +10,16 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import (
+from agentflow_core.agents import artifact_follow_up as follow_up
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import (
     artifact_action_helpers,
     artifacts,
 )
-from framework.agents import artifact_follow_up as follow_up
-from framework.database.base import ArtifactContentConflict, ArtifactData
-from framework.exceptions import OptimisticLockError
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.database.base import ArtifactContentConflict, ArtifactData
+from agentflow_core.exceptions import OptimisticLockError
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -169,7 +169,9 @@ def test_download_report_passes_conversation_id_to_docx_export():
     with (
         patch.object(artifacts.ArtifactService, "get_artifact", new=AsyncMock(return_value=report)),
         patch.object(artifacts, "require_conversation_access", new=AsyncMock()) as access_mock,
-        patch("app.endpoints.artifacts.markdown_to_docx", new=AsyncMock(return_value=b"docx")) as export_mock,
+        patch(
+            "agentflow_core.app.endpoints.artifacts.markdown_to_docx", new=AsyncMock(return_value=b"docx")
+        ) as export_mock,
     ):
         response = client.get("/artifacts/art_report/download?format=docx")
 

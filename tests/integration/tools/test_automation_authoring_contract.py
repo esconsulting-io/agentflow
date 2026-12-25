@@ -17,17 +17,17 @@ import uuid
 
 import pytest
 
-from app.endpoints import manifests
-from framework.agents.agent import Agent
-from framework.approval_config import ApprovalConfig
-from framework.approvals.tool_pre_authorization import approval_fingerprint
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import tenant_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.endpoints import manifests
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.approvals.tool_pre_authorization import approval_fingerprint
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [

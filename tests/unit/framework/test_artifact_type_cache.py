@@ -22,7 +22,7 @@ import asyncpg
 import pytest
 import sqlalchemy as sa
 
-from framework.streaming import artifact_parsers
+from agentflow_core.streaming import artifact_parsers
 
 
 @pytest.fixture
@@ -50,8 +50,8 @@ def _set_tenant_types(tenant_id: str, types: dict[str, bool]) -> None:
 
 
 async def test_worker_stream_uses_routed_artifact_vocabulary_and_refuses_mislabeled_refresh(monkeypatch):
-    from framework.database.connection import tenant_context
-    from framework.streaming import artifact_buffer
+    from agentflow_core.database.connection import tenant_context
+    from agentflow_core.streaming import artifact_buffer
 
     artifact_parsers.invalidate_artifact_type_caches()
     _set_defaults(monkeypatch, {})

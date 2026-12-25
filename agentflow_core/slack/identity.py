@@ -3,8 +3,8 @@
 import re
 import uuid
 
-from framework.utils.principal_ref import SLACK_BOT_PROVIDER, PrincipalRef
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.principal_ref import SLACK_BOT_PROVIDER, PrincipalRef
+from agentflow_core.utils.validation import is_exact_str
 
 
 def slack_member_identity(team_id: str, user_id: str) -> PrincipalRef:

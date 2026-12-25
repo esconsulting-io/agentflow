@@ -1,10 +1,10 @@
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.knowledge_bases import search as search_endpoint
-from app.schemas.knowledge_bases import KBSearchRequest
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.multi_kb_search import KnowledgeSearch
+from agentflow_core.app.endpoints.knowledge_bases import search as search_endpoint
+from agentflow_core.app.schemas.knowledge_bases import KBSearchRequest
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.multi_kb_search import KnowledgeSearch
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

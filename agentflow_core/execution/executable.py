@@ -10,25 +10,25 @@ import time
 from typing import TYPE_CHECKING, Any, Literal, cast
 import uuid
 
-from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
-from framework import outbox_service
-from framework.agent_chat_error_classifier import (
+from agentflow_core import outbox_service
+from agentflow_core.agent_chat_error_classifier import (
     STRUCTURED_ERROR_INFO_KEYS,
     classify_agent_chat_error,
     error_part_content,
     error_part_extra_metadata,
 )
-from framework.cancellation import OperationCancelled, deregister_call
-from framework.context.call_registration import register_call
-from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY
-from framework.database.errors import DatabaseBusyError
-from framework.exceptions import FrameworkError
-from framework.execution import recording as execution_service, trace_phases
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.delegation_events import DelegationParked
-from framework.execution.executable_run_steps import (
+from agentflow_core.cancellation import OperationCancelled, deregister_call
+from agentflow_core.config.settings import DEFAULT_EXECUTABLE_TIMEOUT
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import get_tenant_id, get_user_id
+from agentflow_core.context_usage import DEBUG_CAPTURE_METRIC_KEY
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.exceptions import FrameworkError
+from agentflow_core.execution import recording as execution_service, trace_phases
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.delegation_events import DelegationParked
+from agentflow_core.execution.executable_run_steps import (
     FailureReport,
     RunOptions,
     RunState,
@@ -37,16 +37,16 @@ from framework.execution.executable_run_steps import (
     pop_run_options,
     record_execution_metrics,
 )
-from framework.execution.interrupted_join import preserve_interrupted_foreground_join
-from framework.execution_contract import (
+from agentflow_core.execution.interrupted_join import preserve_interrupted_foreground_join
+from agentflow_core.execution_contract import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     ExecutionType,
     RootTurnAuthorityLost,
     build_terminal_agent_text_part_id,
     execution_status_for_terminal_outcome,
 )
-from framework.live_content import get_live_stream_content_type, is_live_stream_content_type
-from framework.models.events import (
+from agentflow_core.live_content import get_live_stream_content_type, is_live_stream_content_type
+from agentflow_core.models.events import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
     USER_INTERACTION_EVENT_TYPES,
@@ -54,22 +54,22 @@ from framework.models.events import (
     EventMetadata,
     EventType,
 )
-from framework.models.executable import (
+from agentflow_core.models.executable import (
     ExecutionContext,
     ExecutionMetrics,
     _has_durable_assistant_message_state,
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.display_name import resolve_tool_display_name
-from framework.utils.icon_resolver import get_icon_metadata
-from framework.utils.serialization import safe_json_loads
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.display_name import resolve_tool_display_name
+from agentflow_core.utils.icon_resolver import get_icon_metadata
+from agentflow_core.utils.serialization import safe_json_loads
 
 if TYPE_CHECKING:
-    from framework.execution.trace_phases import TracePhase
+    from agentflow_core.execution.trace_phases import TracePhase
 
 logger = get_logger()
 

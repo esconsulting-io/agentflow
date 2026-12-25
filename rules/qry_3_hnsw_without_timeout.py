@@ -15,7 +15,7 @@ RULE = Rule(
         "Call `apply_profile(session, TimeoutProfile.X)` in the search's transaction or set statement_timeout next to "
         "the hnsw setting."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py search_chunks: TimeoutProfile.VECTOR_SEARCH",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py search_chunks: TimeoutProfile.VECTOR_SEARCH",
     rationale=(
         "Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely."
     ),

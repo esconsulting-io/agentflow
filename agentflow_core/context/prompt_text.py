@@ -6,7 +6,7 @@ from html import escape
 import re
 from typing import Any
 
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

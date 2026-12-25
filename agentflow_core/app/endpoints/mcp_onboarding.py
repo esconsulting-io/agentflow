@@ -8,15 +8,15 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, status
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_writer
-from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES, _MCP_ADMIN_MESSAGE
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp.client import StreamableHttpMcpClient
-from framework.mcp.errors import McpClientError
-from framework.mcp_contract import validate_streamable_http_endpoint
-from framework.security.redaction import redact_text
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, resource_writer
+from agentflow_core.app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES, _MCP_ADMIN_MESSAGE
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp.client import StreamableHttpMcpClient
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp_contract import validate_streamable_http_endpoint
+from agentflow_core.security.redaction import redact_text
 
 router = APIRouter(tags=["mcp-servers"])
 

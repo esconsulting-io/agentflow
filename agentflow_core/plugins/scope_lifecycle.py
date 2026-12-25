@@ -5,8 +5,8 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.plugins.contracts import ScopeWriteRequest, TransactionalScopeWriteValidator
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.plugins.contracts import ScopeWriteRequest, TransactionalScopeWriteValidator
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
 
 class ScopeWriteValidationError(ValueError):

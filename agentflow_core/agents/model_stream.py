@@ -13,20 +13,19 @@ from typing import TYPE_CHECKING, Any
 
 from markdown_it import MarkdownIt
 
-from config.settings import SUB_AGENT_MAX_DEPTH
-from framework.agents._models import (
+from agentflow_core.agents._models import (
     ChatTurnPayload,
     RuntimeContextInvariants,
 )
-from framework.agents.context_window import fit_attachment_context
-from framework.agents.conversation_memory import (
+from agentflow_core.agents.context_window import fit_attachment_context
+from agentflow_core.agents.conversation_memory import (
     HistoryBudgetExceeded,
     OutboundContextBudgetExceeded,
 )
-from framework.agents.hydration_retention import evict_tool_results_for_compaction
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
-from framework.agents.turn_diagnostics import (
+from agentflow_core.agents.hydration_retention import evict_tool_results_for_compaction
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
+from agentflow_core.agents.turn_diagnostics import (
     _LLM_TRACE_DIAGNOSTICS_KEY,
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -41,60 +40,61 @@ from framework.agents.turn_diagnostics import (
     _trace_diagnostic_fields,
     _trace_diagnostic_phase_events,
 )
-from framework.artifact_authoring import ArtifactAuthoringScope
-from framework.artifacts.artifact_service import artifact_creator_part_id
-from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
-from framework.artifacts.writer import ArtifactPresentationContractError
-from framework.cancellation import OperationCancelled
-from framework.citations.authority import admitted_citation_authority
-from framework.citations.egress import prepare_citation_invocation
-from framework.context.message_roles import (
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope
+from agentflow_core.artifacts.artifact_service import artifact_creator_part_id
+from agentflow_core.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN, project_artifact_history
+from agentflow_core.artifacts.writer import ArtifactPresentationContractError
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.citations.authority import admitted_citation_authority
+from agentflow_core.citations.egress import prepare_citation_invocation
+from agentflow_core.config.settings import SUB_AGENT_MAX_DEPTH
+from agentflow_core.context.message_roles import (
     PENDING_ARTIFACT_CORRECTION_KEY,
     MessageRole,
     active_turn_system_message,
 )
-from framework.context.system_context import system_event_block
-from framework.context.tool_context import get_tenant_id
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.trace_phases import (
+from agentflow_core.context.system_context import system_event_block
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.trace_phases import (
     TracePhase,
     queue_trace_phase_persistence,
 )
-from framework.file_inputs.attachment_images import resolve_attachment_images
-from framework.file_views import append_view_images
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
-from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.llm.litellm_service import (
+from agentflow_core.file_inputs.attachment_images import resolve_attachment_images
+from agentflow_core.file_views import append_view_images
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
+from agentflow_core.llm.context_snapshot import build_context_usage_snapshot
+from agentflow_core.llm.litellm_service import (
     DiagnosticPhaseChannel,
     LLMProtocolError,
     reasoning_replay_scope,
 )
-from framework.llm.memory_config import DEFAULT_OUTPUT_RESERVE_TOKENS
-from framework.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
-from framework.llm.model_registry import normalize_supported_model_id
-from framework.llm.providers.reasoning import fold_thinking_delta
-from framework.llm.reasoning import agent_turn_reasoning
-from framework.llm.service_tier import get_chat_service_tier
-from framework.llm.stream_protocol import _chunk_has_model_payload
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import (
+from agentflow_core.llm.memory_config import DEFAULT_OUTPUT_RESERVE_TOKENS
+from agentflow_core.llm.model_dispatch import _TRACE_DIAGNOSTIC_CHANNEL_KEY
+from agentflow_core.llm.model_registry import normalize_supported_model_id
+from agentflow_core.llm.providers.reasoning import fold_thinking_delta
+from agentflow_core.llm.reasoning import agent_turn_reasoning
+from agentflow_core.llm.service_tier import get_chat_service_tier
+from agentflow_core.llm.stream_protocol import _chunk_has_model_payload
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     ExecutionContext,
     ensure_owned_seq_capacity,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.tools.progress import ToolProgress
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.tools.progress import ToolProgress
+from agentflow_core.utils.async_tasks import fire_and_forget
 
 if TYPE_CHECKING:
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
 logger = get_logger()
 

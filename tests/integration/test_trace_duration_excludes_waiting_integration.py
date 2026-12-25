@@ -35,29 +35,29 @@ from asyncpg.exceptions import InvalidCatalogNameError
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.approval_config import ApprovalConfig
-from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import create_job, mark_processing, save_results
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import (
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+from agentflow_core.batch.job_store import create_job, mark_processing, save_results
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import (
     RootTurnAuthorityLost,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.job_admission import JobMetadata
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import EventType
-from framework.tools import executable_approval
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools import executable_approval
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
@@ -179,7 +179,7 @@ async def _run_approved_tool(
 
 async def _start_gated_tool_row(monkeypatch: pytest.MonkeyPatch, conversation_id: str, call_id: str) -> None:
     """Write the request row the way the tool executor does: at dispatch."""
-    monkeypatch.setattr("framework.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
+    monkeypatch.setattr("agentflow_core.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
     await ExecutionService.start_execution_part(
         call_id=call_id,
         conversation_id=conversation_id,
@@ -309,7 +309,7 @@ async def test_approval_restamp_preserves_the_rows_dispatch_metadata(
     call_id = f"call_{uuid.uuid4().hex[:12]}"
     async with _live_writer(conversation_id, call_id):
         with monkeypatch.context() as patch:
-            patch.setattr("framework.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
+            patch.setattr("agentflow_core.execution.recording.utc_now_aware", lambda: DISPATCHED_AT)
             await ExecutionService.start_execution_part(
                 call_id=call_id,
                 conversation_id=conversation_id,

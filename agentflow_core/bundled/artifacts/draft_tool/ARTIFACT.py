@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from framework.artifacts import ContentEditAction, StateAction, artifact
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
+from agentflow_core.artifacts import ContentEditAction, StateAction, artifact
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
 
 
 async def _prepare_authored(

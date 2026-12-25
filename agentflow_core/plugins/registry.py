@@ -10,9 +10,9 @@ import threading
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
-from config.settings import DEFAULT_PROVIDER_ID
-from framework.content_sources.registry import ExtensionReport, registering_report
-from framework.plugins.contracts import (
+from agentflow_core.config.settings import DEFAULT_PROVIDER_ID
+from agentflow_core.content_sources.registry import ExtensionReport, registering_report
+from agentflow_core.plugins.contracts import (
     AuthProvider,
     ConversationScopePolicy,
     MachineTokenMatcher,
@@ -22,13 +22,13 @@ from framework.plugins.contracts import (
     ScopeResolver,
     TenantMappingProvider,
 )
-from framework.plugins.defaults import (
+from agentflow_core.plugins.defaults import (
     EmptyScopeDirectoryProvider,
     NoopAuthProvider,
     NoopScopeResolver,
     NoopTenantMappingProvider,
 )
-from framework.plugins.scope_levels import validate_scope_levels
+from agentflow_core.plugins.scope_levels import validate_scope_levels
 
 ProviderKind = Literal[
     "admin_auth", "machine_auth", "runtime_auth", "scope_directory", "scope_resolver", "tenant_mapping"

@@ -5,37 +5,37 @@ from typing import Any
 
 from redis.exceptions import RedisError
 
-from app.foreground_continuation import (
+from agentflow_core.agents.foreground_continuations import ForegroundContinuationData
+from agentflow_core.app.foreground_continuation import (
     _JournalSink,
     _require_accepted_agent_frames,
     _require_current_user_turn,
     _resume_accepted_agent_frame,
     _resumed_root_cancellation,
 )
-from framework.agents.foreground_continuations import ForegroundContinuationData
-from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
-from framework.context.tool_context import build_internal_proxy_principal, set_full_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database.connection import tenant_context, tenant_session_scope
-from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
-from framework.database.migration_models import ForegroundContinuation
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.batch.internal_wake_jobs import run_internal_wake_job
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
+from agentflow_core.context.tool_context import build_internal_proxy_principal, set_full_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database.connection import tenant_context, tenant_session_scope
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
+from agentflow_core.database.migration_models import ForegroundContinuation
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.execution_contract import execution_status_for_terminal_outcome
-from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
-from framework.utils.json_types import JsonObject
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.execution.root_turn import RootTurnBusy, hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.execution_contract import execution_status_for_terminal_outcome
+from agentflow_core.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.redis_pool import get_shared_redis
 
 
 async def process_foreground_continuation_job(

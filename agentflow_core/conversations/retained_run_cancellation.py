@@ -9,9 +9,8 @@ from typing import Any, Literal, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings as config_settings
-from framework.batch.dispatch import process_async_job
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch.dispatch import process_async_job
+from agentflow_core.batch.subtree_cancellation import (
     ConversationRunCancellationSource,
     RootCancellationScope,
     enqueue_subtree_cancellation_job_in_session,
@@ -20,19 +19,20 @@ from framework.batch.subtree_cancellation import (
     read_subtree_cancellation_results,
     subtree_stopped_since,
 )
-from framework.cancellation import OperationCancelled, wait_for_call_inactive
-from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.database.base import ConversationRunData
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.job_control.job_identity import SUBTREE_CANCELLATION_OPERATION
-from framework.database.migration_models import BatchJob, Conversation, ConversationRun
-from framework.database.response_write_fences import revoke_run_writers_in_session
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.cancellation import OperationCancelled, wait_for_call_inactive
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.context.tool_context import get_auth_principal, get_tenant_id
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.job_control.job_identity import SUBTREE_CANCELLATION_OPERATION
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationRun
+from agentflow_core.database.response_write_fences import revoke_run_writers_in_session
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.retained_run_cancellation import RetainedRunCancellationReceipt
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 
 logger = get_logger()
 

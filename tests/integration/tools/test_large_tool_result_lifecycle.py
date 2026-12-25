@@ -17,41 +17,41 @@ from PIL import Image
 import pytest
 from sqlalchemy import text
 
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import build_sub_agent_scoped_history, rebuild
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.file_views import append_view_images
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
-from framework.integrations.custom_api_models import build_custom_api_operation_configuration
-from framework.integrations.failure_ledger import record_integration_failure
-from framework.mcp import client as mcp_client
-from framework.mcp.service import McpService
-from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-from framework.models.executable import EventType, ExecutionContext
-from framework.models.tool_data import ToolData
-from framework.tool_results.response_content import format_tool_response_content
-from framework.tool_results.result_bounding import (
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import build_sub_agent_scoped_history, rebuild
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.file_views import append_view_images
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
+from agentflow_core.integrations.custom_api_models import build_custom_api_operation_configuration
+from agentflow_core.integrations.failure_ledger import record_integration_failure
+from agentflow_core.mcp import client as mcp_client
+from agentflow_core.mcp.service import McpService
+from agentflow_core.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.tool_results.result_bounding import (
     count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools import custom_api_runtime
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
-from framework.tools.tool_manager import ToolManager
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.tools import custom_api_runtime
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.mcp_wire import route_mcp_client_to
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -166,10 +166,10 @@ async def _source_tool(kind, payload, monkeypatch, runtime, requests=None):
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
         from mcp_types import BlobResourceContents, ListResourcesResult, ReadResourceResult
 
-        from framework.bootstrap.tenant_tools import create_tenant_tool_state
-        from framework.mcp.server_assignment import assign_integration_to_agent
-        from framework.tools.discovery import import_tool_modules
-        from tools.mcp.resource_tools import read_mcp_resource
+        from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+        from agentflow_core.bundled.tools.mcp.resource_tools import read_mcp_resource
+        from agentflow_core.mcp.server_assignment import assign_integration_to_agent
+        from agentflow_core.tools.discovery import import_tool_modules
 
         uri = "resource://fixture/document"
         contents = [
@@ -441,7 +441,7 @@ async def test_real_tool_execution_replays_and_pages_the_complete_result(
                             == 0
                         )
                 if kind in {"mcp", "mcp_resource"}:
-                    from framework.tools.execution_safety import conversation_untrusted_sources
+                    from agentflow_core.tools.execution_safety import conversation_untrusted_sources
 
                     sources = await conversation_untrusted_sources(conversation.id)
                     assert [(source.tool_name, source.content_trust) for source in sources] == [

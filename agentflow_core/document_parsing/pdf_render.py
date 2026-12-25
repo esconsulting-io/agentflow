@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, model_validator
 
-from framework.utils import pdf_pages
+from agentflow_core.utils import pdf_pages
 
 RENDER_WIDTH = 1600
 

@@ -15,20 +15,20 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.memory_checkpoint import (
+from agentflow_core.agents.hydration_retention import replay_tool_result_evictions
+from agentflow_core.agents.memory_checkpoint import (
     MemoryCheckpoint,
     SummaryRequest,
     checkpoint_source_json,
     compaction_request_digest,
     conversation_summary_message,
 )
-from framework.artifacts.json_contract import json_values_equal
-from framework.citations.egress import expand_owned_citation_messages
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild_in_session
-from framework.conversations.system_events import SystemEventStore
-from framework.database._root_memory_checkpoint_source import (
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.citations.egress import expand_owned_citation_messages
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild_in_session
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database._root_memory_checkpoint_source import (
     CHECKPOINT_SOURCE_ATTEMPTS,
     checkpoint_source_inputs_unverifiable,
     is_message_list,
@@ -36,18 +36,18 @@ from framework.database._root_memory_checkpoint_source import (
     update_root_checkpoint,
     write_compaction_events,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.response_write_fences import guard_root_memory_checkpoint_source_in_session
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.llm.memory_config import MemoryConfig
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.models.system_events import SystemEventKind, build_system_event
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.response_write_fences import guard_root_memory_checkpoint_source_in_session
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.models.system_events import SystemEventKind, build_system_event
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.agents.conversation_memory import ConversationMemoryManager
+    from agentflow_core.agents.conversation_memory import ConversationMemoryManager
 
 _CURSOR = text("SELECT extra_metadata, structural_version, append_seq FROM conversations WHERE id = :conversation_id")
 _CURSOR_FOR_UPDATE = text(

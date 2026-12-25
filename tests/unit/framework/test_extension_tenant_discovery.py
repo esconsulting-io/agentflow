@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
-from framework.tenant_discovery import resolve_business_tenants, resolve_tenants
+from agentflow_core.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV
+from agentflow_core.tenant_discovery import resolve_business_tenants, resolve_tenants
 
 
 @pytest.fixture

@@ -4,10 +4,10 @@ import uuid
 
 import pytest
 
-from framework.connections.requirements import Connection
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.decorators.tool import tool
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.decorators.tool import tool
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 
 def test_workspace_requirements_are_validated_when_the_tool_is_defined() -> None:

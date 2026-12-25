@@ -11,10 +11,10 @@ import pytest
 from sqlalchemy import func, text
 
 from agentflow_core._migration_imports import migration_imports
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, SkillModel
-from framework.runtime_resources.skills import list_runtime_skills
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, SkillModel
+from agentflow_core.runtime_resources.skills import list_runtime_skills
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

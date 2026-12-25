@@ -17,15 +17,15 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import maintenance_progress as progress
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.providers import tenant_budget_context
-from framework.database.base import MemoryMutationData
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.memory.store import MemoryStore
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core import maintenance_progress as progress
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.base import MemoryMutationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -372,8 +372,8 @@ async def test_memory_effect_and_application_evidence_commit_before_cursor_compl
 
 async def test_wiki_effect_and_application_evidence_commit_before_cursor_completion(reconciliation_conversation):
     """The Wiki row and its claim evidence share one transaction."""
-    from framework.execution.runtime_partition import PersonalScopePartition
-    from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
+    from agentflow_core.execution.runtime_partition import PersonalScopePartition
+    from agentflow_core.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
     db, identity, user = reconciliation_conversation
     claim = await progress.claim_maintenance(identity, user, "wiki")
@@ -405,8 +405,8 @@ async def test_wiki_effect_and_application_evidence_commit_before_cursor_complet
 
 async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(reconciliation_conversation, monkeypatch):
     """A stale maintenance claim cannot write conversation content into its former partition."""
-    from framework.execution.runtime_partition import PersonalScopePartition
-    from framework.wiki.wiki_service import get_wiki_page, upsert_wiki_page
+    from agentflow_core.execution.runtime_partition import PersonalScopePartition
+    from agentflow_core.wiki.wiki_service import get_wiki_page, upsert_wiki_page
 
     db, identity, user = reconciliation_conversation
     downtown = "scope:v1:sha256:" + "a" * 64

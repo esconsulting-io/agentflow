@@ -3,8 +3,8 @@ import asyncio
 from aiohttp import web
 import pytest
 
-from framework.mcp import token_refresh
-from framework.mcp.service import McpService
+from agentflow_core.mcp import token_refresh
+from agentflow_core.mcp.service import McpService
 from tests.fixtures.oauth_refresh_ownership import credential_endpoint, observe_refresh_transaction_ownership
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

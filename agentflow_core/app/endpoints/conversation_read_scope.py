@@ -4,25 +4,25 @@ from collections.abc import Sequence
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from app.endpoints.scope_payload import scope_path_payload
-from app.endpoints.scope_selection import resolve_verified_scope_selection
-from app.scope_headers import selected_scope_headers_present
-from config.settings import settings
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database.connection import get_current_tenant
-from framework.error_codes import ErrorCode
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_payload import scope_path_payload
+from agentflow_core.app.endpoints.scope_selection import resolve_verified_scope_selection
+from agentflow_core.app.scope_headers import selected_scope_headers_present
+from agentflow_core.config.settings import settings
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import (
     ConversationScopePolicy,
     ScopeDirectoryError,
     ScopeOption,
     ScopePath,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.utils.validation import is_exact_str
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.utils.validation import is_exact_str
 
 
 async def resolve_conversation_read_visibility(

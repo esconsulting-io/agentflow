@@ -8,9 +8,9 @@ from decimal import Decimal
 
 import pytest
 
-import framework.llm.billing.pricing as pricing
-from framework.llm.billing.pricing import PRICING_VERSION, compute_cost
-from framework.llm.model_registry import get_model_spec
+import agentflow_core.llm.billing.pricing as pricing
+from agentflow_core.llm.billing.pricing import PRICING_VERSION, compute_cost
+from agentflow_core.llm.model_registry import get_model_spec
 
 
 @pytest.mark.parametrize(

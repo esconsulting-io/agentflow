@@ -21,50 +21,50 @@ import time
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
-from config.settings import DEFAULT_LLM_TIMEOUT
-from framework.agent_catalog.access import can_access_agent
-from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
-from framework.agent_request_options import validate_selected_tools
-from framework.agents import response_write_fences as standalone_writer
-from framework.agents._models import (
+from agentflow_core.agent_catalog.access import can_access_agent
+from agentflow_core.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
+from agentflow_core.agent_request_options import validate_selected_tools
+from agentflow_core.agents import response_write_fences as standalone_writer
+from agentflow_core.agents._models import (
     ChatTurnResult,
     RuntimeContextInvariants,
     _RunState,
 )
-from framework.agents._prompt_mixin import PromptMixin
-from framework.agents._streamed_tool_calls_mixin import StreamedToolCallsMixin
-from framework.agents._turn_tools_mixin import TurnToolsMixin
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.agent_run import AgentRunMixin
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.durable_text_outcome import early_exit_terminal_state
-from framework.agents.model_stream import ModelStreamMixin
-from framework.agents.response_write_fences import bind_response_root
-from framework.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
-from framework.agents.tool_dispatch import _record_context_error
-from framework.agents.turn_diagnostics import _dispatch_trace_phase_completion, _exception_error_fields
-from framework.agents.turn_loop import TurnLoopMixin
-from framework.agents.turn_response import TurnResponseMixin, _segment_part_id
-from framework.agents.turn_steps import (
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.agents._streamed_tool_calls_mixin import StreamedToolCallsMixin
+from agentflow_core.agents._turn_tools_mixin import TurnToolsMixin
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.agent_run import AgentRunMixin
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.durable_text_outcome import early_exit_terminal_state
+from agentflow_core.agents.model_stream import ModelStreamMixin
+from agentflow_core.agents.response_write_fences import bind_response_root
+from agentflow_core.agents.sub_agent_intake import close_sub_agent_intake_in_session, sub_agent_intake_closed
+from agentflow_core.agents.tool_dispatch import _record_context_error
+from agentflow_core.agents.turn_diagnostics import _dispatch_trace_phase_completion, _exception_error_fields
+from agentflow_core.agents.turn_loop import TurnLoopMixin
+from agentflow_core.agents.turn_response import TurnResponseMixin, _segment_part_id
+from agentflow_core.agents.turn_steps import (
     ModelTurnRequest,
     ModelTurnStream,
     TurnSteps,
 )
-from framework.artifacts import Artifact, is_llm_authored_artifact_type
-from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
-from framework.batch.child_notice_receipts import pending_root_child_notices
-from framework.catalog.agent_tool_assignment_service import run_tool_fingerprint
-from framework.chat_runs import agent_chat_runtime
-from framework.chat_runs.agent_chat_runtime import derive_run_status_from_events
-from framework.citations.authority import CitationAuthority
-from framework.citations.egress import CitationInvocation
-from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY
-from framework.context.message_roles import (
+from agentflow_core.artifacts import Artifact, is_llm_authored_artifact_type
+from agentflow_core.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
+from agentflow_core.batch.child_notice_receipts import pending_root_child_notices
+from agentflow_core.catalog.agent_tool_assignment_service import run_tool_fingerprint
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.chat_runs.agent_chat_runtime import derive_run_status_from_events
+from agentflow_core.citations.authority import CitationAuthority
+from agentflow_core.citations.egress import CitationInvocation
+from agentflow_core.citations.keys import CITATION_AUTHORITY_METADATA_KEY
+from agentflow_core.config.settings import DEFAULT_LLM_TIMEOUT
+from agentflow_core.context.message_roles import (
     INJECTED_CONTINUATION_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
     MessageRole,
 )
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     get_auth_principal,
     get_runtime_resources,
     get_skills,
@@ -73,54 +73,57 @@ from framework.context.tool_context import (
     is_goal_mode_active,
     set_runtime_resources,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import stamp_user_message
-from framework.conversations.system_events import persist_built_system_event
-from framework.database import response_write_fences
-from framework.database.base import ArtifactData, ConversationPartData
-from framework.database.connection import get_database, tenant_write_scope
-from framework.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, recording_own_cancellation
-from framework.evals.dispatcher import eval_environment_available_tools
-from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.executable import Executable
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import stamp_user_message
+from agentflow_core.conversations.system_events import persist_built_system_event
+from agentflow_core.database import response_write_fences
+from agentflow_core.database.base import ArtifactData, ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_write_scope
+from agentflow_core.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.job_control.root_turn_authority import (
+    RootTurnAuthorityUnavailable,
+    recording_own_cancellation,
+)
+from agentflow_core.evals.dispatcher import eval_environment_available_tools
+from agentflow_core.evals.tool_behavior import blocks_live_tool, find_tool_mock
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
     runtime_resource_is_enabled,
 )
-from framework.execution.trace_phases import (
+from agentflow_core.execution.trace_phases import (
     EnclosingTracePhase,
     TracePhase,
     completed_phase_events,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     ExecutionType,
     RootTurnAuthorityLost,
 )
-from framework.installation import contributions
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
-from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
-from framework.knowledge.tool_access import KB_RETRIEVAL_TOOL_NAMES
-from framework.live_content import get_live_stream_content_type
-from framework.llm.litellm_service import (
+from agentflow_core.installation import contributions
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
+from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+from agentflow_core.knowledge.tool_access import KB_RETRIEVAL_TOOL_NAMES
+from agentflow_core.live_content import get_live_stream_content_type
+from agentflow_core.llm.litellm_service import (
     LiteLLMService,
     LLMProtocolError,
     get_llm_service,
 )
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.mcp.service import McpService
-from framework.memory_policy import MEMORY_TOOL_NAMES
-from framework.model_requests.message_seq import SEQ_KEY, message_seq
-from framework.models.agent_models import AgentAccess, AgentConfig
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import (
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.mcp.service import McpService
+from agentflow_core.memory_policy import MEMORY_TOOL_NAMES
+from agentflow_core.model_requests.message_seq import SEQ_KEY, message_seq
+from agentflow_core.models.agent_models import AgentAccess, AgentConfig
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
     Event,
@@ -130,40 +133,40 @@ from framework.models.executable import (
     adopt_owned_seq_block,
     is_reasoning_content_type,
 )
-from framework.models.system_events import (
+from agentflow_core.models.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     SystemEventKind,
     build_system_event,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
-from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.outbox_service import enqueue_outbox_and_apply
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.runtime_resources import composition as resource_composition
-from framework.runtime_resources.artifacts import list_runtime_artifacts
-from framework.runtime_resources.dependencies import ResourceGraph, resource_closure
-from framework.runtime_resources.skills import list_runtime_skills
-from framework.security.redaction import redact_text
-from framework.skills import Skill
-from framework.tenant_models.tenant_llm_service import install_model_resolution
-from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES, SYSTEM_TOOL_SOURCE, TOOL_COMPANIONS
-from framework.tools import foreground_approvals, run_tool_catalog
-from framework.tools.chat_only import chat_only_tool_is_allowed, chat_only_tool_limit_applies
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.registry import tool_registry
-from framework.tools.run_tool_catalog import run_tool_names
-from framework.tools.tool import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from agentflow_core.outbox.outbox_latency import record_outbox_enqueue_duration_metric
+from agentflow_core.outbox_service import enqueue_outbox_and_apply
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.runtime_resources import composition as resource_composition
+from agentflow_core.runtime_resources.artifacts import list_runtime_artifacts
+from agentflow_core.runtime_resources.dependencies import ResourceGraph, resource_closure
+from agentflow_core.runtime_resources.skills import list_runtime_skills
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.skills import Skill
+from agentflow_core.tenant_models.tenant_llm_service import install_model_resolution
+from agentflow_core.tool_catalog import MCP_RESOURCE_TOOL_NAMES, SYSTEM_TOOL_SOURCE, TOOL_COMPANIONS
+from agentflow_core.tools import foreground_approvals, run_tool_catalog
+from agentflow_core.tools.chat_only import chat_only_tool_is_allowed, chat_only_tool_limit_applies
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.run_tool_catalog import run_tool_names
+from agentflow_core.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
     TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
     Tool,
 )
-from framework.tools.tool_manager import ToolManager
-from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
-from framework.utils.datetime_utils import iso_or_none, utc_now_aware
-from framework.utils.invariants import present
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.utils.async_tasks import await_cancellation_safe, fire_and_forget
+from agentflow_core.utils.datetime_utils import iso_or_none, utc_now_aware
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 install_model_resolution()
 

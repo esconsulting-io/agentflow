@@ -6,8 +6,8 @@ from dataclasses import dataclass, field
 import time
 from typing import Any
 
-from app.endpoints.shared import logger
-from framework.observability.metrics import safe_histogram
+from agentflow_core.app.endpoints.shared import logger
+from agentflow_core.observability.metrics import safe_histogram
 
 # Only mapped preparation steps emit user-visible stream progress. Unmapped timed
 # steps still record metrics, but intentionally stay silent.

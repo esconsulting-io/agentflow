@@ -6,11 +6,11 @@ from typing import Any
 
 from slack_sdk.errors import SlackApiError
 
-from config.settings import settings
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.block_kit import SlackRenderedResponse, markdown_text_block
-from framework.slack.citations import create_slack_citation_renderer, render_slack_citations
-from framework.slack.mrkdwn import apply_slack_broad_mention_policy
+from agentflow_core.config.settings import settings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.block_kit import SlackRenderedResponse, markdown_text_block
+from agentflow_core.slack.citations import create_slack_citation_renderer, render_slack_citations
+from agentflow_core.slack.mrkdwn import apply_slack_broad_mention_policy
 
 logger = get_logger()
 

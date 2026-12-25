@@ -7,25 +7,25 @@ import uuid
 
 from fastapi import HTTPException
 
-from app.api_errors import ApiError
-from framework.batch.job_store import create_job, find_job_by_idempotency_key
-from framework.batch.models import CompletionRequest, OperationJobResponse
-from framework.batch.provider_batches import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.batch.job_store import create_job, find_job_by_idempotency_key
+from agentflow_core.batch.models import CompletionRequest, OperationJobResponse
+from agentflow_core.batch.provider_batches import (
     ProviderBatchError,
     is_provider_batch_request,
     resolved_request_response_format,
     validate_provider_batch_request,
 )
-from framework.database.errors import ConstraintViolation
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_admission import JobMetadata
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.llm.model_registry import temperature_range_error
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.llm.model_registry import temperature_range_error
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
 
 MAX_RESULTS_LIMIT = 10_000
 _MISSING_BUDGET_CONTEXT = object()

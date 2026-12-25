@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from framework.storage.s3_service import S3Service
+from agentflow_core.storage.s3_service import S3Service
 
 
 def main() -> None:

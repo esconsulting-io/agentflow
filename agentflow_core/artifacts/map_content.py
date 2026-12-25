@@ -7,14 +7,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from framework.artifacts.inline_visuals import (
+from agentflow_core.artifacts.inline_visuals import (
     Coordinates,
     Number,
     Text,
     VisualDataset,
     VisualModel,
 )
-from framework.artifacts.map_geography import boundary_regions
+from agentflow_core.artifacts.map_geography import boundary_regions
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
 

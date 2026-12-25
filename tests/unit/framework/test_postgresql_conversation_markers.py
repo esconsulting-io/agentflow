@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from framework.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 

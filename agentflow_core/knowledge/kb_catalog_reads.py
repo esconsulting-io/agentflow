@@ -12,9 +12,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import tenant_session_scope
-from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.migration_models import (
+    KnowledgeBaseDeletion,
+    KnowledgeBaseModel,
+    KnowledgeBaseStorageWrite,
+)
+from agentflow_core.plugins.contracts import ScopeRef
 
 
 async def read_catalog_rows(

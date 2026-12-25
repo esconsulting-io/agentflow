@@ -22,12 +22,12 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
-from config.agent_identity import MAIN_AGENT_NAME
-from config.settings import settings
-from framework.database import slack_event_receipts as event_receipts
-from framework.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import settings
+from agentflow_core.database import slack_event_receipts as event_receipts
+from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, constraint_name, sqlstate
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import (
     Agent,
     SlackBot,
     SlackEventReceipt,
@@ -35,23 +35,23 @@ from framework.database.migration_models import (
     SlackThreadBinding,
     SlackUserLink,
 )
-from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
-from framework.models.slack_provisioning import PROVISIONING_KEY, SlackProvisioningStatus
-from framework.oauth.flow_states import consume_flow_state, new_flow_state
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.grant_requirements import (
+from agentflow_core.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
+from agentflow_core.models.slack_provisioning import PROVISIONING_KEY, SlackProvisioningStatus
+from agentflow_core.oauth.flow_states import consume_flow_state, new_flow_state
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.grant_requirements import (
     SharedIntegrationGrantRequirement,
     register_shared_integration_requirement,
 )
-from framework.provider_catalog.integrations import INTEGRATION_SPECS
-from framework.security.fingerprints import credential_fingerprint
-from framework.security.redaction import exception_log_data, redact_value
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.encryption import get_encryption_service
-from framework.utils.http_client import create_http_client
-from framework.utils.json_types import JsonObject, json_object_arg
-from framework.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.security.redaction import exception_log_data, redact_value
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

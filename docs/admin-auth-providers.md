@@ -23,14 +23,14 @@ extension startup validation.
 ## Registering a provider
 
 An extension registers its providers from its `register()` callback. Every name below is exported by
-`framework.extensions`, so `python -m framework.extensions.check_imports` accepts the package without an exceptions
-file entry. `framework.plugins` is the host's provider registry, not a public import root.
+`agentflow_core.extensions`, so `python -m agentflow_core.extensions.check_imports` accepts the package without an exceptions
+file entry. `agentflow_core.plugins` is the host's provider registry, not a public import root.
 
 ```python
 from collections.abc import Mapping
 from typing import Any
 
-from framework.extensions import (
+from agentflow_core.extensions import (
     AuthPrincipal,
     AuthProvider,
     ScopeRef,
@@ -141,7 +141,7 @@ from typing import Any
 
 import jwt
 
-from framework.extensions import AuthPrincipal, AuthProvider, register_machine_auth_provider
+from agentflow_core.extensions import AuthPrincipal, AuthProvider, register_machine_auth_provider
 
 ISSUER = "https://login.customer.example"
 

@@ -7,9 +7,9 @@ import json
 from fastapi import UploadFile
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import preview
-from framework.streaming.capacity import try_acquire_sse_slot
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import preview
+from agentflow_core.streaming.capacity import try_acquire_sse_slot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.sse_capacity import install_sse_capacity
 

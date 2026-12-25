@@ -9,28 +9,31 @@ from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 from typing_extensions import TypedDict
 
-from app.agent_start_service import _bind_authenticated_request_context, _load_authenticated_agent
-from app.api_errors import ApiError
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, require_user_or_scoped_machine_principal_any
-from app.endpoints.shared import logger
-from framework.agents.prompt_composition import load_prompt_configs
-from framework.budget import BudgetContext
-from framework.context.tool_context import get_tenant_id, set_is_tenant_admin
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import agent_turn_reasoning, cheapest_supported_reasoning
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.llm.utils import extract_provider
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.prompts.block_selection import registered_prompt_block_overrides
-from framework.prompts.db_blocks import load_db_prompt_blocks
-from framework.settings.run_preferences import load_run_memory_capabilities
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.loop_local import LoopLocal
-from framework.utils.redis_pool import get_shared_redis, redis_key_segment
+from agentflow_core.agents.prompt_composition import load_prompt_configs
+from agentflow_core.app.agent_start_service import _bind_authenticated_request_context, _load_authenticated_agent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
+    require_user_or_scoped_machine_principal_any,
+)
+from agentflow_core.app.endpoints.shared import logger
+from agentflow_core.budget import BudgetContext
+from agentflow_core.context.tool_context import get_tenant_id, set_is_tenant_admin
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import agent_turn_reasoning, cheapest_supported_reasoning
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.prompts.block_selection import registered_prompt_block_overrides
+from agentflow_core.prompts.db_blocks import load_db_prompt_blocks
+from agentflow_core.settings.run_preferences import load_run_memory_capabilities
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.loop_local import LoopLocal
+from agentflow_core.utils.redis_pool import get_shared_redis, redis_key_segment
 
 # Smallest output budget the OpenAI Responses API accepts (``max_output_tokens``
 # floor). max_tokens=0 — the Anthropic prefill knob — is rejected by OpenAI, but

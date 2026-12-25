@@ -5,18 +5,18 @@ from typing import Annotated
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationError
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_RESOURCE_ADMIN, authorize
-from app.endpoints import agents, guardrails
-from app.knowledge_base_authoring import create_knowledge_base_definition
-from framework.agents.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
-from framework.security.redaction import redact_text
+from agentflow_core.agents.resource_drafts import ResourceDraftAlreadyCreated, ResourceDraftCreation, ResourceDraftKind
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_RESOURCE_ADMIN, authorize
+from agentflow_core.app.endpoints import agents, guardrails
+from agentflow_core.app.knowledge_base_authoring import create_knowledge_base_definition
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.catalog_authoring.catalog_draft_service import require_catalog_draft
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.authoring import KnowledgeBaseCreateDefinition
+from agentflow_core.security.redaction import redact_text
 
 router = APIRouter(tags=["resource-drafts"])
 ResourceAdmin = Annotated[

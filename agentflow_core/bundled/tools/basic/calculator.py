@@ -4,10 +4,10 @@ import math
 import operator as operator_module
 from typing import Annotated, Literal
 
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.tool_arguments import AppliesWhen
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tool_arguments import AppliesWhen
 
 # Setup logger for this module
 logger = get_logger(__name__)

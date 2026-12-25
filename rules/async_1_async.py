@@ -24,5 +24,5 @@ RULE = Rule(
         "Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for "
         "network I/O, `asyncio.sleep` instead of `time.sleep`."
     ),
-    example="framework/knowledge/upload_staging.py:440",
+    example="agentflow_core/knowledge/upload_staging.py:440",
 )

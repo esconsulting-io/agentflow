@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 
 
 @pytest.mark.timeout(2, func_only=True)

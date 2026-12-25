@@ -20,19 +20,19 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from framework.context.tool_context import get_tenant_id
-from framework.database.base import ConversationPartData
-from framework.database.connection import resolved_tenant_name, tenant_session_scope
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import resolved_tenant_name, tenant_session_scope
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.observability.enhanced_logger import get_logger
-from framework.result_cache.registry import DatasetDeclaration, dataset_declaration
-from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS, get_sources
-from framework.stored_tool_results import (
+from agentflow_core.datasets import Dataset, DatasetContractError, parse_dataset, partial_period_labels
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.result_cache.registry import DatasetDeclaration, dataset_declaration
+from agentflow_core.result_cache.sources import OUTBOX_READY_WAIT_SECONDS, get_sources
+from agentflow_core.stored_tool_results import (
     complete_cached_result_value,
     historical_artifact_result_is_private,
     unique_active_result_source,

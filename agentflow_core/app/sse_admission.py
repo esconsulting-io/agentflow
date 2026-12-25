@@ -6,10 +6,10 @@ refusal into the HTTP response.
 
 from __future__ import annotations
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.streaming import capacity
-from framework.streaming.capacity import SseSlotLease
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.streaming import capacity
+from agentflow_core.streaming.capacity import SseSlotLease
 
 
 async def acquire_sse_slot_or_503(

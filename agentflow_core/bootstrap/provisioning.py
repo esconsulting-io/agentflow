@@ -1,12 +1,12 @@
 """Compose the catalog, storage and system data for a new tenant."""
 
-from framework.bootstrap import tenant_bootstrap
-from framework.database import connection
-from framework.extensions.loader import load_configured_extensions
-from framework.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
-from framework.observability.enhanced_logger import get_logger
-from framework.storage import bucket_lifecycle
-from framework.tenant_scope.provisioning import TenantSetup
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.database import connection
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.llm.model_registry import get_default_enabled_model_ids, get_image_generation_model_ids
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage import bucket_lifecycle
+from agentflow_core.tenant_scope.provisioning import TenantSetup
 
 logger = get_logger()
 

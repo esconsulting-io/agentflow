@@ -10,11 +10,11 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, CONVERSATION_OWNER_GRANT_SOURCE
-from framework.database.conversation_grant_store import conversation_grant_id
-from framework.database.migration_models import Conversation, ConversationGrant, ConversationPart
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE, CONVERSATION_OWNER_GRANT_SOURCE
+from agentflow_core.database.conversation_grant_store import conversation_grant_id
+from agentflow_core.database.migration_models import Conversation, ConversationGrant, ConversationPart
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 
 async def update_agent_lab_auto_if_current(

@@ -4,8 +4,8 @@ from html import escape
 
 import pytest
 
-from framework.citations.handles import MAX_CITE_OPENER_CHARS
-from framework.citations.rendering import MAX_CITE_BODY_CHARS, CitationDisplay, CitationTextRenderer
+from agentflow_core.citations.handles import MAX_CITE_OPENER_CHARS
+from agentflow_core.citations.rendering import MAX_CITE_BODY_CHARS, CitationDisplay, CitationTextRenderer
 
 
 def _html_link(citation: CitationDisplay) -> str:

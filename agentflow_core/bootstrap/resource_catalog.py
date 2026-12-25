@@ -9,16 +9,16 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.defaults import ArtifactDefault
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.catalog_locks import acquire_locks
-from framework.observability.enhanced_logger import get_logger
-from framework.skills.defaults import SkillDefault
-from framework.utils.db_session import session_scope
-from framework.utils.sql_identifiers import require_sql_identifiers
+from agentflow_core.artifacts.defaults import ArtifactDefault
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from agentflow_core.database.catalog_locks import acquire_locks
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.skills.defaults import SkillDefault
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.sql_identifiers import require_sql_identifiers
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 _BATCH_SIZE = 256

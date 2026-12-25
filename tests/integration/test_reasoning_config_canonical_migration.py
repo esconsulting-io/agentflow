@@ -26,24 +26,27 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab, agents, shared as shared_endpoint
-from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import Agent
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm.model_registry import REASONING_EFFORT_VALUES
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.app.endpoints import agent_lab, agents, shared as shared_endpoint
+from agentflow_core.app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.llm.model_registry import REASONING_EFFORT_VALUES
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
 )
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.workers.agent_lab_recommendations import build_evidence_snapshot, validate_recommendation_configuration
-from scripts import reasoning_effort_inventory
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.scripts import reasoning_effort_inventory
+from agentflow_core.workers.agent_lab_recommendations import (
+    build_evidence_snapshot,
+    validate_recommendation_configuration,
+)
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

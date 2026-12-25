@@ -5,18 +5,18 @@ from datetime import datetime
 import time
 from typing import Any
 
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.trace_phases import (
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.trace_phases import (
     TracePhase,
     is_trace_phase_event,
 )
-from framework.models.executable import (
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
     ExecutionContext,
 )
-from framework.observability.llmobs import mark_llmobs_span_error
+from agentflow_core.observability.llmobs import mark_llmobs_span_error
 
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"

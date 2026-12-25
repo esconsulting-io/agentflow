@@ -64,7 +64,7 @@ COPY pyproject.toml uv.lock .python-version ./
 # SugarBun runs customer JavaScript tools and the Pyodide runner behind
 # python_analysis / python_stats. It is a private repository with no wheel on
 # PyPI. Supply its source at the pinned commit as a named build context:
-#   docker build --build-context sugarbun-source=<sugarbun checkout at the commit in sandbox/sugarbun.ref> .
+#   docker build --build-context sugarbun-source=<sugarbun checkout at the commit in agentflow_core/sandbox/sugarbun.ref> .
 FROM scratch AS sugarbun-source
 
 FROM debian:trixie-slim AS sugarbun-builder
@@ -104,7 +104,7 @@ RUN set -eu; \
 WORKDIR /build/sugarbun
 # Fresh checkouts have different reflogs and may contain checkout credentials.
 # Key the wheel on the explicit revision and actual sources, including local edits.
-COPY sandbox/sugarbun.ref /build/sugarbun.ref
+COPY agentflow_core/sandbox/sugarbun.ref /build/sugarbun.ref
 COPY --from=sugarbun-source --exclude=.git / ./
 RUN test -f bindings/python/pyproject.toml \
     || { echo "Missing SugarBun source: pass --build-context sugarbun-source=<checkout>" >&2; exit 1; }
@@ -118,13 +118,13 @@ RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/opt/cargo/registr
     && PATH="/opt/maturin/bin:$PATH" scripts/build-wheel.sh --out /build/wheels
 
 # Pinned Pyodide runtime plus the vendored standard library and numpy/pandas wheels for
-# the Python analysis sandbox; every file is checked against sandbox/pyodide/assets.json.
+# the Python analysis sandbox; every file is checked against agentflow_core/sandbox/pyodide/assets.json.
 FROM base AS pyodide-assets
 
-COPY sandbox/pyodide/assets.json sandbox/pyodide/assets.json
-COPY sandbox/pyodide/packages/*.whl sandbox/pyodide/packages/*.zip sandbox/pyodide/packages/
-COPY scripts/fetch_pyodide_assets.py scripts/fetch_pyodide_assets.py
-RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
+COPY agentflow_core/sandbox/pyodide/assets.json agentflow_core/sandbox/pyodide/assets.json
+COPY agentflow_core/sandbox/pyodide/packages/*.whl agentflow_core/sandbox/pyodide/packages/*.zip agentflow_core/sandbox/pyodide/packages/
+COPY agentflow_core/scripts/fetch_pyodide_assets.py agentflow_core/scripts/fetch_pyodide_assets.py
+RUN python -I agentflow_core/scripts/fetch_pyodide_assets.py /build/pyodide
 
 FROM build AS production-dependencies
 
@@ -142,9 +142,9 @@ RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv \
 FROM development-dependencies AS development-model
 
 ENV HF_HOME=/opt/agentflow/hf-cache PYTHONPATH=/app
-COPY scripts/prefetch_semantic_model.py scripts/
-COPY framework/knowledge/constants.py framework/knowledge/
-RUN python scripts/prefetch_semantic_model.py
+COPY agentflow_core/scripts/prefetch_semantic_model.py agentflow_core/scripts/
+COPY agentflow_core/knowledge/constants.py agentflow_core/knowledge/
+RUN python -m agentflow_core.scripts.prefetch_semantic_model
 
 FROM base AS production
 
@@ -173,9 +173,9 @@ RUN uv pip install --python /opt/venv/bin/python --no-deps /tmp/sugarbun-wheels/
 
 # Bake the pinned semantic-chunking boundary model into the image so runtime
 # containers never download it (chunking.py resolves the snapshot cache-first).
-COPY scripts/prefetch_semantic_model.py scripts/
-COPY framework/knowledge/constants.py framework/knowledge/
-RUN python scripts/prefetch_semantic_model.py \
+COPY agentflow_core/scripts/prefetch_semantic_model.py agentflow_core/scripts/
+COPY agentflow_core/knowledge/constants.py agentflow_core/knowledge/
+RUN python -m agentflow_core.scripts.prefetch_semantic_model \
     && chown -R agentflow:agentflow /opt/agentflow/hf-cache
 
 RUN mkdir -p /app/uploads/knowledge_bases /app/uploads/attachments /app/logs \
@@ -194,7 +194,7 @@ HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
 # Run directly from the built virtualenv. Using `uv run` here would try to
 # install the local project at container startup, which fails for the non-root
 # runtime user because /opt/venv is intentionally not writable.
-CMD ["ddtrace-run", "python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--log-config", "config/uvicorn_logging.json"]
+CMD ["ddtrace-run", "python", "-m", "uvicorn", "agentflow_core.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--log-config", "agentflow_core/config/uvicorn_logging.json"]
 
 FROM base AS development
 
@@ -222,4 +222,4 @@ ENV LITELLM_LOCAL_MODEL_COST_MAP=True
 
 USER agentflow
 
-CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--log-config", "config/uvicorn_logging.json"]
+CMD ["python", "-m", "uvicorn", "agentflow_core.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--log-config", "agentflow_core/config/uvicorn_logging.json"]

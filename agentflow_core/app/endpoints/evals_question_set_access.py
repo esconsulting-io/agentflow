@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import cast
 
-from app.api_errors import ApiError
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from framework.error_codes import ErrorCode
-from framework.evals.run_records import EvaluationQuestionSetRecord
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.run_records import EvaluationQuestionSetRecord
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 async def require_question_set_editor(

@@ -4,24 +4,24 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.agents.goal_background_run_guard import (
+from agentflow_core.agents.goal_background_run_guard import (
     enforce_goal_background_turn_budget,
     ensure_goal_background_run_slot,
 )
-from framework.agents.goal_follow_up_context import load_goal_follow_up_context
-from framework.agents.goal_turn_contract import enforce_goal_turn_contract
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.goals.prompt_json import json_for_goal_prompt
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.utils.json_types import JsonObject
+from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
+from agentflow_core.agents.goal_turn_contract import enforce_goal_turn_contract
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.batch.goal_progress_jobs import goal_progress_follow_up_call_id, goal_progress_follow_up_part_id
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCheckpoint, GoalSnapshot
+from agentflow_core.goals.prompt_json import json_for_goal_prompt
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeProjection
+from agentflow_core.security.redaction import error_payload_from_exception, redact_text, redact_value
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

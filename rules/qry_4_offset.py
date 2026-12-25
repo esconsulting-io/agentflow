@@ -21,6 +21,6 @@ RULE = Rule(
         "Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), "
         "order by the same key and `LIMIT :page_size`; return the last key as the next cursor."
     ),
-    example="framework/agent_mcp/run_service.py:201",
+    example="agentflow_core/agent_mcp/run_service.py:201",
     rationale=("OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever."),
 )

@@ -10,49 +10,52 @@ from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import (
+from agentflow_core.agent_tool_requirements import (
     sync_agent_tool_requirements,
 )
-from framework.catalog.agent_definition_store import lock_agent_model_policy_in_session, require_agent_name_available
-from framework.catalog.agent_mapping import agent_model_to_config
-from framework.catalog.agent_resource_tool_requirements import (
+from agentflow_core.catalog.agent_definition_store import (
+    lock_agent_model_policy_in_session,
+    require_agent_name_available,
+)
+from agentflow_core.catalog.agent_mapping import agent_model_to_config
+from agentflow_core.catalog.agent_resource_tool_requirements import (
     AgentResourceType,
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
 )
-from framework.catalog.assignment import (
+from agentflow_core.catalog.assignment import (
     AssignmentSource,
     ToolAssignmentSource,
 )
-from framework.catalog_authoring.resource_assignments import ResourceAssignments
-from framework.database import row_mapping
-from framework.database._postgresql_helpers import _validate_agent_name
-from framework.database.agent_assignment_store import (
+from agentflow_core.catalog_authoring.resource_assignments import ResourceAssignments
+from agentflow_core.database import row_mapping
+from agentflow_core.database._postgresql_helpers import _validate_agent_name
+from agentflow_core.database.agent_assignment_store import (
     _assignment_identifiers,
 )
-from framework.database.agent_definition_history import (
+from agentflow_core.database.agent_definition_history import (
     AgentDefinitionRevisionConflict,
     agent_definition_document,
     retain_agent_definition_change,
 )
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.migration_models import Agent
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
 )
-from framework.llm.llm_config import (
+from agentflow_core.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
     apply_llm_config_update,
 )
-from framework.llm.tenant_resolver import tenant_model_resolver
-from framework.models.agent_models import (
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver
+from agentflow_core.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
-from framework.scoping.resource_binding_writes import delete_agent_bindings_in_session
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.scoping.resource_binding_writes import delete_agent_bindings_in_session
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 
 @dataclass(frozen=True, slots=True)

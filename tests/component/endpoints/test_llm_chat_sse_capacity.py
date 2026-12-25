@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import llm, llm_chat_models
-from framework.budget.errors import UserBudgetLimitReached
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import llm, llm_chat_models
+from agentflow_core.budget.errors import UserBudgetLimitReached
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.sse_capacity import install_sse_capacity
 
@@ -71,7 +71,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
         response = await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
@@ -86,7 +86,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -116,7 +116,7 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetLimitReached),
     ):
@@ -154,7 +154,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "get_tenant_llm_service", new=lambda: _model_resolver("openai/gpt-5.4-mini")),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
         await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
@@ -195,7 +195,7 @@ async def test_llm_chat_forwards_request_messages_without_identity_injection():
 
 @pytest.mark.parametrize("outage", ["missing", "invalid_config", "command", "stalled"])
 async def test_production_stream_admission_refuses_redis_outage_before_provider(monkeypatch, outage):
-    from framework.streaming import capacity
+    from agentflow_core.streaming import capacity
 
     class UnavailableRedis:
         def register_script(self, _script):

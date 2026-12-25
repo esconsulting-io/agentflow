@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any
 
-from framework.integrations.web_search_providers.contract import (
+from agentflow_core.integrations.web_search_providers.contract import (
     WebSearchProvider,
     WebSearchSource,
     citable_url,

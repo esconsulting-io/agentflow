@@ -18,51 +18,54 @@ from sqlalchemy import func, literal, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
-from framework.catalog.agent_resource_tool_requirements import (
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
+from agentflow_core.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
-from framework.catalog.evaluation_config_integrity import (
+from agentflow_core.catalog.evaluation_config_integrity import (
     capture_configuration,
     person_assignment_config,
     require_configuration_fingerprint,
     require_person_editable_configuration,
 )
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
-from framework.database.agent_definition_history import agent_definition_document
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import (
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
+from agentflow_core.database.agent_definition_history import agent_definition_document
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.migration_models import (
     Agent,
     AgentDefinitionVersion,
     AgentLabSourceChange,
     PromptBlock,
     SkillModel,
 )
-from framework.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
-from framework.database.prompt_store import PromptStore
-from framework.database.proposed_assignments import ASSIGNMENT_COLUMNS
-from framework.evals.agent_lab_source_change import (
+from agentflow_core.database.prompt_block_history import capture_prompt_block_history, persist_prompt_block_history
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.proposed_assignments import ASSIGNMENT_COLUMNS
+from agentflow_core.evals.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedAssignmentRows,
     RetainedGuardrailInstance,
     RetainedSourceConfiguration,
     RetainedSourceSettings,
 )
-from framework.evals.evaluation_lab import (
+from agentflow_core.evals.evaluation_lab import (
     SOURCE_CHANGE_EVIDENCE,
     AgentLabPromotionEvidence,
     EvaluationRunApplyEvidence,
     source_change_validation,
 )
-from framework.execution_contract import ExecutionType
-from framework.guardrails.catalog import (
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.guardrails.catalog import (
     GuardrailInstanceSettings,
     GuardrailNotFoundError,
     GuardrailUnavailableError,
@@ -70,24 +73,24 @@ from framework.guardrails.catalog import (
     prepare_agent_guardrail,
     write_agent_guardrail,
 )
-from framework.guardrails.definition import GuardrailCadence, GuardrailViolationAction
-from framework.guardrails.validation import GuardrailInvalidError
-from framework.identity.authorization import (
+from agentflow_core.guardrails.definition import GuardrailCadence, GuardrailViolationAction
+from agentflow_core.guardrails.validation import GuardrailInvalidError
+from agentflow_core.identity.authorization import (
     AGENT_CONFIGURATION_DENIED_MESSAGE,
     principal_can_change_owned_resource,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
-from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
-from framework.models.proposed_setup import AssignmentChange, unsaved_skill_id
-from framework.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
-from framework.prompts.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
-from framework.skills.content_review import skill_review_flags
-from framework.skills.draft import SkillDraftContent
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
+from agentflow_core.models.candidate_config_overrides import ResourceChange, ResourceChanges, SkillChange
+from agentflow_core.models.proposed_setup import AssignmentChange, unsaved_skill_id
+from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog, prompt_block_snapshots
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service, invalidate_prompt_block_caches
+from agentflow_core.skills.content_review import skill_review_flags
+from agentflow_core.skills.draft import SkillDraftContent
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
 
 
 class SourceChangeConflict(ValueError):

@@ -12,14 +12,14 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import message_queue
-from framework.agents.sub_agent_intake import observe_sub_agent_intake_closure_for_testing
-from framework.batch.background_follow_up_jobs import background_follow_up_job_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import sub_agent_messaging_service
-from framework.database.connection import get_async_session
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.exceptions import ToolError
+from agentflow_core.agents import message_queue
+from agentflow_core.agents.sub_agent_intake import observe_sub_agent_intake_closure_for_testing
+from agentflow_core.batch.background_follow_up_jobs import background_follow_up_job_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import sub_agent_messaging_service
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.exceptions import ToolError
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
@@ -461,7 +461,7 @@ async def test_updates_to_another_chat_survive_lost_dispatch_replay_and_forwardi
     Each activation has a fresh wake budget, so recurring updates keep working; the receiving agent cannot reset
     the fuse by forwarding.
     """
-    from tools.conversations import message_agent as message_tool
+    from agentflow_core.bundled.tools.conversations import message_agent as message_tool
 
     destination = ""
     configure_process_settings(monkeypatch, CONVERSATION_WAKE_BUDGET="1")
@@ -590,7 +590,7 @@ async def test_stop_agent_cancels_a_queued_update_before_the_stopped_child_finis
     before it records its result, so the foreground turn ends and releases the deferred update while the child
     has not fenced it: only a fence written by ``stop_agent`` itself can stop that delivery.
     """
-    from framework.workers import background_execution as processor
+    from agentflow_core.workers import background_execution as processor
 
     release = asyncio.Event()
     foreground_held = asyncio.Event()
@@ -849,7 +849,7 @@ async def test_updates_require_write_access_and_publish_nothing_on_denial(childr
 
 async def test_catalog_convergence_preserves_approval_requirements_and_explicit_user_choices(children) -> None:
     """Renaming cannot remove approvals, discard execution settings, or overwrite explicit canonical choices."""
-    from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
+    from agentflow_core.bootstrap.agent_control_defaults import converge_agent_control_approvals
 
     harness: BackgroundChildren = await children(lambda _call: ["No model call is needed."])
     canonical_names = ["message_agent", "get_agent_progress", "stop_agent"]

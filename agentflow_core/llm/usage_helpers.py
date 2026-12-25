@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, TypedDict
 
-from framework.llm import operation_catalog
-from framework.llm.providers.reasoning import message_for_local_token_count
+from agentflow_core.llm import operation_catalog
+from agentflow_core.llm.providers.reasoning import message_for_local_token_count
 
 
 def count_local_tokens(

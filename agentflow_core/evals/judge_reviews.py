@@ -6,9 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.evals.calibration import JudgeConfusionMatrix, JudgeReview
-from framework.evals.judge_contract import EvaluationJudgeContract
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.evals.calibration import JudgeConfusionMatrix, JudgeReview
+from agentflow_core.evals.judge_contract import EvaluationJudgeContract
 
 
 class JudgeReviewInput(BaseModel):

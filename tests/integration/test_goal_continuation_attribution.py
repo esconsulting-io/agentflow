@@ -8,13 +8,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.schemas.goals import goal_overview_response
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.goal_runs import goal_service as goal_service_module
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalContinuationCreate, GoalCreate
+from agentflow_core.app.schemas.goals import goal_overview_response
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.goal_runs import goal_service as goal_service_module
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalContinuationCreate, GoalCreate
 
 pytestmark = [
     pytest.mark.integration,

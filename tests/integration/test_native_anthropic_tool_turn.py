@@ -7,9 +7,9 @@ import httpx
 from httpx import AsyncClient
 import pytest
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.conversation_store import ConversationStore
-from framework.tools.tool_service import ToolService
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_agent_portability import _create, portable_api  # noqa: F401
@@ -91,7 +91,7 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
         )
 
     async with AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         response = await client.post(
             f"/api/v1/agents/{agent['id']}/chat",
             json={

@@ -14,20 +14,20 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.api_errors import ApiError
-from app.authorization import authorize, machine_only_scope, machine_scope
-from app.endpoints.principal_guards import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, machine_only_scope, machine_scope
+from agentflow_core.app.endpoints.principal_guards import (
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from app.middleware.auth import get_current_principal
-from config.settings import settings
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
-from framework.database.tenant_provisioning_state import ProvisioningBusy
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.config.settings import settings
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_provisioning_jobs import enqueue_provisioning, provisioning_operation_status
+from agentflow_core.database.tenant_provisioning_state import ProvisioningBusy
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 router = APIRouter(tags=["tenant"])

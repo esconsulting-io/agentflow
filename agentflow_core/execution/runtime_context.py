@@ -9,24 +9,24 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
-from framework.context.message_roles import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
-from framework.database.base import PromptBlockDefinition
-from framework.evals.tool_behavior import EvaluationToolMock
-from framework.execution.mcp_runtime_cache import CacheKey, McpRuntimeCache
-from framework.execution_contract import ToolOperation
-from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
-from framework.memory_policy import MemoryPolicy
-from framework.models.approval_models import ToolApprovalEvidence
-from framework.models.skill_preview import SkillPreviewDefinition
-from framework.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.utils.validation import is_unpadded_str
-from framework.vision.slide_context import AutomaticSlideContext
+from agentflow_core.context.message_roles import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, MessageRole
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.evals.tool_behavior import EvaluationToolMock
+from agentflow_core.execution.mcp_runtime_cache import CacheKey, McpRuntimeCache
+from agentflow_core.execution_contract import ToolOperation
+from agentflow_core.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.approval_models import ToolApprovalEvidence
+from agentflow_core.models.skill_preview import SkillPreviewDefinition
+from agentflow_core.models.system_prompt_provenance import SystemPromptProvenance, prompt_sha256
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeProjection
+from agentflow_core.utils.validation import is_unpadded_str
+from agentflow_core.vision.slide_context import AutomaticSlideContext
 
 if TYPE_CHECKING:
-    from framework.connections.runtime import ToolConnections
-    from framework.execution.oauth_continuation import _OAuthContinuationAuthority
+    from agentflow_core.connections.runtime import ToolConnections
+    from agentflow_core.execution.oauth_continuation import _OAuthContinuationAuthority
 
 
 class AgentInvocationMode(StrEnum):

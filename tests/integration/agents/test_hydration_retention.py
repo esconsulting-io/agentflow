@@ -19,52 +19,56 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework import tool
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.hydration_retention import (
+from agentflow_core import tool
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.hydration_retention import (
     EVICTION_MIN_REMOVED_TOKENS,
     EVICTION_SIZE_THRESHOLD,
     _stubbed,
     evict_tool_results_at_turn_start,
     stale_tool_results,
 )
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.budget import BudgetContext, provider_dispatch_attempt, provider_dispatch_attempt as dispatch_attempts
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_delivery import fence_from_row
-from framework.context.message_roles import MessageRole
-from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, set_current_tenant
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.budget import (
+    BudgetContext,
+    provider_dispatch_attempt,
+    provider_dispatch_attempt as dispatch_attempts,
+)
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_delivery import fence_from_row
+import agentflow_core.bundled.tools.internal.load_skill  # noqa: F401
+import agentflow_core.bundled.tools.internal.retrieval  # noqa: F401
+import agentflow_core.bundled.tools.knowledge.read_kb_document  # noqa: F401
+import agentflow_core.bundled.tools.research.search_web  # noqa: F401
+import agentflow_core.bundled.tools.research.url_context  # noqa: F401
+import agentflow_core.bundled.tools.youtube.youtube_tools  # noqa: F401
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, set_current_tenant
 
 # These framework tools must be importable so their @tool registrations run
 # before parametrized cases below execute the eviction sweep.
-import framework.first_party.builtins.attachment_reads  # noqa: F401
-import framework.first_party.builtins.cached_result  # noqa: F401
-import framework.first_party.builtins.read_conversation  # noqa: F401
-import framework.first_party.builtins.search_current_conversation  # noqa: F401
-import framework.first_party.builtins.search_past_conversations  # noqa: F401
-from framework.llm import litellm_service as llm, model_dispatch
-from framework.llm.billing import dispatch_admission, usage_recording
-from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.model_requests.message_seq import SEQ_KEY, strip_seq_keys
-from framework.models.executable import ExecutionContext
-from framework.outbox_service import drain_outbox
-from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.utils.datetime_utils import utc_now_aware
+import agentflow_core.first_party.builtins.attachment_reads  # noqa: F401
+import agentflow_core.first_party.builtins.cached_result  # noqa: F401
+import agentflow_core.first_party.builtins.read_conversation  # noqa: F401
+import agentflow_core.first_party.builtins.search_current_conversation  # noqa: F401
+import agentflow_core.first_party.builtins.search_past_conversations  # noqa: F401
+from agentflow_core.llm import litellm_service as llm, model_dispatch
+from agentflow_core.llm.billing import dispatch_admission, usage_recording
+from agentflow_core.llm.context_snapshot import build_context_usage_snapshot
+from agentflow_core.model_requests.message_seq import SEQ_KEY, strip_seq_keys
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
-import tools.internal.load_skill  # noqa: F401
-import tools.internal.retrieval  # noqa: F401
-import tools.knowledge.read_kb_document  # noqa: F401
-import tools.research.search_web  # noqa: F401
-import tools.research.url_context  # noqa: F401
-import tools.youtube.youtube_tools  # noqa: F401
 
 pytestmark = [pytest.mark.usefixtures("fresh_database_instance"), pytest.mark.integration]
 
@@ -177,7 +181,7 @@ def test_research_sub_agent_defaults_to_evictable():
     evictable so the hydration sweep stubs them after the next user turn."""
     # Importing the module runs ``@sub_agent`` at decoration time, which
     # populates ``tool_registry`` with the sub-agent's evictable flag.
-    import agents.research_agent  # noqa: F401
+    import agentflow_core.bundled.agents.research_agent  # noqa: F401
 
     assert tool_registry.is_evictable("ResearchAgent") is True
 
@@ -211,8 +215,8 @@ def test_context_usage_snapshot_drops_stubbed_large_tool_payloads(monkeypatch):
     def one_token_per_character(*, model: str, text: str) -> int:  # noqa: ARG001 - the counter's keyword signature
         return len(text)
 
-    monkeypatch.setattr("framework.llm.usage_helpers.count_local_tokens", one_token_per_character)
-    monkeypatch.setattr("framework.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr("agentflow_core.llm.usage_helpers.count_local_tokens", one_token_per_character)
+    monkeypatch.setattr("agentflow_core.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
 
     tool_names = ("get_url_context", "retrieval", "get_youtube_transcript")
     history = [_user("gather everything")]
@@ -338,7 +342,7 @@ def test_system_event_replay_does_not_age_hydration():
     """Durable system-event rows replay as user-role messages. They must not
     count as a user turn, so a sub-agent's own in-flight tool result is not
     evicted just because a compaction/context marker replayed after it."""
-    from framework.context.system_context import system_event_block
+    from agentflow_core.context.system_context import system_event_block
 
     call_id = "call_sys_event"
     history = [
@@ -361,7 +365,7 @@ def test_injected_continuation_does_not_age_hydration():
     """A parent-agent continuation injected mid-task is stamped with the
     internal marker; it must not count as a fresh user turn against the
     sub-agent's own working tool results."""
-    from framework.context.message_roles import INJECTED_CONTINUATION_KEY
+    from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY
 
     call_id = "call_inject"
     history = [
@@ -401,7 +405,7 @@ async def _turn_start(history: list[dict], conversation_id: str, *, model: str =
 @pytest.mark.asyncio
 async def test_persisted_eviction_replays_as_a_retrievable_stub_and_preserves_audit(owned_agent_runtime):
     """Fails when a result under the scope's watermark replays in full, cannot be re-fetched, or is mutated."""
-    from framework.first_party.builtins.cached_result import get_cached_result
+    from agentflow_core.first_party.builtins.cached_result import get_cached_result
 
     base_ts = utc_now_aware()
     full_output = {
@@ -791,7 +795,7 @@ def _tool_contents(messages: list[dict]) -> dict[str, str]:
 async def test_tool_heavy_conversation_evicts_once_in_one_batch_when_removed_tokens_pay(monkeypatch):
     """Fails when eviction runs before pending stale tokens reach the threshold, evicts one result at a
     time, rewrites history before the earliest evicted result, or re-renders evicted turns afterwards."""
-    from framework.agents import hydration_retention
+    from agentflow_core.agents import hydration_retention
 
     increments: list[tuple[str, list[str] | None, dict]] = []
     monkeypatch.setattr(
@@ -1031,7 +1035,7 @@ async def _arm_dispatch(
 
 
 async def _reject_dispatch(tenant: str, model: str, context: ExecutionContext, attempt):
-    from framework.llm.providers.errors import ProviderAuthenticationError, raise_for_provider_status
+    from agentflow_core.llm.providers.errors import ProviderAuthenticationError, raise_for_provider_status
 
     response = httpx.Response(401, request=httpx.Request("POST", "https://provider.example.test/messages"))
     with pytest.raises(ProviderAuthenticationError) as error:

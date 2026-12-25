@@ -182,11 +182,11 @@ test-changed: ## Run the tests your changes affect in warm containers, for 2 min
 	@python3 scripts/local_tests/host.py $(if $(ALL),--all) $(if $(ALL_AFFECTED),--budget 0,$(if $(BUDGET),--budget $(BUDGET))) --base "$(BASE)" $(if $(TIER),--tier $(TIER)) -- $(ARGS)
 
 test-env: ## Provision the sandbox test assets CI uses (Pyodide, semantic model) and check SugarBun; safe to re-run
-	@$(PYTHON_BIN) -c "from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready as ready; \
+	@$(PYTHON_BIN) -c "from agentflow_core.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready as ready; \
 		import sys; sys.exit(0 if ready() else 1)" || echo "SugarBun is not installed: build the wheel from \
-		esconsulting-io/sugarbun at $$(cat sandbox/sugarbun.ref) (scripts/build-wheel.sh) and uv pip install it."
-	@python3 -I scripts/fetch_pyodide_assets.py "$(PYODIDE_DIR)"
-	@$(PYTHON_BIN) scripts/prefetch_semantic_model.py
+		esconsulting-io/sugarbun at $$(cat agentflow_core/sandbox/sugarbun.ref) (scripts/build-wheel.sh) and uv pip install it."
+	@python3 -I agentflow_core/scripts/fetch_pyodide_assets.py "$(PYODIDE_DIR)"
+	@$(PYTHON_BIN) agentflow_core/scripts/prefetch_semantic_model.py
 	@command -v redis-server >/dev/null || echo "Optional: install redis-server for the Redis crash and restart tests."
 	@echo "make test-db uses these automatically. For other runs:"
 	@echo "  export AGENTFLOW_PYODIDE_DIR=$(PYODIDE_DIR)"
@@ -213,7 +213,7 @@ test-budget-integration: sugarbun-source ## Run the full local PostgreSQL/Redis 
 coverage: ## Run core tests with opt-in coverage reporting
 	@echo -e "$(BLUE)Running core tests with coverage...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not real_api and not live" \
-		--cov=framework --cov=app --cov=tools --cov-report=term-missing
+		--cov=agentflow_core --cov-report=term-missing
 
 format: ## Format code with ruff (local)
 	@echo -e "$(BLUE)Formatting code...$(NC)"
@@ -259,11 +259,11 @@ db-setup: ## Set up local PostgreSQL database (non-Docker)
 
 db-migrate: ## Run database migrations (main database)
 	@echo -e "$(BLUE)Running database migrations...$(NC)"
-	@$(PYTHON_BIN) scripts/db_migrate.py
+	@$(PYTHON_BIN) agentflow_core/scripts/db_migrate.py
 
 db-migrate-all: ## Run tenant-aware migrations for configured tenant databases
 	@echo -e "$(BLUE)Running tenant-aware migrations...$(NC)"
-	@$(PYTHON_BIN) scripts/migrate_tenants.py
+	@$(PYTHON_BIN) agentflow_core/scripts/migrate_tenants.py
 
 db-migrate-docker: sugarbun-source ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
@@ -274,11 +274,11 @@ db-migrate-docker: sugarbun-source ## Run database migrations inside Docker (all
 db-migrate-main-docker: sugarbun-source ## Run migrations on main database only (Docker)
 	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/db_migrate.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python agentflow_core/scripts/db_migrate.py
 
 db-check: ## Verify database setup and health
 	@echo -e "$(BLUE)Checking database setup...$(NC)"
-	@$(PYTHON_BIN) scripts/check_database.py
+	@$(PYTHON_BIN) agentflow_core/scripts/check_database.py
 
 db-reset: ## Reset local database (WARNING: Deletes all data)
 	@echo -e "$(YELLOW)⚠️  WARNING: This will delete all data!$(NC)"
@@ -321,7 +321,7 @@ db-upgrade: ## Upgrade database to latest migration
 
 db-downgrade: ## Development only: step a local database back one migration (deployed databases never downgrade; FORCE=1 for frozen history)
 	@echo -e "$(YELLOW)⚠️  Downgrading database by one migration...$(NC)"
-	@$(PYTHON_BIN) -m scripts.db_downgrade $(if $(FORCE),--force,)
+	@$(PYTHON_BIN) -m agentflow_core.scripts.db_downgrade $(if $(FORCE),--force,)
 
 db-new-migration: ## Create new migration with numbered revision ID (usage: make db-new-migration MSG="...")
 	@echo -e "$(BLUE)Creating a new migration...$(NC)"
@@ -335,12 +335,12 @@ db-seed: ## Seed database with development data
 # Code-defined system catalog convergence
 sync-code: ## Sync the complete code-defined system catalog to the current tenant DB
 	@echo -e "$(BLUE)Syncing code-defined system catalog...$(NC)"
-	@$(PYTHON_BIN) scripts/sync_system_catalog.py
+	@$(PYTHON_BIN) agentflow_core/scripts/sync_system_catalog.py
 
 sync-code-docker: sugarbun-source ## Sync the complete code-defined system catalog inside Docker
 	@echo -e "$(BLUE)Syncing code-defined system catalog in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
-	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python scripts/sync_system_catalog.py
+	@$(DOCKER_COMPOSE) --profile development run --rm -e DATABASE_URL=$(DOCKER_DATABASE_URL) agentflow-dev uv run --locked python agentflow_core/scripts/sync_system_catalog.py
 
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
@@ -356,7 +356,7 @@ local-s3-stop: ## Stop LocalStack S3 and discard its files
 s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
 	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
 	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
-	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -m scripts.create_tenant_bucket
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(PYTHON_BIN) -m agentflow_core.scripts.create_tenant_bucket
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage
@@ -371,7 +371,7 @@ health: ## Check service health
 	@curl -s -f http://localhost:8001/ready > /dev/null && echo -e "$(GREEN)✅ Development (8001): Ready$(NC)" || echo -e "$(YELLOW)⚠️  Development (8001): Not ready$(NC)"
 
 doctor: ## Diagnose local deployment prerequisites and probes
-	@$(PYTHON_BIN) scripts/doctor.py --base-url "$(DOCTOR_BASE_URL)"
+	@$(PYTHON_BIN) agentflow_core/scripts/doctor.py --base-url "$(DOCTOR_BASE_URL)"
 
 debug: ## Show debug information
 	@echo -e "$(BLUE)Debug Information:$(NC)"

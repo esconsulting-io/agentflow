@@ -33,7 +33,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from agentflow_core._legacy_names import old_name
-from framework.extensions.check_imports import CORE_PACKAGES, PUBLIC_ROOTS, public_modules
+from agentflow_core.extensions.check_imports import CORE_PACKAGES, PUBLIC_ROOTS, public_modules
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,7 +97,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
     testing = importlib.import_module("framework.extensions.api.testing")
     result = testing.ExtensionCheckResult
     for target in (result.artifact_view, result.scope_levels, result.settings_section):
-        surface[f"{testing.__name__}.ExtensionCheckResult.{target.__name__}"] = describe(target)
+        surface[f"{old_name(testing.__name__)}.ExtensionCheckResult.{target.__name__}"] = describe(target)
     for name in public_modules():
         module = importlib.import_module(name)
         exported = getattr(module, "__all__", None)

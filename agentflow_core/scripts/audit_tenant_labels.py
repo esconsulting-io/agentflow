@@ -9,8 +9,8 @@ import os
 
 from psycopg import sql
 
-from framework.tenant_discovery import resolve_tenants
-from scripts.audit_tenant_migration_heads import TenantConnector, connect_readonly_tenant
+from agentflow_core.scripts.audit_tenant_migration_heads import TenantConnector, connect_readonly_tenant
+from agentflow_core.tenant_discovery import resolve_tenants
 
 
 def audit_tenant_labels(

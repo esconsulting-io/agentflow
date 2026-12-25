@@ -5,9 +5,9 @@ from typing import cast
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX
-from framework.database.connection import get_current_tenant
-from framework.database.migration_models import ArtifactInstance, ConversationPart, LLMUsageEvent
+from agentflow_core.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.migration_models import ArtifactInstance, ConversationPart, LLMUsageEvent
 
 
 async def record_catalog_origin(

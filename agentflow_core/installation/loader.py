@@ -10,10 +10,10 @@ import tomllib
 from packaging.specifiers import SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from config.settings import settings as config_settings
-from framework.budget.contributions import get_budget_primary_context_provider
-from framework.content_sources.discovery import _load_descriptors, _normalize_module_names
-from framework.content_sources.registry import (
+from agentflow_core.budget.contributions import get_budget_primary_context_provider
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.content_sources.discovery import _load_descriptors, _normalize_module_names
+from agentflow_core.content_sources.registry import (
     DuplicateExtensionError,
     ExtensionLoadError,
     ExtensionLoadResult,
@@ -22,11 +22,11 @@ from framework.content_sources.registry import (
     extension_registry,
     registering_report,
 )
-from framework.core_paths import REPO_ROOT
-from framework.installation.contributions import extension_contribution_registry, registering_owner
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
-from framework.security.redaction import redact_text
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.installation.contributions import extension_contribution_registry, registering_owner
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
+from agentflow_core.security.redaction import redact_text
 
 _CORE_PROJECT = REPO_ROOT / "pyproject.toml"
 
@@ -105,7 +105,7 @@ def _register_extensions(candidates: tuple[LoadedExtension, ...], registry: Exte
         try:
             if setup is not None:
                 # Only setup loads the host facade. Discovery and migration imports stay lightweight.
-                result = setup(import_module("framework.extensions").AgentFlowAPI())
+                result = setup(import_module("agentflow_core.extensions").AgentFlowAPI())
                 if inspect.iscoroutine(result):
                     result.close()
                 if result is not None:

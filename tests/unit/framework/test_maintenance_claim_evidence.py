@@ -7,16 +7,16 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from framework.database.base import ConversationPartData
-from framework.maintenance_progress import (
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.maintenance_progress import (
     ClaimEvidence,
     MaintenanceClaim,
     MaintenanceReconciliation,
     ParkedClaim,
     classify_parked_claim,
 )
-from framework.memory import sleep_time
-from framework.workers.scheduled_job_handlers import (
+from agentflow_core.memory import sleep_time
+from agentflow_core.workers.scheduled_job_handlers import (
     _positive_int_config,
     handle_sleep_time_maintenance_reconciliation,
 )
@@ -101,8 +101,8 @@ def test_parked_claim_builds_the_token_fenced_completion_claim():
 
 async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
     with (
-        patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", False),
-        patch("framework.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
+        patch("agentflow_core.config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", False),
+        patch("agentflow_core.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
     ):
         result = await handle_sleep_time_maintenance_reconciliation("tenant-a", {})
     reconcile.assert_not_awaited()
@@ -111,8 +111,8 @@ async def test_disabled_switch_reconciles_nothing_and_touches_no_claim():
 
 async def test_enabled_switch_passes_validated_bounds_to_the_reconciliation_pass():
     with (
-        patch("config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", True),
-        patch("framework.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
+        patch("agentflow_core.config.settings.settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED", True),
+        patch("agentflow_core.maintenance_progress.reconcile_maintenance_claims", new_callable=AsyncMock) as reconcile,
     ):
         reconcile.return_value = MaintenanceReconciliation(scanned=2, released_undispatched=1)
         result = await handle_sleep_time_maintenance_reconciliation(
@@ -255,17 +255,17 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr(sleep_time, "finish_maintenance", _finish)
     monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", _abandon)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
-    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", _embed_memory_query)
-    monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
-    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.embed_memory_query", _embed_memory_query)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.list_core_memories", AsyncMock(return_value=[]))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.apply_memory_operations", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_current_tenant", lambda *_args: None)
     monkeypatch.setattr(sleep_time, "ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda *_args, **_kwargs: SimpleNamespace(create_chat_completion=_create_chat_completion),
     )
 
@@ -376,16 +376,16 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr(sleep_time, "finish_maintenance", _finish)
     monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", _abandon)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
-    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", _embed_memory_query)
-    monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", _list_core_memories)
-    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.memory.sleep_time.set_full_context", lambda **_kwargs: None)
-    monkeypatch.setattr("framework.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
-    monkeypatch.setattr("framework.memory.sleep_time.set_current_tenant", lambda *_args: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.embed_memory_query", _embed_memory_query)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.list_core_memories", _list_core_memories)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_full_context", lambda **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.build_internal_proxy_principal", lambda **_kwargs: object())
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.set_current_tenant", lambda *_args: None)
     monkeypatch.setattr(sleep_time, "ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
+    monkeypatch.setattr("agentflow_core.memory.sleep_time.get_database", AsyncMock(return_value=fake_db))
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda *_args, **_kwargs: SimpleNamespace(create_chat_completion=_create_chat_completion),
     )
 

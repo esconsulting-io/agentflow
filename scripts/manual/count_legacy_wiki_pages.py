@@ -6,7 +6,8 @@ of the user's verified account or HQ scope, never in the legacy namespace, so pa
 script reports how many there are so the owner can decide what happens to them before the flag is turned on.
 
 Read-only: every query runs in a ``READ ONLY`` transaction that is rolled back; nothing is written. Tenants resolve like
-``scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` / ``TENANT_DATABASES``, then database discovery).
+``agentflow_core/scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` /
+``TENANT_DATABASES``, then database discovery).
 Output is one JSON document on stdout.
 
 Usage:
@@ -23,9 +24,9 @@ from typing import Any
 from dotenv import load_dotenv
 import sqlalchemy as sa
 
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
-from framework.tenant_discovery import resolve_tenants
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.database.wiki_store import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
+from agentflow_core.tenant_discovery import resolve_tenants
 
 LEGACY_PAGES_BY_OWNER_SQL = sa.text(
     """

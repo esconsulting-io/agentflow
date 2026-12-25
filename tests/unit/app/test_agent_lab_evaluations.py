@@ -10,19 +10,19 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app import agent_lab_promotion as promotion, agent_lab_sessions, agent_lab_winner
-from app.endpoints import agent_lab_evaluations as improvements
-from app.endpoints.eval_run_again import run_again_configurations
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.agent_lab.conversations import AGENT_LAB_METADATA_KEY
-from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
-from framework.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
-from framework.evals.judge_contract import capture_judge_contract
-from framework.llm.reasoning import ReasoningConfig
-from framework.model_requests.parameters import LLMRequestParameters
-from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.agent_lab.conversations import AGENT_LAB_METADATA_KEY
+from agentflow_core.app import agent_lab_promotion as promotion, agent_lab_sessions, agent_lab_winner
+from agentflow_core.app.endpoints import agent_lab_evaluations as improvements
+from agentflow_core.app.endpoints.eval_run_again import run_again_configurations
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.catalog.evaluation_config_integrity import EvaluationConfigurationConflict
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.model_requests.parameters import LLMRequestParameters
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 
 
@@ -61,7 +61,7 @@ def source() -> EvaluationLabSource:
 
 @pytest.mark.parametrize("snapshot_tokens", [4096, "invalid-historical-value"])
 async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatch, snapshot_tokens):
-    from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+    from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     snapshot = source()
@@ -515,7 +515,7 @@ async def test_legacy_snapshot_is_exact_and_missing_or_ambiguous_successful_call
 
 @pytest.mark.parametrize("selection", ["matching", "missing", "changed", "wrong_model"])
 async def test_retained_parameters_require_the_exact_saved_schema_and_provider_model(monkeypatch, selection):
-    from framework.model_requests.parameters import parameters_from_request
+    from agentflow_core.model_requests.parameters import parameters_from_request
 
     response_format = {
         "type": "json_schema",
@@ -568,7 +568,7 @@ async def test_retained_parameters_require_the_exact_saved_schema_and_provider_m
 async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_proposal(
     monkeypatch, scope, count, fresh, positions
 ):
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
     from starlette.requests import Request
 
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -658,26 +658,28 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         get_artifacts=AsyncMock(return_value=[]),
     )
     assignments = AsyncMock(return_value={})
-    monkeypatch.setattr("app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", assignments)
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", assignments)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", assignments
+    )
+    monkeypatch.setattr("agentflow_core.app.candidate_config.get_active_agent_tool_assignments", assignments)
     resource_ids = AsyncMock(return_value=(set(), set()))
-    monkeypatch.setattr("app.candidate_config.get_agent_lab_available_resource_ids", resource_ids)
-    from framework.resource_catalog import RuntimeResourceCatalog
+    monkeypatch.setattr("agentflow_core.app.candidate_config.get_agent_lab_available_resource_ids", resource_ids)
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.resolve_tenant_model",
+        "agentflow_core.app.candidate_config.resolve_tenant_model",
         AsyncMock(
             return_value=SimpleNamespace(
                 model=snapshot.runtime_overrides["model"], policy=SimpleNamespace(mode="platform")
@@ -778,7 +780,7 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
     ],
 )
 async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_conflict(monkeypatch, creation_error):
-    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     lab = improvements.lab
@@ -872,7 +874,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
             "promotion_receipt_id": "retained-receipt",
         }
     )
-    from app.agent_lab import agent_lab_promotions
+    from agentflow_core.app.agent_lab import agent_lab_promotions
 
     monkeypatch.setattr(agent_lab_promotions, "retain_promotion_evidence", retained)
     monkeypatch.setattr(promotion, "retain_promotion_evidence", retained)
@@ -880,7 +882,9 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(promotion, "resolve_candidate_overrides", AsyncMock(return_value=proposed.effective_config))
     monkeypatch.setattr(promotion, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
     monkeypatch.setattr(
         promotion,
         "get_prompt_config_service",
@@ -948,7 +952,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
 
 async def test_model_sweep_preserves_draft_identity_and_exact_non_model_settings(monkeypatch):
     """Two prompt drafts may legitimately use the same model/reasoning and remain separate slots."""
-    from app.endpoints import evals
+    from agentflow_core.app.endpoints import evals
 
     snapshot = source()
     original = SimpleNamespace(

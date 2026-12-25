@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 
-from framework.artifacts import artifact
-from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
+from agentflow_core.artifacts import artifact
+from agentflow_core.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
 
 
 def register_snapshot(module: str, label: str, description: str, *, draft: bool = False) -> None:

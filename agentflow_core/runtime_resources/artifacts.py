@@ -1,16 +1,16 @@
 """Run-specific artifact composition without persistent output grants."""
 
-from framework.artifacts.catalog import Artifact
-from framework.context.tool_context import (
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.context.tool_context import (
     get_auth_principal,
     get_runtime_resources,
     get_skills,
     get_tools,
     is_goal_mode_active,
 )
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
 
 
 async def list_runtime_artifacts(

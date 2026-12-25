@@ -6,15 +6,15 @@ from typing import Any, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.connection import get_database
-from framework.database.conversation_store import ConversationStore
-from framework.evals.context import active_eval_environment
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution.scoped_runtime import merge_runtime_effective_settings
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.settings.reader import SettingsReader
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.evals.context import active_eval_environment
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_settings
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.settings.reader import SettingsReader
 
 
 async def load_user_settings(user_id: str, *, session: AsyncSession | None = None) -> dict[str, Any]:

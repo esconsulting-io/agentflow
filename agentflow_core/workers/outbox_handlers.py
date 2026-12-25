@@ -59,31 +59,31 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.child_message_wake_jobs import (
+from agentflow_core.agents.child_message_wake_jobs import (
     CHILD_MESSAGE_WAKE_OPERATION,
     child_message_wake_request,
     enqueue_child_message_wake_job,
     resolve_child_message_part_id,
 )
-from framework.agents.integration_connected_follow_up import enqueue_integration_connected_follow_up
-from framework.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-from framework.batch import artifact_follow_up as follow_up
-from framework.batch.background_follow_up_jobs import enqueue_background_follow_up_job
-from framework.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.agents.integration_connected_follow_up import enqueue_integration_connected_follow_up
+from agentflow_core.agents.question_answer_follow_up import enqueue_question_answer_follow_up_job
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+from agentflow_core.batch import artifact_follow_up as follow_up
+from agentflow_core.batch.background_follow_up_jobs import enqueue_background_follow_up_job
+from agentflow_core.batch.subtree_cancellation import enqueue_subtree_cancellation_job_in_session
+from agentflow_core.budget.provider_dispatch_attempt import (
     HANDLER_PROVIDER_DISPATCH_ATTEMPT,
     drain_stale_provider_dispatch_attempt,
 )
-from framework.conversation_access import conversation_exists
-from framework.conversations import history_rebuilder
-from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.database.outbox_contract import (
+from agentflow_core.conversation_access import conversation_exists
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_streams_changed
+from agentflow_core.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_CLEANUP_DELETED_CONVERSATIONS,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
@@ -95,31 +95,31 @@ from framework.database.outbox_contract import (
     HANDLER_TRIGGER_CHILD_MESSAGE_WAKE,
     TerminalOutboxError,
 )
-from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.recording import ExecutionService
-from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.execution_contract import (
+from agentflow_core.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.run_callback_delivery import RUN_CALLBACK_HANDLER, deliver_run_callback
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
-from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.request_capture import (
+from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import OutboxPostCommit, OutboxRetryPolicy, register_outbox_handler
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.request_capture import (
     SNAPSHOT_FORMAT_MANIFEST,
     RequestBlobValues,
     provider_request_blob,
     upsert_request_blobs,
 )
-from framework.request_snapshots.llm_request_snapshot_service import parse_request_manifest
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.validation import require_trimmed_str
-from framework.workers import agent_jobs
+from agentflow_core.request_snapshots.llm_request_snapshot_service import parse_request_manifest
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload, UnsupportedUsageContract
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.validation import require_trimmed_str
+from agentflow_core.workers import agent_jobs
 
 logger = get_logger()
 

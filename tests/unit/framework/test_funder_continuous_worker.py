@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.connection import get_current_tenant, tenant_context
-from framework.workers import funder_recovery_worker as worker, outbox_worker
+from agentflow_core.database.connection import get_current_tenant, tenant_context
+from agentflow_core.workers import funder_recovery_worker as worker, outbox_worker
 
 
 @pytest.mark.asyncio

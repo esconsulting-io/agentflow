@@ -5,7 +5,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest
 
 
 @pytest.mark.parametrize("request_model", [BaseAgentRequest, SystemPromptPreviewRequest])

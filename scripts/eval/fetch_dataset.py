@@ -3,12 +3,12 @@
 Usage:
     uv run python -m scripts.eval.fetch_dataset \
       --dataset-id automated_evals \
-      --output eval_datasets/scheduled/dataset_automated_evals.json
+      --output agentflow_core/bundled/eval_datasets/scheduled/dataset_automated_evals.json
 
     uv run python -m scripts.eval.fetch_dataset \
       --dataset-id automated_evals \
       --scenario-id eval_records_lookup \
-      --output eval_datasets/scheduled/dataset_eval_records_lookup.json
+      --output agentflow_core/bundled/eval_datasets/scheduled/dataset_eval_records_lookup.json
 """
 
 from __future__ import annotations

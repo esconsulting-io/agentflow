@@ -3,8 +3,8 @@
 from collections.abc import Iterable
 from types import SimpleNamespace
 
-from framework.context.tool_context import set_runtime_resources
-from framework.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.context.tool_context import set_runtime_resources
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
 
 def bind_runtime_artifact_types_fixture(artifact_types: Iterable[str] | None) -> None:

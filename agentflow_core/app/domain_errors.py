@@ -4,9 +4,9 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 from typing import ParamSpec, TypeVar
 
-from app.api_errors import ApiError
-from framework.domain_errors import DomainFailureReason, DomainOperationError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.domain_errors import DomainFailureReason, DomainOperationError
+from agentflow_core.error_codes import ErrorCode
 
 _DOMAIN_HTTP_ERRORS: dict[DomainFailureReason, tuple[int, ErrorCode]] = {
     "invalid_request": (400, ErrorCode.DOMAIN_INVALID_REQUEST),

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 _DIRECT_MARKER = '<agent_invocation mode="direct">'
@@ -78,7 +78,7 @@ def test_current_user_is_direct_only_and_child_context_drops_personalization() -
 
 
 def test_explicit_extension_base_prompt_stays_with_the_invoking_agent() -> None:
-    from framework.extensions.api.agents import AgentInvocationMode, RuntimeContext
+    from agentflow_core.extensions.api.agents import AgentInvocationMode, RuntimeContext
 
     parent = Agent(name="DirectDraftAgent")
     context = RuntimeContext(
@@ -279,13 +279,13 @@ _HUMAN_FACING_BLOCK_IDS = ("answer_format", "soul", "role", "constitution", "act
 
 
 def test_direct_only_static_block_ids_cover_all_human_facing_blocks() -> None:
-    from framework.agents._prompt_mixin import _direct_only_static_block_ids
+    from agentflow_core.agents._prompt_mixin import _direct_only_static_block_ids
 
     assert _direct_only_static_block_ids() == frozenset(_HUMAN_FACING_BLOCK_IDS)
 
 
 def test_block_without_direct_only_key_defaults_to_both_positions() -> None:
-    from framework.prompts.block_registry import prompt_block_registry
+    from agentflow_core.prompts.block_registry import prompt_block_registry
 
     communication = prompt_block_registry.get_block("communication")
     assert communication is not None
@@ -300,8 +300,8 @@ def test_extension_declared_direct_only_block_is_suppressed_at_delegated_positio
     """A static block registered outside core (e.g. by an extension) that sets
     ``direct_only=True`` must be position-gated by the same registry-derived
     mechanism as the built-in human-facing blocks."""
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.prompts.block_registry import prompt_block_registry, static_block
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
 
     block_id = "direct_only_probe_block"
     try:

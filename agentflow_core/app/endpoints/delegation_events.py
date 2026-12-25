@@ -5,31 +5,31 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Security
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from app.api_errors import ApiError
-from app.authorization import authorize, user_or_machine_scope
-from app.endpoints.cancellation import tenant_admin_cancellation_authority
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CANCELLATIONS_SCOPE
-from app.middleware.auth import get_current_principal
-from framework.agents.delegation_events import (
+from agentflow_core.agents.delegation_events import (
     cancel_delegation_event_target,
     deliver_delegation_event,
     inspect_delegation_event_target,
 )
-from framework.cancellation import OperationCancelled
-from framework.database.errors import DatabaseError
-from framework.error_codes import ErrorCode
-from framework.execution.delegation_event_contract import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, user_or_machine_scope
+from agentflow_core.app.endpoints.cancellation import tenant_admin_cancellation_authority
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CANCELLATIONS_SCOPE
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.database.errors import DatabaseError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.delegation_event_contract import (
     DelegatedExecutionTarget,
     DelegationCancellationReceipt,
     DelegationEventConflict,
     DelegationEventReceipt,
     DelegationEventState,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.plugins.registry import PluginProviderNotFoundError
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.plugins.registry import PluginProviderNotFoundError
+from agentflow_core.utils.validation import is_unpadded_str
 
 router = APIRouter(
     prefix="/delegation-events",

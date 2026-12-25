@@ -21,19 +21,19 @@ from typing import Any
 import httpx
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.memory.embedding import MEMORY_EMBEDDING_DIM
-from framework.memory_policy import MemoryPolicy
-from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.memory.embedding import MEMORY_EMBEDDING_DIM
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 

@@ -16,8 +16,8 @@ from typing import Literal
 import jwt
 from jwt import PyJWK
 
-from app.api_errors import ApiError
-from config.auth_issuers import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.config.auth_issuers import (
     M2M_ISSUERS_SETTING,
     USER_ISSUERS_SETTING,
     IssuerEntry,
@@ -25,16 +25,16 @@ from config.auth_issuers import (
     issuer_key,
     parse_issuer_entries,
 )
-from config.auth_settings import user_issuer_keys
-from config.auth_static import StaticKeyIssuer, static_key_issuer
-from config.settings import local_development_features_enabled, production_like_environment, settings
-from framework.error_codes import ErrorCode
-from framework.llm.http_client import fetch_jwks, fetch_openid_configuration
-from framework.observability.enhanced_logger import get_logger
-from framework.security.jwks import AsyncJwksCache
-from framework.security.jwks_clients import jwks_clients as _jwks
-from framework.security.oidc_discovery import OidcDiscoveryCache
-from framework.security.redaction import redact_text
+from agentflow_core.config.auth_settings import user_issuer_keys
+from agentflow_core.config.auth_static import StaticKeyIssuer, static_key_issuer
+from agentflow_core.config.settings import local_development_features_enabled, production_like_environment, settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.llm.http_client import fetch_jwks, fetch_openid_configuration
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.jwks import AsyncJwksCache
+from agentflow_core.security.jwks_clients import jwks_clients as _jwks
+from agentflow_core.security.oidc_discovery import OidcDiscoveryCache
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

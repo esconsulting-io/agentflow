@@ -7,23 +7,23 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.catalog import Artifact, list_artifacts
-from framework.artifacts.defaults import is_llm_authored_artifact_type
-from framework.context.tool_context import get_auth_principal
-from framework.database.proposed_assignments import UnsavedSkill, active_proposed_setup, assignment_text
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.goals import GOAL_SKILL_NAME
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.runtime_resources.dependencies import (
+from agentflow_core.artifacts.catalog import Artifact, list_artifacts
+from agentflow_core.artifacts.defaults import is_llm_authored_artifact_type
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.proposed_assignments import UnsavedSkill, active_proposed_setup, assignment_text
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.goals import GOAL_SKILL_NAME
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.runtime_resources.dependencies import (
     ResourceGraph,
     ResourceRef,
     resource_closure,
     resource_dependencies,
 )
-from framework.skills.skill import Skill, list_skills
-from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
-from framework.utils.db_session import session_scope
+from agentflow_core.skills.skill import Skill, list_skills
+from agentflow_core.tool_catalog import ARTIFACT_LOADER_TOOL_NAME, BASELINE_TOOL_LABELS, SKILL_LOADER_TOOL_NAME
+from agentflow_core.utils.db_session import session_scope
 
 
 class ResourceCompositionError(ValueError):

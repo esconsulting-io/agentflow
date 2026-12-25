@@ -12,13 +12,13 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMConfigurationModel, TenantConfigModel
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.database.migration_models import LLMConfigurationModel, TenantConfigModel
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 _TENANT_CONFIG_SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 

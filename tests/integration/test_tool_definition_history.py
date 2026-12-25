@@ -14,20 +14,20 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, select, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import tool_versions, tools
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.connections.key_provider import get_key_provider
-from framework.connections.workspace_keys import resolve_tenant_workspace_api_key, save_workspace_api_key
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import AdminAuditEvent, ToolDefinitionVersion
-from framework.exceptions import ToolError
-from framework.models.agent_models import AgentConfig
-from framework.tools.history import tool_definition_document
-from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.tools.tool_service import ToolService
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import tool_versions, tools
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.workspace_keys import resolve_tenant_workspace_api_key, save_workspace_api_key
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import AdminAuditEvent, ToolDefinitionVersion
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.history import tool_definition_document
+from agentflow_core.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

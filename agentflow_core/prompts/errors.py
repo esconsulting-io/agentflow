@@ -1,6 +1,6 @@
 """Exceptions raised by prompt validation and prompt block rendering."""
 
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 
 class SkipPromptBlockCache(BaseException):

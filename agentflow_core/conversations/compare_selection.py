@@ -6,17 +6,17 @@ from typing import Any, cast
 
 from sqlalchemy import text
 
-from framework.batch import subtree_cancellation
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database import response_write_fences
-from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, compare_variant_group
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.response_write_fences import SelectedResponseWriter
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import write_scope
+from agentflow_core.batch import subtree_cancellation
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database import response_write_fences
+from agentflow_core.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR, compare_variant_group
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.response_write_fences import SelectedResponseWriter
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

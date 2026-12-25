@@ -7,27 +7,27 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.batch.background_follow_up import enqueue_cancelled_child_notice_in_session
-from framework.batch.job_store import (
+from agentflow_core.batch.background_follow_up import enqueue_cancelled_child_notice_in_session
+from agentflow_core.batch.job_store import (
     _BACKGROUND_COMPLETION_ROLES_BY_OPERATION,
     validate_async_job_access,
 )
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
     schedule_subtree_cancellation,
 )
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.job_control.job_identity import (
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.job_control.job_identity import (
     sub_agent_async_job_id,
 )
-from framework.execution.completion_callback import enqueue_batch_completion
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import (
+from agentflow_core.execution.completion_callback import enqueue_batch_completion
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import (
     build_execution_part_id,
 )
-from framework.knowledge.source_job_failure import fail_source_job_in_session
-from framework.utils.db_session import write_scope
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.knowledge.source_job_failure import fail_source_job_in_session
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

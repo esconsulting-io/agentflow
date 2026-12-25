@@ -15,24 +15,24 @@ from mcp_types import Implementation, ListToolsResult, ServerCapabilities, Tool 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints import (
+from agentflow_core.app.endpoints import (
     mcp_server_oauth as mcp_oauth_module,
     mcp_server_provisioning as mcp_provisioning_module,
     mcp_servers as mcp_endpoint_module,
 )
-from framework.credential_binding import secret_associated_data
-from framework.database.connection import tenant_context
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp import client as mcp_client_module, oauth_config
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.connection import McpSessionInfo
-from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
-from framework.mcp.errors import McpClientError, McpReauthRequiredError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService, McpToolAlreadyImportedError
-from framework.mcp_contract import McpServerRecord, McpServerSummaryRecord
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp import client as mcp_client_module, oauth_config
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.connection import McpSessionInfo
+from agentflow_core.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
+from agentflow_core.mcp.errors import McpClientError, McpReauthRequiredError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService, McpToolAlreadyImportedError
+from agentflow_core.mcp_contract import McpServerRecord, McpServerSummaryRecord
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -629,7 +629,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
         calls.append("activate")
         return active
 
-    from framework.integrations import mcp_projection_refresh as projection_refresh
+    from agentflow_core.integrations import mcp_projection_refresh as projection_refresh
 
     monkeypatch.setattr(mcp_oauth_module, "get_database", _database)
     monkeypatch.setattr(McpService, "discover_url", _discover)
@@ -639,7 +639,7 @@ async def test_oauth_completion_stores_neutral_catalog_and_user_projection_atomi
     monkeypatch.setattr(mcp_provisioning_module.tool_registry, "invalidate_tenant_state", _invalidate)
     monkeypatch.setattr(mcp_provisioning_module, "get_agent_registry", lambda: _FakeAgentRegistry())
     monkeypatch.setattr(projection_refresh, "activate_projected_oauth_grant", _activate)
-    monkeypatch.setattr("app.endpoints.mcp_server_oauth.activate_projected_oauth_grant", _activate)
+    monkeypatch.setattr("agentflow_core.app.endpoints.mcp_server_oauth.activate_projected_oauth_grant", _activate)
 
     result = await mcp_oauth_module._complete_user_oauth_projection(
         server=server,
@@ -1584,7 +1584,7 @@ async def test_credentials_self_requires_user_principal(monkeypatch: pytest.Monk
 
 
 def _runtime_oauth_credential(server_id: str, *, status: str = "active", expiring: bool = True) -> McpCredentialRecord:
-    from framework.mcp.credentials import encrypt_mcp_credential_payload
+    from agentflow_core.mcp.credentials import encrypt_mcp_credential_payload
 
     token_expires_at = None
     expires_at_iso = None
@@ -1629,7 +1629,7 @@ def _oauth_encryption_key(monkeypatch: pytest.MonkeyPatch):
     luck when another module left a cached instance behind). Autouse keeps the
     module hermetic either way.
     """
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()

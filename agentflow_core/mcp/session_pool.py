@@ -13,8 +13,8 @@ from anyio import BrokenResourceError, CancelScope, ClosedResourceError, EndOfSt
 import httpx2 as httpx
 from mcp.shared.exceptions import MCPError
 
-from framework.mcp.connection import McpConnection, McpSessionInfo, TransportFailure
-from framework.utils.loop_local import LoopLocal
+from agentflow_core.mcp.connection import McpConnection, McpSessionInfo, TransportFailure
+from agentflow_core.utils.loop_local import LoopLocal
 
 Session = tuple[McpConnection, McpSessionInfo]
 SessionFactory = Callable[[], AbstractAsyncContextManager[Session]]

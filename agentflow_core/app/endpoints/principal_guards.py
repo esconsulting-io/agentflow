@@ -2,15 +2,15 @@
 
 from fastapi import HTTPException, status
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import (
     TENANT_ADMIN_SCOPE,
     is_dev_bypass_principal,
     principal_has_scope,
     principal_is_tenant_admin,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
 MACHINE_CONVERSATIONS_ALL_SCOPE = "agentflow:conversations:all"

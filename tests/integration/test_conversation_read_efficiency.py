@@ -9,15 +9,15 @@ from fastapi.params import Param
 import pytest
 from sqlalchemy import delete, event, text, update
 
-from app.endpoints import conversations
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import (
     Agent,
     Conversation,
     ConversationGrant,
@@ -304,7 +304,7 @@ async def test_history_cursor_is_fresh_scoped_and_skips_ui_summaries(processing_
 
     monkeypatch.setattr(ConversationStore, "get_conversation", forbidden)
     monkeypatch.setattr(ConversationReadStore, "conversation_page_summaries", forbidden)
-    monkeypatch.setattr("framework.conversations.history_reads.current_runtime_scope_partition", lambda: partition)
+    monkeypatch.setattr("agentflow_core.conversations.history_reads.current_runtime_scope_partition", lambda: partition)
     event.listen(db.engine.sync_engine, "before_cursor_execute", query)
     try:
         cursor = await ConversationService.get_history_cursor(conversation_id)
@@ -323,7 +323,9 @@ async def test_history_cursor_is_fresh_scoped_and_skips_ui_summaries(processing_
             await session.commit()
         cursor = await ConversationService.get_history_cursor(conversation_id)
         assert cursor is not None and (cursor.structural_version, cursor.append_seq) == (1, 2)
-        monkeypatch.setattr("framework.conversations.history_reads.current_runtime_scope_partition", lambda: "other")
+        monkeypatch.setattr(
+            "agentflow_core.conversations.history_reads.current_runtime_scope_partition", lambda: "other"
+        )
         assert await ConversationService.get_history_cursor(conversation_id) is None
         assert (
             await ConversationReadStore(db).get_conversation_history_cursor(

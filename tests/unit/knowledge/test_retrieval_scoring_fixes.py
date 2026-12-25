@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.knowledge.base import Document
-from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance
-from framework.knowledge.search_config import _create_fallback_config, validate_search_config
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.mixins.result_fusion import maximal_marginal_relevance
+from agentflow_core.knowledge.search_config import _create_fallback_config, validate_search_config
 
 
 def _doc(doc_id: str, **metadata) -> Document:

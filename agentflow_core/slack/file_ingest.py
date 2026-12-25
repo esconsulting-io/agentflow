@@ -11,11 +11,11 @@ import re
 import tempfile
 from typing import Any
 
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.attachments.ingestion import attachment_temp_path, ingest_file
-from framework.models.enums import FileType
-from framework.security.redaction import redact_text
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.attachments.ingestion import attachment_temp_path, ingest_file
+from agentflow_core.models.enums import FileType
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.validation import is_unpadded_str
 
 SLACK_API_BASE_URL = "https://slack.com/api"
 SLACK_FILE_SOURCE = "slack"

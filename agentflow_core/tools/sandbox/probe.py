@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import time
 
-from config.settings import settings
-from framework.tools.sandbox.sugarbun_sdk import SugarbunUnavailable, import_sugarbun
+from agentflow_core.config.settings import settings
+from agentflow_core.tools.sandbox.sugarbun_sdk import SugarbunUnavailable, import_sugarbun
 
 DEVELOPMENT_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing", "local"})
 _SUGARBUN_PROBE_SOURCE = "export function add_a_number(a, b) {\n  return a + b;\n}\n"

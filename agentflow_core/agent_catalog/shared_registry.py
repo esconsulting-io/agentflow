@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.utils.startup_slot import StartupSlot
 
 agent_registry_slot: StartupSlot[Any] = StartupSlot(
     missing="Agent registry not initialized. set_agent_registry() must be called during application startup."

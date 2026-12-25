@@ -9,21 +9,21 @@ from typing import TYPE_CHECKING, Any, cast
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from framework.batch.goal_continuation_jobs import enqueue_goal_continuation_follow_up
-from framework.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
-from framework.batch.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
-from framework.batch.job_cancellation import mark_cancelled
-from framework.conversations.system_events import write_system_event
-from framework.database import clock as database_clock, goal_vocabulary
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.goal_runs.session_writes import GoalSessionWrites
-from framework.goals.conversation_parts import (
+from agentflow_core.batch.goal_continuation_jobs import enqueue_goal_continuation_follow_up
+from agentflow_core.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
+from agentflow_core.batch.goal_timer_jobs import goal_timer_job_id, timed_branch_ids
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.conversations.system_events import write_system_event
+from agentflow_core.database import clock as database_clock, goal_vocabulary
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.goal_runs.session_writes import GoalSessionWrites
+from agentflow_core.goals.conversation_parts import (
     goal_completed_part_id,
     goal_duration_label,
     goal_duration_seconds,
 )
-from framework.goals.errors import (
+from agentflow_core.goals.errors import (
     ActiveGoalConflictError,
     GoalContinuationFollowUpEnqueueError,
     GoalDeadlineNotFutureError,
@@ -31,11 +31,11 @@ from framework.goals.errors import (
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.goals.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
-from framework.goals.metadata import (
+from agentflow_core.goals.goal_workflow_cancellation import cancel_goal_external_wait_best_effort
+from agentflow_core.goals.metadata import (
     GOAL_JOURNAL_METADATA_KEY,
 )
-from framework.goals.models import (
+from agentflow_core.goals.models import (
     GOAL_ACTIVE_STATUSES,
     GOAL_JOURNAL_MAX_CHARS,
     GOAL_TERMINAL_STATUSES,
@@ -53,8 +53,8 @@ from framework.goals.models import (
     GoalSnapshot,
     merge_json_objects,
 )
-from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
-from framework.goals.service_support import (
+from agentflow_core.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
+from agentflow_core.goals.service_support import (
     GoalCheckpointMutation as _GoalCheckpointMutation,
     GoalContinuationMutation as _GoalContinuationMutation,
     GoalContinuationRequestMutation as _GoalContinuationRequestMutation,
@@ -67,15 +67,15 @@ from framework.goals.service_support import (
     reject_attention_reminder_metadata,
     validate_continuation_actor,
 )
-from framework.goals.store import (
+from agentflow_core.goals.store import (
     GoalStore,
 )
-from framework.goals.transition_events import GoalTransitionState
-from framework.goals.wake_types import WakeReason
-from framework.models.system_events import OpenConversationGoalSystemEventAction, SystemEventKind
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import is_exact_str
+from agentflow_core.goals.transition_events import GoalTransitionState
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.models.system_events import OpenConversationGoalSystemEventAction, SystemEventKind
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

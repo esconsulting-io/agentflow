@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import pytest
 
-from framework.llm.billing import pricing
-from framework.llm.model_registry import (
+from agentflow_core.llm.billing import pricing
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_canonical_model_id,
     get_code_model_spec,

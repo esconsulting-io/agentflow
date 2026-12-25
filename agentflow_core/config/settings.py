@@ -15,16 +15,16 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import NoDecode, SettingsConfigDict
 
 from agentflow_core._legacy_names import runtime_name
-from config.agent_mcp_login import check_agent_mcp_login_settings
-from config.auth_settings import (
+from agentflow_core.config.agent_mcp_login import check_agent_mcp_login_settings
+from agentflow_core.config.auth_settings import (
     AuthSettings,
     check_renamed_auth_settings,
     resolve_claim_names,
     validate_auth_configuration,
 )
-from config.auth_static import static_key_issuer
-from config.env_types import StrictEnvBool, env_bool as _env_bool
-from config.master_key import parse_master_key
+from agentflow_core.config.auth_static import static_key_issuer
+from agentflow_core.config.env_types import StrictEnvBool, env_bool as _env_bool
+from agentflow_core.config.master_key import parse_master_key
 
 # Load .env before any module-level os.environ reads so required vars defined
 # in the .env file are visible to settings constants below.
@@ -625,7 +625,7 @@ def _content_packages(raw: str) -> list[str]:
 AGENTFLOW_AGENT_PACKAGES = _content_packages(os.getenv("AGENTFLOW_AGENT_PACKAGES", "agentflow_core.bundled.agents"))
 AGENTFLOW_TOOL_PACKAGES = _content_packages(os.getenv("AGENTFLOW_TOOL_PACKAGES", "agentflow_core.bundled.tools"))
 AGENTFLOW_DEFAULT_CONTENT_ENABLED = _env_bool("AGENTFLOW_DEFAULT_CONTENT_ENABLED", default=True)
-DEFAULT_FIRST_PARTY_MODULES = ("framework.first_party.brand", "framework.first_party.model_council")
+DEFAULT_FIRST_PARTY_MODULES = ("agentflow_core.first_party.brand", "agentflow_core.first_party.model_council")
 
 
 def _validated_first_party(modules: tuple[str, ...]) -> tuple[str, ...]:

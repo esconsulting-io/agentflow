@@ -9,14 +9,14 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations import custom_api_catalog
-from framework.tools import custom_api_service
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.integrations import custom_api_catalog
+from agentflow_core.tools import custom_api_service
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [
     pytest.mark.integration,
@@ -330,9 +330,9 @@ async def test_custom_api_visible_replacement_preserves_hidden_operation_and_blo
     [("api_key", "X-Key", None), ("bearer", None, None), ("api_key_query", None, "access_key")],
 )
 async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_type, header, query):
-    from framework.connections import workspace_keys
-    from framework.connections.key_provider import get_key_provider
-    from framework.database.connection import tenant_context
+    from agentflow_core.connections import workspace_keys
+    from agentflow_core.connections.key_provider import get_key_provider
+    from agentflow_core.database.connection import tenant_context
 
     database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
@@ -417,9 +417,9 @@ async def test_custom_api_auth_and_probe_metadata_round_trip(monkeypatch, auth_t
 async def test_tool_save_rejects_missing_and_unconfigured_integration_references(monkeypatch):
     """A bad reference cannot create a tool or replace a previously valid one."""
 
-    from app.endpoints import tools as tool_routes
-    from framework.integrations import custom_api_references
-    from framework.tools import tool_service
+    from agentflow_core.app.endpoints import tools as tool_routes
+    from agentflow_core.integrations import custom_api_references
+    from agentflow_core.tools import tool_service
     from tests.fixtures.principals import authenticated_principal_fixture
 
     database = PostgreSQLSessionPool(parse_database_url(os.environ["DATABASE_URL"]))

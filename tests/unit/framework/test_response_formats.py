@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from framework.model_requests.response_formats import (
+from agentflow_core.model_requests.response_formats import (
     JsonObjectResponseValidationError,
     JsonSchemaResponseValidationError,
     strict_json_schema,

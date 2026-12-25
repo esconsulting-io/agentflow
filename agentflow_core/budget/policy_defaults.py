@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER, LLM_BUDGET_PER_USER_ENABLED_DEFAULT
-from framework.budget.contributions import get_budget_policy_template_default
-from framework.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.contributions import get_budget_policy_template_default
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.config.settings import (
+    LLM_BUDGET_PER_TENANT,
+    LLM_BUDGET_PER_USER,
+    LLM_BUDGET_PER_USER_ENABLED_DEFAULT,
+)
 
 
 def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:

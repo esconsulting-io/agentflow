@@ -228,7 +228,7 @@ print(json.dumps({'tenant': 'bootstrapped', 'agent': 'CompositionAgent', 'bundle
 async def test_descriptor_only_tenant_bootstraps_and_loads_real_required_tools(
     owned_tenant: str, tmp_path: Path
 ) -> None:
-    from framework.tenant_discovery import build_tenant_database_url
+    from agentflow_core.tenant_discovery import build_tenant_database_url
 
     root = Path(__file__).resolve().parents[2]
     environment = _composition_environment(tmp_path, "descriptor")

@@ -1,6 +1,6 @@
 """String validation for context variables shared across requests and agent turns."""
 
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 def validate_required_context_value(value: object, field_name: str) -> str:

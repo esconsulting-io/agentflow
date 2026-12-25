@@ -3,8 +3,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
-from framework.models.prompt_chips import PromptChip
+from agentflow_core.app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+from agentflow_core.models.prompt_chips import PromptChip
 
 _CHIP = {"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}
 

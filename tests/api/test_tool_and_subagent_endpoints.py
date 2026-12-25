@@ -8,37 +8,42 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app import agent_lab_sessions, agent_prewarm, agent_start_service as execution_endpoints, sub_agent_start_service
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents import prompt_composition
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app import (
+    agent_lab_sessions,
+    agent_prewarm,
+    agent_start_service as execution_endpoints,
+    sub_agent_start_service,
+)
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     chat_preparation as chat_preparation_endpoints,
     detached_stream as detached_stream_endpoints,
     direct_runs as direct_run_endpoints,
 )
-from app.endpoints.shared import set_agent_registry
-from app.middleware.auth import get_current_principal, get_current_user
-from framework import conversation_part_store
-from framework.agents import prompt_composition
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
-from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
-from framework.execution.recording import ExecutionService
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.reasoning import ReasoningConfig
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory.recall import MemoryRecallMatch
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
-from framework.prompts.prompt_config_service import PromptConfigReadTimeout
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.settings import run_preferences
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.app.endpoints.shared import set_agent_registry
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.context.entity_resolvers import ContextRefResolution, ResolvedMention
+from agentflow_core.database.base import ConversationData, ConversationOriginType, ConversationPartData
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory.recall import MemoryRecallMatch
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.executable import Event, ExecutionContext, ExecutionMetrics
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.settings import run_preferences
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import (
@@ -231,7 +236,9 @@ def test_registry(app_dependency_overrides, monkeypatch):
         return None
 
     monkeypatch.setattr(run_preferences, "SettingsReader", _MockSettingsService)
-    monkeypatch.setattr("framework.tools.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "agentflow_core.tools.run_tool_catalog.ToolService.list_tools_by_names", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(prompt_composition, "load_prompt_configs", _mock_load_prompt_configs)
     monkeypatch.setattr(chat_preparation_endpoints, "fetch_user_profile", _mock_fetch_user_profile)
     monkeypatch.setattr(
@@ -243,17 +250,17 @@ def test_registry(app_dependency_overrides, monkeypatch):
         chat_preparation_endpoints, "core_memory_withdrawal_revision", AsyncMock(return_value="fixture-withdrawal")
     )
     monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _mock_load_db_prompt_blocks)
-    monkeypatch.setattr("framework.prompts.db_blocks.load_db_prompt_blocks", _mock_load_db_prompt_blocks)
+    monkeypatch.setattr("agentflow_core.prompts.db_blocks.load_db_prompt_blocks", _mock_load_db_prompt_blocks)
     # Direct sub-agent runs bind the run's resource composition while preparing
     # prompt blocks; the in-memory sub-agents here carry fake DB ids and no
     # catalog, so they compose no skills or artifacts.
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
+    monkeypatch.setattr("agentflow_core.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
+        "agentflow_core.app.agent_chat_execution.prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
@@ -301,7 +308,7 @@ def test_registry(app_dependency_overrides, monkeypatch):
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(
-        "app.agent_chat_execution.prepare_prompt_guardrails",
+        "agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)
@@ -667,7 +674,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
 ):
     master = Agent(name="MainAgent", description="direct sub-agent context parity")
     sub = InputCapturingSubAgent()
-    from tools.internal.retrieval import retrieval
+    from agentflow_core.bundled.tools.internal.retrieval import retrieval
 
     sub.register_tool(retrieval.get())
     sub._db_agent_id = "db-sub-agent-context"
@@ -733,7 +740,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
     monkeypatch.setattr(
         execution_endpoints.ConversationService, "complete_admitted_user_message", capture_admitted_enrichment
     )
-    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
+    monkeypatch.setattr("agentflow_core.conversations.history_rebuilder.rebuild", _mock_rebuild_llm_history_from_parts)
     monkeypatch.setattr(
         sub_agent_start_service,
         "resolve_requested_agent_knowledge_base_scope",
@@ -1479,7 +1486,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1549,7 +1556,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     start_detached = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     record_request_lock_releases(monkeypatch, release_lock_mock)
     monkeypatch.setattr(
@@ -1617,7 +1624,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
 
     reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_preparation_endpoints, "reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
@@ -1865,9 +1872,9 @@ async def test_tool_run_aggregated_events_returns_events_key(
     test_registry, monkeypatch, selected_scope, runtime_visibility
 ):
     # Reuse same agent; register a trivial tool that returns a dict
-    from framework.context.tool_context import get_auth_principal
-    from framework.observability.usage_context import get_agent_id
-    from framework.tools.tool import Tool
+    from agentflow_core.context.tool_context import get_auth_principal
+    from agentflow_core.observability.usage_context import get_agent_id
+    from agentflow_core.tools.tool import Tool
 
     seen: dict[str, str | None] = {}
 
@@ -1943,8 +1950,8 @@ async def test_tool_run_aggregated_events_returns_events_key(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("runtime_visibility", ["always", "direct_only"])
 async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch, runtime_visibility):
-    from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
-    from framework.tools.tool import Tool
+    from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError
+    from agentflow_core.tools.tool import Tool
 
     ran = False
 
@@ -1990,7 +1997,7 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
 async def test_tool_run_direct_rejects_runtime_scope_denial(
     app_dependency_overrides, test_registry, monkeypatch, principal_source, denied_resource, runtime_visibility
 ):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     ran = False
 
@@ -2056,7 +2063,7 @@ async def test_tool_run_direct_rejects_runtime_scope_denial(
 async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_execution(
     app_dependency_overrides, test_registry, monkeypatch
 ):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     ran = False
 
@@ -2097,7 +2104,7 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
 async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_execution(
     app_dependency_overrides, test_registry
 ):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     ran = False
 
@@ -2382,11 +2389,11 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
     always fingerprint every hydrated tool, so a missing entry means the runtime is
     stale relative to its construction snapshot — the policy comparison must run
     against an empty expected map (mismatch -> 409), never be skipped via None."""
-    from framework.catalog.agent_tool_assignment_service import (
+    from agentflow_core.catalog.agent_tool_assignment_service import (
         ActiveAgentToolAssignments,
         require_active_agent_tools,
     )
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     ran = False
 
@@ -2412,7 +2419,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
         )
     }
     monkeypatch.setattr(
-        "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
+        "agentflow_core.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
         AsyncMock(return_value=live),
     )
 
@@ -2436,7 +2443,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
 
 @pytest.mark.asyncio
 async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(test_registry, monkeypatch):
-    from framework.catalog.agent_relationship_authority_service import InactiveSubAgentRelationshipError
+    from agentflow_core.catalog.agent_relationship_authority_service import InactiveSubAgentRelationshipError
 
     master = Agent(name="MainAgent", description="stale direct sub-agent")
     sub_agent = MinimalSubAgent()
@@ -2479,7 +2486,7 @@ async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(te
 async def test_tool_run_direct_persists_trace_phases_only_when_debug(
     test_registry, monkeypatch, request_debug, expected_persist
 ):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     captured_run_kwargs: dict[str, Any] = {}
 
@@ -2602,7 +2609,7 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
     record_request_lock_releases(monkeypatch, release_lock_mock)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -2664,7 +2671,7 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     record_request_lock_releases(monkeypatch, release_lock_mock)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -2744,7 +2751,7 @@ async def test_tool_run_direct_rejects_sub_agent_entries(test_registry):
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_enforces_user_auth_policy(test_registry):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def user_auth_tool() -> dict:
         return {"ok": True}
@@ -2766,7 +2773,7 @@ async def test_tool_run_direct_enforces_user_auth_policy(test_registry):
 
 @pytest.mark.asyncio
 async def test_tool_run_generates_ids_when_omitted(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def simple_tool() -> dict:
         return {"ok": True}
@@ -2800,7 +2807,7 @@ async def test_tool_run_generates_ids_when_omitted(test_registry, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_rejects_blocking_false(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     master = Agent(name="MainAgent", description="direct blocking contract")
     master.register_tool(Tool(name="direct_blocking_tool", description="d", func=lambda: {"ok": True}))
@@ -2828,7 +2835,7 @@ async def test_tool_run_direct_rejects_blocking_false(test_registry, monkeypatch
 
 @pytest.mark.asyncio
 async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     master = Agent(name="MainAgent", description="direct dedup")
     master.register_tool(Tool(name="dedup_tool", description="d", func=lambda: {"ok": True}))
@@ -2855,7 +2862,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
 
 @pytest.mark.asyncio
 async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     master = Agent(name="MainAgent", description="direct stream capacity")
     master.register_tool(Tool(name="stream_capacity_tool", description="d", func=lambda: {"ok": True}))
@@ -2868,7 +2875,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     )
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -2894,7 +2901,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
 
 @pytest.mark.asyncio
 async def test_tool_run_stream_requires_conversation_run_before_handoff(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     master = Agent(name="MainAgent", description="direct stream run tracking")
     master.register_tool(Tool(name="stream_run_required_tool", description="d", func=lambda: {"ok": True}))
@@ -2909,7 +2916,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     start_run = AsyncMock(return_value=None)
     start_execution_part = AsyncMock(return_value=None)
     sse_lease = Mock()
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(direct_run_endpoints, "resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -2937,10 +2944,10 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_agent_approval_override(test_registry, monkeypatch):
-    from framework.approval_config import ApprovalConfig
-    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.tools import executable_approval as approval_module
-    from framework.tools.tool import Tool
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.models.approval_models import ApprovalResponse, ApprovalStatus
+    from agentflow_core.tools import executable_approval as approval_module
+    from agentflow_core.tools.tool import Tool
 
     class _FakeApprovalManager:
         request = None
@@ -3006,11 +3013,11 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
 async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_registry, monkeypatch):
     """A tool disabled mid-approval-wait must not execute after approval: the
     on_approved recheck raises the authority error through the tool-error path."""
-    from framework.approval_config import ApprovalConfig
-    from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
-    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.tools import executable_approval as approval_module
-    from framework.tools.tool import Tool
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError
+    from agentflow_core.models.approval_models import ApprovalResponse, ApprovalStatus
+    from agentflow_core.tools import executable_approval as approval_module
+    from agentflow_core.tools.tool import Tool
 
     class _FakeApprovalManager:
         async def register_pending_request(self, request, *, escalate_on_timeout):
@@ -3077,8 +3084,8 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
 
 @pytest.mark.asyncio
 async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch):
-    from framework.streaming.capacity import SseSlotLease
-    from framework.tools.tool import Tool
+    from agentflow_core.streaming.capacity import SseSlotLease
+    from agentflow_core.tools.tool import Tool
 
     def streaming_tool() -> dict:
         return {"ok": True}
@@ -3089,7 +3096,7 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
 
     semaphore = asyncio.Semaphore(0)
     sse_lease = SseSlotLease(semaphore=semaphore)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     async def _mock_create_conversation(**kwargs):
         return _conversation_stub(
@@ -3120,7 +3127,7 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
 
 @pytest.mark.asyncio
 async def test_tool_run_stream_response_failure_does_not_schedule_detached_consumer(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def streaming_tool() -> dict:
         return {"ok": True}
@@ -3137,7 +3144,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
@@ -3176,7 +3183,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
 
 @pytest.mark.asyncio
 async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def http_error_tool() -> dict:
         return {"ok": True}
@@ -3218,8 +3225,8 @@ async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test
 
 @pytest.mark.asyncio
 async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry, monkeypatch):
-    from framework.observability.usage_context import get_agent_id
-    from framework.tools.tool import Tool
+    from agentflow_core.observability.usage_context import get_agent_id
+    from agentflow_core.tools.tool import Tool
 
     seen: dict[str, str | None] = {}
 
@@ -3263,7 +3270,7 @@ async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry,
 
 @pytest.mark.asyncio
 async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def simple_tool(x: int = 1) -> dict:
         return {"x": x}
@@ -3303,7 +3310,7 @@ async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registr
 
 @pytest.mark.asyncio
 async def test_tool_run_idempotency_key_releases_after_non_stream_completion(test_registry, monkeypatch):
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tool import Tool
 
     def simple_tool(x: int = 1) -> dict:
         return {"x": x}
@@ -3348,10 +3355,10 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
 
 @pytest.mark.asyncio
 async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(test_registry, monkeypatch):
-    from framework.approval_config import ApprovalConfig
-    from framework.models.approval_models import ApprovalResponse, ApprovalStatus
-    from framework.tools import executable_approval as approval_module
-    from framework.tools.tool import Tool
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.models.approval_models import ApprovalResponse, ApprovalStatus
+    from agentflow_core.tools import executable_approval as approval_module
+    from agentflow_core.tools.tool import Tool
 
     class _FakeApprovalManager:
         request = None
@@ -3532,7 +3539,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     monkeypatch.setattr(execution_endpoints.ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(execution_endpoints, "fire_and_forget", _run_background)
     monkeypatch.setattr(
-        "framework.conversations.history_rebuilder.rebuild",
+        "agentflow_core.conversations.history_rebuilder.rebuild",
         AsyncMock(return_value=[]),
     )
 
@@ -3597,7 +3604,7 @@ async def test_chat_refuses_corrupt_history_before_provider_dispatch(test_regist
     )
 
     monkeypatch.setattr(
-        "framework.conversations.history_rebuilder.rebuild",
+        "agentflow_core.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -3724,7 +3731,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         _msg[SEQ_KEY] = _i + 1
     rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
-        "framework.conversations.history_rebuilder.rebuild",
+        "agentflow_core.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -3848,7 +3855,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         _msg[SEQ_KEY] = _i + 1
     rebuild_mock = AsyncMock(return_value=canonical_history)
     monkeypatch.setattr(
-        "framework.conversations.history_rebuilder.rebuild",
+        "agentflow_core.conversations.history_rebuilder.rebuild",
         rebuild_mock,
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -3969,24 +3976,24 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         _noop_exec_service,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
         _noop_exec_service,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.complete_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.complete_execution_part",
         _noop_exec_service,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_runners.get_sub_agent_scoped_history_cached",
+        "agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached",
         _mock_get_sub_agent_history,
     )
-    monkeypatch.setattr("framework.agents.tool_runners.get_status", _mock_get_status)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.get_status", _mock_get_status)
     monkeypatch.setattr(
-        "framework.conversations.history_rebuilder.rebuild",
+        "agentflow_core.conversations.history_rebuilder.rebuild",
         AsyncMock(return_value=[]),
     )
 
@@ -4081,9 +4088,9 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_direct_tool_http_rejects_installation_policy_before_side_effect(test_registry, stream):
-    from framework.extensions import register_tool_runtime_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.tools.tool import Tool
+    from agentflow_core.extensions import register_tool_runtime_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.tools.tool import Tool
 
     calls = []
 
@@ -4144,7 +4151,7 @@ async def test_direct_subagent_retry_flag_refuses_before_any_admission(test_regi
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["agent", "sub_agent"])
 async def test_normal_lab_dispatch_requires_durable_claim_before_run_admission(test_registry, monkeypatch, kind):
-    from app.endpoints import agent_lab_dispatch
+    from agentflow_core.app.endpoints import agent_lab_dispatch
 
     master = Agent(name="MainAgent", description="Lab dispatch boundary")
     parent_id = test_registry.register(master)

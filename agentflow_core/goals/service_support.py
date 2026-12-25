@@ -10,17 +10,17 @@ import uuid
 
 from sqlalchemy.exc import IntegrityError
 
-from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY
-from framework.database.goal_vocabulary import (
+from agentflow_core.database.base import ATTENTION_REMINDERS_METADATA_KEY
+from agentflow_core.database.goal_vocabulary import (
     GOAL_ACTOR_TYPE_VALUES,
     GoalActorType,
     GoalContinuationStatus,
     GoalEventType,
 )
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import GoalContinuationData, GoalCriterionUpdate, GoalRunData, GoalSnapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.validation import is_exact_str
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import GoalContinuationData, GoalCriterionUpdate, GoalRunData, GoalSnapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

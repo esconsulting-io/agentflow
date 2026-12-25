@@ -7,31 +7,31 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
-from app.endpoints import evals, skills
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_user_principal
-from app.middleware.auth import get_current_principal
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.evaluation_runs.skill_draft_preview_service import latest_preview
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.skill_preview import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
+from agentflow_core.app.endpoints import evals, skills
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.principal_guards import require_user_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.catalog_authoring.catalog_draft_service import require_catalog_draft
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.evaluation_runs.skill_draft_preview_service import latest_preview
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.skill_preview import (
     SkillPreviewCase,
     SkillPreviewDefinition,
     SkillPreviewReceipt,
     SkillPreviewRun,
     skill_definition_sha256,
 )
-from framework.skills.draft import SkillDraftContent
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.skills.draft import SkillDraftContent
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
 router = APIRouter(tags=["skills"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

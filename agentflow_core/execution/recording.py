@@ -12,15 +12,15 @@ import uuid
 
 from sqlalchemy.exc import IntegrityError
 
-from framework.agent_chat_error_classifier import classification_from_error_info
-from framework.conversation_part_store import ConversationPartStore
-from framework.database._sqlstate import (
+from agentflow_core.agent_chat_error_classifier import classification_from_error_info
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database._sqlstate import (
     PG_FOREIGN_KEY_VIOLATION,
     constraint_name,
     is_conversation_part_seq_collision,
     sqlstate,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     TRACE_PHASE_REQUEST_PART_TYPE,
@@ -28,12 +28,12 @@ from framework.database.base import (
     ConversationPartData,
     ExecutionMetricData,
 )
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.execution_contract import (
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.execution_metric_store import ExecutionMetricStore
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
     build_execution_part_id,
@@ -43,19 +43,19 @@ from framework.execution_contract import (
     is_terminal_status,
     validate_execution_status,
 )
-from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
-from framework.job_control.settlements import cancelled_job_settlement_in_session
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.trace_payloads import TracePhasePayloadWrite
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject, json_object_arg
-from framework.utils.loop_local import LoopKeyed
+from agentflow_core.job_control.background_result import background_result_extra_metadata, background_result_output_data
+from agentflow_core.job_control.settlements import cancelled_job_settlement_in_session
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.trace_payloads import TracePhasePayloadWrite
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.models.executable import ExecutionMetrics
+    from agentflow_core.models.executable import ExecutionMetrics
 
 logger = get_logger()
 

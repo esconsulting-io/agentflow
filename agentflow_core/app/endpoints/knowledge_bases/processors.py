@@ -13,26 +13,26 @@ from typing import Any
 from fastapi import HTTPException, status
 from pydantic import ValidationError
 
-from app.api_errors import ApiError
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.error_codes import ErrorCode
-from framework.knowledge.chunking import parse_chunking_strategy
-from framework.knowledge.constants import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.knowledge.chunking import parse_chunking_strategy
+from agentflow_core.knowledge.constants import (
     MAX_CONFIGURABLE_CHUNK_SIZE,
     MAX_KB_CRAWL_DEPTH,
     MAX_KB_CRAWL_PAGES,
     MIN_CONFIGURABLE_CHUNK_SIZE,
     MIN_KB_CRAWL_DEPTH,
 )
-from framework.knowledge.icon_contract import validate_kb_icon
-from framework.knowledge.kb_catalog_reads import knowledge_base_name_exists
-from framework.knowledge.kb_config import KB_VECTOR_FIELDS
-from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
-from framework.models.enums import AnimationType
-from framework.plugins.contracts import ScopeRef
-from framework.utils.json_types import JsonObject
+from agentflow_core.knowledge.icon_contract import validate_kb_icon
+from agentflow_core.knowledge.kb_catalog_reads import knowledge_base_name_exists
+from agentflow_core.knowledge.kb_config import KB_VECTOR_FIELDS
+from agentflow_core.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
+from agentflow_core.models.enums import AnimationType
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.json_types import JsonObject
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE

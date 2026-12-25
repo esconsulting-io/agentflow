@@ -18,31 +18,31 @@ import uuid
 
 import sqlalchemy as sa
 
-from config.settings import settings as config
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.contributed_context import (
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.contributed_context import (
     resolve_budget_primary_context,
     resolve_scoped_budget_funding,
     snapshot_budget_policy_defaults,
 )
-from framework.budget.contributions import ScopedBudgetFundingDefinition
-from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
-from framework.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
-from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.funder_rebuild import _operator_text, rebuild_funder
-from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key, require_sha256_digest
-from framework.budget.initialization_status import inspect_budget_initialization, inspect_initialization_row
-from framework.budget.policy_initialization import initialize_budget_policies_in_session
-from framework.budget.recovery_role import require_recovery_role
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_current_tenant, validate_tenant_name
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
-from framework.plugins.registry import DEFAULT_PROVIDER_ID
-from framework.usage_contracts.canonical_json import canonical_json_digest
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.budget.contributions import ScopedBudgetFundingDefinition
+from agentflow_core.budget.funder_authority import FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
+from agentflow_core.budget.funder_enrollment import enroll_funder, resolve_tenant_budget_context
+from agentflow_core.budget.funder_opening import opening_settled_in_session
+from agentflow_core.budget.funder_rebuild import _operator_text, rebuild_funder
+from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key, require_sha256_digest
+from agentflow_core.budget.initialization_status import inspect_budget_initialization, inspect_initialization_row
+from agentflow_core.budget.policy_initialization import initialize_budget_policies_in_session
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.config.settings import settings as config
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import get_current_tenant, validate_tenant_name
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
+from agentflow_core.plugins.registry import DEFAULT_PROVIDER_ID
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest
+from agentflow_core.utils.async_tasks import bounded_gather
 
 
 class RepairRefused(RuntimeError):

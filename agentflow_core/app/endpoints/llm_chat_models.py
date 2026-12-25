@@ -4,9 +4,9 @@ from typing import Any, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.reasoning import ReasoningConfig
-from framework.personalization import validate_verbosity
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.personalization import validate_verbosity
 
 LLMChatHelper: TypeAlias = Literal[
     AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS,

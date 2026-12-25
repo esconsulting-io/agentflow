@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts import (
+from agentflow_core.artifacts import (
     Artifact,
     artifact_review_markers as artifact_review_markers_module,
     artifact_service,
@@ -21,11 +21,11 @@ from framework.artifacts import (
     specs as artifact_specs,
     writer as artifact_service_module,
 )
-from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.plans import (
+from agentflow_core.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.artifacts.plans import (
     PLAN_ARTIFACT_TYPE,
     PLAN_DELTA_CONTENT_PREVIEW_CHARS,
     DraftPlanContent,
@@ -34,22 +34,22 @@ from framework.artifacts.plans import (
     UserStepUpdate,
     describe_user_plan_step_delta,
 )
-from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
-from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-from framework.artifacts.writer import ArtifactContentPermissionError
-from framework.database import conversation_part_queries
-from framework.database.base import (
+from agentflow_core.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
+from agentflow_core.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from agentflow_core.artifacts.writer import ArtifactContentPermissionError
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactData,
     ArtifactReviewMarkerProjection,
     DatabaseConfig,
     InternalArtifactPersistenceProjection,
 )
-from framework.database.migration_models import ArtifactInstance as ArtifactRow
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
-from framework.models.agent_models import PlanOperation, StepStatus
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from agentflow_core.database.migration_models import ArtifactInstance as ArtifactRow
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.exceptions import ArtifactActionEventLimitError, OptimisticLockError
+from agentflow_core.models.agent_models import PlanOperation, StepStatus
+from agentflow_core.models.approval_models import ApprovalRequest, ApprovalStatus
 
 pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 
@@ -184,7 +184,7 @@ async def test_validate_content_for_persistence_enforces_archived_mdx_contract(
 async def test_create_approval_artifact_uses_explicit_catalogless_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.artifacts import artifact_review_markers as review_markers_module
+    from agentflow_core.artifacts import artifact_review_markers as review_markers_module
 
     db = SimpleNamespace()
     db.create_artifact = AsyncMock(side_effect=lambda artifact, **_kwargs: artifact)
@@ -226,7 +226,7 @@ async def test_create_approval_artifact_uses_explicit_catalogless_projection(
 async def test_non_internal_artifact_projection_still_requires_catalog_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.artifacts import artifact_review_markers as review_markers_module
+    from agentflow_core.artifacts import artifact_review_markers as review_markers_module
 
     catalog_lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(review_markers_module, "get_artifact", catalog_lookup)
@@ -1021,7 +1021,7 @@ async def test_user_content_update_validates_against_content_schema(
 ) -> None:
     from pydantic import BaseModel
 
-    from framework.artifacts import specs
+    from agentflow_core.artifacts import specs
 
     class StrictContent(BaseModel):
         content: str
@@ -1047,8 +1047,8 @@ async def test_user_content_update_canonicalizes_legacy_message_attachment_field
 ) -> None:
     from pydantic import BaseModel
 
-    from framework.artifacts import specs
-    from framework.artifacts.message_attachments import MessageAttachmentContent
+    from agentflow_core.artifacts import specs
+    from agentflow_core.artifacts.message_attachments import MessageAttachmentContent
 
     class MessageContent(BaseModel):
         subject: str

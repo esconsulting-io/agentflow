@@ -15,13 +15,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.citations.authority import (
+from agentflow_core.citations.authority import (
     CitationAuthority,
     admitted_citation_authority,
     authority_from_metadata,
     json_text_values,
 )
-from framework.citations.handles import (
+from agentflow_core.citations.handles import (
     CITE_OPENER_PATTERN,
     MAX_CITE_OPENER_CHARS,
     Citation,
@@ -33,16 +33,16 @@ from framework.citations.handles import (
     render_cite_opener,
     render_cite_tag,
 )
-from framework.citations.keys import (
+from agentflow_core.citations.keys import (
     CITATION_AUTHORITY_METADATA_KEY,
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
-from framework.citations.source_slots import expand_source_slots
-from framework.citations.store import ConversationHandleKey, load_admitted_citations
-from framework.database.base import ConversationPartData
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
+from agentflow_core.citations.source_slots import expand_source_slots
+from agentflow_core.citations.store import ConversationHandleKey, load_admitted_citations
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
 
 logger = get_logger()
 _REF_ATTRIBUTE = re.compile(r"\sref(?:\s|=|$)")

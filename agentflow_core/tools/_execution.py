@@ -15,46 +15,46 @@ from typing import (
     cast,
 )
 
-from framework.base_client import get_client
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.citations.assignment import assign_web_search_citations
-from framework.citations.source_slots import search_source_kind
-from framework.context.tool_context import (
+from agentflow_core.base_client import get_client
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+from agentflow_core.citations.assignment import assign_web_search_citations
+from agentflow_core.citations.source_slots import search_source_kind
+from agentflow_core.context.tool_context import (
     get_tenant_id,
 )
-from framework.database.connection import get_current_tenant
-from framework.evals import dispatcher as eval_dispatcher
-from framework.evals.context import live_tool_scope
-from framework.evals.tool_behavior import find_tool_mock
-from framework.exceptions import ToolError, ToolExecutionError
-from framework.execution.tool_concurrency import tool_operation_slot
-from framework.models.executable import (
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.evals import dispatcher as eval_dispatcher
+from agentflow_core.evals.context import live_tool_scope
+from agentflow_core.evals.tool_behavior import find_tool_mock
+from agentflow_core.exceptions import ToolError, ToolExecutionError
+from agentflow_core.execution.tool_concurrency import tool_operation_slot
+from agentflow_core.models.executable import (
     Event,
     ExecutionContext,
     ensure_owned_seq_capacity,
     progress_delta_event,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.usage_context import tool_call_metrics_scope
-from framework.security.redaction import redact_text, redact_value
-from framework.tool_arguments import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.observability.usage_context import tool_call_metrics_scope
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tool_arguments import (
     typed_call_arguments,
 )
-from framework.tools.operation_receipts import tool_operation_receipt
-from framework.tools.progress import DeclarativeProgressEmitter, ToolProgress
-from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.sandbox import credential_policy
-from framework.tools.sandbox.credential_policy import SandboxSourceIdentity
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.module_source import load_module_source
-from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export, sugarbun_source_name_for_tool
-from framework.tools.tool_pool import get_tool_executor
+from agentflow_core.tools.operation_receipts import tool_operation_receipt
+from agentflow_core.tools.progress import DeclarativeProgressEmitter, ToolProgress
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
+from agentflow_core.tools.sandbox import credential_policy
+from agentflow_core.tools.sandbox.credential_policy import SandboxSourceIdentity
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge
+from agentflow_core.tools.sandbox.module_source import load_module_source
+from agentflow_core.tools.sandbox.sugarbun_executor import execute_sugarbun_export, sugarbun_source_name_for_tool
+from agentflow_core.tools.tool_pool import get_tool_executor
 
 if TYPE_CHECKING:
-    from framework.connections.runtime import ToolConnections
-    from framework.tools.tool import Tool
+    from agentflow_core.connections.runtime import ToolConnections
+    from agentflow_core.tools.tool import Tool
 
 logger = get_logger()
 
@@ -383,7 +383,7 @@ def _declared_call_arguments(self: "Tool", validated_args: dict[str, Any]) -> di
 
 
 async def _bind_connections(self: "Tool", runtime: ToolRuntimeContext) -> "ToolConnections":
-    from framework.integrations.connection_binding import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
+    from agentflow_core.integrations.connection_binding import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: registering a tool must not load the OAuth broker and its LLM follow-up worker
         bind_tool_connections,
     )
 

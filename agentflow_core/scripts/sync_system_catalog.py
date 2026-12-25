@@ -10,8 +10,8 @@ vectors; use ``scripts/reindex_system_kbs.py`` for that operational phase.
 import asyncio
 import os
 
-from framework.database_endpoint import make_database_url
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.database_endpoint import make_database_url
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -25,29 +25,29 @@ def _resolve_tenant_name(database_url: str) -> str | None:
 
 def register_runtime_catalog_modules() -> None:
     """Import code-defined runtime modules needed by bootstrap catalog sync."""
-    from framework.extensions.loader import load_configured_extensions
+    from agentflow_core.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
 
-    from framework.prompts.blocks import discover_extension_prompts
+    from agentflow_core.prompts.blocks import discover_extension_prompts
 
     discover_extension_prompts()
 
-    from agents import register_agent_implementations
+    from agentflow_core.bundled.agents import register_agent_implementations
 
     register_agent_implementations()
 
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules()
 
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     extension_contribution_registry.apply_client_overrides()
 
 
 async def _sync_system_catalog(database_url: str):
-    from framework.database.connection import get_database, tenant_context
+    from agentflow_core.database.connection import get_database, tenant_context
 
     tenant_name = _resolve_tenant_name(database_url)
     if not tenant_name:
@@ -56,7 +56,7 @@ async def _sync_system_catalog(database_url: str):
     async with tenant_context(tenant_name):
         db = await get_database()
 
-        from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+        from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
 
         return await bootstrap_tenant(db)
 
@@ -76,7 +76,7 @@ async def main() -> int:
     from asyncpg.exceptions import DataError as AsyncPGDataError
     from sqlalchemy.exc import SQLAlchemyError
 
-    from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+    from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 
     try:
         result = await _sync_system_catalog(database_url)
@@ -89,8 +89,8 @@ async def main() -> int:
         logger.error(f"System catalog sync failed: {exc}")
         return 1
     finally:
-        from framework.database.connection import close_database
-        from framework.utils.redis_pool import close_shared_redis
+        from agentflow_core.database.connection import close_database
+        from agentflow_core.utils.redis_pool import close_shared_redis
 
         cleanup = await asyncio.gather(close_database(), close_shared_redis(), return_exceptions=True)
         for failure in cleanup:

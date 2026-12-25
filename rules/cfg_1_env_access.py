@@ -1,4 +1,4 @@
-"""CFG-1/env-access: process environment read outside config/."""
+"""CFG-1/env-access: process environment read outside agentflow_core/config/."""
 
 from __future__ import annotations
 
@@ -30,12 +30,13 @@ RULE = Rule(
     title="process environment read outside config/",
     mode="block",
     detector=Visitor(check),
-    scope=PRODUCTION.but(exclude=["config/**", "framework/tenant_discovery.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/config/**", "agentflow_core/tenant_discovery.py"]),
     fix=(
         "Read the environment only through config/: a typed `settings` field for startup configuration, or an "
-        "`EnvVar` declared with a description in config/environment.py (`envvars.NAME.get()`, read at call time). "
+        "`EnvVar` declared with a description in agentflow_core/config/environment.py "
+        "(`envvars.NAME.get()`, read at call time). "
         "Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses "
-        "`envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants()."
+        "`envvars.process_environment()`. Tenant scope goes through agentflow_core.tenant_discovery.resolve_tenants()."
     ),
-    example="config/environment.py:25",
+    example="agentflow_core/config/environment.py:25",
 )

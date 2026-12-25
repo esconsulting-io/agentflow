@@ -4,9 +4,9 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from framework.attachment_policy import validate_attachment_file_id
-from framework.icons.contracts import IconSelection
-from framework.knowledge.constants import MAX_KB_CRAWL_DEPTH, MAX_KB_CRAWL_PAGES, MIN_KB_CRAWL_DEPTH
+from agentflow_core.attachment_policy import validate_attachment_file_id
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.knowledge.constants import MAX_KB_CRAWL_DEPTH, MAX_KB_CRAWL_PAGES, MIN_KB_CRAWL_DEPTH
 
 MAX_KB_DRAFT_ATTACHMENTS = 10
 

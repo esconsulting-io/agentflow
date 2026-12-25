@@ -11,20 +11,20 @@ from uuid import UUID
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize
-from app.endpoints import artifact_types as types
-from framework.artifacts.history import ARTIFACT_DEFINITION_FIELDS, artifact_definition_document
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.database.definition_versions import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize
+from agentflow_core.app.endpoints import artifact_types as types
+from agentflow_core.artifacts.history import ARTIFACT_DEFINITION_FIELDS, artifact_definition_document
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.definition_versions import (
     list_definition_versions,
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
 
 router = APIRouter(prefix="/artifact-types", tags=["Artifact Types"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]

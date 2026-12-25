@@ -10,10 +10,10 @@ from typing import Any
 
 from fastapi import Depends, File, Form, UploadFile
 
-from app.api_errors import ApiError
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.processors import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.processors import (
     MAX_KB_CRAWL_DELAY_SECONDS,
     MAX_KB_CRAWL_DEPTH,
     MAX_KB_CRAWL_PAGES,
@@ -23,36 +23,36 @@ from app.endpoints.knowledge_bases.processors import (
     validate_chunking_parameters,
     validate_website_crawl_config,
 )
-from app.endpoints.knowledge_bases.response_models import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import (
     KnowledgeBasePreviewResponse,
     KnowledgeBaseWebsitePreviewResponse,
 )
-from app.middleware.auth import get_current_user
-from app.sse_admission import acquire_sse_slot_or_503
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.chunking import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.chunking import (
     ChunkingOverrides,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
     resolve_chunking_config,
 )
-from framework.knowledge.kb_config import KB_VECTOR_FIELDS
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
-from framework.knowledge.upload_staging import (
+from agentflow_core.knowledge.kb_config import KB_VECTOR_FIELDS
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
+from agentflow_core.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,
     ARCHIVE_TOO_LARGE_DETAIL,
     SUPPORTED_FILE_TYPES,
     safe_extract_zip,
     save_temp_file,
 )
-from framework.knowledge.utils import get_document_type_from_extension
-from framework.knowledge_errors import IndexingError, ZipExtractionError
-from framework.security.redaction import exception_log_data, redact_text
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.streaming.response import create_sse_response
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.knowledge.utils import get_document_type_from_extension
+from agentflow_core.knowledge_errors import IndexingError, ZipExtractionError
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.streaming.response import create_sse_response
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 _MAX_PREVIEW_CRAWL_DELAY_SECONDS = 1.0
 

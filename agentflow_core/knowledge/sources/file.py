@@ -12,44 +12,44 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 import zipfile
 
-from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
-from framework.document_parsing.image_text_policy import ImageTextConfig, ImageTextExtractionError
-from framework.document_parsing.native_parser import (
+from agentflow_core.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+from agentflow_core.document_parsing.image_text_policy import ImageTextConfig, ImageTextExtractionError
+from agentflow_core.document_parsing.native_parser import (
     extract_native_source_zip,
     run_native_parser,
     run_native_parser_bytes,
 )
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
-from framework.knowledge.chunking import (
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
+from agentflow_core.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
     DocumentSplitter,
     resolve_chunking_config,
 )
-from framework.knowledge.metadata_extractor import extract_document_metadata
-from framework.knowledge.source_files import verify_local_source_file
-from framework.knowledge.sources.docx import read_docx
-from framework.knowledge.sources.html_text import read_html
-from framework.knowledge.sources.image_text_cache import ImageTextCache
-from framework.knowledge.sources.pdf import read_pdf
-from framework.knowledge.sources.pptx import read_powerpoint
-from framework.knowledge.sources.slide_deck import prepare_slide_deck
-from framework.knowledge.sources.xlsx import read_excel
-from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_file
+from agentflow_core.knowledge.metadata_extractor import extract_document_metadata
+from agentflow_core.knowledge.source_files import verify_local_source_file
+from agentflow_core.knowledge.sources.docx import read_docx
+from agentflow_core.knowledge.sources.html_text import read_html
+from agentflow_core.knowledge.sources.image_text_cache import ImageTextCache
+from agentflow_core.knowledge.sources.pdf import read_pdf
+from agentflow_core.knowledge.sources.pptx import read_powerpoint
+from agentflow_core.knowledge.sources.slide_deck import prepare_slide_deck
+from agentflow_core.knowledge.sources.xlsx import read_excel
+from agentflow_core.knowledge.upload_staging import SUPPORTED_FILE_TYPES, save_temp_file
 
 # Import from utils.py in the knowledge directory (not internals/)
-from framework.knowledge.utils import get_document_type_from_extension
-from framework.knowledge_errors import ChunkingError, IndexingError
-from framework.llm.litellm_service import LLMRateLimitExceeded
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.storage.slide_asset_keys import ASSET_VERSION
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.knowledge.utils import get_document_type_from_extension
+from agentflow_core.knowledge_errors import ChunkingError, IndexingError
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.storage.slide_asset_keys import ASSET_VERSION
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 if TYPE_CHECKING:
-    from framework.knowledge.source_files import SourceFileInput
-    from framework.knowledge.sources.image_text_cache import ImageTextCache
+    from agentflow_core.knowledge.source_files import SourceFileInput
+    from agentflow_core.knowledge.sources.image_text_cache import ImageTextCache
 
 logger = get_logger()
 HTML_FILE_SUFFIXES = frozenset({".html", ".htm"})

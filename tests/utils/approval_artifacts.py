@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
 
-from framework.database.base import ArtifactData, PendingApprovalPosition
-from framework.models.approval_models import ApprovalStatus, PendingApprovalPage, pending_approval_sort_key
+from agentflow_core.database.base import ArtifactData, PendingApprovalPosition
+from agentflow_core.models.approval_models import ApprovalStatus, PendingApprovalPage, pending_approval_sort_key
 
 
 def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
@@ -101,8 +101,8 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         conversation_id: str | None = None,
         include_counts: bool = False,
     ) -> PendingApprovalPage:
-        from framework.artifacts.artifact_service import ArtifactService
-        from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+        from agentflow_core.artifacts.artifact_service import ArtifactService
+        from agentflow_core.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
 
         matches = [
             request
@@ -130,31 +130,31 @@ def install_approval_artifact_store(monkeypatch) -> dict[str, ArtifactData]:
         )
 
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.create_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.create_artifact",
         _create_artifact,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifact",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact",
         _get_artifact,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.get_artifacts_by_type",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.get_artifacts_by_type",
         _get_artifacts_by_type,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.update_artifact_state",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.update_artifact_state",
         _update_artifact_state,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.update_artifact_state_if_matches",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.update_artifact_state_if_matches",
         _update_artifact_state_if_matches,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.update_approval_artifact_state_if_pending",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.update_approval_artifact_state_if_pending",
         _update_approval_artifact_state_if_pending,
     )
     monkeypatch.setattr(
-        "framework.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
+        "agentflow_core.artifacts.artifact_service.ArtifactService.list_pending_approval_requests",
         _list_pending_approval_requests,
     )
     return store

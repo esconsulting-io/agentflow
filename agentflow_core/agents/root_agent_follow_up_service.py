@@ -8,44 +8,44 @@ from contextlib import aclosing, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.response_write_fences import bind_response_root
-from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
-from framework.batch.child_notice_receipts import child_notice_metadata
-from framework.chat_runs.agent_chat_runtime import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.response_write_fences import bind_response_root
+from agentflow_core.agents.root_history import rebuild_root_history, root_history_checkpoint
+from agentflow_core.batch.child_notice_receipts import child_notice_metadata
+from agentflow_core.chat_runs.agent_chat_runtime import (
     record_conversation_run_event_markers,
     root_end_cancelled_info,
     root_event_run_status,
     settle_conversation_run,
 )
-from framework.context.tool_context import get_tenant_context
-from framework.conversation_management.conversation_service import (
+from agentflow_core.context.tool_context import get_tenant_context
+from agentflow_core.conversation_management.conversation_service import (
     ConversationService,
     is_duplicate_conversation_part_error,
 )
-from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
-from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
-from framework.database.connection import resolved_tenant_name
-from framework.database.job_control.root_turn_authority import (
+from agentflow_core.database.base import CONVERSATION_RUN_OPEN_STATUSES, CONVERSATION_RUN_TERMINAL_STATUSES
+from agentflow_core.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.job_control.root_turn_authority import (
     RootTurnLease,
     check_current_root_turn,
     current_root_turn,
 )
-from framework.database.migration_models import EXECUTION_KIND_KEY
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.background_turn_priority import background_turn_priority
-from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.model_requests.message_seq import without_input_seq
-from framework.models.executable import reserve_owned_seq_block
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import error_payload_from_exception
-from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.utils.json_types import JsonObject
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.validation import is_exact_str, require_trimmed_str
+from agentflow_core.database.migration_models import EXECUTION_KIND_KEY
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.background_turn_priority import background_turn_priority
+from agentflow_core.execution.root_turn import RootTurnBusy, hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.model_requests.message_seq import without_input_seq
+from agentflow_core.models.executable import reserve_owned_seq_block
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import error_payload_from_exception
+from agentflow_core.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.validation import is_exact_str, require_trimmed_str
 
 logger = get_logger()
 

@@ -24,9 +24,9 @@ from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from framework.connections.key_provider import ConnectionSecretDecryptionError
-from framework.connections.store import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.connections.key_provider import ConnectionSecretDecryptionError
+from agentflow_core.connections.store import (
     WORKSPACE_PLATFORM_ACCOUNT,
     WORKSPACE_STORED_ACCOUNT,
     ConnectionRecord,
@@ -39,26 +39,26 @@ from framework.connections.store import (
     stored_workspace_connection,
     workspace_connections,
 )
-from framework.context.tool_context import get_tenant_id
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     require_matching_tenant_identity,
     resolved_tenant_name,
     tenant_context,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import (
     INTEGRATION_MANIFESTS,
     IntegrationField,
     IntegrationManifest,
     integration_location_for_key_id,
     normalize_external_api_key_provider,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
 
 logger = get_logger()
 

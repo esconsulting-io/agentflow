@@ -29,66 +29,69 @@ import uuid
 
 from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
-from framework.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
-from framework.approval_config import ApprovalConfig
-from framework.artifact_authoring import current_artifact_authoring_scope
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.child_drafts import child_scope_live_payload
-from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
-from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
-from framework.artifacts.type_names import validate_required_artifact_types
-from framework.base_client import set_client_dependencies
-from framework.catalog.reserved_parameters import (
+from agentflow_core.agent_lab.tool_behavior import recorded_tool_replay_active, take_recorded_tool_call
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifact_authoring import current_artifact_authoring_scope
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.child_drafts import child_scope_live_payload
+from agentflow_core.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.artifacts.result_preview import _ClientBoundedToolResult, bounded_tool_result_to_jsonable
+from agentflow_core.artifacts.type_names import validate_required_artifact_types
+from agentflow_core.base_client import set_client_dependencies
+from agentflow_core.catalog.reserved_parameters import (
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     _reserved_param_error,
     reject_reserved_tool_parameters,
 )
-from framework.citations.egress import expand_citation_arguments
-from framework.connections.requirements import Connection, normalize_connection_requirements
-from framework.context.tool_context import (
+from agentflow_core.citations.egress import expand_citation_arguments
+from agentflow_core.connections.requirements import Connection, normalize_connection_requirements
+from agentflow_core.context.tool_context import (
     apply_tool_approval_policy,
     get_tool_approval_policy,
     is_interactive_client,
 )
-from framework.database.connection import get_current_tenant
-from framework.database.job_control import job_claim
-from framework.datasets import DatasetContractError
-from framework.evals.attempt import verify_eval_attempt
-from framework.evals.context import live_tool_scope
-from framework.evals.environments import EvalEnvironmentAttemptPhase
-from framework.evals.tool_behavior import blocks_live_tool, find_tool_mock
-from framework.exceptions import MalformedSchemaError, ToolError, ToolExecutionError, ToolValidationError
-from framework.execution import dispatch_wait_queries
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.executable import Executable
-from framework.execution.trace_phases import TracePhase, queue_trace_phase_persistence
-from framework.execution_contract import (
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.datasets import DatasetContractError
+from agentflow_core.evals.attempt import verify_eval_attempt
+from agentflow_core.evals.context import live_tool_scope
+from agentflow_core.evals.environments import EvalEnvironmentAttemptPhase
+from agentflow_core.evals.tool_behavior import blocks_live_tool, find_tool_mock
+from agentflow_core.exceptions import MalformedSchemaError, ToolError, ToolExecutionError, ToolValidationError
+from agentflow_core.execution import dispatch_wait_queries
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.trace_phases import TracePhase, queue_trace_phase_persistence
+from agentflow_core.execution_contract import (
     ExecutionType,
 )
-from framework.goals.outbound_actions import enforce_unattended_goal_outbound_policy
-from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
-from framework.integrations.dependency_metadata import (
+from agentflow_core.goals.outbound_actions import enforce_unattended_goal_outbound_policy
+from agentflow_core.installation.tool_runtime_policy import require_tool_runtime_enabled
+from agentflow_core.integrations.dependency_metadata import (
     ToolIntegrationDependency,
     ToolIntegrationDependencyInput,
 )
-from framework.integrations.failure_actions import best_effort_integration_action, clear_integration_transport_failures
-from framework.integrations.tool_dependencies import IntegrationToolDependency
-from framework.live_content import validate_live_stream_content_type
-from framework.models.approval_models import ApprovalStatus, RequiredApproval
-from framework.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
-from framework.models.executable import (
+from agentflow_core.integrations.failure_actions import (
+    best_effort_integration_action,
+    clear_integration_transport_failures,
+)
+from agentflow_core.integrations.tool_dependencies import IntegrationToolDependency
+from agentflow_core.live_content import validate_live_stream_content_type
+from agentflow_core.models.approval_models import ApprovalStatus, RequiredApproval
+from agentflow_core.models.events import USER_INTERACTION_EVENT_TYPES, USER_INTERACTION_WAIT_TERMINAL_EVENTS
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
     ExecutionContext,
     ensure_owned_seq_capacity,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.security.redaction import redact_text, redact_value
-from framework.skills.validation import validate_required_skill_names
-from framework.tool_arguments import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.skills.validation import validate_required_skill_names
+from agentflow_core.tool_arguments import (
     compact_tool_schema,
     create_model_from_openai_schema,
     create_model_from_signature,
@@ -96,12 +99,12 @@ from framework.tool_arguments import (
     parse_tool_input_to_args,
     validate_parameters_clean,
 )
-from framework.tool_auth import ToolAuth, validate_tool_execution_policy
-from framework.tool_catalog import validate_tool_source
-from framework.tools import _execution
-from framework.tools._execution import _UNSET, _is_async_iterable_result, _Sentinel
-from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
-from framework.tools.argument_locks import (
+from agentflow_core.tool_auth import ToolAuth, validate_tool_execution_policy
+from agentflow_core.tool_catalog import validate_tool_source
+from agentflow_core.tools import _execution
+from agentflow_core.tools._execution import _UNSET, _is_async_iterable_result, _Sentinel
+from agentflow_core.tools.approval_dispatch_waits import approval_policy_for_dispatch
+from agentflow_core.tools.argument_locks import (
     SystemValueBinding,
     address_locked_argument_refusal,
     apply_locked_arguments,
@@ -109,15 +112,15 @@ from framework.tools.argument_locks import (
     framework_filled_arguments,
     shown_locked_arguments,
 )
-from framework.tools.chat_only import require_chat_only_tool_allowed
-from framework.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
-from framework.tools.datasets import canonical_dataset_result
-from framework.tools.executable_approval import (
+from agentflow_core.tools.chat_only import require_chat_only_tool_allowed
+from agentflow_core.tools.content_trust import UNTRUSTED_EXTERNAL, untrusted_content_label
+from agentflow_core.tools.datasets import canonical_dataset_result
+from agentflow_core.tools.executable_approval import (
     approval_terminal_payload_from_event,
     handle_executable_approval_workflow,
     safety_confirmation_outcome,
 )
-from framework.tools.execution_safety import (
+from agentflow_core.tools.execution_safety import (
     ToolOperation,
     record_confirmation_outcome,
     record_untrusted_content,
@@ -125,17 +128,17 @@ from framework.tools.execution_safety import (
     validate_directory_fields,
     validate_tool_operation,
 )
-from framework.tools.integration_dependencies import (
+from agentflow_core.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     resolve_tool_dependencies,
 )
-from framework.tools.operation_receipts import ToolSideEffects, operation_key
-from framework.tools.parameter_type_hints import build_parameter_type_hints
-from framework.tools.progress import persist_live_stream_delta
-from framework.tools.result_summarizers import dataset_declaration
-from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.type_hints import _resolve_tool_type_hints
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.tools.operation_receipts import ToolSideEffects, operation_key
+from agentflow_core.tools.parameter_type_hints import build_parameter_type_hints
+from agentflow_core.tools.progress import persist_live_stream_delta
+from agentflow_core.tools.result_summarizers import dataset_declaration
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
+from agentflow_core.tools.type_hints import _resolve_tool_type_hints
+from agentflow_core.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]

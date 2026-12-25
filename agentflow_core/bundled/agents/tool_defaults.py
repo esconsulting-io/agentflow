@@ -16,11 +16,11 @@ attachment and mention tools to every agent except those
 and goal runtime tools to active goal runs.
 """
 
-from config.agent_identity import MAIN_AGENT_NAME
-from config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED
-from framework.connections.providers import enabled_connection_provider_agent_tools
-from framework.extensions.contributions import extension_contribution_registry
-from tools.dev_fixtures.sales_names import SALES_FIXTURE_TOOL_NAMES
+from agentflow_core.bundled.tools.dev_fixtures.sales_names import SALES_FIXTURE_TOOL_NAMES
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED
+from agentflow_core.connections.providers import enabled_connection_provider_agent_tools
+from agentflow_core.extensions.contributions import extension_contribution_registry
 
 _DEFAULT_AGENT_TOOLS = frozenset(
     {

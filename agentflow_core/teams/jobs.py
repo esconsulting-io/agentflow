@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     create_job_in_session,
     defer_processing_job,
@@ -17,17 +17,17 @@ from framework.batch.job_store import (
     mark_processing,
     run_with_processing_lease,
 )
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import BatchJob, TeamsThread
-from framework.job_admission import JobMetadata
-from framework.security.redaction import redact_text
-from framework.teams.client import TeamsConnector
-from framework.teams.conversations import resolve_teams_conversation, teams_origin_id
-from framework.teams.events import TeamsChannelMessage, normalize_teams_channel_message
-from framework.teams.identity import teams_bot_identity, teams_member_identity
-from framework.teams.service import get_bot, resolve_linked_user
-from framework.utils.db_session import write_scope
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import BatchJob, TeamsThread
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.teams.client import TeamsConnector
+from agentflow_core.teams.conversations import resolve_teams_conversation, teams_origin_id
+from agentflow_core.teams.events import TeamsChannelMessage, normalize_teams_channel_message
+from agentflow_core.teams.identity import teams_bot_identity, teams_member_identity
+from agentflow_core.teams.service import get_bot, resolve_linked_user
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.startup_slot import StartupSlot
 
 
 class TeamsTurnRunner(Protocol):

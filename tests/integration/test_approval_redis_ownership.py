@@ -6,8 +6,8 @@ import pytest
 from redis.asyncio import Redis
 from sqlalchemy import delete
 
-from framework.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from agentflow_core.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
+from agentflow_core.models.approval_models import ApprovalRequest, ApprovalStatus
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
@@ -124,13 +124,13 @@ async def test_competing_decisions_keep_the_first_payload(approval_redis):
 async def test_shared_poller_routes_durable_decisions_to_each_owned_tenant(
     approval_redis, processing_tenant, disposable_processing_tenant, monkeypatch
 ):
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.context.tool_context import service_principal_context
-    from framework.database.connection import get_database, tenant_context
-    from framework.database.migration_models import Conversation
-    from framework.models.approval_models import ApprovalResponse
-    from framework.tools import approval_manager as manager_module
-    from framework.tools.approval_manager import ApprovalManager
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.context.tool_context import service_principal_context
+    from agentflow_core.database.connection import get_database, tenant_context
+    from agentflow_core.database.migration_models import Conversation
+    from agentflow_core.models.approval_models import ApprovalResponse
+    from agentflow_core.tools import approval_manager as manager_module
+    from agentflow_core.tools.approval_manager import ApprovalManager
 
     manager = ApprovalManager()
 

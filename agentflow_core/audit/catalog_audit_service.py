@@ -6,13 +6,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import ToolGrantChanges
-from framework.audit.catalog_origin_service import record_catalog_origin
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.migration_models import ArtifactInstance
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.skills.content_review import SkillReviewFlag
-from framework.utils.json_types import JsonObject
+from agentflow_core.agent_tool_requirements import ToolGrantChanges
+from agentflow_core.audit.catalog_origin_service import record_catalog_origin
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.migration_models import ArtifactInstance
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.skills.content_review import SkillReviewFlag
+from agentflow_core.utils.json_types import JsonObject
 
 
 def _snapshot(value: dict[str, Any] | None) -> dict[str, Any] | None:

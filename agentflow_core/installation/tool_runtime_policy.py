@@ -1,7 +1,7 @@
 """Installation restrictions shared by selection and every Tool execution path."""
 
-from framework.exceptions import ToolExecutionError
-from framework.installation.contributions import extension_contribution_registry
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.installation.contributions import extension_contribution_registry
 
 
 def require_tool_runtime_enabled(tool_name: str, *, call_id: str | None = None) -> None:

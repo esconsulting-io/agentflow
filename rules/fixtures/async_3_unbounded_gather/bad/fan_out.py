@@ -1,4 +1,4 @@
-# path: framework/services/example_fan_out.py
+# path: agentflow_core/services/example_fan_out.py
 import asyncio
 
 

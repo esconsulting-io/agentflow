@@ -7,15 +7,15 @@ from dataclasses import dataclass
 import time
 from typing import Any, Literal
 
-from framework.security.redaction import redact_known_secrets
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.sugarbun_pool import (
+from agentflow_core.security.redaction import redact_known_secrets
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge
+from agentflow_core.tools.sandbox.sugarbun_pool import (
     SugarbunToolError,
     SugarbunToolTimeout,
     get_sugarbun_bundle_cache,
     get_sugarbun_worker_pool,
 )
-from framework.tools.sandbox.sugarbun_sdk import SugarbunUnavailable, import_sugarbun, sugarbun_source_name
+from agentflow_core.tools.sandbox.sugarbun_sdk import SugarbunUnavailable, import_sugarbun, sugarbun_source_name
 
 # SugarBun kills the worker at the call deadline; this only bounds a supervisor that stops answering.
 _SUPERVISOR_GRACE_SECONDS = 5.0

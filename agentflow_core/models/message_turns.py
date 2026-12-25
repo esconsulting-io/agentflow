@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
-from framework.context.system_context import is_system_event_message
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
+from agentflow_core.context.system_context import is_system_event_message
 
 
 def counts_as_user_turn(message: dict[str, Any]) -> bool:

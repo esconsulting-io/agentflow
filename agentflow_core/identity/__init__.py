@@ -1,7 +1,7 @@
 """Authenticated identity primitives shared by every AgentFlow entry point."""
 
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.utils.principal_ref import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.utils.principal_ref import (
     PrincipalKind,
     PrincipalRef,
     canonical_principal_id,

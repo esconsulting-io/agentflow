@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.connection import tenant_context
-from framework.extensions import register_catalog_exposure_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
-from framework.models.tool_data import ToolData
-from framework.tools import customer_toolkit_service as module
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.extensions import register_catalog_exposure_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.integrations.tool_dependencies import IntegrationDependencyMode, IntegrationToolDependency
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools import customer_toolkit_service as module
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")

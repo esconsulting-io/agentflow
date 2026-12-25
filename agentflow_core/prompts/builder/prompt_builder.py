@@ -17,13 +17,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from framework.prompts.agent_blocks import get_agent_blocks
-from framework.prompts.block_registry import prompt_block_is_wrapped, prompt_block_registry
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.prompts.agent_blocks import get_agent_blocks
+from agentflow_core.prompts.block_registry import prompt_block_is_wrapped, prompt_block_registry
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
+    from agentflow_core.database.base import PromptBlockDefinition
 
 
 @dataclass(frozen=True, slots=True)

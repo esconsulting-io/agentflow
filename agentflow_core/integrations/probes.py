@@ -29,14 +29,14 @@ from dataclasses import dataclass
 
 import httpx
 
-from framework.integrations import manifests
-from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
-from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
-from framework.integrations.web_search_providers.contract import WebSearchProvider
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import IntegrationProbeBinding, get_integration_manifest
-from framework.security.redaction import redact_text
-from framework.utils.http_client import create_http_client
+from agentflow_core.integrations import manifests
+from agentflow_core.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
+from agentflow_core.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from agentflow_core.integrations.web_search_providers.contract import WebSearchProvider
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import IntegrationProbeBinding, get_integration_manifest
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.http_client import create_http_client
 
 logger = get_logger()
 

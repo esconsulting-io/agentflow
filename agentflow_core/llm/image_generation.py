@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_model_spec,
     validate_image_generation_model_id,
 )

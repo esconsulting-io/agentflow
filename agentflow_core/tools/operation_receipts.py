@@ -8,14 +8,14 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 import sqlalchemy as sa
 
-from config.settings import production_like_environment
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
-from framework.database.job_control import job_claim
-from framework.database.response_write_fences import fence_current_root_turn
-from framework.exceptions import ToolError
-from framework.models.executable import ExecutionContext
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.config.settings import production_like_environment
+from agentflow_core.database.connection import require_resolved_tenant_name, tenant_write_scope
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.response_write_fences import fence_current_root_turn
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 ToolSideEffects = Literal["unclassified", "none", "idempotent", "once"]
 _JSON_ARGUMENTS = TypeAdapter(dict[str, Any])

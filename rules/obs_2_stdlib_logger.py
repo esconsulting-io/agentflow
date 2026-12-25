@@ -1,4 +1,5 @@
-"""OBS-2/stdlib-logger: stdlib ``logging.getLogger`` outside framework/logging skips the JSON + redaction pipeline."""
+"""OBS-2/stdlib-logger: stdlib ``logging.getLogger`` outside agentflow_core/logging skips the
+JSON + redaction pipeline."""
 
 from __future__ import annotations
 
@@ -16,13 +17,15 @@ def check(file: SourceFile):
 
 RULE = Rule(
     id="OBS-2/stdlib-logger",
-    title="stdlib logging.getLogger outside framework/logging",
+    title="stdlib logging.getLogger outside agentflow_core/logging",
     mode="block",
     detector=Visitor(check),
-    scope=PRODUCTION.but(exclude=["framework/logging/**", "app/asgi.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/logging/**", "agentflow_core/app/asgi.py"]),
     fix=(
-        "Use `get_logger()` from framework.observability.enhanced_logger: a stdlib logger skips the JSON and redaction "
-        "formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers."
+        "Use `get_logger()` from agentflow_core.observability.enhanced_logger: a stdlib "
+        "logger skips the JSON and redaction "
+        "formatter. Only agentflow_core/logging (and the uvicorn access filter in "
+        "agentflow_core/app/asgi.py) configures stdlib loggers."
     ),
-    example="framework/bootstrap/database_registry.py:50",
+    example="agentflow_core/bootstrap/database_registry.py:50",
 )

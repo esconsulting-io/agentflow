@@ -14,32 +14,32 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.chat_preparation import _rebuild_chat_history_for_request
-from app.endpoints.shared import BaseAgentRequest
-from framework import conversation_part_store
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.conversation_memory import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.conversation_memory import (
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     build_memory_checkpoint_fingerprint,
 )
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.batch import background_follow_up
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
-from framework.database.connection import get_database
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.llm import model_dispatch
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers import litellm_transport
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.app.endpoints.chat_preparation import _rebuild_chat_history_for_request
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.batch import background_follow_up
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.llm import model_dispatch
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent, create_completed_sub_agent_source, provider_user_text
@@ -280,10 +280,10 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
 @pytest.mark.parametrize("receipt_count", [1, 5], ids=["one-retrievable-result", "pinned-burst-over-budget"])
 async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(completion_intent, receipt_count):
     """Real result receipts retain valid retrieval paths; a burst cannot evade the whole-prompt limit."""
-    from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
-    from framework.first_party.builtins.cached_result import get_cached_result
-    from framework.tool_results.result_bounding import tool_result_budget_tokens
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY
+    from agentflow_core.first_party.builtins.cached_result import get_cached_result
+    from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     state = completion_intent
     model = SMALL_WINDOW_MODEL
@@ -361,9 +361,9 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
 
             # The ID is a retrieval locator, not permission for a parallel child.
             # Exercise the actual registered tool with a genuine running sibling.
-            from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-            from framework.models.executable import EventType
-            from framework.tools.registry import tool_registry
+            from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+            from agentflow_core.models.executable import EventType
+            from agentflow_core.tools.registry import tool_registry
             from tests.integration.test_root_child_question_continuation import running_child
 
             sibling_call, sibling_ownership, sibling_root = await running_child(state)
@@ -425,10 +425,10 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
 
             # The canonical post-execution cache must not turn the same private
             # child scope into an unrestricted cr_ alias.
-            from framework.execution.recording import ExecutionService
-            from framework.execution_contract import build_execution_part_id
-            from framework.tools.result_summarizers import cache_large_result
-            from framework.tools.runtime_context import tool_runtime_scope
+            from agentflow_core.execution.recording import ExecutionService
+            from agentflow_core.execution_contract import build_execution_part_id
+            from agentflow_core.tools.result_summarizers import cache_large_result
+            from agentflow_core.tools.runtime_context import tool_runtime_scope
 
             private_owner, private_ownership, private_root = await running_child(state)
             private_owner_job = private_ownership.job_id
@@ -444,8 +444,8 @@ async def test_large_canonical_receipts_fit_the_model_or_fail_the_whole_prompt(c
                 "next_start_seconds": None,
                 "duration_seconds": 60,
             }
-            from framework.database.job_control.job_claim import job_claim_scope
-            from framework.execution.root_turn_authority import detached_root_turn
+            from agentflow_core.database.job_control.job_claim import job_claim_scope
+            from agentflow_core.execution.root_turn_authority import detached_root_turn
 
             with job_claim_scope(private_ownership), detached_root_turn():
                 seq = await conversation_part_store.reserve_conversation_part_seq_block(state.cid, block_size=2)

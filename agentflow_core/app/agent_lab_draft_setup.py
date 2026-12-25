@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.api_errors import ApiError
-from app.candidate_config import resolve_candidate_overrides, resolve_setup
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
-from framework.utils.invariants import present
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_config import resolve_candidate_overrides, resolve_setup
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
+from agentflow_core.utils.invariants import present
 
 
 async def resolve_draft(

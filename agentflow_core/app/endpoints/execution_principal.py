@@ -3,23 +3,23 @@
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
 
-from app.api_errors import ApiError
-from app.endpoints.scope_selection import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_selection import (
     principal_with_verified_scope,
     resolve_admin_scope_selection,
     resolve_scoped_budget_principal,
     resolve_scoped_personal_principal,
 )
-from app.middleware.auth import get_current_principal, security
-from app.scope_headers import selected_scope_headers_present
-from config.settings import settings as config_settings
-from framework.database.connection import tenant_context
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import bind_request_selected_scope
-from framework.extensions.runtime_session_service import runtime_effective_config_payload
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.scope_headers import selected_scope_headers_present
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import bind_request_selected_scope
+from agentflow_core.extensions.runtime_session_service import runtime_effective_config_payload
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 
 
 async def get_execution_principal(

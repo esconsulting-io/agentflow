@@ -16,14 +16,14 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 import jwt
 
-from app.api_errors import ApiError
-from app.middleware.auth.trust import is_machine_credential
-from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL
-from config.auth_issuers import issuer_key, load_json
-from config.auth_static import SYMMETRIC_JWT_ALGORITHMS, StaticKey, StaticKeyIssuer, static_key_issuer
-from config.settings import Settings
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import RUNTIME_LOCAL_SESSION_SECRET, RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth.trust import is_machine_credential
+from agentflow_core.app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL
+from agentflow_core.config.auth_issuers import issuer_key, load_json
+from agentflow_core.config.auth_static import SYMMETRIC_JWT_ALGORITHMS, StaticKey, StaticKeyIssuer, static_key_issuer
+from agentflow_core.config.settings import Settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_LOCAL_SESSION_SECRET, RUNTIME_SESSION_TOKEN_USE
 
 REQUIRED_CLAIMS = ("exp", "sub", "iss", "aud")
 

@@ -6,12 +6,12 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import LLM_BUDGET_PER_USER
-from framework.budget.active_policy import ActiveBudgetPolicy, get_active_budget_policy_in_session
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.plugins.budget_principals import has_individual_budget
-from framework.utils.principal_ref import is_chat_bot_principal
+from agentflow_core.budget.active_policy import ActiveBudgetPolicy, get_active_budget_policy_in_session
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.config.settings import LLM_BUDGET_PER_USER
+from agentflow_core.plugins.budget_principals import has_individual_budget
+from agentflow_core.utils.principal_ref import is_chat_bot_principal
 
 
 async def lock_user_policy_in_session(session: AsyncSession, *, funding: AttemptFundingEvidence) -> None:

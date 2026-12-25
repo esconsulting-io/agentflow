@@ -4,8 +4,8 @@ from datetime import datetime
 import re
 from urllib.parse import quote, unquote
 
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.wiki_paths import validate_wiki_page_path
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.wiki_paths import validate_wiki_page_path
 
 
 def wiki_citation_locator(path: str, updated_at: datetime, digest: str) -> str:

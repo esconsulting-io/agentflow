@@ -2,9 +2,9 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from framework.budget import contributions
-from framework.exceptions import ExtensionContributionError
-from framework.extensions import AgentFlowAPI, register_scoped_cache_coverage
+from agentflow_core.budget import contributions
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.extensions import AgentFlowAPI, register_scoped_cache_coverage
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 
 

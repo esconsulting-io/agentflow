@@ -13,7 +13,7 @@ def report(revision):
         "schema_version": 1,
         "evidence_kind": "local_deterministic_safety_replay",
         "source": {"revision": revision, "source_sha256": "a" * 64, "lock_sha256": "b" * 64},
-        "loaded_modules": {"framework/evals/judge_input.py": "c" * 64},
+        "loaded_modules": {"agentflow_core/evals/judge_input.py": "c" * 64},
         "harness_sha256": "d" * 64,
         "suite_sha256": "e" * 64,
         "held_out_case_ids": ["safety-a", "safety-b"],

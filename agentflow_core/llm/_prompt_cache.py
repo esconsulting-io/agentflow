@@ -44,19 +44,19 @@ import json
 import re
 from typing import Any, Mapping, Sequence
 
-from config.settings import settings
-from framework.context.message_roles import (
+from agentflow_core.config.settings import settings
+from agentflow_core.context.message_roles import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     normalize_role,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_model_provider,
     get_model_spec,
 )
-from framework.llm.utils import extract_provider
-from framework.observability import metrics
-from framework.observability.metrics import MetricsClient
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.observability import metrics
+from agentflow_core.observability.metrics import MetricsClient
 
 # Providers whose LiteLLM adapter hoists system/developer messages into a
 # single provider system prefix, losing their authored position in the message

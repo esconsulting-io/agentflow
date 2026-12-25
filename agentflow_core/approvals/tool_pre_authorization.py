@@ -23,10 +23,10 @@ from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from framework.approval_config import ApprovalConfig
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.validation import is_exact_str
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

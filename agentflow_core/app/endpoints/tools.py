@@ -36,11 +36,13 @@ from pydantic import (
 )
 from typing_extensions import TypeIs
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, authorize, resource_author
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.endpoints.shared import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize, resource_author
+from agentflow_core.app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.endpoints.shared import (
     REQUEST_ID_LIST_MAX_ITEMS,
     TOOL_FUNCTION_CODE_MAX_CHARS,
     TOOL_SCHEMA_MAX_BYTES,
@@ -54,64 +56,62 @@ from app.endpoints.shared import (
     invalidate_agent_resource_runtime_cache,
     invalidate_tenant_runtime_caches,
 )
-from app.endpoints.tool_models import ToolIntegrationAvailabilityInfo
-from app.endpoints.tool_permissions import has_tool_scope_for_machine
-from app.middleware.auth import get_current_user
-from config.settings import DEFAULT_TOOL_TIMEOUT
-from framework.agent_catalog.access import visible_agent_associations
-from framework.agent_tool_requirements import RequiredToolError, read_skill_dependency_graph
-from framework.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
-from framework.approvals.approval_statistics import ApprovalStatisticsUnavailable
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.catalog_draft_service import (
+from agentflow_core.app.endpoints.tool_models import ToolIntegrationAvailabilityInfo
+from agentflow_core.app.endpoints.tool_permissions import has_tool_scope_for_machine
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.approval_config import ApprovalTimeoutSeconds, validate_approval_timeout_seconds
+from agentflow_core.approvals.approval_statistics import ApprovalStatisticsUnavailable
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_catalog_access import AgentNotConfigurable, require_configurable_agents
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
     assign_saved_catalog_draft,
     lock_catalog_draft,
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.base import AgentRef
-from framework.database.catalog_assignment_reads import agent_tool_assignment_configs
-from framework.database.catalog_locks import acquire_locks, tool_lock_key
-from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.session import DbSession
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.icons.contracts import IconSelection
-from framework.identity.authorization import (
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.config.settings import DEFAULT_TOOL_TIMEOUT
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.catalog_assignment_reads import agent_tool_assignment_configs
+from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import AgentsNotFoundError, ConstraintViolation
+from agentflow_core.database.session import DbSession
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_author_agent_resources,
     principal_can_change_owned_resource,
     principal_can_see_tool,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.availability import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
     build_tool_integration_availability_snapshot,
     toolkit_integration_dependencies,
 )
-from framework.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
-from framework.integrations.dependency_metadata import (
+from agentflow_core.integrations.custom_api_references import CustomApiReferenceError, validate_custom_api_references
+from agentflow_core.integrations.dependency_metadata import (
     ToolIntegrationDependency,
     normalize_tool_integration_dependencies,
 )
-from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.mcp.service import McpService
-from framework.models.approval_models import ApprovalStats
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
-from framework.security.redaction import exception_log_data, redact_text
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tool_auth import validate_tool_execution_policy
-from framework.tool_catalog import (
+from agentflow_core.integrations.tool_dependencies import parse_tool_integration_dependencies
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.approval_models import ApprovalStats
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.runtime_resources.dependencies import ResourceGraph, required_resource_names, tool_companions
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tool_auth import validate_tool_execution_policy
+from agentflow_core.tool_catalog import (
     BOUND_ARGUMENTS_KEY,
     CUSTOM_TOOL_SOURCE,
     LOCKED_ARGUMENTS_KEY,
@@ -124,27 +124,31 @@ from framework.tool_catalog import (
     required_for_resource_labels,
     tool_requirement_sources,
 )
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.approval_policy import (
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.approval_policy import (
     ApprovalWaiverDenied,
     require_approval_overrides_within_policy,
     workspace_approval,
 )
-from framework.tools.argument_locks import (
+from agentflow_core.tools.argument_locks import (
     LockableArgument,
     WorkspaceModels,
     lockable_arguments,
     resolve_workspace_models,
 )
-from framework.tools.custom_api_runtime import CustomApiTool
-from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, TOOL_DEFINITION_FIELDS, ToolDefinitionDocument
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
-from framework.tools.registry import tool_registry
-from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
-from framework.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
-from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
-from framework.tools.tool import Tool
-from framework.tools.tool_service import (
+from agentflow_core.tools.custom_api_runtime import CustomApiTool
+from agentflow_core.tools.history import (
+    TOOL_CONFIGURATION_DEFINITION_FIELDS,
+    TOOL_DEFINITION_FIELDS,
+    ToolDefinitionDocument,
+)
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.sandbox.discovery_errors import SandboxValidationUnavailable
+from agentflow_core.tools.sandbox.registration import SandboxToolRegistrationError, resolve_sandbox_tool_registration
+from agentflow_core.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import (
     _UNSET,
     ToolCatalogRow,
     ToolInUseByOtherAgents,
@@ -153,9 +157,9 @@ from framework.tools.tool_service import (
     tool_runtime_from_data,
     validate_stored_argument_settings,
 )
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.display_name import resolve_tool_display_name
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.display_name import resolve_tool_display_name
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

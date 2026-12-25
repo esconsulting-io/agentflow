@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework import outbox_service
+from agentflow_core import outbox_service
 
 
 class _FakeMappingResult:

@@ -13,12 +13,12 @@ from uuid import uuid4
 import pytest
 from redis.asyncio import Redis
 
-from config import settings
-from framework.execution import tool_concurrency as capacity
-from framework.models.executable import EventType
-from framework.tools.progress import ToolProgress
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.config import settings
+from agentflow_core.execution import tool_concurrency as capacity
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.progress import ToolProgress
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 from tests.fixtures.tool_concurrency import ObservedRedis, slot_worker
 

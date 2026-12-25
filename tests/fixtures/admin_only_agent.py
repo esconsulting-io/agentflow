@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.agents.agent import Agent, AgentDefinition
+from agentflow_core.agents.agent import Agent, AgentDefinition
 
 
 def declare_admin_only(monkeypatch: pytest.MonkeyPatch, agent_class: type[Agent]) -> None:

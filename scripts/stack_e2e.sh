@@ -323,12 +323,12 @@ EOF
   [[ ! -s "$STATE_DIR/public-origin" ]] || echo "E2E_FAKE_PUBLIC_ORIGIN=$(cat "$STATE_DIR/public-origin")" >>"$STATE_DIR/env"
   local -a migrate_cmd sync_cmd
   if [[ -n "$APP_PYTHON" ]]; then
-    app_command -m scripts.db_migrate --migrations-only
+    app_command -m agentflow_core.scripts.db_migrate --migrations-only
   else
     APP_CMD=(env -C "$CORE_DIR" uv run --no-sync alembic upgrade head)
   fi
   migrate_cmd=("${APP_CMD[@]}")
-  app_command -m scripts.sync_system_catalog
+  app_command -m agentflow_core.scripts.sync_system_catalog
   sync_cmd=("${APP_CMD[@]}")
   (env "${core_env[@]}" "${migrate_cmd[@]}" && env "${core_env[@]}" "${sync_cmd[@]}") >"$STATE_DIR/migrate.log" 2>&1
   local s3_process=-
@@ -347,7 +347,7 @@ EOF
     AWS_SECRET_ACCESS_KEY=test
     AWS_REGION=us-east-1
   )
-  app_command -c "import asyncio, os; from framework.storage.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
+  app_command -c "import asyncio, os; from agentflow_core.storage.s3_service import S3Service; asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())"
   env "${core_env[@]}" "${APP_CMD[@]}" >>"$STATE_DIR/migrate.log" 2>&1
   echo "[stack-e2e] migrated $E2E_TENANT after ${SECONDS}s"
   enrollment_due_now
@@ -355,13 +355,13 @@ EOF
   start provider E2E_PROVIDER env PYTHONDONTWRITEBYTECODE=1 \
     uv run --no-sync --directory "$HARNESS_DIR" uvicorn --app-dir "$SUITE_DIR" \
     fake_llm_provider:app --fd "$E2E_PROVIDER_FD"
-  app_command -m uvicorn main:app --fd "$E2E_API_FD"
+  app_command -m uvicorn agentflow_core.main:app --fd "$E2E_API_FD"
   start api E2E_API env "${core_env[@]}" WORKER_MODE=web "${APP_CMD[@]}"
-  app_command -m uvicorn main:app --fd "$E2E_WORKER_FD"
+  app_command -m uvicorn agentflow_core.main:app --fd "$E2E_WORKER_FD"
   start worker E2E_WORKER env "${core_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
   if [[ -n "${E2E_NORTHWIND_API_FD:-}" ]]; then
     # One extra API shares the migrated tenant. The original API and worker stay extension-free.
-    app_command -m uvicorn main:app --fd "$E2E_NORTHWIND_API_FD"
+    app_command -m uvicorn agentflow_core.main:app --fd "$E2E_NORTHWIND_API_FD"
     start northwind E2E_NORTHWIND_API env "${core_env[@]}" WORKER_MODE=web \
       AGENTFLOW_EXTENSION_MODULES=tests.fixtures.northwind_oidc \
       AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=northwind AGENTFLOW_SCOPE_RESOLVER_PROVIDER=northwind \

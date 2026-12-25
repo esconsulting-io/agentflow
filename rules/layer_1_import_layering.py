@@ -32,6 +32,18 @@ APP_LAYER = "app"
 CONTENT_LAYERS = frozenset({"agents", "tools", "artifacts", "prompts", "migrations"})
 
 
+def _top(module: str) -> str:
+    """Classify canonical names by architectural layer, including synthetic fixture graphs."""
+    if module == "agentflow_core" or module.startswith("agentflow_core."):
+        child = module.partition(".")[2].partition(".")[0]
+        if child == "bundled":
+            return "agentflow_core.bundled"
+        if child in {"app", "config", "scripts", "main", "sandbox", "migrations"}:
+            return child
+        return "framework"
+    return module.partition(".")[0]
+
+
 def first_party_modules(root: Path) -> dict[str, str]:
     """Dotted module name -> repo-relative path, for every module of every first-party package but ``tests``."""
     modules: dict[str, str] = {}
@@ -91,13 +103,15 @@ def app_layer_chains(repo: Repo) -> Iterator[tuple[list[str], str, int]]:
     """Shortest chain from a lower-layer module to each ``app`` module it reaches, with the last edge's location."""
     known = first_party_modules(repo.root)
     edges = {module: imported_modules(repo, module, path, known) for module, path in known.items()}
-    starts = [module for module in known if module.split(".")[0] in LOWER_LAYERS]
+    starts = [
+        module for module in known if _top(module) in LOWER_LAYERS or module.startswith("agentflow_core.bundled.tools.")
+    ]
     parent: dict[str, str | None] = dict.fromkeys(starts)
     queue = deque(starts)
     reached_app: list[str] = []
     while queue:
         module = queue.popleft()
-        if module.split(".")[0] == APP_LAYER:
+        if _top(module) == APP_LAYER:
             reached_app.append(module)
             continue
         for target in sorted(edges[module]):
@@ -117,7 +131,7 @@ def content_layer_edges(repo: Repo) -> Iterator[tuple[str, str, str, int]]:
     """``(source, target, path, line)`` for each framework module's most specific direct import of bundled content."""
     known = first_party_modules(repo.root)
     for module, path in known.items():
-        if not module.startswith("framework."):
+        if _top(module) != "framework":
             continue
         reached = imported_modules(repo, module, path, known)
         targets = {
@@ -152,9 +166,9 @@ RULES = [
         scope=_SCOPE,
         fix=(
             "Move the shared logic below app/ (framework/ or a leaf module), and register app-owned worker entry "
-            "points in app/job_runtimes.py instead of importing them from below."
+            "points in agentflow_core/app/job_runtimes.py instead of importing them from below."
         ),
-        example="app/job_runtimes.py",
+        example="agentflow_core/app/job_runtimes.py",
         rationale=(
             "Dependencies point down. app/ is the composition root; a lower layer that reaches it, even through a "
             "function-level import, drags the HTTP layer into workers, tools and extensions and closes cycles."
@@ -171,7 +185,7 @@ RULES = [
             "Compose content through the declared registries and package sources (decorators, content roots, "
             "extensions) so framework/ never imports agents/, tools/, artifacts/, prompts/ or migrations/ by name."
         ),
-        example="framework/tools/registry.py",
+        example="agentflow_core/tools/registry.py",
         rationale=(
             "framework/ is the reusable engine; bundled content is one deployment's choice. An engine that imports "
             "content by name cannot run without it, and an extension cannot replace it."

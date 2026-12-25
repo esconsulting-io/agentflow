@@ -6,15 +6,15 @@ import pytest
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
-from framework.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, sqlstate
-from framework.database.connection import get_async_session
-from framework.database.migration_models import Agent, Conversation
-from framework.slack.slack_integration_service import (
+from agentflow_core.database._sqlstate import PG_FOREIGN_KEY_VIOLATION, sqlstate
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.slack.slack_integration_service import (
     SlackAppNotConfiguredError,
     SlackInstallationDisabledError,
     SlackIntegrationService,
 )
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -144,8 +144,8 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(
 
     import sqlalchemy as sa
 
-    from framework.database.connection import get_database
-    from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
 
     agent_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
     bots = [SlackIntegrationService(bot_id=uuid.uuid4()) for _ in agent_ids]
@@ -284,10 +284,10 @@ async def test_unlinked_user_link_is_hidden_from_readers_and_relinking_makes_the
     (CQ-093)."""
     import sqlalchemy as sa
 
-    from app.endpoints import slack_admin
-    from framework.database.migration_models import SlackUserLink
-    from framework.slack.user_links import SlackUserLinkNotFoundError, SlackUserLinkService
-    from framework.slack.workspace_access import SlackWorkspaceAccessService
+    from agentflow_core.app.endpoints import slack_admin
+    from agentflow_core.database.migration_models import SlackUserLink
+    from agentflow_core.slack.user_links import SlackUserLinkNotFoundError, SlackUserLinkService
+    from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
     from tests.fixtures.principals import authenticated_principal_fixture
 
     bot = SlackIntegrationService(bot_id=uuid.uuid4())
@@ -373,11 +373,11 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     from slack_sdk.errors import SlackApiError
     import sqlalchemy as sa
 
-    from config.settings import settings
-    from framework.database.migration_models import Attachment, PersistenceOutbox
-    from framework.database.outbox_contract import TerminalOutboxError
-    from framework.outbox_service import _apply_with_claim
-    from framework.slack import file_delivery
+    from agentflow_core.config.settings import settings
+    from agentflow_core.database.migration_models import Attachment, PersistenceOutbox
+    from agentflow_core.database.outbox_contract import TerminalOutboxError
+    from agentflow_core.outbox_service import _apply_with_claim
+    from agentflow_core.slack import file_delivery
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     monkeypatch.setattr(settings, "AUTH0_ISSUER", "https://tenant.auth0.test")
@@ -433,8 +433,8 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         app_id="AOUTPUT",
         installed_by_user_id="test-admin",
     )
-    from framework.slack.identity import slack_member_identity
-    from framework.slack.workspace_access import SlackWorkspaceAccessService
+    from agentflow_core.slack.identity import slack_member_identity
+    from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
 
     author_id = (
         slack_member_identity(team_id, "UAUTHOR").user_id if workspace_member else canonical_test_user_id("author")
@@ -683,13 +683,13 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
 
     import sqlalchemy as sa
 
-    from app.channel_runtime import AgentFlowChannelRuntimeService
-    from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
-    from config.settings import settings
-    from framework.slack import http_dispatcher
-    from framework.slack.commands import SlackCommand
-    from framework.slack.jobs import process_slack_turn_job
-    from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
+    from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+    from agentflow_core.app.slack_http_dispatcher import register_app_slack_turn_handler_factory
+    from agentflow_core.config.settings import settings
+    from agentflow_core.slack import http_dispatcher
+    from agentflow_core.slack.commands import SlackCommand
+    from agentflow_core.slack.jobs import process_slack_turn_job
+    from agentflow_core.slack.turn_job import SlackTurnJob, queue_slack_turn
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     monkeypatch.setattr(settings, "AUTH0_ISSUER", "https://tenant.auth0.test")
@@ -704,7 +704,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
 
     async def chat(*, request, id, current_user, credentials):
         assert current_user.runtime_budget_context.funder_subject.subject_id == processing_tenant
-        from framework.slack.identity import slack_bot_identity
+        from agentflow_core.slack.identity import slack_bot_identity
 
         payer = slack_bot_identity(processing_tenant, uuid.UUID(request.origin_metadata["slack_bot_id"])).user_id
         assert current_user.runtime_budget_context.guardrail_identity.user_id == payer
@@ -725,7 +725,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        "app.slack_http_dispatcher.AgentFlowChannelRuntimeService",
+        "agentflow_core.app.slack_http_dispatcher.AgentFlowChannelRuntimeService",
         lambda **kwargs: AgentFlowChannelRuntimeService(**kwargs, agent_chat_func=chat),
     )
     monkeypatch.setattr(http_dispatcher, "AsyncWebClient", lambda *, token: client(token))
@@ -807,7 +807,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     # An expired execution lease must not replay an agent with potentially paid or external actions.
     from datetime import datetime, timedelta, timezone
 
-    from framework.batch.job_store import mark_processing, recover_stale_batch_jobs
+    from agentflow_core.batch.job_store import mark_processing, recover_stale_batch_jobs
 
     interrupted_id = await queue_slack_turn(tenant_id=processing_tenant, request=job, delivery_id=str(uuid.uuid4()))
     assert await mark_processing(interrupted_id) is not None
@@ -840,15 +840,15 @@ async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_b
     import httpx
     import sqlalchemy as sa
 
-    from app.channel_runtime import AgentFlowChannelRuntimeService
-    from app.endpoints import budget, slack_admin
-    from framework.context.tool_context import current_auth_principal, get_effective_user_subject
-    from framework.database.migration_models import SlackUserLink, UserBudgetConfig
-    from framework.identity.principal import AuthenticatedPrincipal
-    from framework.slack.identity import slack_bot_identity, slack_member_identity
-    from framework.slack.turn_handler import SlackAgentTurnHandler
-    from framework.slack.workspace_access import SlackWorkspaceAccessService
-    from framework.tool_auth import require_tool_runtime_policy
+    from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+    from agentflow_core.app.endpoints import budget, slack_admin
+    from agentflow_core.context.tool_context import current_auth_principal, get_effective_user_subject
+    from agentflow_core.database.migration_models import SlackUserLink, UserBudgetConfig
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.slack.identity import slack_bot_identity, slack_member_identity
+    from agentflow_core.slack.turn_handler import SlackAgentTurnHandler
+    from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
+    from agentflow_core.tool_auth import require_tool_runtime_policy
     from tests.fixtures.principals import authenticated_principal_fixture
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -989,7 +989,7 @@ async def test_admin_bot_on_off_switch_round_trips(processing_tenant, monkeypatc
     from fastapi import FastAPI
     import httpx
 
-    from app.endpoints import slack_admin
+    from agentflow_core.app.endpoints import slack_admin
     from tests.fixtures.principals import authenticated_principal_fixture
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)

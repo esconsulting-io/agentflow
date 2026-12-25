@@ -5,15 +5,15 @@ from uuid import uuid4
 
 import pytest
 
-from framework.agents.durable_text_outcome import early_exit_terminal_state
-from framework.cancellation import OperationCancelled
-from framework.database.job_control.job_claim_fence import require_claim_row
-from framework.database.job_control.root_turn_authority import (
+from agentflow_core.agents.durable_text_outcome import early_exit_terminal_state
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.database.job_control.job_claim_fence import require_claim_row
+from agentflow_core.database.job_control.root_turn_authority import (
     JobClaimStopped,
     recording_own_cancellation,
     stopped_by_claim_cancellation,
 )
-from framework.execution_contract import RootTurnAuthorityLost
+from agentflow_core.execution_contract import RootTurnAuthorityLost
 
 CLAIM = SimpleNamespace(token=uuid4(), generation=3, owner_id="worker-a")
 

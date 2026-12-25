@@ -18,12 +18,12 @@ from typing import Any
 
 import pytest
 
-from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
-from framework.batch import internal_wake_jobs, wake_throttle
-from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.cancellation import wait_for_call_inactive
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution_contract import build_execution_part_id
+from agentflow_core.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
+from agentflow_core.batch import internal_wake_jobs, wake_throttle
+from agentflow_core.batch.background_follow_up import background_follow_up_seed_part_id
+from agentflow_core.cancellation import wait_for_call_inactive
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution_contract import build_execution_part_id
 from tests.fixtures.process_settings import configure_process_settings
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
@@ -46,8 +46,8 @@ async def test_parent_consuming_a_result_before_delivery_does_not_get_a_late_ack
     A delayed delivery worker must not invent new input after a foreground
     turn has already read the result and answered the user.
     """
-    from framework.agents import background_delivery
-    from framework.batch import background_follow_up_jobs
+    from agentflow_core.agents import background_delivery
+    from agentflow_core.batch import background_follow_up_jobs
 
     child_finish = asyncio.Event()
     delivery_started = asyncio.Event()

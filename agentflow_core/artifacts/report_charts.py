@@ -17,10 +17,10 @@ from typing import Any
 from markdown_it.token import Token
 from pydantic import JsonValue
 
-from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
-from framework.artifacts.data_views import validate_rows_spec, validate_view_spec
-from framework.artifacts.report_markdown import chart_fences
-from framework.dataset_store import (
+from agentflow_core.artifacts.a2mdx_components import ViewRowLimitExceeded
+from agentflow_core.artifacts.data_views import validate_rows_spec, validate_view_spec
+from agentflow_core.artifacts.report_markdown import chart_fences
+from agentflow_core.dataset_store import (
     DatasetNotDeclaredError,
     DatasetUnavailableError,
     ResolvedDataset,

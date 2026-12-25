@@ -18,15 +18,15 @@ from pydantic import (
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog_ownership import (
+from agentflow_core.catalog_ownership import (
     CatalogKind,
     CatalogOwnershipActivationUnavailable,
     CatalogOwnershipInactive,
     catalog_owners,
     lock_catalog_ownership_state,
 )
-from framework.plugins.contracts import ScopeWriteRequest
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.plugins.contracts import ScopeWriteRequest
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
 
 Identifier = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")

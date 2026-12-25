@@ -11,24 +11,24 @@ from typing import Any
 from aiohttp import web
 import pytest
 
-from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild
-from framework.database.base import ConversationPartData
-from framework.database.connection import tenant_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools.tool import Tool
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents._models import RuntimeContextInvariants, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import clear_default_council_models
@@ -195,7 +195,7 @@ async def _prepare_tenant(processing_tenant: str, model: str, monkeypatch: pytes
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-responses-store-gate")
     monkeypatch.setenv("XAI_API_KEY", "xai-test-responses-store-gate")
 

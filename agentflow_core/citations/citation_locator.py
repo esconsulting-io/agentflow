@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import quote, unquote_to_bytes
 
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.validation import is_exact_str
 
 _PERCENT_ESCAPE = re.compile(r"%(?:[0-9A-Fa-f]{2})")
 _INVALID_LOCATOR_CHARACTERS = frozenset("\r\n\t")

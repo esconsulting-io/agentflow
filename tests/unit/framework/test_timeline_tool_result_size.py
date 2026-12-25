@@ -3,9 +3,9 @@
 from datetime import datetime, timezone
 import json
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.database.base import ConversationPartData
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
+from agentflow_core.database.base import ConversationPartData
 
 
 def test_uncached_oversized_tool_output_is_bounded_in_timeline_without_mutating_storage():

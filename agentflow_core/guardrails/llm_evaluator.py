@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from framework.context.usage import LLMUsageContext
-from framework.guardrails.constants import (
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
     GUARDRAIL_CLEAR_STATE,
@@ -15,31 +15,31 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
     GUARDRAIL_STATES,
 )
-from framework.guardrails.definition import is_custom_guardrail_slug
-from framework.guardrails.parsing import (
+from agentflow_core.guardrails.definition import is_custom_guardrail_slug
+from agentflow_core.guardrails.parsing import (
     build_guardrail_verdict_response_format,
     build_policy_native_messages,
     build_structured_guardrail_messages,
     extract_json_object,
 )
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import (
     REASONING_BUDGET_TOKENS,
     background_reasoning_for_model,
     cheapest_supported_reasoning,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
-from framework.llm.tenant_resolution import get_available_guardrail_model_ids
-from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import get_available_guardrail_model_ids
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 if TYPE_CHECKING:
-    from framework.guardrails.execution import GuardrailRuntime
+    from agentflow_core.guardrails.execution import GuardrailRuntime
 
 logger = get_logger()
 

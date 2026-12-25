@@ -7,26 +7,26 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from framework.database import conversation_part_queries, conversation_run_store, row_mapping
-from framework.database.attachment_store import AttachmentStore
-from framework.database.base import (
+from agentflow_core.database import conversation_part_queries, conversation_run_store, row_mapping
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.base import (
     ConversationData,
     ConversationMarkerData,
     ConversationPartData,
     ConversationRunData,
     validate_conversation_grant_values,
 )
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.conversation_read_store import conversation_summary_columns
-from framework.database.execution_metric_store import conversation_metrics_query
-from framework.database.migration_models import (
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.conversation_read_store import conversation_summary_columns
+from agentflow_core.database.execution_metric_store import conversation_metrics_query
+from agentflow_core.database.migration_models import (
     Attachment,
     Conversation,
     ConversationPart,
     ExecutionMetric,
 )
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.db_session import session_scope
 
 # The part DTO fields are storage columns; avoid creating an ORM instance for every history row.
 _TIMELINE_PART_COLUMNS = tuple(getattr(ConversationPart, name) for name in ConversationPartData.model_fields)
@@ -61,7 +61,7 @@ class ConversationTimelineData:
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

@@ -21,33 +21,33 @@ from xml.sax.saxutils import escape
 
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.chat_runs.question_manager import validate_question_answers
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import (
+from agentflow_core import conversation_part_store
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.chat_runs.question_manager import validate_question_answers
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
     ConversationPartData,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
-from framework.models.system_events import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.outbox_contract import HANDLER_QUESTION_ANSWER_FOLLOW_UP
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
+from agentflow_core.models.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,
     QUESTION_REQUEST_ID_METADATA_KEY,
     SystemEventKind,
     build_system_event,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import is_exact_str
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

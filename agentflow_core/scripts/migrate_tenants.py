@@ -20,8 +20,9 @@ from threading import Event
 
 from dotenv import load_dotenv
 
-from framework.core_paths import REPO_ROOT
-from framework.tenant_discovery import (
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.scripts import db_migrate
+from agentflow_core.tenant_discovery import (
     DEFAULT_ADMIN_DATABASE as DEFAULT_ADMIN_DATABASE,
     DEFAULT_EXCLUDED_DATABASES as DEFAULT_EXCLUDED_DATABASES,
     TENANT_LIST_ENV_VARS as TENANT_LIST_ENV_VARS,
@@ -37,7 +38,6 @@ from framework.tenant_discovery import (
     resolve_business_tenants as resolve_business_tenants,
     resolve_tenants as resolve_tenants,
 )
-from scripts import db_migrate
 
 load_dotenv(dotenv_path=REPO_ROOT / ".env")
 

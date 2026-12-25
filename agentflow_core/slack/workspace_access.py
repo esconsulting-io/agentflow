@@ -7,20 +7,20 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import (
     SlackBot,
     SlackInstallation,
     SlackUserLink,
     SlackWorkspaceAccess,
     UserBudgetConfig,
 )
-from framework.identity.display import ProfileObservation, record_profiles
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.slack.identity import slack_bot_identity, slack_member_identity
-from framework.slack.stream_sink import _call_slack_api, _ensure_ok
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.identity.display import ProfileObservation, record_profiles
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.slack.identity import slack_bot_identity, slack_member_identity
+from agentflow_core.slack.stream_sink import _call_slack_api, _ensure_ok
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 
 class SlackWorkspaceAccessError(ValueError):

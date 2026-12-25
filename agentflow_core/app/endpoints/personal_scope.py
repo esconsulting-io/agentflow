@@ -6,17 +6,17 @@ from dataclasses import dataclass
 
 from fastapi import Depends, Request, status
 
-from app.api_errors import ApiError
-from app.endpoints.execution_principal import get_scoped_personal_principal
-from app.middleware.auth import get_current_user
-from config.settings import settings
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.execution_principal import get_scoped_personal_principal
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.settings import settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import (
     PERSONAL_SCOPE_REQUIRED_DETAIL,
     current_runtime_scope_partition,
     selected_scope_partition,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

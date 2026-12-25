@@ -16,8 +16,8 @@ from xml.etree.ElementTree import fromstring
 
 import pytest
 
-from framework.artifacts import context_writer
-from framework.database.base import ArtifactReviewMarkerProjection
+from agentflow_core.artifacts import context_writer
+from agentflow_core.database.base import ArtifactReviewMarkerProjection
 
 
 def _review_projection(artifact_type: str = "draft_email") -> ArtifactReviewMarkerProjection:

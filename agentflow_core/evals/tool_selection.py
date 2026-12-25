@@ -6,8 +6,8 @@ from typing import Any
 from jsonschema.validators import validator_for
 from referencing import Registry
 
-from framework.evals.datasets import EvalTurn, QuestionTurn
-from framework.evals.judge_input import tool_requirement_failures
+from agentflow_core.evals.datasets import EvalTurn, QuestionTurn
+from agentflow_core.evals.judge_input import tool_requirement_failures
 
 
 def tool_selection_failures(turn: EvalTurn, trace: dict[str, Any]) -> list[str]:

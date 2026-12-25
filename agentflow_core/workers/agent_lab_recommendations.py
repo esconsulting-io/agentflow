@@ -13,34 +13,34 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 
-from framework.agent_lab.conversations import AGENT_LAB_METADATA_KEY
-from framework.context.system_context import named_context_block
-from framework.context.usage import LLMUsageContext
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationData
-from framework.database.connection import get_database
-from framework.database.migration_models import ConversationPart
-from framework.llm.litellm_service import get_llm_service
-from framework.llm.llm_config import (
+from agentflow_core.agent_lab.conversations import AGENT_LAB_METADATA_KEY
+from agentflow_core.context.system_context import named_context_block
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.llm.litellm_service import get_llm_service
+from agentflow_core.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
     build_llm_config,
     merge_inherited_llm_config,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     ModelSpec,
     get_model_spec,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     background_reasoning_for_model,
     supported_reasoning_efforts_payload,
 )
-from framework.llm.service_tier import get_background_service_tier
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.llm.service_tier import get_background_service_tier
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.agent_lab_recommendations import (
     AGENT_LAB_CHANGE_PATHS,
     AgentLabAutoState,
     AgentLabChangeExplanation,
@@ -54,12 +54,12 @@ from framework.models.agent_lab_recommendations import (
     AgentLabRecommendationResult,
     agent_lab_proposal_title,
 )
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import prompt_block_registry
-from framework.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.security.redaction import is_sensitive_key, redact_text, redact_value, truncate_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 MAX_RECOMMENDATION_EVIDENCE_CHARS = 500_000
 # Per-string caps tried in order until the evidence fits. A large tool result is

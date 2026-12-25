@@ -7,15 +7,15 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.execution.runtime_context import RuntimeContext
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpToolConfiguration
-from framework.tools.mcp_runtime import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpToolConfiguration
+from agentflow_core.tools.mcp_runtime import McpTool, _McpAuthRequiredError, resolve_mcp_server_credentials
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -143,10 +143,10 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
     monkeypatch, owned_agent_runtime, mutation
 ):
     """A provider may still accept an old token: local revocation must prevent the second wire call."""
-    from framework.bootstrap.tenant_tools import create_tenant_tool_state
-    from framework.catalog.execution_guard import execution_guard
-    from framework.tools.discovery import import_tool_modules
-    from framework.tools.tool_service import ToolService, tool_runtime_from_data
+    from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+    from agentflow_core.catalog.execution_guard import execution_guard
+    from agentflow_core.tools.discovery import import_tool_modules
+    from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
     from tests.fixtures.mcp_wire import SCHEMA, wire
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -262,7 +262,7 @@ async def test_dispatch_guard_fences_cached_authorization_before_remote_executio
             else:
                 await McpService.update_server(server.id, available=False)
             # Expected domain rejection, never a network outage or a local adapter failure.
-            from framework.tools.mcp_runtime import McpServerRequestError
+            from agentflow_core.tools.mcp_runtime import McpServerRequestError
 
             with pytest.raises((McpServerRequestError, _McpAuthRequiredError)):
                 await dispatch()

@@ -7,14 +7,14 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
+from agentflow_core.budget.funder_delivery import deliver_funder_events, fence_from_row
 from tests.integration.test_funder_recovery import enroll, expire_operator_lease, record, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_reconciliation_repairs_lost_state_and_keeps_unknown_exposure(monkeypatch):
-    from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
@@ -34,7 +34,7 @@ async def test_reconciliation_repairs_lost_state_and_keeps_unknown_exposure(monk
 
 
 async def test_pending_delivery_is_not_misclassified_as_drift(monkeypatch):
-    from framework.budget.funder_reconciliation import reconcile_funder
+    from agentflow_core.budget.funder_reconciliation import reconcile_funder
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
@@ -45,7 +45,7 @@ async def test_pending_delivery_is_not_misclassified_as_drift(monkeypatch):
 
 
 async def test_reconciliation_repairs_drift_without_repricing_or_changing_history(monkeypatch):
-    from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
@@ -68,9 +68,9 @@ async def test_reconciliation_repairs_drift_without_repricing_or_changing_histor
 
 @pytest.mark.parametrize("healthy_backlog", [0, 12])
 async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_exposure(monkeypatch, healthy_backlog):
-    from framework.budget.funder_enrollment import enroll_funder
-    from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
-    from framework.budget.identity import canonical_budget_subject_key
+    from agentflow_core.budget.funder_enrollment import enroll_funder
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from agentflow_core.budget.identity import canonical_budget_subject_key
     from tests.integration.test_durable_attempt_evidence import scope
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -123,8 +123,8 @@ async def test_hourly_recovery_restarts_its_expired_checkpoint_without_losing_ex
 
 
 async def test_failed_funder_gets_retry_timestamp_without_aborting_the_batch(monkeypatch):
-    from framework.budget import funder_reconciliation as reconciliation
-    from framework.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.budget import funder_reconciliation as reconciliation
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
 
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
 
@@ -149,14 +149,14 @@ async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines
     from unittest.mock import AsyncMock
     import uuid
 
-    from framework.budget import funder_rebuild
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.funder_rebuild import rebuild_funder
-    from framework.budget.run_budget import RunCounter, RunRedisCounter
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.plugins.budget_context import RunBudget
+    from agentflow_core.budget import funder_rebuild
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.funder_rebuild import rebuild_funder
+    from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter
+    from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+    from agentflow_core.plugins.budget_context import RunBudget
     from tests.integration.test_funder_admission import prepared
     from tests.integration.test_funder_recovery import expire_operator_lease
 

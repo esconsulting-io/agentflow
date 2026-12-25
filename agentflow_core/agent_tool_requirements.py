@@ -9,11 +9,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.defaults import get_artifact_defaults
-from framework.catalog.agent_resource_tool_requirements import require_private_tools_stay_with_their_creator
-from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.observability.enhanced_logger import get_logger
-from framework.runtime_resources.dependencies import (
+from agentflow_core.artifacts.defaults import get_artifact_defaults
+from agentflow_core.catalog.agent_resource_tool_requirements import require_private_tools_stay_with_their_creator
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.runtime_resources.dependencies import (
     ResourceGraph,
     ResourceKind,
     ResourceRef,
@@ -22,12 +22,12 @@ from framework.runtime_resources.dependencies import (
     resource_closure,
     resource_dependencies,
 )
-from framework.skills.validation import (
+from agentflow_core.skills.validation import (
     validate_skill_required_artifacts,
     validate_skill_required_skills,
     validate_skill_required_tools,
 )
-from framework.tool_catalog import (
+from agentflow_core.tool_catalog import (
     ARTIFACT_EDITOR_TOOL_NAMES,
     ARTIFACT_LOADER_TOOL_NAME,
     BASELINE_TOOL_LABELS,
@@ -38,7 +38,7 @@ from framework.tool_catalog import (
     SUB_AGENT_CONTROL_TOOL_NAMES,
     baseline_tool_exclusions_view,
 )
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.db_session import session_scope
 
 REQUIREMENT_CONFIG_KEY = "_managed_by_tool_requirement"
 USER_DISABLED_CONFIG_KEY = "_user_disabled_before_requirement"

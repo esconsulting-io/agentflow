@@ -8,7 +8,7 @@ import hashlib
 import json
 from typing import Any
 
-from framework.security.redaction import is_sensitive_key, redact_text
+from agentflow_core.security.redaction import is_sensitive_key, redact_text
 
 
 @dataclass(frozen=True)

@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from framework.agents._models import ChatTurnResult
-from framework.models.executable import ExecutionContext
+from agentflow_core.agents._models import ChatTurnResult
+from agentflow_core.models.executable import ExecutionContext
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.fixtures.turn_steps import ScriptedTurnSteps
 
@@ -39,14 +39,14 @@ def _final_answer(context: ExecutionContext, content: str) -> ChatTurnResult:
 
 @pytest.fixture(autouse=True)
 def _fast_progress_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("framework.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr("agentflow_core.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
 
 
 async def test_sub_agent_decorator_stores_progress_phrases() -> None:
     """``@sub_agent`` populates the class-level progress attributes."""
-    from framework.agents.sub_agent import SubAgent
-    from framework.artifacts import ProgressPhrase
-    from framework.decorators import sub_agent
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.decorators import sub_agent
 
     @sub_agent(
         name="TestProgressSubAgent",
@@ -65,9 +65,9 @@ async def test_sub_agent_decorator_stores_progress_phrases() -> None:
 
 async def test_builtin_sub_agents_declare_progress_phrases() -> None:
     """Every built-in sub-agent keeps non-verbose delegations visibly alive."""
-    from agents.default_sub_agent import DefaultSubAgent
-    from agents.research_agent import ResearchAgent
-    from agents.slack_agent import SlackAgent
+    from agentflow_core.bundled.agents.default_sub_agent import DefaultSubAgent
+    from agentflow_core.bundled.agents.research_agent import ResearchAgent
+    from agentflow_core.bundled.agents.slack_agent import SlackAgent
 
     sub_agent_classes = (
         DefaultSubAgent,
@@ -83,8 +83,8 @@ async def test_builtin_sub_agents_declare_progress_phrases() -> None:
 
 async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
     """Decorator accepts ``(phase, status)`` tuples and normalizes them."""
-    from framework.agents.sub_agent import SubAgent
-    from framework.decorators import sub_agent
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.decorators import sub_agent
 
     @sub_agent(
         name="TestTupleSubAgent",
@@ -101,10 +101,10 @@ async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
 
 async def test_sub_agent_do_wraps_inner_events_with_progress() -> None:
     """``SubAgent._do`` emits ToolProgress deltas alongside the inner ``Agent._do`` event stream."""
-    from framework.agents.sub_agent import SubAgent
-    from framework.artifacts import ProgressPhrase
-    from framework.decorators import sub_agent
-    from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.decorators import sub_agent
+    from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
 
     inner_started = asyncio.Event()
     allow_finish = asyncio.Event()
@@ -180,11 +180,11 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
     finishes immediately. After ``_do`` returns, the queue must be empty (all
     payloads drained) and every payload must have surfaced as a progress event.
     """
-    from framework.agents.sub_agent import SubAgent
-    from framework.artifacts import ProgressPhrase
-    from framework.decorators import sub_agent
-    from framework.models.executable import EventMetadata, EventType, ExecutionContext
-    from framework.tools.progress import ToolProgress
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.decorators import sub_agent
+    from agentflow_core.models.executable import EventMetadata, EventType, ExecutionContext
+    from agentflow_core.tools.progress import ToolProgress
 
     pending_payloads = [ToolProgress(phase=f"phase-{i}", status=f"status-{i}") for i in range(4)]
 
@@ -212,7 +212,7 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
         async def stop(self) -> None:
             return None
 
-    monkeypatch.setattr("framework.agents.sub_agent.DeclarativeProgressEmitter", _StubEmitter)
+    monkeypatch.setattr("agentflow_core.agents.sub_agent.DeclarativeProgressEmitter", _StubEmitter)
 
     async def _model_turn(request):  # noqa: ANN001, ANN202
         # The inner loop answers at once: every queued payload still has to reach
@@ -259,9 +259,9 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
 
 async def test_sub_agent_do_no_progress_when_phrases_empty() -> None:
     """Without declared ``progress_updates`` the wrapper is a pure pass-through."""
-    from framework.agents.sub_agent import SubAgent
-    from framework.decorators import sub_agent
-    from framework.models.executable import EventMetadata, EventType, ExecutionContext
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.decorators import sub_agent
+    from agentflow_core.models.executable import EventMetadata, EventType, ExecutionContext
 
     async def _model_turn(request):  # noqa: ANN001, ANN202
         yield None, _final_answer(request.context, "quick")
@@ -294,10 +294,10 @@ async def test_sub_agent_do_no_progress_when_phrases_empty() -> None:
 async def test_paused_sub_agent_backpressures_its_producer_and_closes_in_the_owner_task():
     from contextvars import ContextVar
 
-    from framework.agents.sub_agent import SubAgent
-    from framework.artifacts import ProgressPhrase
-    from framework.decorators import sub_agent
-    from framework.models.executable import Event
+    from agentflow_core.agents.sub_agent import SubAgent
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.decorators import sub_agent
+    from agentflow_core.models.executable import Event
 
     owner = ContextVar("sub_agent_progress_owner", default="caller")
     closed = asyncio.Event()

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from framework.first_party.brand.rendering import render_brand_skill
+from agentflow_core.first_party.brand.rendering import render_brand_skill
 
 
 def _default(body: str, files: dict[str, str] | None = None) -> SimpleNamespace:

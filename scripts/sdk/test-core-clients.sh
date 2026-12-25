@@ -7,7 +7,7 @@ core_python=${CORE_PYTHON:-"$repo/.venv/bin/python"}
 # Uvicorn binds a free port and reports it once the server is ready.
 LOCAL_DEVELOPMENT=true ENVIRONMENT=test DEV_AUTH_BYPASS=true DEV_TENANT_NAME=sdk-test \
   AGENTFLOW_ALLOW_NO_DATABASE=true AGENTFLOW_EXTENSION_MODULES='' PYTHONPATH=. \
-  "$core_python" -m uvicorn app.asgi:app --lifespan off --host 127.0.0.1 --port 0 >"$stage/server.log" 2>&1 &
+  "$core_python" -m uvicorn agentflow_core.app.asgi:app --lifespan off --host 127.0.0.1 --port 0 >"$stage/server.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$stage"' EXIT
 endpoint=""

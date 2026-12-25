@@ -6,12 +6,12 @@ from jsonschema.exceptions import ValidationError
 from sqlalchemy import String, cast, literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.database.connection import tenant_session_scope
-from framework.database.migration_models import ToolModel
-from framework.evals.tool_behavior import EvaluationToolMock, validate_tool_mock
-from framework.security.redaction import redact_text
-from framework.tools.tool import Tool
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.migration_models import ToolModel
+from agentflow_core.evals.tool_behavior import EvaluationToolMock, validate_tool_mock
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.tool import Tool
 
 
 async def available_mock_tools(*, session: AsyncSession | None = None) -> list[Tool]:

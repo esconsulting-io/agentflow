@@ -1,9 +1,9 @@
 """Execute Teams turns through the ordinary authenticated chat entry point."""
 
-from app.channel_runtime import AgentFlowChannelRuntimeService
-from framework.channels.runtime import ChannelRuntimeRequest
-from framework.teams.events import TeamsChannelMessage
-from framework.utils.principal_ref import TEAMS_BOT_PROVIDER
+from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+from agentflow_core.channels.runtime import ChannelRuntimeRequest
+from agentflow_core.teams.events import TeamsChannelMessage
+from agentflow_core.utils.principal_ref import TEAMS_BOT_PROVIDER
 
 
 async def run_teams_turn(

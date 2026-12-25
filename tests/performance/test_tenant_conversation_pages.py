@@ -33,10 +33,10 @@ from sqlalchemy import event, literal, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database.connection import get_database
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
 from tests.integration.conftest import (
     owned_tenant as owned_tenant,
     processing_tenant as processing_tenant,

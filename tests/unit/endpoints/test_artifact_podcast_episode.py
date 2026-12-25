@@ -7,10 +7,10 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import _artifact_podcast_episode as podcast_actions
-from framework.artifacts.progress import ArtifactProgressContractError
-from framework.database.base import ArtifactData
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import _artifact_podcast_episode as podcast_actions
+from agentflow_core.artifacts.progress import ArtifactProgressContractError
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

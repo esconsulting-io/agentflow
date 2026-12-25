@@ -9,25 +9,25 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.conversation_memory import ConversationMemoryManager, build_memory_checkpoint_fingerprint
-from framework.agents.hydration_retention import replay_tool_result_evictions
-from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.system_context import conversation_summary_event
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.history_rebuilder import rebuild
-from framework.database import conversation_part_queries
-from framework.database.connection import get_async_session, get_database
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import Agent, Conversation, ConversationPart
-from framework.execution.recording import ExecutionService
-from framework.llm.memory_config import MemoryConfig
-from framework.models.system_events import SystemEventKind, build_system_event
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager, build_memory_checkpoint_fingerprint
+from agentflow_core.agents.hydration_retention import replay_tool_result_evictions
+from agentflow_core.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.system_context import conversation_summary_event
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import Agent, Conversation, ConversationPart
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.models.system_events import SystemEventKind, build_system_event
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

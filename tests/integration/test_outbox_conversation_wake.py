@@ -10,22 +10,22 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import outbox_service
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import (
+from agentflow_core import outbox_service
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import (
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     build_execution_response_part_id,
 )
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers import outbox_handlers
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers import outbox_handlers
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.root_turn import running_root_turn
 

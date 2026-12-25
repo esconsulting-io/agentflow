@@ -5,20 +5,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.endpoints.conversation_views import _build_timeline_from_parts
-from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents.tool_dispatch import _normalize_terminal_tool_dispatch_outcome
-from framework.database.base import (
+from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+from agentflow_core.agents.tool_dispatch import _normalize_terminal_tool_dispatch_outcome
+from agentflow_core.app.endpoints.conversation_views import _build_timeline_from_parts
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
     ConversationRunData,
 )
-from framework.exceptions import ToolExecutionError
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.models.executable import Event, EventType
-from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
-from framework.streaming.event_json import event_to_public_dict
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
+from agentflow_core.streaming.event_json import event_to_public_dict
 
 
 def _part(

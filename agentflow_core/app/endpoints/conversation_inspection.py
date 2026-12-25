@@ -7,21 +7,25 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.conversation_trace_service import (
+from agentflow_core.agent_lab.conversations import is_agent_lab_candidate_conversation
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.conversation_trace_service import (
     RequestSnapshotWithheld,
     get_conversation_trace,
     get_public_request_snapshot,
 )
-from app.endpoints.conversation_context_usage import (
+from agentflow_core.app.endpoints.conversation_context_usage import (
     context_metadata_redaction_limits,
     context_usage_assistant_call_ids,
     context_usage_json_segments,
 )
-from app.endpoints.conversation_principal import get_conversation_principal
-from app.endpoints.conversation_trace_models import ConversationRequestSnapshotResponse, ConversationTraceResponse
-from app.endpoints.conversation_views import (
+from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
+from agentflow_core.app.endpoints.conversation_trace_models import (
+    ConversationRequestSnapshotResponse,
+    ConversationTraceResponse,
+)
+from agentflow_core.app.endpoints.conversation_views import (
     ConversationContextUsageDetailPayloadResponse,
     ConversationContextUsageDetailResponse,
     ConversationContextUsageSummaryResponse,
@@ -32,26 +36,25 @@ from app.endpoints.conversation_views import (
     _to_iso,
     get_conversation_debug_principal,
 )
-from framework.agent_lab.conversations import is_agent_lab_candidate_conversation
-from framework.artifacts.child_drafts import withhold_artifact_drafts
-from framework.citations.egress import expand_visible_citation_parts
-from framework.context_usage import (
+from agentflow_core.artifacts.child_drafts import withhold_artifact_drafts
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.context_usage import (
     CONTEXT_USAGE_PRIVACY_SCAN_VERSION,
     DEBUG_CAPTURE_METRIC_KEY,
     context_usage_detail_from_metrics,
     context_usage_value_contains_sensitive_data,
     public_context_usage_from_metrics,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE
-from framework.database.connection import get_database
-from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
-from framework.streaming.artifact_draft_projection import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.execution_metric_store import ExecutionMetricStore
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_model_messages,
     withhold_drafts_from_parts,

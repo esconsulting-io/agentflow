@@ -12,33 +12,33 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import BatchJobAlreadyExists, create_job_in_session
-from framework.batch.source_jobs import SourceJobSubmission
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import get_current_tenant, tenant_write_scope
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
-from framework.knowledge.kb_config import KnowledgeBaseSettings
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, update_kb_description
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import (
+from agentflow_core.batch.job_store import BatchJobAlreadyExists, create_job_in_session
+from agentflow_core.batch.source_jobs import SourceJobSubmission
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import get_current_tenant, tenant_write_scope
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
+from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint, update_kb_description
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     admit_initial_source_files_in_session,
     document_id_for_source_identity,
 )
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.contracts import ScopeRef
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.resource_draft_creation import DraftCreation
-from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-from framework.storage.s3_service import build_s3_key
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.resource_draft_creation import DraftCreation
+from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+from agentflow_core.storage.s3_service import build_s3_key
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

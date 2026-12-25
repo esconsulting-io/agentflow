@@ -6,12 +6,12 @@ from uuid import uuid4
 
 import pytest
 
-from app.channel_runtime import AgentFlowChannelRuntimeService
-from framework.database.connection import tenant_context
-from framework.slack import actions, http_dispatcher, turn_job
-from framework.slack.actions import normalize_registered_action, register_slack_action
-from framework.slack.http_dispatcher import SlackHttpDispatcher
-from framework.slack.turn_handler import SlackAgentTurnHandler
+from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.slack import actions, http_dispatcher, turn_job
+from agentflow_core.slack.actions import normalize_registered_action, register_slack_action
+from agentflow_core.slack.http_dispatcher import SlackHttpDispatcher
+from agentflow_core.slack.turn_handler import SlackAgentTurnHandler
 
 
 @pytest.fixture(autouse=True)

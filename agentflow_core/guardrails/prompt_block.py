@@ -13,38 +13,42 @@ from typing import Any, cast
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.cancellation import cancel_call, wait_for_call_inactive
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole
-from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
-from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.scoped_runtime import (
+from agentflow_core.cancellation import cancel_call, wait_for_call_inactive
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.migration_models import (
+    ConversationPart,
+    active_parts_filter,
+    visible_root_message_part_filter,
+)
+from agentflow_core.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_model_policy_overlay,
 )
-from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.guardrails import evaluation_store
-from framework.guardrails.constants import (
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from agentflow_core.guardrails import evaluation_store
+from agentflow_core.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GuardrailEvaluationStatus,
 )
-from framework.guardrails.execution import (
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
     evaluate_guardrails,
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.parsing import (
+from agentflow_core.guardrails.parsing import (
     GUARDRAIL_DIALOGUE_MAX_MESSAGES,
     GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS,
     guardrail_conversation_context,
 )
-from framework.guardrails.review import guardrail_replacement_metadata
-from framework.guardrails.settlement import (
+from agentflow_core.guardrails.review import guardrail_replacement_metadata
+from agentflow_core.guardrails.settlement import (
     PROMPT_BACKGROUND_EVALUATION_KEY,
     STALE_SETTLEMENT_AFTER,
     PromptGuardrailBlockOutcome,
@@ -52,14 +56,14 @@ from framework.guardrails.settlement import (
     finalize_unapplied_block,
     renew_block_application,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather, fire_and_forget
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather, fire_and_forget
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.migration_models import ScopedResourceBindingModel
-from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.plugins.contracts import ScopeRef
-from framework.scoping._scoped_storage_common import (
+from agentflow_core.database.migration_models import ScopedResourceBindingModel
+from agentflow_core.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_json_object,
@@ -18,14 +18,14 @@ from framework.scoping._scoped_storage_common import (
     validate_required_string,
     validate_scope_path,
 )
-from framework.scoping.resource_binding_writes import (
+from agentflow_core.scoping.resource_binding_writes import (
     ScopedResourceBinding,
     _binding_from_model,
     _guard_unclassified_creation_receipts,
     upsert_scoped_resource_binding_in_session,
 )
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

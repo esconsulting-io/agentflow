@@ -23,17 +23,17 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.database.outbox_contract import (
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from agentflow_core.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT, HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.outbox_service import get_registered_handlers
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.workers.outbox_handlers import (
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT, HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from agentflow_core.outbox_service import get_registered_handlers
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.workers.outbox_handlers import (
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
@@ -104,9 +104,9 @@ def _artifact_action_database(monkeypatch: pytest.MonkeyPatch, *, has_access: bo
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
     return access_checks
 
 
@@ -127,7 +127,7 @@ def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
 
 
 def test_artifact_goal_handler_names_are_registered() -> None:
-    from framework.artifacts.follow_up import (
+    from agentflow_core.artifacts.follow_up import (
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     )
@@ -165,8 +165,8 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
 
 @pytest.mark.asyncio
 async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch) -> None:
-    from framework.batch import artifact_follow_up as follow_up
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.batch import artifact_follow_up as follow_up
+    from agentflow_core.budget.providers import tenant_budget_context
 
     enqueue_follow_up = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
@@ -234,8 +234,8 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypatch) -> None:
-    from framework.batch import artifact_follow_up as follow_up
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.batch import artifact_follow_up as follow_up
+    from agentflow_core.budget.providers import tenant_budget_context
 
     enqueue_goal_progress = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
@@ -289,7 +289,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
 
 @pytest.mark.asyncio
 async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user(monkeypatch) -> None:
-    from framework.batch import artifact_follow_up as follow_up
+    from agentflow_core.batch import artifact_follow_up as follow_up
 
     enqueue_goal_progress = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
@@ -310,7 +310,7 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
 
 @pytest.mark.asyncio
 async def test_artifact_action_follow_up_handler_rejects_user_without_conversation_access(monkeypatch) -> None:
-    from framework.batch import artifact_follow_up as follow_up
+    from agentflow_core.batch import artifact_follow_up as follow_up
 
     enqueue_follow_up = AsyncMock()
     monkeypatch.setattr(follow_up, "enqueue_artifact_action_follow_up_job", enqueue_follow_up)
@@ -361,9 +361,9 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     await _validate_artifact_action_user(
         conversation_id="conv_1",
@@ -393,9 +393,9 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
         async def get_conversation_part(self, part_id: str, *, session: object):
             raise AssertionError(f"unexpected action-part lookup for inaccessible conversation: {part_id}")
 
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     with pytest.raises(PermissionError, match="cannot access"):
         await _validate_artifact_action_user(
@@ -430,9 +430,9 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
                 extra_metadata={"trigger_type": "artifact_action"},
             )
 
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
-    monkeypatch.setattr("framework.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.ConversationPartReadStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.get_database", AsyncMock(return_value=_FakeDB()))
 
     with pytest.raises(ValueError, match="does not belong"):
         await _validate_artifact_action_user(
@@ -458,7 +458,7 @@ async def test_propagates_non_primary_key_unique_violation_for_retry() -> None:
 @pytest.mark.asyncio
 async def test_absorbs_foreign_key_violation_only_when_conversation_absent(monkeypatch) -> None:
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.conversation_exists",
+        "agentflow_core.workers.outbox_handlers.conversation_exists",
         _AsyncReturn(False),
     )
     exc = _wrap_asyncpg(ForeignKeyViolationError("conversation_id fk"))
@@ -471,7 +471,7 @@ async def test_retries_foreign_key_violation_when_conversation_still_exists(monk
     """An FK error while the conversation row is present must NOT discard the
     write — a different FK or a transient gap would otherwise lose a real row."""
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.conversation_exists",
+        "agentflow_core.workers.outbox_handlers.conversation_exists",
         _AsyncReturn(True),
     )
     exc = _wrap_asyncpg(ForeignKeyViolationError("some other fk"))
@@ -500,7 +500,7 @@ async def test_complete_execution_part_handler_lets_database_reserve_seq(monkeyp
         captured.update(kwargs)
 
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.ExecutionService.complete_execution_part",
+        "agentflow_core.workers.outbox_handlers.ExecutionService.complete_execution_part",
         _complete,
     )
 
@@ -528,7 +528,7 @@ async def test_text_segment_handler_forwards_streaming_status_for_durable_begin(
         captured.update(kwargs)
 
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.ExecutionService.record_agent_text_segment",
+        "agentflow_core.workers.outbox_handlers.ExecutionService.record_agent_text_segment",
         _record,
     )
 
@@ -618,7 +618,7 @@ async def test_record_llm_usage_binds_aware_created_at(monkeypatch) -> None:
     from datetime import datetime, timedelta, timezone
 
     captured: dict[str, object] = {}
-    monkeypatch.setattr("framework.workers.outbox_handlers.get_current_tenant", lambda: "tenant")
+    monkeypatch.setattr("agentflow_core.workers.outbox_handlers.get_current_tenant", lambda: "tenant")
 
     class _InsertedRow:
         """Stands in for the RETURNING row of a successful insert."""
@@ -672,7 +672,7 @@ async def test_complete_execution_part_handler_forwards_the_executor_stamped_com
         captured.update(kwargs)
 
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.ExecutionService.complete_execution_part",
+        "agentflow_core.workers.outbox_handlers.ExecutionService.complete_execution_part",
         _complete,
     )
 
@@ -697,7 +697,7 @@ async def test_complete_execution_part_handler_tolerates_a_payload_without_a_com
         captured.update(kwargs)
 
     monkeypatch.setattr(
-        "framework.workers.outbox_handlers.ExecutionService.complete_execution_part",
+        "agentflow_core.workers.outbox_handlers.ExecutionService.complete_execution_part",
         _complete,
     )
 
@@ -709,7 +709,7 @@ async def test_complete_execution_part_handler_tolerates_a_payload_without_a_com
 @pytest.mark.asyncio
 async def test_a_failed_wake_still_dispatches_the_descendant_cancellation(monkeypatch) -> None:
     """Fails when the two post-commit steps of a failed sub-agent depend on each other, or when its wake is missing."""
-    handlers = "framework.workers.outbox_handlers"
+    handlers = "agentflow_core.workers.outbox_handlers"
     completed = SimpleNamespace(conversation_id="conv_1")
     wake = AsyncMock(side_effect=ConnectionError("wake is unavailable"))
     dispatch = AsyncMock()

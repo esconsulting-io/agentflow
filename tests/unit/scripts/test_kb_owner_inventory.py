@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from scripts import kb_owner_inventory as inventory_module
-from scripts.kb_owner_inventory import (
+from agentflow_core.scripts import kb_owner_inventory as inventory_module
+from agentflow_core.scripts.kb_owner_inventory import (
     ManifestApplyError,
     OwnerInventoryError,
     _canonical_manifest,
@@ -41,7 +41,7 @@ def test_missing_owner_is_unknown_even_for_system_or_bound_rows() -> None:
 def test_guarded_assignment_rejects_entire_manifest_before_opening_write_connections() -> None:
     from unittest.mock import Mock
 
-    from framework.plugins.registry import plugin_registry
+    from agentflow_core.plugins.registry import plugin_registry
 
     class GuardedResolver:
         async def resolve_scope_path(self, *, principal, scope):
@@ -233,8 +233,8 @@ def test_cli_loads_extension_kb_declarations_before_inventory(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from framework.content_sources.registry import LoadedExtension, extension_registry
-    from framework.extensions import AgentFlowExtension
+    from agentflow_core.content_sources.registry import LoadedExtension, extension_registry
+    from agentflow_core.extensions import AgentFlowExtension
 
     extension_kb_id = "10000000-0000-4000-8000-000000000088"
     content_root = tmp_path / "extension_content"
@@ -283,7 +283,7 @@ source:
             }
         ]
 
-    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", load_extensions)
+    monkeypatch.setattr("agentflow_core.extensions.loader.load_configured_extensions", load_extensions)
     monkeypatch.setattr(inventory_module, "_audit", audit)
     try:
         assert inventory_module.main(["--tenant", "demo_bms"]) == 0

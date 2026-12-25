@@ -6,11 +6,11 @@ from uuid import UUID
 
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import update
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from framework.agent_tool_requirements import RequiredToolError
-from framework.knowledge_errors import KnowledgeBaseQuarantinedError
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import update
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
+from agentflow_core.knowledge_errors import KnowledgeBaseQuarantinedError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = UUID("00000000-0000-4000-8000-000000000001")

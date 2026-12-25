@@ -12,7 +12,7 @@ in provider totals outside the agent breakdown. The existing aggregate DTO has o
 from its recorded names; per-event detail retains each original name. No ledger events or adjustments are rewritten.
 Conversation/tool activity still describes the actual activity owner and is not evidence that it made a provider call.
 
-`framework/database/usage_reporting.py` owns this shared read projection. It adds no I/O. Existing channel reporting
+`agentflow_core/database/usage_reporting.py` owns this shared read projection. It adds no I/O. Existing channel reporting
 resolves current bot display metadata in one authorized tenant-scoped bulk query; it does not establish agent spend
 ownership. Neither query performs a per-row lookup.
 

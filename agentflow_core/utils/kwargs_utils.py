@@ -10,7 +10,7 @@ import uuid
 
 from pydantic import BaseModel
 
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 def _validate_required_id(value: Any, field_name: str) -> str:

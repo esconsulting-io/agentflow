@@ -10,8 +10,8 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import conversation_part_queries, conversation_run_store
-from framework.database.base import (
+from agentflow_core.database import conversation_part_queries, conversation_run_store
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
@@ -19,15 +19,15 @@ from framework.database.base import (
     ConversationRunData,
     ExecutionMetricData,
 )
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_stream_signatures import pending_execution_signature
-from framework.database.execution_metric_store import conversation_metrics_query, execution_metric_to_data
-from framework.database.migration_models import ConversationRun, ExecutionMetric
-from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
-from framework.utils.db_session import session_scope
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_stream_signatures import pending_execution_signature
+from agentflow_core.database.execution_metric_store import conversation_metrics_query, execution_metric_to_data
+from agentflow_core.database.migration_models import ConversationRun, ExecutionMetric
+from agentflow_core.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 # Committed root-wake intents not yet run: they keep a conversation stream live
 # between a child's completion or message and its parent's turn.

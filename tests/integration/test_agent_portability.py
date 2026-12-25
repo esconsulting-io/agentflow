@@ -10,8 +10,9 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import (
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import (
     agent_portability as portability,
     agents,
     execution as execution_routes,
@@ -19,19 +20,18 @@ from app.endpoints import (
     prompt_blocks,
     tools,
 )
-from app.middleware.auth import get_current_principal
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_store import ConversationStore
-from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.skills.defaults import skill_id_for
-from framework.tools.tool_service import ToolService
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID
+from agentflow_core.skills.defaults import skill_id_for
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
@@ -43,8 +43,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.fixture
 async def portable_api(catalog_tenant, monkeypatch):
     async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY") as tenant:
-        from app.asgi import reasoning_not_supported_handler
-        from framework.llm.reasoning import ReasoningNotSupportedError
+        from agentflow_core.app.asgi import reasoning_not_supported_handler
+        from agentflow_core.llm.reasoning import ReasoningNotSupportedError
 
         db = await get_database()
         set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
@@ -547,7 +547,7 @@ async def test_authored_thinking_history_survives_save_reload_and_native_chat(
     fake_lab_provider,  # noqa: F811
     monkeypatch,
 ):
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.conversation_management.conversation_service import ConversationService
 
     client, owner, _actor, db = portable_api
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-context-policy-key")
@@ -628,7 +628,7 @@ async def test_authored_thinking_history_survives_save_reload_and_native_chat(
         )
 
     async with AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         for message in ("Start reasoning", "Continue reasoning"):
             response = await client.post(
                 f"/api/v1/agents/{source['id']}/chat",

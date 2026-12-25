@@ -10,9 +10,9 @@ from typing import Any
 import boto3
 from botocore.config import Config
 
-from config import environment as envvars
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.config import environment as envvars
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 _TTL_SECONDS = 30.0
 # An identity confirmed for the same frozen credential material is served for

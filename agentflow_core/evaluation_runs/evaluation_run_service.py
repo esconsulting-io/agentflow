@@ -20,23 +20,23 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
-from framework.agent_lab.evaluation_dataset_sources import (
+from agentflow_core.agent_lab.evaluation_dataset_sources import (
     DatasetQuestionSource,
     DatasetSourceChanged,
     read_dataset_question_source,
 )
-from framework.batch.job_cancellation import mark_cancelled_in_session
-from framework.batch.job_store import (
+from agentflow_core.batch.job_cancellation import mark_cancelled_in_session
+from agentflow_core.batch.job_store import (
     create_job_in_session,
     fail_queued_job_if_generation_in_session,
     find_job_by_idempotency_key,
     mark_failed_in_session,
 )
-from framework.catalog.evaluation_config_integrity import resolve_run_agent_configuration
-from framework.database._sqlstate import constraint_name
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.database.migration_models import (
+from agentflow_core.catalog.evaluation_config_integrity import resolve_run_agent_configuration
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
@@ -45,20 +45,20 @@ from framework.database.migration_models import (
     EvaluationRequestReceipt,
     EvaluationRun,
 )
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.evaluation_lab import EvaluationLabRunReference
-from framework.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
-from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
-from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
-from framework.evals.question_set_persistence import (
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference
+from agentflow_core.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
+from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
+from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
+from agentflow_core.evals.question_set_persistence import (
     EvaluationQuestionSetInput,
     create_question_set,
     create_question_sets,
     replay_question_set_create,
 )
-from framework.evals.question_sets import find_packaged_question_set
-from framework.evals.run_builder import (
+from agentflow_core.evals.question_sets import find_packaged_question_set
+from agentflow_core.evals.run_builder import (
     build_candidate_attempts,
     build_judge_attempts,
     build_question_rows,
@@ -70,29 +70,29 @@ from framework.evals.run_builder import (
     turn_rows,
     validate_run_request,
 )
-from framework.evals.run_models import (
+from agentflow_core.evals.run_models import (
     EvaluationBulkActivity,
     EvaluationBulkKind,
     EvaluationModelConfig,
     EvaluationVerdict,
 )
-from framework.evals.run_status import stored_run_status
-from framework.evaluation_runs.reports import (
+from agentflow_core.evals.run_status import stored_run_status
+from agentflow_core.evaluation_runs.reports import (
     failed_candidate_attempts,
     get_attempt_metrics,
     get_reports,
     list_runs,
     rejudge_candidate_attempts,
 )
-from framework.evaluation_runs.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_admission import JobMetadata
-from framework.plugins.budget_context import RunBudget
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.evaluation_runs.skill_preview_acceptance import SkillPreviewReplay, accept_preview, preview_plan
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.plugins.budget_context import RunBudget
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from framework.llm.providers.anthropic import AnthropicChatAdapter
-from framework.llm.providers.bedrock import BedrockChatAdapter
-from framework.llm.providers.chat import ChatAdapter
-from framework.llm.providers.openrouter import OpenRouterChatAdapter
-from framework.llm.providers.xai import XAIChatAdapter
-from framework.llm.utils import extract_provider
+from agentflow_core.llm.providers.anthropic import AnthropicChatAdapter
+from agentflow_core.llm.providers.bedrock import BedrockChatAdapter
+from agentflow_core.llm.providers.chat import ChatAdapter
+from agentflow_core.llm.providers.openrouter import OpenRouterChatAdapter
+from agentflow_core.llm.providers.xai import XAIChatAdapter
+from agentflow_core.llm.utils import extract_provider
 
 
 def chat_adapter_for_model(model: str) -> ChatAdapter:
@@ -24,7 +24,7 @@ def chat_adapter_for_model(model: str) -> ChatAdapter:
         return XAIChatAdapter()
     if provider == "openrouter":
         return OpenRouterChatAdapter()
-    from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: native chat adapters must not load the LiteLLM fallback transport
+    from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: native chat adapters must not load the LiteLLM fallback transport
         LiteLLMChatAdapter,
     )
 

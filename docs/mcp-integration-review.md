@@ -69,7 +69,7 @@ freshness boundaries. The new directory and APIs use catalog for discovered defi
 and access for the user-authorized subset; existing refresh machinery keeps its name.
 
 S3 consolidates actual code exchange, refresh, revocation, client authentication, PKCE
-URL assembly and signed tenant-state validation in `framework/oauth`. Existing
+URL assembly and signed tenant-state validation in `agentflow_core/oauth`. Existing
 family wire formats, key purposes, encrypted rows and refresh ownership fences are
 preserved. Family state tables remain separate because their transaction and
 completion lifecycles differ; a unified nullable table would retain both state

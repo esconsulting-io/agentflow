@@ -15,7 +15,7 @@ class TenantSetup:
 
 def _load_tenant_setup() -> TenantSetup:
     # Only tenant setup should load the system catalog and its extension providers.
-    return importlib.import_module("framework.bootstrap.provisioning").setup
+    return importlib.import_module("agentflow_core.bootstrap.provisioning").setup
 
 
 tenant_setup: Callable[[], TenantSetup] = _load_tenant_setup

@@ -16,10 +16,10 @@ from unittest.mock import ANY, AsyncMock, Mock
 from pydantic import BaseModel
 import pytest
 
-from framework import stored_tool_results
-from framework.agents.conversation_memory import ConversationMemoryManager, count_message_tokens
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_dispatch import (
+from agentflow_core import stored_tool_results
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager, count_message_tokens
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_dispatch import (
     _consume_runner_events,
     _exception_message,
     _incomplete_tool_result,
@@ -32,16 +32,16 @@ from framework.agents.tool_dispatch import (
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
-from framework.agents.tool_executor import ToolExecutor
-from framework.agents.tool_runners import (
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.agents.tool_runners import (
     _build_non_blocking_result,
     _emit_non_blocking_start,
     _get_call_display_metadata,
     _record_background_task,
     _sub_agent_scoped_history_known_empty,
 )
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import (
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import (
     clear_context,
     get_personalization,
     get_tools,
@@ -49,41 +49,41 @@ from framework.context.tool_context import (
     set_tenant_context,
     set_tools,
 )
-from framework.database.job_control.job_identity import async_job_id
-from framework.exceptions import ToolExecutionError
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import (
+from agentflow_core.database.job_control.job_identity import async_job_id
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     TERMINAL_OUTCOME_INCOMPLETE,
     ExecutionType,
     response_part_type_for_kind,
 )
-from framework.job_admission import background_display_config
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_context_window
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.events import (
+from agentflow_core.job_admission import background_display_config
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_context_window
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.events import (
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
 )
-from framework.models.executable import (
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
     ExecutionContext,
 )
-from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
-from framework.result_cache.sources import CachedResultSource
-from framework.stored_tool_results import sub_agent_result_for_parent
-from framework.tool_results import result_serialization
-from framework.tool_results.response_content import format_tool_response_content
-from framework.tool_results.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
-from framework.tool_results.result_serialization import completed_without_output_tool_result
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from agentflow_core.result_cache.sources import CachedResultSource
+from agentflow_core.stored_tool_results import sub_agent_result_for_parent
+from agentflow_core.tool_results import result_serialization
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.tool_results.result_bounding import STORED_RESULT_MAX_CHARS, retrieval_hint
+from agentflow_core.tool_results.result_serialization import completed_without_output_tool_result
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 def test_runner_agent_context_restores_parent_tool_catalog() -> None:
@@ -789,7 +789,7 @@ def test_is_well_formed_tool_call_rejects_malformed_calls(tool_call):
 def test_tool_result_retrieval_source_missing_is_silent(monkeypatch):
     warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(
-        "framework.agents.tool_dispatch.logger.warning",
+        "agentflow_core.agents.tool_dispatch.logger.warning",
         lambda *args, **kwargs: warnings.append((args, kwargs)),
     )
 
@@ -873,10 +873,10 @@ async def test_persist_foreground_interaction_records_visible_projection(monkeyp
         return task
 
     monkeypatch.setattr(
-        "framework.agents.tool_runners.ExecutionService.record_interaction_event",
+        "agentflow_core.agents.tool_runners.ExecutionService.record_interaction_event",
         _record_interaction_event,
     )
-    monkeypatch.setattr("framework.agents.tool_runners.fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.fire_and_forget", _fire_and_forget)
 
     executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
     context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
@@ -920,10 +920,10 @@ async def test_persist_foreground_approval_pending_heartbeat_is_transport_only(m
         return task
 
     monkeypatch.setattr(
-        "framework.agents.tool_runners.ExecutionService.record_interaction_event",
+        "agentflow_core.agents.tool_runners.ExecutionService.record_interaction_event",
         _record_interaction_event,
     )
-    monkeypatch.setattr("framework.agents.tool_runners.fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.fire_and_forget", _fire_and_forget)
 
     executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
     context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
@@ -961,10 +961,10 @@ async def test_persist_foreground_interaction_records_background_failure(monkeyp
         return task
 
     monkeypatch.setattr(
-        "framework.agents.tool_runners.ExecutionService.record_interaction_event",
+        "agentflow_core.agents.tool_runners.ExecutionService.record_interaction_event",
         _record_interaction_event,
     )
-    monkeypatch.setattr("framework.agents.tool_runners.fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.fire_and_forget", _fire_and_forget)
 
     executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
     context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
@@ -993,7 +993,7 @@ def test_persist_foreground_interaction_records_missing_seq_metric(monkeypatch):
     def _fire_and_forget(*_args, **_kwargs):  # noqa: ANN002, ANN003
         raise AssertionError("missing-seq interaction should not enqueue persistence")
 
-    monkeypatch.setattr("framework.agents.tool_runners.fire_and_forget", _fire_and_forget)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.fire_and_forget", _fire_and_forget)
 
     executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
     context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
@@ -1482,8 +1482,8 @@ async def test_tool_batch_rechecks_database_authority_before_dispatch(monkeypatc
 
     db = _RecheckDb()
     authority_check = AsyncMock(side_effect=RuntimeError("disabled during turn"))
-    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", authority_check)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.require_active_agent_tools", authority_check)
     executor = ToolExecutor(
         tool_manager=_RaceToolManager(),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -1531,9 +1531,9 @@ async def test_sub_agent_batch_rechecks_relationship_authority_before_dispatch(m
 
     db = _RecheckDb()
     relationship_check = AsyncMock(side_effect=RuntimeError("relationship disabled during turn"))
-    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(
-        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        "agentflow_core.agents.tool_executor.require_active_sub_agent_relationships",
         relationship_check,
     )
     executor = ToolExecutor(
@@ -1580,10 +1580,10 @@ async def test_blocking_tool_waits_for_start_part_persistence(monkeypatch):
         completion_persisted.set()
 
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         _start_execution_part,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
 
     class _OverlapProbeTool:
         id = "tool_overlap_probe"
@@ -1899,23 +1899,23 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
     create_job = AsyncMock()
     record_delegated_query = AsyncMock(return_value=None)
 
-    monkeypatch.setattr("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached", get_history)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
         record_delegated_query,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
-        "framework.conversation_part_store.reserve_conversation_part_seq_block",
+        "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
         AsyncMock(return_value=50_000),
     )
-    monkeypatch.setattr("framework.agents.tool_runners.get_status", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.agents.tool_runners.create_job", create_job)
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.get_status", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.create_job", create_job)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
@@ -1997,24 +1997,24 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
     recall_archival = AsyncMock(return_value=[])
     record_delegated_query = AsyncMock(return_value=None)
 
-    monkeypatch.setattr("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", get_history)
-    monkeypatch.setattr("framework.agents.tool_executor.get_user_id", lambda: "auth0|memory-owner")
-    monkeypatch.setattr("framework.memory.auto_recall.recall_archival_matches", recall_archival)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_user_id", lambda: "auth0|memory-owner")
+    monkeypatch.setattr("agentflow_core.memory.auto_recall.recall_archival_matches", recall_archival)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
         record_delegated_query,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
     monkeypatch.setattr(
-        "framework.conversation_part_store.reserve_conversation_part_seq_block",
+        "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
         AsyncMock(return_value=60_000),
     )
 
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
@@ -2219,10 +2219,10 @@ class _RaisingTool:
 async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monkeypatch):
     start_execution_part = AsyncMock(return_value=None)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         start_execution_part,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
     executor = ToolExecutor(
         tool_manager=_SingleToolManager(_TerminalResultTool(name="lookup", result={"ok": True})),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -2327,7 +2327,7 @@ async def _execute_terminal_result_tool(
         cache_calls.append(kwargs)
         return None
 
-    monkeypatch.setattr("framework.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("agentflow_core.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(_TerminalResultTool(name=tool_name, result=result)),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -2462,7 +2462,7 @@ async def test_read_kb_document_result_fits_the_real_recent_history_budget(monke
     async def _skip_cache_large_result(**_kwargs):
         return None
 
-    monkeypatch.setattr("framework.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("agentflow_core.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(  # type: ignore[arg-type]
             _TerminalResultTool(name="read_kb_document", result=source_text)
@@ -2554,18 +2554,21 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         yield SimpleNamespace(scalar=_scalar)
 
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id", _response
-    )
-    monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_response_including_replaced",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_by_call_id",
         _response,
     )
     monkeypatch.setattr(
-        "framework.first_party.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_response_including_replaced",
+        _response,
+    )
+    monkeypatch.setattr(
+        "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_responses_by_cache_id",
         _responses_by_cache_id,
     )
-    monkeypatch.setattr("framework.first_party.builtins.cached_result.tenant_session_scope", _session)
-    monkeypatch.setattr("framework.first_party.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant")
+    monkeypatch.setattr("agentflow_core.first_party.builtins.cached_result.tenant_session_scope", _session)
+    monkeypatch.setattr(
+        "agentflow_core.first_party.builtins.cached_result.resolved_tenant_name", lambda: "cache-tenant"
+    )
 
 
 @pytest.mark.asyncio
@@ -2582,16 +2585,16 @@ async def test_get_cached_result_fitting_payload_reaches_live_tool_history_compl
     def _authenticated_runtime(**kwargs):
         return build_tool_runtime_context(**{**kwargs, "agent_id": "cache-agent"})
 
-    monkeypatch.setattr("framework.agents.tool_runners.build_tool_runtime_context", _authenticated_runtime)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.build_tool_runtime_context", _authenticated_runtime)
 
     async def _skip_cache_large_result(**_kwargs):
         return None
 
-    monkeypatch.setattr("framework.first_party.builtins.cached_result.get_result_cache", lambda: _Cache())
-    monkeypatch.setattr("framework.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
-    monkeypatch.setattr("framework.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock())
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
-    from framework.first_party.builtins.cached_result import get_cached_result
+    monkeypatch.setattr("agentflow_core.first_party.builtins.cached_result.get_result_cache", lambda: _Cache())
+    monkeypatch.setattr("agentflow_core.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.ExecutionService.start_execution_part", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    from agentflow_core.first_party.builtins.cached_result import get_cached_result
 
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(get_cached_result.get()),  # type: ignore[arg-type]
@@ -2699,10 +2702,10 @@ async def test_live_sub_agent_oversized_string_is_retrievable_as_root_text(monke
             raise AssertionError("request lookup should not run when the response row exists")
 
         budget_patch.setattr(
-            "framework.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
+            "agentflow_core.first_party.builtins.cached_result.ConversationService.get_execution_request_by_call_id",
             _unexpected_request_lookup,
         )
-        from framework.first_party.builtins.cached_result import get_cached_result
+        from agentflow_core.first_party.builtins.cached_result import get_cached_result
 
         runtime = build_tool_runtime_context(
             call_id="hydrate_test",
@@ -2830,14 +2833,14 @@ async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
     )
     tool.cache = "always"
     monkeypatch.setattr(
-        "framework.agents.tool_dispatch.cache_large_result",
+        "agentflow_core.agents.tool_dispatch.cache_large_result",
         AsyncMock(return_value={"summary": "cached", "cache_id": "cache_1"}),
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -2876,9 +2879,9 @@ async def test_cached_summary_trace_labels_completeness(monkeypatch):
         return 1_000_000, 1_000_000 + 65536
 
     # A persisting tool context reserves its own seq block before it runs.
-    monkeypatch.setattr("framework.agents.tool_runners.reserve_owned_seq_block", _reserve_tool_seq_block)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.reserve_owned_seq_block", _reserve_tool_seq_block)
     monkeypatch.setattr(
-        "framework.agents.tool_dispatch.cache_large_result",
+        "agentflow_core.agents.tool_dispatch.cache_large_result",
         AsyncMock(
             return_value={
                 "summary": {"total": 1},
@@ -2888,10 +2891,10 @@ async def test_cached_summary_trace_labels_completeness(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -2926,14 +2929,14 @@ async def test_cache_optimization_failure_cannot_turn_successful_tool_into_failu
     )
     tool.cache = "always"
     monkeypatch.setattr(
-        "framework.agents.tool_dispatch.cache_large_result",
+        "agentflow_core.agents.tool_dispatch.cache_large_result",
         AsyncMock(side_effect=RuntimeError("summarizer registry unavailable")),
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -2978,7 +2981,7 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
     assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
     assert "Traceback" not in tool_messages[0]["content"]
     assert executor.captured_batch.tool_results["call_1"]["success"] is False
-    from framework.streaming.event_json import event_to_public_dict
+    from agentflow_core.streaming.event_json import event_to_public_dict
 
     public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
     assert len(public_errors) == 1
@@ -3028,7 +3031,7 @@ async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
     }
     assert "provider_token" not in decoded["details"]
 
-    from framework.streaming.event_json import event_to_public_dict
+    from agentflow_core.streaming.event_json import event_to_public_dict
 
     public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
     assert len(public_errors) == 1
@@ -3050,7 +3053,7 @@ async def test_terminal_error_event_with_extra_fields_remains_failure(monkeypatc
         "error_type": "RemoteServiceError",
         "details": {"request_id": "req_123"},
     }
-    monkeypatch.setattr("framework.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("agentflow_core.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(_TerminalErrorPayloadTool(name="enriched_error", result=payload)),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -3077,7 +3080,7 @@ async def test_terminal_error_with_none_result_records_incomplete_error(monkeypa
         cache_calls.append(kwargs)
         return None
 
-    monkeypatch.setattr("framework.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
+    monkeypatch.setattr("agentflow_core.agents.tool_dispatch.cache_large_result", _skip_cache_large_result)
     executor = _CapturingToolExecutor(
         tool_manager=_SingleToolManager(_TerminalNoneErrorTool(name="empty_error")),  # type: ignore[arg-type]
         memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
@@ -3245,10 +3248,10 @@ async def test_exec_error_persists_error_message_not_repr(monkeypatch):
         captured["error_info"] = payload.get("error_info")
 
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         _start_execution_part,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", _enqueue_outbox)
 
     class _ErrorEventTool:
         id = "tool_error_result"

@@ -6,13 +6,13 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.context import tool_context
-from framework.database import connection
-from framework.database.connection import tenant_session_scope
-from framework.database.migration_models import visible_root_message_sql
-from framework.execution.oauth_continuation import _OAuthContinuationAuthority
-from framework.integrations.action_completion import integration_follow_up_call_id
-from framework.integrations.action_requests import parse_action_request_id
+from agentflow_core.context import tool_context
+from agentflow_core.database import connection
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.migration_models import visible_root_message_sql
+from agentflow_core.execution.oauth_continuation import _OAuthContinuationAuthority
+from agentflow_core.integrations.action_completion import integration_follow_up_call_id
+from agentflow_core.integrations.action_requests import parse_action_request_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

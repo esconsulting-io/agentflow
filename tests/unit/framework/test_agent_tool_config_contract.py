@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
 
 
 class _Rows:

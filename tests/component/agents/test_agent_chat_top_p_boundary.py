@@ -14,15 +14,15 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from framework.agents.agent import Agent
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.agents.agent import Agent
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
@@ -69,8 +69,8 @@ async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsu
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
         with (
             patch.object(service, "create_response", wraps=service.create_response) as agent_request,
-            patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=client),
-            patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
+            patch("agentflow_core.llm.providers.litellm_transport.shared_request_client", return_value=client),
+            patch("agentflow_core.llm.providers.chat.get_shared_http_client", return_value=client),
             in_memory_tenant_llm(
                 credentials=ResolvedLiteLLMCredentials(
                     params={"api_key": "native-test-key"},
@@ -79,11 +79,13 @@ async def test_agent_chat_omits_top_p_when_unavailable_choice_falls_back_to_unsu
                 )
             ),
             patch(
-                "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
+                "agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
                 new=AsyncMock(return_value=None),
             ),
-            patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
+            patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+            patch(
+                "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
+            ),
         ):
             async for _event, _payload in agent.chat(
                 **model_turn_inputs(

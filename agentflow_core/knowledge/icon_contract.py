@@ -1,6 +1,6 @@
 """Knowledge-base selections: a supported built-in key or tenant asset UUID."""
 
-from framework.icons.contracts import is_icon_asset_id
+from agentflow_core.icons.contracts import is_icon_asset_id
 
 KB_UI_ICON_KEYS = frozenset(
     {

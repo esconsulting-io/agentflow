@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 import pytest
 
-from framework.security.jwks import AsyncJwksCache
+from agentflow_core.security.jwks import AsyncJwksCache
 
 
 def _key_set(*pairs):

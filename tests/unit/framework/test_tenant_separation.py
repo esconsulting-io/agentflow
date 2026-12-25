@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.tools.tenant_registry import TenantToolRegistry
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.tools.tenant_registry import TenantToolRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -50,11 +50,11 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
     @pytest.fixture(autouse=True)
     def agent_store(self, monkeypatch):
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentCatalogStore", lambda db: db)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.AgentCatalogStore", lambda db: db)
 
     @pytest.fixture
     def registry(self):
-        from framework.bootstrap.database_registry import DatabaseBackedRegistry
+        from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
 
         return DatabaseBackedRegistry()
 
@@ -68,7 +68,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.protected_behavior("security-0454")
     async def test_agent_cache_isolated_between_tenants(self, registry, mock_db):  # noqa: ARG002
         """Agents cached for tenant A must not be visible from tenant B's context."""
-        from framework.bootstrap.tenant_bootstrap import BootstrapResult
+        from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult
 
         agent_a = _make_mock_agent("AgentA", "id-a")
         agent_b = _make_mock_agent("AgentB", "id-b")
@@ -92,10 +92,10 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return agent_b
 
         with (
-            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
-            patch("framework.bootstrap.database_registry.AgentFactory") as mock_factory,
+            patch("agentflow_core.bootstrap.database_registry.get_database", fake_get_database),
+            patch("agentflow_core.bootstrap.database_registry.AgentFactory") as mock_factory,
             patch(
-                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 new_callable=AsyncMock,
                 return_value=BootstrapResult(),
             ),
@@ -104,28 +104,34 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
             # Initialize and cache an agent as tenant_a
             call_count["tenant"] = "tenant_a"
-            with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+            with patch(
+                "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"
+            ):
                 await registry._ensure_tenant_initialized()
                 result_a = await registry.get_agent_by_id("id-a")
                 assert result_a is agent_a
 
             # Switch to tenant_b — agent from tenant_a should NOT be in cache
             call_count["tenant"] = "tenant_b"
-            with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_b"):
+            with patch(
+                "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_b"
+            ):
                 await registry._ensure_tenant_initialized()
                 assert "id-a" not in registry._cache.get("tenant_b", {})
 
     @pytest.mark.protected_behavior("security-0459")
     async def test_managed_catalog_recovers_after_provisioning_without_runtime_writes(self, registry, monkeypatch):
-        from framework.agent_registry_errors import TenantRegistryUnavailable
+        from agentflow_core.agent_registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
         db.list_agent_identities.return_value = []
         bootstrap = AsyncMock(side_effect=AssertionError("requests cannot write the managed catalog"))
-        monkeypatch.setattr("framework.bootstrap.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
-        monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
 
         with pytest.raises(TenantRegistryUnavailable, match="Tenant catalog is missing active"):
             await registry.ensure_tenant_ready()
@@ -144,8 +150,8 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.protected_behavior("security-0460")
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
-        from framework.agent_registry_errors import TenantRegistryUnavailable
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
+        from agentflow_core.agent_registry_errors import TenantRegistryUnavailable
+        from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])
@@ -155,10 +161,10 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
-            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("agentflow_core.bootstrap.database_registry.get_database", fake_get_database),
+            patch("agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
-                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
             ),
             pytest.raises(TenantRegistryUnavailable) as exc_info,
@@ -173,7 +179,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
     @pytest.mark.protected_behavior("security-0455")
     async def test_deferred_tenant_bootstrap_retries_after_registry_cache_population(self, registry):
-        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+        from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])
@@ -183,9 +189,9 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
-            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
-            patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
+            patch("agentflow_core.bootstrap.database_registry.get_database", fake_get_database),
+            patch("agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap),
         ):
             with pytest.raises(TenantBootstrapDeferred):
                 await registry._ensure_tenant_initialized()
@@ -208,7 +214,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
     @pytest.mark.protected_behavior("security-0461")
     async def test_tenant_bootstrap_unexpected_error_propagates(self, registry):
         """Unexpected bootstrap failures must not be downgraded to a partial registry init."""
-        from framework.agent_registry_errors import TenantRegistryUnavailable
+        from agentflow_core.agent_registry_errors import TenantRegistryUnavailable
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])
@@ -218,10 +224,10 @@ class TestDatabaseBackedRegistryTenantIsolation:
             return db
 
         with (
-            patch("framework.bootstrap.database_registry.get_database", fake_get_database),
-            patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("agentflow_core.bootstrap.database_registry.get_database", fake_get_database),
+            patch("agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"),
             patch(
-                "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+                "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
                 AsyncMock(side_effect=bootstrap_error),
             ),
             pytest.raises(TenantRegistryUnavailable) as exc_info,
@@ -244,7 +250,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "id-a"}
         registry._name_to_id_cache["tenant_b"] = {"AgentB": "id-b"}
 
-        with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+        with patch("agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache()
 
         assert "tenant_a" not in registry._cache
@@ -258,7 +264,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
         registry._cache["tenant_a"] = {"x-id": agent_mock, "other-id": agent_mock}
         registry._name_to_id_cache["tenant_a"] = {"AgentA": "x-id", "OtherAgent": "other-id"}
 
-        with patch("framework.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
+        with patch("agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", return_value="tenant_a"):
             await registry.invalidate_cache("x-id")
 
         assert "x-id" not in registry._cache["tenant_a"]
@@ -300,10 +306,10 @@ class TestTenantToolState:
             return SimpleNamespace(failed_modules={"example": "unavailable"})
 
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_tools.AgentFactory.ensure_implementations_registered",
+            "agentflow_core.bootstrap.tenant_tools.AgentFactory.ensure_implementations_registered",
             lambda: events.append("register"),
         )
-        monkeypatch.setattr("framework.tools.tenant_registry.import_tool_modules", discover)
+        monkeypatch.setattr("agentflow_core.tools.tenant_registry.import_tool_modules", discover)
         state = create_tenant_tool_state()
         assert events == []
         assert await state.sync_system_tools_to_db(object(), raise_on_error=False) == 0
@@ -312,7 +318,7 @@ class TestTenantToolState:
     @pytest.fixture(autouse=True)
     def _stub_tool_discovery(self, monkeypatch):
         monkeypatch.setattr(
-            "framework.tools.discovery.import_tool_modules",
+            "agentflow_core.tools.discovery.import_tool_modules",
             lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
         )
 
@@ -414,7 +420,7 @@ class TestTenantToolState:
             }
 
         monkeypatch.setattr(
-            "framework.tools.tenant_registry.get_active_agent_tool_assignments",
+            "agentflow_core.tools.tenant_registry.get_active_agent_tool_assignments",
             fake_get_active_agent_tool_assignments,
         )
 
@@ -446,10 +452,10 @@ class TestTenantToolState:
         async def fake_list_tools(**_kwargs):
             return []
 
-        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
+        monkeypatch.setattr("agentflow_core.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
 
-        from framework.tools.tool_service import ToolService
+        from agentflow_core.tools.tool_service import ToolService
 
         monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
 
@@ -462,7 +468,7 @@ class TestTenantToolState:
 
     @pytest.mark.protected_behavior("security-0481")
     async def test_managed_catalog_loads_saved_tool_assignments_without_sync(self, tool_state, monkeypatch):
-        from framework.tools.tool_service import ToolService
+        from agentflow_core.tools.tool_service import ToolService
 
         db = SimpleNamespace(async_session_factory=object())
         sync = AsyncMock(side_effect=AssertionError("a cold tool read cannot write the managed catalog"))
@@ -473,9 +479,9 @@ class TestTenantToolState:
                 )
             }
         )
-        monkeypatch.setattr("framework.tools.tenant_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
-        monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=db))
-        monkeypatch.setattr("framework.tools.tenant_registry.get_active_agent_tool_assignments", assignments)
+        monkeypatch.setattr("agentflow_core.tools.tenant_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("agentflow_core.database.connection.get_database", AsyncMock(return_value=db))
+        monkeypatch.setattr("agentflow_core.tools.tenant_registry.get_active_agent_tool_assignments", assignments)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", sync)
         monkeypatch.setattr(ToolService, "list_tools", AsyncMock(return_value=[]))
 
@@ -502,10 +508,10 @@ class TestTenantToolState:
         async def fake_list_tools(**_kwargs):
             return []
 
-        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
+        monkeypatch.setattr("agentflow_core.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_system_tools_to_db", unexpected_sync)
 
-        from framework.tools.tool_service import ToolService
+        from agentflow_core.tools.tool_service import ToolService
 
         monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
 
@@ -557,7 +563,7 @@ class TestTenantToolState:
     @pytest.mark.protected_behavior("security-0477")
     async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state, monkeypatch):
         """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
-        from framework.tools.registry import tool_registry
+        from agentflow_core.tools.registry import tool_registry
 
         class _Session:
             async def __aenter__(self):
@@ -576,7 +582,7 @@ class TestTenantToolState:
             def async_session_factory(self):
                 return _Session()
 
-        from framework.extensions.contributions import extension_contribution_registry
+        from agentflow_core.extensions.contributions import extension_contribution_registry
 
         monkeypatch.setattr(
             extension_contribution_registry,
@@ -604,7 +610,7 @@ class TestGlobalToolRegistryTenantState:
 
     @pytest.fixture
     def tool_registry(self):
-        from framework.tools.registry import GlobalToolRegistry
+        from agentflow_core.tools.registry import GlobalToolRegistry
 
         return GlobalToolRegistry()
 
@@ -618,14 +624,14 @@ class TestGlobalToolRegistryTenantState:
             return db
 
         with (
-            patch("framework.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_a"),
-            patch("framework.database.connection.get_database", fake_get_database),
+            patch("agentflow_core.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_a"),
+            patch("agentflow_core.database.connection.get_database", fake_get_database),
         ):
             state_a = await TenantToolRegistry(tool_registry, create_tenant_tool_state).get_tenant_state()
 
         with (
-            patch("framework.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_b"),
-            patch("framework.database.connection.get_database", fake_get_database),
+            patch("agentflow_core.tools.tenant_registry.require_resolved_tenant_name", return_value="tenant_b"),
+            patch("agentflow_core.database.connection.get_database", fake_get_database),
         ):
             state_b = await TenantToolRegistry(tool_registry, create_tenant_tool_state).get_tenant_state()
 
@@ -635,11 +641,11 @@ class TestGlobalToolRegistryTenantState:
 
     @pytest.mark.protected_behavior("security-0466")
     async def test_managed_catalog_only_allows_explicit_tool_sync(self, tool_registry, monkeypatch):
-        from framework.tools.tenant_registry import TenantToolState
+        from agentflow_core.tools.tenant_registry import TenantToolState
 
         db = object()
         sync = AsyncMock(return_value=2)
-        monkeypatch.setattr("framework.tools.tenant_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+        monkeypatch.setattr("agentflow_core.tools.tenant_registry.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
         monkeypatch.setattr(TenantToolState, "sync_system_tools_to_db", sync)
         monkeypatch.setenv("TENANT", "tenant_a")
 
@@ -664,7 +670,7 @@ class TestGlobalToolRegistryTenantState:
         tool_registry._tenant_states["tenant_a"] = state_a
         tool_registry._tenant_states["tenant_b"] = state_b
 
-        with patch("framework.tools.registry.require_resolved_tenant_name", return_value="tenant_a"):
+        with patch("agentflow_core.tools.registry.require_resolved_tenant_name", return_value="tenant_a"):
             tool_registry.invalidate_tenant_state()
 
         assert "tenant_a" not in tool_registry._tenant_states
@@ -702,7 +708,7 @@ class TestKnowledgeBaseTenantIsolation:
     @pytest.fixture(autouse=True)
     def clean_kb_registry(self):
         """Clear kb_registry storage before/after each test."""
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry._registry.by_id.clear()
         kb_registry._registry.name_to_id.clear()
@@ -721,20 +727,20 @@ class TestKnowledgeBaseTenantIsolation:
     @pytest.mark.protected_behavior("security-0469")
     async def test_register_scoped_to_tenant(self):
         """KBs registered under tenant A are not visible from tenant B."""
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_a = self._make_mock_kb("docs", "kb-a")
         kb_b = self._make_mock_kb("docs", "kb-b")
 
         with patch(
-            "framework.knowledge.kb_registry.require_resolved_tenant_name",
+            "agentflow_core.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             await kb_registry.register(kb_a, auto_initialize=False)
             assert kb_registry.get("docs") is kb_a
 
         with patch(
-            "framework.knowledge.kb_registry.require_resolved_tenant_name",
+            "agentflow_core.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_b",
         ):
             assert kb_registry.get("docs") is None
@@ -743,14 +749,14 @@ class TestKnowledgeBaseTenantIsolation:
             assert kb_registry.get("docs") is kb_b
 
         with patch(
-            "framework.knowledge.kb_registry.require_resolved_tenant_name",
+            "agentflow_core.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             assert kb_registry.get("docs") is kb_a
 
     @pytest.mark.protected_behavior("security-0468")
     def test_clear_scoped_to_tenant(self):
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry._registry.by_id["tenant_a"] = {"kb-a": Mock()}
         kb_registry._registry.by_id["tenant_b"] = {"kb-b": Mock()}
@@ -758,7 +764,7 @@ class TestKnowledgeBaseTenantIsolation:
         kb_registry._registry.name_to_id["tenant_b"] = {"B": "kb-b"}
 
         with patch(
-            "framework.knowledge.kb_registry.require_resolved_tenant_name",
+            "agentflow_core.knowledge.kb_registry.require_resolved_tenant_name",
             return_value="tenant_a",
         ):
             kb_registry.clear()
@@ -769,7 +775,7 @@ class TestKnowledgeBaseTenantIsolation:
 
     @pytest.mark.protected_behavior("security-0467")
     def test_clear_global(self):
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry._registry.by_id["tenant_a"] = {"kb-a": Mock()}
         kb_registry._registry.by_id["tenant_b"] = {"kb-b": Mock()}
@@ -790,18 +796,18 @@ class TestTenantAgnosticStartup:
     @pytest.mark.protected_behavior("security-0472")
     async def test_startup_without_tenant_succeeds(self):
         """App should start without TENANT env var — no DB, no pre-warming."""
-        from framework.bootstrap.startup import Application
+        from agentflow_core.bootstrap.startup import Application
 
         app = Application()
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("framework.bootstrap.startup.log_content_summary"),
+            patch("agentflow_core.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
+            patch("agentflow_core.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agentflow_core.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
-            patch("framework.bootstrap.startup.validate_composition"),
+            patch("agentflow_core.bootstrap.startup.validate_composition"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -814,7 +820,7 @@ class TestTenantAgnosticStartup:
     @pytest.mark.protected_behavior("security-0471")
     async def test_startup_fails_when_configured_startup_tenant_is_unready(self):
         """A configured startup tenant is required, so prewarm failure must fail startup."""
-        from framework.bootstrap.startup import Application
+        from agentflow_core.bootstrap.startup import Application
 
         app = Application()
 
@@ -830,11 +836,11 @@ class TestTenantAgnosticStartup:
                 },
                 clear=True,
             ),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("framework.bootstrap.startup.log_content_summary"),
+            patch("agentflow_core.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agentflow_core.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
-            patch("framework.bootstrap.startup.validate_composition"),
+            patch("agentflow_core.bootstrap.startup.validate_composition"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -855,7 +861,7 @@ class TestTenantAgnosticStartup:
     async def test_startup_calls_content_validator_after_agent_registration(self):
         """Phase 1 must register agent implementations BEFORE composition validation,
         otherwise every content target would be an unknown agent."""
-        from framework.bootstrap.startup import Application
+        from agentflow_core.bootstrap.startup import Application
 
         app = Application()
         call_order: list[str] = []
@@ -868,12 +874,12 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
-            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
-            patch("framework.bootstrap.startup.log_content_summary"),
+            patch("agentflow_core.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
+            patch("agentflow_core.bootstrap.startup.AgentFactory") as mock_factory,
+            patch("agentflow_core.bootstrap.startup.log_content_summary"),
             patch.object(app, "_create_litellm_service"),
             patch.object(app, "_load_code_definitions"),
-            patch("framework.bootstrap.startup.validate_composition", side_effect=_track_validate),
+            patch("agentflow_core.bootstrap.startup.validate_composition", side_effect=_track_validate),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -896,17 +902,17 @@ class TestConfiguredStandaloneTenantLifecycle:
     async def test_standalone_and_bound_context_share_tenant_caches_without_cross_tenant_state(
         self, monkeypatch, configuration
     ):
-        from framework.bootstrap.database_registry import DatabaseBackedRegistry
-        from framework.database.connection import (
+        from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+        from agentflow_core.database.connection import (
             _tenant_database_registry,
             get_current_tenant,
             get_database,
             set_current_tenant,
             tenant_context,
         )
-        from framework.knowledge import kb_registry
-        from framework.tools.registry import GlobalToolRegistry
-        from framework.tools.tenant_registry import TenantToolState
+        from agentflow_core.knowledge import kb_registry
+        from agentflow_core.tools.registry import GlobalToolRegistry
+        from agentflow_core.tools.tenant_registry import TenantToolState
 
         previous = get_current_tenant()
         set_current_tenant(None)
@@ -963,16 +969,16 @@ class TestConfiguredStandaloneTenantLifecycle:
 
     @pytest.mark.protected_behavior("security-0453")
     async def test_unconfigured_tenant_fails_before_database_cache_or_kb_initialization(self, monkeypatch):
-        from framework.bootstrap.database_registry import DatabaseBackedRegistry
-        from framework.database.connection import (
+        from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+        from agentflow_core.database.connection import (
             _tenant_database_registry,
             get_current_tenant,
             get_database,
             set_current_tenant,
         )
-        from framework.knowledge import kb_registry
-        from framework.tools.registry import GlobalToolRegistry
-        from framework.tools.tenant_registry import TenantToolState
+        from agentflow_core.knowledge import kb_registry
+        from agentflow_core.tools.registry import GlobalToolRegistry
+        from agentflow_core.tools.tenant_registry import TenantToolState
 
         previous = get_current_tenant()
         set_current_tenant(None)

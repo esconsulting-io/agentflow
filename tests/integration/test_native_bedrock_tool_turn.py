@@ -14,9 +14,9 @@ import httpx
 from httpx import AsyncClient
 import pytest
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.conversation_store import ConversationStore
-from framework.tools.tool_service import ToolService
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
@@ -49,10 +49,10 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
     client, owner, _actor, db = portable_api
     monkeypatch.setenv("AWS_REGION_NAME", "us-east-1")
     monkeypatch.setattr(
-        "framework.tenant_models.model_settings.platform_aws_credentials_available", lambda _region: True
+        "agentflow_core.tenant_models.model_settings.platform_aws_credentials_available", lambda _region: True
     )
     monkeypatch.setattr(
-        "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
+        "agentflow_core.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
         lambda region: {
             "auth_mode": "aws_default_chain",
             "aws_region": region,
@@ -106,7 +106,7 @@ async def test_a_tool_call_without_arguments_is_answered_and_the_turn_replies(
         )
 
     async with AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         response = await client.post(
             f"/api/v1/agents/{agent['id']}/chat",
             json={

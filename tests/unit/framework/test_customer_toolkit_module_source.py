@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.tools.sandbox import module_source
+from agentflow_core.tools.sandbox import module_source
 
 
 @pytest.fixture(autouse=True)

@@ -12,29 +12,29 @@ from fastapi.encoders import jsonable_encoder
 import jwt
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
-from config.settings import settings as config_settings
-from framework.budget import BudgetContext
-from framework.budget.contributed_context import resolve_budget_context
-from framework.database.connection import get_database, tenant_context, validate_tenant_name
-from framework.execution.runtime_scope_keys import policy_digest, resource_keys_for_payload
-from framework.execution.runtime_session_tokens import (
+from agentflow_core.budget import BudgetContext
+from agentflow_core.budget.contributed_context import resolve_budget_context
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.database.connection import get_database, tenant_context, validate_tenant_name
+from agentflow_core.execution.runtime_scope_keys import policy_digest, resource_keys_for_payload
+from agentflow_core.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     RuntimeSessionError,
     runtime_session_audiences,
     runtime_session_issuers,
     runtime_session_secret,
 )
-from framework.execution.runtime_sessions import (
+from agentflow_core.execution.runtime_sessions import (
     RuntimeSessionSnapshot,
     issue_runtime_snapshot_in_session,
     runtime_principal_key,
 )
-from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
-from framework.identity.plugin_adapter import plugin_principal_type, principal_kind_from_plugin_type
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import (
+from agentflow_core.execution.scoped_runtime import validate_runtime_effective_config
+from agentflow_core.identity.display import ProfileObservation, extract_standard_profile_name, record_profiles
+from agentflow_core.identity.plugin_adapter import plugin_principal_type, principal_kind_from_plugin_type
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopePath,
@@ -42,15 +42,15 @@ from framework.plugins.contracts import (
     TenantMapping,
     ValidatedScopePathResolver,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.scoping.scoped_config_effective_service import (
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.security.redaction import exception_log_data, exception_type_names
-from framework.utils.json_types import JsonObject
-from framework.utils.principal_ref import PrincipalRef
-from framework.utils.validation import is_exact_str
+from agentflow_core.security.redaction import exception_log_data, exception_type_names
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 DEFAULT_RUNTIME_SESSION_SCOPES = ("agentflow:conversations", "agentflow:agent:chat")

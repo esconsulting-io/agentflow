@@ -17,11 +17,11 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.artifacts.defaults import artifact_id_for
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
-from framework.database.connection import get_database
-from framework.extensions.contributions import extension_contribution_registry
+from agentflow_core.artifacts.defaults import artifact_id_for
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+from agentflow_core.database.connection import get_database
+from agentflow_core.extensions.contributions import extension_contribution_registry
 
 pytestmark = [
     pytest.mark.integration,

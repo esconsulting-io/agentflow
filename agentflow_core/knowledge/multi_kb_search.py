@@ -11,52 +11,52 @@ from dataclasses import dataclass
 import time
 from typing import Any, Literal, cast
 
-from framework.citations.citation_locator import (
+from agentflow_core.citations.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     explicit_chunk_index,
 )
-from framework.citations.document_source import (
+from agentflow_core.citations.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )
-from framework.citations.kb_search_model_view import chunk_section
-from framework.context.tool_context import get_auth_principal
-from framework.execution.scoped_runtime import (
+from agentflow_core.citations.kb_search_model_view import chunk_section
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
     runtime_managed_file_is_enabled,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.base import Document
-from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.mixins.context_expansion import expand_final_results
-from framework.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
-from framework.knowledge.mixins.scoring import apply_freshness_boost
-from framework.knowledge.query_processing import search_queries
-from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Reranker
-from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.knowledge.search_models import SearchParams, SearchType
-from framework.knowledge.vectordb.pgvector_db import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.constants import RERANKER_EXPANSION_FACTOR
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.mixins.context_expansion import expand_final_results
+from agentflow_core.knowledge.mixins.result_fusion import maximal_marginal_relevance, reciprocal_rank_fusion
+from agentflow_core.knowledge.mixins.scoring import apply_freshness_boost
+from agentflow_core.knowledge.query_processing import search_queries
+from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker as Reranker
+from agentflow_core.knowledge.search_contract import build_search_contract_metadata
+from agentflow_core.knowledge.search_models import SearchParams, SearchType
+from agentflow_core.knowledge.vectordb.pgvector_db import (
     ChunkSearchTarget,
     fetch_chunk_embeddings,
     fetch_neighbor_chunks_across_kbs,
     search_chunks,
 )
-from framework.knowledge_errors import SearchError
-from framework.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import (
+from agentflow_core.knowledge_errors import SearchError
+from agentflow_core.llm.embedding_dimensions import EmbeddingDimensionError, require_storable_dimension
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.observability.metrics import MetricsClient
-from framework.observability.tracing import start_span
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.observability.tracing import start_span
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 

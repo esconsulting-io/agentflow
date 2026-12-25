@@ -17,54 +17,54 @@ from types import MappingProxyType
 from typing import Any, Literal, TypedDict
 import uuid
 
-from framework.budget import provider_dispatch_attempt as dispatch_attempts
-from framework.budget.errors import BudgetEnforcementUnavailable
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.context.child_notice import render_child_notice_message
-from framework.context.message_roles import (
+from agentflow_core.budget import provider_dispatch_attempt as dispatch_attempts
+from agentflow_core.budget.errors import BudgetEnforcementUnavailable
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.context.child_notice import render_child_notice_message
+from agentflow_core.context.message_roles import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     INJECTED_CONTINUATION_KEY,
     PENDING_ARTIFACT_CORRECTION_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
 )
-from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.database.connection import require_matching_tenant_identity
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm import counter_redis
-from framework.llm._prompt_cache import emitted_cache_write_ttl
-from framework.llm.billing import (
+from agentflow_core.context.tool_context import get_auth_principal, get_tenant_id
+from agentflow_core.database.connection import require_matching_tenant_identity
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.llm import counter_redis
+from agentflow_core.llm._prompt_cache import emitted_cache_write_ttl
+from agentflow_core.llm.billing import (
     provider_charge_plan as charge_plans,
     usage_recording,
 )
-from framework.llm.billing.bedrock_billing_dimensions import (
+from agentflow_core.llm.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_billing_dimensions,
 )
-from framework.llm.billing.errors import (
+from agentflow_core.llm.billing.errors import (
     LLMUsageAccountingError,
     ProviderChargeUnknownError,
 )
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_receipts import (
     ProviderCostReceipt,
     provider_for_model,
 )
-from framework.llm.billing.provider_usage_recording import record_raw_chat_completion_usage
-from framework.llm.llm_clock import llm_clock
-from framework.llm.message_content import prepare_message_content
-from framework.llm.model_registry import (
+from agentflow_core.llm.billing.provider_usage_recording import record_raw_chat_completion_usage
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.message_content import prepare_message_content
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_model_provider,
     get_model_spec,
     temperature_range_error,
 )
-from framework.llm.provider_request_ledger import ProviderRequestLedger
-from framework.llm.providers.gemini import (
+from agentflow_core.llm.provider_request_ledger import ProviderRequestLedger
+from agentflow_core.llm.providers.gemini import (
     decode_gemini_history_ids,
     tool_calls_without_thought_signatures,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     ReasoningDecision,
     ReasoningNotSupportedError,
@@ -75,26 +75,26 @@ from framework.llm.reasoning import (
     reasoning_tools_digest,
     resolve_reasoning,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_resolution import (
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_resolution import (
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,
     resolve_tenant_model,
 )
-from framework.llm.utils import extract_provider
-from framework.model_requests.message_metadata import (
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.model_requests.message_metadata import (
     MESSAGE_PROVENANCE_KEYS,
     NATIVE_COMPACTION_KEY,
     REASONING_PROVENANCE_KEY,
 )
-from framework.model_requests.provider_request import provider_reasoning_effort
-from framework.observability import llmobs, metrics
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.lru_cache import LruCache
-from framework.utils.rate_limit import increment_window_counter
+from agentflow_core.model_requests.provider_request import provider_reasoning_effort
+from agentflow_core.observability import llmobs, metrics
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID, OPENROUTER_PROVIDER_ID
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.lru_cache import LruCache
+from agentflow_core.utils.rate_limit import increment_window_counter
 
 logger = get_logger()
 

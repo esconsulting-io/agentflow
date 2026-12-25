@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from alembic import command
 
-from framework.database.migration_plan import (
+from agentflow_core.database.migration_plan import (
     ExtensionMigrationError,
     MigrationPlan,
     MigrationTarget,

@@ -21,25 +21,25 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event, text
 
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import SYSTEM_CHAT_ORIGIN_TYPE
-from framework.first_party.builtins.read_conversation import read_conversation
-from framework.first_party.builtins.search_current_conversation import search_current_conversation
-from framework.first_party.builtins.search_past_conversations import search_past_conversations
-from framework.memory.auto_recall import auto_recall_conversations
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import Event, EventType
-from framework.models.settings_patch import SettingsPatch
-from framework.settings.settings_service import SettingsService
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.conversation_records import RECALL_RECORDS_PREFACE, format_conversation_recall
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import SYSTEM_CHAT_ORIGIN_TYPE
+from agentflow_core.first_party.builtins.read_conversation import read_conversation
+from agentflow_core.first_party.builtins.search_current_conversation import search_current_conversation
+from agentflow_core.first_party.builtins.search_past_conversations import search_past_conversations
+from agentflow_core.memory.auto_recall import auto_recall_conversations
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings.settings_service import SettingsService
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant

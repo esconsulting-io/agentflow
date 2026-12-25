@@ -13,15 +13,15 @@ from uuid import UUID, uuid4
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 import sqlalchemy as sa
 
-from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.database.job_control.job_claim import current_job_claim
-from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
-from framework.database.migration_models import KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.domain_errors import SourceGenerationConflict
-from framework.storage.errors import S3PurgeIncomplete
-from framework.storage.slide_asset_keys import slide_asset_original_key
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.db_session import session_scope
+from agentflow_core.database.connection import get_current_tenant, get_database, tenant_context
+from agentflow_core.database.job_control.job_claim import current_job_claim
+from agentflow_core.database.job_control.job_claim_fence import fence_active_job_claim_in_session
+from agentflow_core.database.migration_models import KnowledgeBaseModel, KnowledgeBaseStorageWrite
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.storage.errors import S3PurgeIncomplete
+from agentflow_core.storage.slide_asset_keys import slide_asset_original_key
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.db_session import session_scope
 
 
 class _ProcessIdentity:

@@ -8,8 +8,8 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
-from framework.database.connection import get_database
-from scripts import audit_workload_readiness as audit
+from agentflow_core.database.connection import get_database
+from agentflow_core.scripts import audit_workload_readiness as audit
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

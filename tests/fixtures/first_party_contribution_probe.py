@@ -7,12 +7,12 @@ import sys
 from tempfile import TemporaryDirectory
 from types import ModuleType
 
-from framework import content_paths
-from framework.agents.agent_factory import AgentFactory
-from framework.artifacts import defaults as artifacts
-from framework.content_sources.registry import extension_registry
-from framework.extensions.loader import load_extensions
-from framework.skills import defaults as skills
+from agentflow_core import content_paths
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.artifacts import defaults as artifacts
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.extensions.loader import load_extensions
+from agentflow_core.skills import defaults as skills
 
 
 def probe(mode: str) -> dict:
@@ -22,21 +22,23 @@ def probe(mode: str) -> dict:
             content_paths._first_party_content_roots = lambda *_args: ()
             artifacts.default_artifacts_root = lambda: Path(empty)
             skills.default_skills_root = lambda: Path(empty)
-            load_extensions(["framework.first_party.brand", "framework.first_party.model_council"])
+            load_extensions(["agentflow_core.first_party.brand", "agentflow_core.first_party.model_council"])
         else:
             if mode == "overlap":
-                from framework.first_party.brand import extension
+                from agentflow_core.first_party.brand import extension
 
                 alias = ModuleType("same_brand_descriptor_alias")
                 alias.extension = extension
                 sys.modules[alias.__name__] = alias
-                load_extensions(["framework.first_party.brand", alias.__name__, "framework.first_party.model_council"])
+                load_extensions(
+                    ["agentflow_core.first_party.brand", alias.__name__, "agentflow_core.first_party.model_council"]
+                )
             AgentFactory.ensure_implementations_registered()
-        from agents.tool_defaults import get_system_agent_tool_defaults
-        from framework.first_party.brand.rendering import render_brand_skill
-        from framework.first_party.model_council.tool import model_council
-        from framework.tools.registry import tool_registry
-        from tools.internal.model_council import model_council as legacy_tool
+        from agentflow_core.bundled.agents.tool_defaults import get_system_agent_tool_defaults
+        from agentflow_core.bundled.tools.internal.model_council import model_council as legacy_tool
+        from agentflow_core.first_party.brand.rendering import render_brand_skill
+        from agentflow_core.first_party.model_council.tool import model_council
+        from agentflow_core.tools.registry import tool_registry
 
         assert legacy_tool is model_council
         definition = tool_registry.get_tool("model_council")

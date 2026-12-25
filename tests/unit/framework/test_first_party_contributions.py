@@ -40,8 +40,8 @@ def test_first_party_contributions_load_independently_without_changing_default_m
 
 @pytest.mark.parametrize("kind", ["artifacts", "skills"])
 def test_relocated_content_ignores_only_bytecode_residue_and_still_refuses_malformed_definitions(tmp_path, kind):
-    from framework.artifacts.defaults import load_artifact_defaults
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.skills.defaults import scan_skill_root
 
     scan = (lambda: load_artifact_defaults(root=tmp_path)) if kind == "artifacts" else lambda: scan_skill_root(tmp_path)
     cache = tmp_path / "moved_feature" / "__pycache__"

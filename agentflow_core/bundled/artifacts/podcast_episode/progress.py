@@ -1,4 +1,4 @@
-from framework.artifacts import ProgressPhrase
+from agentflow_core.artifacts import ProgressPhrase
 
 PODCAST_EPISODE_PROGRESS_UPDATES = (
     ProgressPhrase(phase="script", status="Writing the episode script..."),

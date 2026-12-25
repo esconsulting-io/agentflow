@@ -10,8 +10,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     claim_job_in_session,
     create_job_in_session,
     defer_processing_job,
@@ -19,20 +18,21 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results_in_session,
 )
-from framework.batch.kb_purge import KBPurgePending
-from framework.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
-from framework.database.job_control.job_claim import BatchJobClaimLost, job_claim_scope
-from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
-from framework.job_admission import JobMetadata
-from framework.knowledge.kb_identity import lock_kb_identity
-from framework.knowledge.kb_object_purge import request_object_purge_on_connection
-from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError, read_kb_source_object
-from framework.knowledge.source_files import ExactDocumentId
-from framework.knowledge.source_text import SourceTextReference, validate_source_text
-from framework.knowledge.sources.file import extract_file_bytes
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import get_s3_service
-from framework.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.batch.kb_purge import KBPurgePending
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import require_resolved_tenant_name, tenant_session_scope, tenant_write_scope
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, job_claim_scope
+from agentflow_core.database.job_control.job_claim_fence import fence_active_job_claim_in_session
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.kb_identity import lock_kb_identity
+from agentflow_core.knowledge.kb_object_purge import request_object_purge_on_connection
+from agentflow_core.knowledge.kb_source_objects import KBSourceObjectIntegrityError, read_kb_source_object
+from agentflow_core.knowledge.source_files import ExactDocumentId
+from agentflow_core.knowledge.source_text import SourceTextReference, validate_source_text
+from agentflow_core.knowledge.sources.file import extract_file_bytes
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

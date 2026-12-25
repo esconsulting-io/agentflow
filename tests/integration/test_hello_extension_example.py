@@ -15,8 +15,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [

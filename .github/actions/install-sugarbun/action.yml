@@ -1,6 +1,6 @@
 name: Install SugarBun
 description: >-
-  Install the SugarBun sandbox (the sugarbun wheel and its CLI) at the commit pinned in sandbox/sugarbun.ref into
+  Install the SugarBun sandbox (the sugarbun wheel and its CLI) at the commit pinned in agentflow_core/sandbox/sugarbun.ref into
   the project's .venv, and the distro JavaScriptCore it links. The wheel is cached by that commit, so it is built
   from source only when the pin changes. Run it after `uv sync`.
 inputs:
@@ -15,7 +15,7 @@ inputs:
   ref-file:
     description: File holding the pinned SugarBun commit (the candidate's, when it is checked out elsewhere).
     required: false
-    default: sandbox/sugarbun.ref
+    default: agentflow_core/sandbox/sugarbun.ref
   lookup-only:
     description: "'true' only reports whether the wheel is cached; it downloads, builds and installs nothing."
     required: false

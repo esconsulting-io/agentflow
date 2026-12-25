@@ -7,19 +7,19 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework import ToolRuntimeContext
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.attachment_formats import CACHE_FORMATS, cache_source_tag
-from framework.attachments import ingest_bytes
-from framework.attachments.artifact_export import materialize_artifact_attachment, render_query_result
-from framework.attachments.saved_file import SavedFileResult
-from framework.context.tool_context import get_tenant_id
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.first_party.builtins.cached_result import cached_tool_result_for_export
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.tools.artifact_action_input import save_action_input
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.attachment_formats import CACHE_FORMATS, cache_source_tag
+from agentflow_core.attachments import ingest_bytes
+from agentflow_core.attachments.artifact_export import materialize_artifact_attachment, render_query_result
+from agentflow_core.attachments.saved_file import SavedFileResult
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.builtins.cached_result import cached_tool_result_for_export
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.tools.artifact_action_input import save_action_input
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"

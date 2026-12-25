@@ -2,8 +2,8 @@
 
 from typing import Literal
 
-from framework.artifacts.defaults import get_artifact_defaults
-from framework.tool_catalog import (
+from agentflow_core.artifacts.defaults import get_artifact_defaults
+from agentflow_core.tool_catalog import (
     ARTIFACT_EDITOR_TOOL_NAMES,
     ARTIFACT_LOADER_TOOL_NAME,
     SKILL_LOADER_TOOL_NAME,

@@ -7,17 +7,17 @@ from collections.abc import AsyncIterator
 import hashlib
 import json
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from framework.database.connection import get_database
-from framework.database.conversation_recovery import ConversationStreamStore
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_recovery import ConversationStreamStore
+from agentflow_core.database.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.error_codes import ErrorCode
-from framework.utils.json_types import JsonObject
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.utils.json_types import JsonObject
 
 CHANGE_CHECK_SECONDS = 30.0
 CHANGE_COALESCE_SECONDS = 0.1

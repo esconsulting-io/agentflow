@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints import personal_scope
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import personal_scope
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 def _principal(*, token_use: str | None = None, scope_path: tuple[dict, ...] = ()) -> AuthenticatedPrincipal:

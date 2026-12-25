@@ -26,9 +26,9 @@ from dataclasses import dataclass, field
 import time
 from typing import Final, NoReturn
 
-from framework.database.connection import tenant_context
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import MetricsClient
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import MetricsClient
 
 logger = get_logger()
 

@@ -6,9 +6,9 @@ from collections.abc import MutableMapping
 from datetime import datetime
 from typing import Any, cast as typing_cast
 
-from framework.database.migration_models import ConversationPart
-from framework.execution_contract import response_part_type_for_request
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.execution_contract import response_part_type_for_request
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 def stamp_completion_timing(

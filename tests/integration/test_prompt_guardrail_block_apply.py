@@ -17,25 +17,25 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.cancellation import cancelled_outcome, deregister_call
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.call_registration import register_call
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.execution_contract import TERMINAL_OUTCOME_BLOCKED
-from framework.guardrails import llm_evaluator, prompt_block, settlement
-from framework.guardrails.catalog import assign_agent_guardrail
-from framework.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
-from framework.guardrails.execution import (
+from agentflow_core.cancellation import cancelled_outcome, deregister_call
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from agentflow_core.guardrails import llm_evaluator, prompt_block, settlement
+from agentflow_core.guardrails.catalog import assign_agent_guardrail
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID, GuardrailEvaluationStatus
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.llm_evaluator import GuardrailModelResponse
-from framework.guardrails.prompt_block import PromptGuardrailJob
-from framework.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY, claim_block_application
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.guardrails.llm_evaluator import GuardrailModelResponse
+from agentflow_core.guardrails.prompt_block import PromptGuardrailJob
+from agentflow_core.guardrails.settlement import PROMPT_BACKGROUND_EVALUATION_KEY, claim_block_application
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.guardrail_conversations import (
     conversation_messages,
     conversation_versions,

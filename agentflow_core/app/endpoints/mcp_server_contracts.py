@@ -9,15 +9,15 @@ from uuid import UUID
 from fastapi import Depends, Path, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator
 
-from app.api_errors import ApiError
-from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp.oauth_config import validate_mcp_oauth_configuration
-from framework.mcp.service import McpService
-from framework.mcp_contract import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.control_plane_permissions import has_resource_scope_for_machine
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp.oauth_config import validate_mcp_oauth_configuration
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import (
     AuthType,
     CatalogStatus,
     CredentialScope,
@@ -30,14 +30,14 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.mcp_catalog import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.mcp_catalog import (
     McpCatalogNextAction,
     McpCatalogRiskTier,
     McpCatalogStatus,
     McpCatalogTransport,
 )
-from framework.security.redaction import redact_text
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

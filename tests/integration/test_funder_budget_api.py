@@ -12,16 +12,16 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import budget
-from config import settings as config
-from framework.budget import funder_runtime
-from framework.budget.errors import BudgetLimitReached
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ensure_budget_policy_in_session
-from framework.context.usage import LLMUsageContext
-from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
-from framework.llm.billing import dispatch_admission
-from framework.llm.providers import litellm_transport
+from agentflow_core.app.endpoints import budget
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.errors import BudgetLimitReached
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
+from agentflow_core.config import settings as config
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.providers import litellm_transport
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.provider_prices import captured_chat_price_snapshot

@@ -13,7 +13,7 @@ import tempfile
 
 import pytest
 
-from framework.storage import s3_service as module
+from agentflow_core.storage import s3_service as module
 
 
 def _fake_object(key: str) -> dict:
@@ -193,7 +193,7 @@ async def test_delete_kb_files_no_op_when_empty(monkeypatch):
 @pytest.mark.parametrize("source_count", [1, 1001])
 async def test_partial_kb_delete_removes_only_selected_decks_and_their_checksum_archives(monkeypatch, source_count):
     """Retiring/replacing one deck must not leave its rendered PDF archive behind."""
-    from framework.knowledge.sources.slide_deck import asset_key
+    from agentflow_core.knowledge.sources.slide_deck import asset_key
 
     originals = [f"knowledge_bases/kb-slides/{index}.pptx" for index in range(source_count)]
     archives = [asset_key(key, checksum * 64) for key in originals for checksum in ("a", "b")]

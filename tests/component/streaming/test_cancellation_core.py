@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework import cancellation as cancellation_module
-from framework.cancellation import (
+from agentflow_core import cancellation as cancellation_module
+from agentflow_core.cancellation import (
     OperationCancelled,
     active_calls,
     cancel_all_calls,
@@ -25,13 +25,13 @@ from framework.cancellation import (
     queue_call_cancellation,
     wait_for_call_inactive,
 )
-from framework.context.call_registration import register_call
-from framework.execution_contract import (
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.utils import redis_pool
+from agentflow_core.utils import redis_pool
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
@@ -123,7 +123,7 @@ class TestCancellationCore:
         ],
     )
     async def test_registration_fills_only_missing_owner_fields(self, monkeypatch, explicit, expected):
-        monkeypatch.setattr("framework.context.call_registration.get_tenant_context", lambda: ("bound", "owner"))
+        monkeypatch.setattr("agentflow_core.context.call_registration.get_tenant_context", lambda: ("bound", "owner"))
         await register_call("context-owner", **explicit)
         try:
             call = active_calls.calls["context-owner"]

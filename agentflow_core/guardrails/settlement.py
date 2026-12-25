@@ -13,13 +13,13 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from framework.cancellation import wait_for_call_inactive
-from framework.database.base import ConversationRunData
-from framework.guardrails import evaluation_store
-from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.cancellation import wait_for_call_inactive
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.guardrails import evaluation_store
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 logger = get_logger()
 

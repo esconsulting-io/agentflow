@@ -6,20 +6,20 @@ import json
 from typing import Any
 import uuid
 
-from framework.batch.job_store import PendingJobItem, run_with_processing_lease
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import (
+from agentflow_core.batch.job_store import PendingJobItem, run_with_processing_lease
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import (
     SourceFileRecord,
     SourceIngestItem,
     SourceProcessingFailure,
     begin_source_processing,
     fail_source_processing,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

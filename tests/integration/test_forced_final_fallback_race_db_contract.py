@@ -19,20 +19,20 @@ lagging pre-tool inline-apply. Exactly ONE ``agent_text`` row must survive.
 import pytest
 from sqlalchemy import text
 
-from framework.agents._models import ChatTurnResult
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.sub_agent import SubAgent
-from framework.agents.turn_response import _segment_part_id
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.models.executable import ExecutionContext
-from framework.observability.usage_context import get_agent_id
-from framework.outbox_service import _apply_with_claim, enqueue_outbox
-from framework.workers.outbox_handlers import register_default_outbox_handlers
+from agentflow_core.agents._models import ChatTurnResult
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.turn_response import _segment_part_id
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.outbox_service import _apply_with_claim, enqueue_outbox
+from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 
 pytestmark = [pytest.mark.usefixtures("requires_database", "fresh_database_instance"), pytest.mark.integration]
 
@@ -57,7 +57,7 @@ async def test_sub_agent_forced_final_fallback_outbox_not_yet_applied_writes_one
         enqueued.append({"id": outbox_id, "handler": handler, "payload": payload})
         return outbox_id
 
-    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", _capture_enqueue)
+    monkeypatch.setattr("agentflow_core.agents.turn_response.enqueue_outbox", _capture_enqueue)
 
     try:
         async with standalone_conversation_writer(

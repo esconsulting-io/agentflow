@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from html import escape
 from typing import NamedTuple
 
-from framework.context.prompt_text import xml_attr
+from agentflow_core.context.prompt_text import xml_attr
 
 
 class PromptPart(NamedTuple):

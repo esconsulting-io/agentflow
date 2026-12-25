@@ -2,18 +2,18 @@
 
 from datetime import timedelta
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ConversationRunData,
 )
-from framework.database.connection import get_database
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.run_callback_delivery import enqueue_run_completion_callback
-from framework.execution.run_writes import conversation_run_store
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.run_callback_delivery import enqueue_run_completion_callback
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 

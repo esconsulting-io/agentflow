@@ -15,7 +15,7 @@ from referencing.jsonschema import DRAFT202012
 from rfc3986_validator import validate_rfc3986
 from typing_extensions import TypedDict
 
-from framework.utils.json_types import reject_non_json_constant
+from agentflow_core.utils.json_types import reject_non_json_constant
 
 # RFC 3987 "ucschar" and "iprivate": what an IRI may contain, percent-encoded or not, beyond a URI's characters.
 _UCSCHAR = re.compile(

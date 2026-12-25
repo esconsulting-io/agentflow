@@ -16,8 +16,8 @@ from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
-from framework.plugins.budget_context import BudgetContext, RunBudget
-from framework.utils.principal_ref import PrincipalKind, PrincipalRef
+from agentflow_core.plugins.budget_context import BudgetContext, RunBudget
+from agentflow_core.utils.principal_ref import PrincipalKind, PrincipalRef
 
 TokenUse = Literal[
     # Scoped runtime-session JWT minted by AgentFlow (framework.execution.runtime_session_tokens).

@@ -6,23 +6,23 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
-from config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
-from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+from agentflow_core.config.settings import MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from agentflow_core.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import ToolRuntimeContext
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
 
 from sqlalchemy import text
 
-from framework.catalog.tool_reads import ToolCatalogReader
-from framework.database.mcp_tool_access import TOOL_ACCESS_IS_CURRENT, UNSETTLED_TOOL_ACCESS_SECONDS
-from framework.database.proposed_assignments import assignment_text
-from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.tool_data import ToolData
-from framework.plugins.contributed_resources import contributed_resources
-from framework.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from agentflow_core.catalog.tool_reads import ToolCatalogReader
+from agentflow_core.database.mcp_tool_access import TOOL_ACCESS_IS_CURRENT, UNSETTLED_TOOL_ACCESS_SECONDS
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.tool_catalog import MCP_SERVER_TOOL_SOURCE, RUN_RESOURCE_TOOL_LABELS
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
 
 
 class AgentToolAuthorityError(RuntimeError):

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from framework.slack.assistant_surface import (
+from agentflow_core.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     seed_assistant_thread,
     set_assistant_follow_up_prompts,
     set_assistant_thread_status,
     set_assistant_thread_title,
 )
-from framework.slack.events import normalize_slack_event
+from agentflow_core.slack.events import normalize_slack_event
 
 pytestmark = [pytest.mark.asyncio]
 

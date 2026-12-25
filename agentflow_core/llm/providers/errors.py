@@ -6,7 +6,7 @@ import sys
 
 import httpx
 
-from framework.utils.http_headers import parse_retry_after
+from agentflow_core.utils.http_headers import parse_retry_after
 
 
 class LLMProtocolError(RuntimeError):

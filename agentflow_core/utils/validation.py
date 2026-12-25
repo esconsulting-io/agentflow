@@ -9,7 +9,7 @@ from typing import Annotated, Any, TypeGuard
 
 from pydantic import Field, ValidationError
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 KEBAB_OR_SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
 

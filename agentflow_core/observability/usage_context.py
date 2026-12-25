@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.tenant_scope.context_values import validate_optional_context_value
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.tenant_scope.context_values import validate_optional_context_value
 
 # Reserved attribution name for platform/background LLM work that is not any
 # agent's job (KB ingestion enrichment, vision captioning, brand autofill,

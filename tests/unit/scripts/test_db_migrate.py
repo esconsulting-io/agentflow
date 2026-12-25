@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from framework.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
-from scripts import db_migrate
+from agentflow_core.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
+from agentflow_core.scripts import db_migrate
 
 
 def test_db_migrate_imports_in_a_fresh_interpreter() -> None:
@@ -117,4 +117,4 @@ def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
     monkeypatch.setattr(db_migrate.subprocess, "check_call", check_call)
 
     assert db_migrate.run_code_sync() is True
-    assert calls == [[db_migrate.sys.executable, "-m", "scripts.sync_system_catalog"]]
+    assert calls == [[db_migrate.sys.executable, "-m", "agentflow_core.scripts.sync_system_catalog"]]

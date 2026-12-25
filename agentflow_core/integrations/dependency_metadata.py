@@ -6,8 +6,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, cast
 
-from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
+from agentflow_core.integrations.custom_api_identity import is_custom_api_reference
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
 
 ToolIntegrationDependencyVisibility: TypeAlias = Literal["catalog", "runtime"]
 TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_CATALOG: ToolIntegrationDependencyVisibility = "catalog"

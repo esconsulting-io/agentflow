@@ -7,11 +7,11 @@ from uuid import UUID
 
 import jwt
 
-from framework.database.migration_models import TeamsBot
-from framework.llm.http_client import fetch_jwks
-from framework.security.jwks import AsyncJwksCache
-from framework.utils.encryption import get_encryption_service
-from framework.utils.http_client import create_http_client
+from agentflow_core.database.migration_models import TeamsBot
+from agentflow_core.llm.http_client import fetch_jwks
+from agentflow_core.security.jwks import AsyncJwksCache
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.http_client import create_http_client
 
 # The Teams SDK's values for Microsoft's public cloud, not imported from it: the SDK takes over a second to import,
 # and every process that can run a Teams job would pay that.

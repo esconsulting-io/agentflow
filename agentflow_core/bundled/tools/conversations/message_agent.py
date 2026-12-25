@@ -6,17 +6,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.agents.message_delivery import ConversationId
-from framework.agents.message_queue import queue_agent_message
-from framework.artifacts import ProgressPhrase
-from framework.conversations.agent_message_service import send_parent_message, send_task_message
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core.agents.message_delivery import ConversationId
+from agentflow_core.agents.message_queue import queue_agent_message
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.conversations.agent_message_service import send_parent_message, send_task_message
+from agentflow_core.conversations.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
 )
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 
 class ParentRecipient(BaseModel):

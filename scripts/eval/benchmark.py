@@ -14,9 +14,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
-from framework.database.connection import close_database, tenant_context, tenant_session_scope
-from framework.database.migration_models import (
+from agentflow_core.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from agentflow_core.database.connection import close_database, tenant_context, tenant_session_scope
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ConversationPart,
     EvaluationCandidateAttempt as Candidate,
@@ -26,10 +26,10 @@ from framework.database.migration_models import (
     EvaluationRun,
     NonblockingQuestion,
 )
-from framework.evals.judge_contract import EvaluationJudgeContract
-from framework.evals.judge_input import JUDGE_SECTION_HEADINGS
-from framework.evals.judge_reviews import get_run_judge_reviews
-from framework.utils.canonical_json import canonical_json_bytes
+from agentflow_core.evals.judge_contract import EvaluationJudgeContract
+from agentflow_core.evals.judge_input import JUDGE_SECTION_HEADINGS
+from agentflow_core.evals.judge_reviews import get_run_judge_reviews
+from agentflow_core.utils.canonical_json import canonical_json_bytes
 from scripts.eval.product import parse_object
 
 

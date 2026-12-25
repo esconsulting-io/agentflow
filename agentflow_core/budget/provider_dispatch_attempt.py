@@ -12,15 +12,15 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.budget.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
-from framework.database.outbox_contract import TerminalOutboxError
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.usage_contracts.execution_charges import require_exact_string
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.budget.attempt_evidence import prepare_attempt_in_session, transition_attempt_in_session
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
+from agentflow_core.database.outbox_contract import TerminalOutboxError
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.usage_contracts.execution_charges import require_exact_string
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

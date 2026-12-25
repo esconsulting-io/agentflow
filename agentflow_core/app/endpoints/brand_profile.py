@@ -14,23 +14,23 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, scope_or_tenant_admin
-from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.error_codes import ErrorCode
-from framework.first_party.brand import BrandUnavailableError
-from framework.first_party.brand.brand_profile_service import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, scope_or_tenant_admin
+from agentflow_core.app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.first_party.brand import BrandUnavailableError
+from agentflow_core.first_party.brand.brand_profile_service import (
     get_brand_profile,
     regenerate_brand_profile_from_website,
     reset_brand_profile,
     update_brand_profile,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.security.url_safety import UnsafeUrlError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.security.url_safety import UnsafeUrlError
 
 logger = get_logger()
 

@@ -24,12 +24,12 @@ import time
 from dotenv import load_dotenv
 
 # Core imports
-from framework.agents.agent import Agent
-from framework.conversation_management.conversation_service import ConversationService
-from framework.decorators.tool import tool
-from framework.llm.litellm_service import LiteLLMService
-from framework.tenant_models.tenant_llm_service import install_model_resolution
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.decorators.tool import tool
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.tenant_models.tenant_llm_service import install_model_resolution
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 load_dotenv()
 REAL_MODEL = os.getenv("AGENTFLOW_REAL_TEST_MODEL", "openai/gpt-5.4")

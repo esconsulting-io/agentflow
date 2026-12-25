@@ -13,8 +13,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._postgresql_helpers import _escape_like_pattern, _validate_positive_query_limit
-from framework.database.base import (
+from agentflow_core.database._postgresql_helpers import _escape_like_pattern, _validate_positive_query_limit
+from agentflow_core.database.base import (
     WikiDirectorySummaryData,
     WikiDirectoryTreeEntryData,
     WikiPageData,
@@ -30,13 +30,13 @@ from framework.database.base import (
     WikiPageWriteStatus,
     WikiTreeEntryData,
 )
-from framework.database.migration_models import WikiPage, WikiPageVersion
-from framework.database.session_host import SessionHost
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.database.migration_models import WikiPage, WikiPageVersion
+from agentflow_core.database.session_host import SessionHost
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 

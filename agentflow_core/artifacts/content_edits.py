@@ -9,14 +9,14 @@ import jsonpatch
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter
 
-from framework.artifacts.dataset_views import dataset_view_name
-from framework.artifacts.defaults import (
+from agentflow_core.artifacts.dataset_views import dataset_view_name
+from agentflow_core.artifacts.defaults import (
     artifact_read_only_content_keys,
     get_artifact_default,
     is_llm_authored_artifact_type,
 )
-from framework.artifacts.json_contract import canonical_json_bytes
-from framework.utils.text_edits import replace_exact_text
+from agentflow_core.artifacts.json_contract import canonical_json_bytes
+from agentflow_core.utils.text_edits import replace_exact_text
 
 ContentPath = Annotated[str, Field(strict=True, max_length=1024, pattern=r"^(?:/(?:[^~/]|~[01])*)*$")]
 

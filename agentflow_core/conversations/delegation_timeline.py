@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 
 def project_delegation_timelines(messages: list[JsonObject]) -> list[JsonObject]:

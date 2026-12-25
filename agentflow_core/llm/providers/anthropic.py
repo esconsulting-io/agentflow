@@ -10,10 +10,10 @@ from typing import Any
 import httpx
 from httpx_sse import EventSource
 
-from config import environment as envvars
-from framework.llm.billing.provider_receipts import ProviderBillingEvidence
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers.chat import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.llm.billing.provider_receipts import ProviderBillingEvidence
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers.chat import (
     ChatChoice,
     ChatMessage,
     ChatOutput,
@@ -22,7 +22,7 @@ from framework.llm.providers.chat import (
     NativeChatTransport,
     ToolCall,
 )
-from framework.llm.providers.errors import (
+from agentflow_core.llm.providers.errors import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
@@ -31,11 +31,11 @@ from framework.llm.providers.errors import (
     ProviderTransportError,
     ProviderUnavailableError,
 )
-from framework.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers
-from framework.llm.reasoning import REASONING_BUDGET_TOKENS
-from framework.llm.thinking_history import CONTEXT_MANAGEMENT_BETA, thinking_history_context
-from framework.llm.usage_helpers import extract_cache_tokens
-from framework.utils.http_client import create_http_client
+from agentflow_core.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers
+from agentflow_core.llm.reasoning import REASONING_BUDGET_TOKENS
+from agentflow_core.llm.thinking_history import CONTEXT_MANAGEMENT_BETA, thinking_history_context
+from agentflow_core.llm.usage_helpers import extract_cache_tokens
+from agentflow_core.utils.http_client import create_http_client
 
 
 def _blocks(content: Any) -> list[dict[str, Any]]:

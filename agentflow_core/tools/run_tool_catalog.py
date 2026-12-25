@@ -1,10 +1,10 @@
 """Ephemeral Standard tools derived from a run's resources and active workflow."""
 
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.tool_data import ToolData
-from framework.tool_catalog import RUN_RESOURCE_TOOL_LABELS
-from framework.tools.registry import tool_registry
-from framework.tools.tool_service import ToolService
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tool_catalog import RUN_RESOURCE_TOOL_LABELS
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool_service import ToolService
 
 
 def run_tool_names(context: RuntimeContext | None) -> set[str]:

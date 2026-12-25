@@ -13,28 +13,28 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
-from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.database.connection import get_current_tenant
-from framework.error_codes import ErrorCode
-from framework.first_party.brand.assets import update_brand_assets
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.web_search import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize, scope_or_tenant_admin
+from agentflow_core.app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.first_party.brand.assets import update_brand_assets
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.web_search import (
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
 )
-from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
-from framework.provider_catalog.web_search import validate_web_search_provider
-from framework.security.url_safety import UnsafeUrlError, normalize_user_url
-from framework.settings.tenant_config_service import (
+from agentflow_core.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
+from agentflow_core.provider_catalog.web_search import validate_web_search_provider
+from agentflow_core.security.url_safety import UnsafeUrlError, normalize_user_url
+from agentflow_core.settings.tenant_config_service import (
     get_tenant_service_tier,
     set_tenant_service_tier,
     set_tenant_web_search_provider,
 )
-from framework.settings.tenant_config_store import get_brand_assets
-from framework.settings.tenant_web_search import get_tenant_web_search_provider
+from agentflow_core.settings.tenant_config_store import get_brand_assets
+from agentflow_core.settings.tenant_web_search import get_tenant_web_search_provider
 
 router = APIRouter(tags=["tenant"])
 

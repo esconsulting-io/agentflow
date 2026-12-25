@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from framework.spreadsheets import engine
+from agentflow_core.spreadsheets import engine
 
 _WORKBOOK = {"title": "Demo", "sheets": [{"name": "Input", "cells": {"A1": {"value": 1}}}]}
 

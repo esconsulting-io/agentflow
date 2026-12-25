@@ -11,18 +11,18 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.connections.store import delete_stored_workspace_connection
-from framework.connections.workspace_keys import (
+from agentflow_core.catalog.reserved_parameters import reject_reserved_tool_parameters
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.connections.store import delete_stored_workspace_connection
+from agentflow_core.connections.workspace_keys import (
     CUSTOM_API_KEY_FIELD,
     save_workspace_api_key,
 )
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import CustomApiIntegrationModel
-from framework.integrations.custom_api_catalog import CustomApiCatalog, CustomApiIntegrationRecord
-from framework.integrations.custom_api_models import (
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import CustomApiIntegrationModel
+from agentflow_core.integrations.custom_api_catalog import CustomApiCatalog, CustomApiIntegrationRecord
+from agentflow_core.integrations.custom_api_models import (
     CUSTOM_API_CONFIG_KEY,
     CUSTOM_API_CREATED_VIA,
     build_custom_api_operation_configuration,
@@ -36,12 +36,12 @@ from framework.integrations.custom_api_models import (
     validate_custom_api_slug,
     validate_custom_api_test_config,
 )
-from framework.provider_catalog.integrations import INTEGRATION_SPECS
-from framework.tools.tool_service import ToolService, validate_stored_argument_settings
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.principal_ref import PrincipalKind
-from framework.utils.validation import is_exact_str
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.tools.tool_service import ToolService, validate_stored_argument_settings
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.principal_ref import PrincipalKind
+from agentflow_core.utils.validation import is_exact_str
 
 _UNSET = object()
 

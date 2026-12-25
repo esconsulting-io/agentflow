@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents import _prompt_mixin as prompt_mixin_module
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.memory_policy import MemoryPolicy
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
+from agentflow_core.agents import _prompt_mixin as prompt_mixin_module
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -44,7 +44,7 @@ async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(
     async def _no_shared_redis():
         return None
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _no_shared_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", _no_shared_redis)
     monkeypatch.setattr(prompt_mixin_module, "prompt_block_registry", registry)
 
     async def build_for_timezone(timezone: str) -> dict[str, str]:
@@ -70,7 +70,7 @@ async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(
 
 def test_queued_context_cannot_restore_a_previous_core_memory_revision():
     """A delayed job must recapture current withdrawal authority instead of replaying producer state."""
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
     context = RuntimeContext(
         memory_enabled=True,

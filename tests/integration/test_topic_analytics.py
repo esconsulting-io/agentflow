@@ -6,10 +6,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, text
 
-from framework.conversation_topics.analytics import analytics
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.migration_models import Conversation, ConversationTopic
+from agentflow_core.conversation_topics.analytics import analytics
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.migration_models import Conversation, ConversationTopic
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

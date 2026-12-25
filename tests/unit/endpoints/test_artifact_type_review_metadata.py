@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import artifact_types
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import artifact_types
 
 
 def test_review_metadata_accepts_declared_resolver_action() -> None:

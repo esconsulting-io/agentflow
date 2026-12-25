@@ -13,9 +13,9 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
-from framework.knowledge.chunking import ChunkingStrategy
-from framework.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
-from framework.knowledge.enrichment.models import EnrichmentSchema
+from agentflow_core.knowledge.chunking import ChunkingStrategy
+from agentflow_core.knowledge.constants import DEFAULT_CONTEXT_MAX_CHARS
+from agentflow_core.knowledge.enrichment.models import EnrichmentSchema
 
 # PostgreSQL's built-in dictionaries; language selection never changes semantic embeddings.
 TextSearchConfiguration = Literal[

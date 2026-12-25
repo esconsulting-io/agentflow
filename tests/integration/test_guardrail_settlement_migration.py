@@ -9,8 +9,8 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import parse_database_url
-from framework.guardrails.review import guardrail_review_from_run_metadata
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.guardrails.review import guardrail_review_from_run_metadata
 
 pytestmark = [
     pytest.mark.integration,

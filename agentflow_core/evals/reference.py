@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentError, EvalEnvironmentReferenceGuidance
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentError, EvalEnvironmentReferenceGuidance
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 CORE_EVAL_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 

@@ -4,15 +4,15 @@ from collections.abc import Callable
 
 from pydantic import ValidationError
 
-from framework.context.tool_context import get_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.catalog_scope import (
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.catalog_scope import (
     catalog_owner_path,
     owner_is_manageable,
     owner_is_readable,
     scope_refs_from_runtime_path,
 )
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.plugins.contracts import ScopeRef
 
 
 def _catalog_principal(principal: AuthenticatedPrincipal | None) -> AuthenticatedPrincipal | None:

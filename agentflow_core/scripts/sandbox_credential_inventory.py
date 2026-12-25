@@ -16,15 +16,15 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-from framework.database.connection import tenant_context
-from framework.tenant_discovery import build_tenant_database_url
-from framework.tools.sandbox.credential_inventory import (
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.tenant_discovery import build_tenant_database_url
+from agentflow_core.tools.sandbox.credential_inventory import (
     TOOL_INVENTORY_QUERY,
     inventory_rows as inventory_rows,
     reviewed_inventory as reviewed_inventory,
 )
-from framework.tools.sandbox.credential_policy import CredentialRetirementBlocked
-from framework.tools.sandbox.module_source import load_module_source
+from agentflow_core.tools.sandbox.credential_policy import CredentialRetirementBlocked
+from agentflow_core.tools.sandbox.module_source import load_module_source
 
 
 async def inventory_tenant(tenant: str, *, read_module_blobs: bool = False) -> dict[str, Any]:
@@ -128,7 +128,7 @@ async def _main() -> int:
                 manifest = json.loads(args.review_manifest.read_text())
                 report.update(reviewed_inventory(report, manifest))
                 if args.retire_raw_credentials:
-                    from framework.tools.sandbox.credential_policy import retire_tenant_raw_credentials
+                    from agentflow_core.tools.sandbox.credential_policy import retire_tenant_raw_credentials
 
                     async with tenant_context(tenant):
                         report["cutover"] = await retire_tenant_raw_credentials(

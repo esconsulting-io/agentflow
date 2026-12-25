@@ -11,16 +11,16 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 
-from app.api_errors import ApiErrorBody, api_error_response
-from app.middleware.auth import get_current_principal, security
-from app.middleware.auth.headers import TENANT_HEADER, read_identity_header
-from config.settings import settings
-from framework.database.connection import tenant_context, validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import principal_is_signed_in_member
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins import (
+from agentflow_core.app.api_errors import ApiErrorBody, api_error_response
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.middleware.auth.headers import TENANT_HEADER, read_identity_header
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import tenant_context, validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import principal_is_signed_in_member
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins import (
     AuthPrincipal,
     ScopeDirectoryLoadingError,
     ScopeOption,
@@ -28,8 +28,8 @@ from framework.plugins import (
     TenantAccess,
     TenantDirectoryProvider,
 )
-from framework.plugins.registry import plugin_registry
-from framework.plugins.scope_levels import ScopeLevelResponse, member_levels
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.plugins.scope_levels import ScopeLevelResponse, member_levels
 
 logger = get_logger()
 LIMIT = 500

@@ -6,8 +6,8 @@ import os
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
-from config.env_types import env_bool
+from agentflow_core.config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
+from agentflow_core.config.env_types import env_bool
 
 
 def pool_capacity() -> int:

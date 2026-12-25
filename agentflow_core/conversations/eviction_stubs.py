@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 import json
 from typing import Any
 
-from framework.context.message_roles import MessageRole, normalize_role
+from agentflow_core.context.message_roles import MessageRole, normalize_role
 
 STUB_MARKER = "[Evicted "
 

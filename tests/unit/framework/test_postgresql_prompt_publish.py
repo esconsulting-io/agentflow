@@ -9,12 +9,12 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql.dml import Insert
 
-from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptStore
-import framework.prompts.prompt_config_service as prompt_config_service_module
-from framework.prompts.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
+from agentflow_core.database.base import PromptBlockReferenced, PromptRevisionConflict
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptStore
+import agentflow_core.prompts.prompt_config_service as prompt_config_service_module
+from agentflow_core.prompts.prompt_config_service import PromptConfigRevisionConflict, PromptConfigService
 
 
 @pytest.fixture

@@ -2,8 +2,8 @@
 
 import asyncio
 
-from framework.cancellation import register_owned_call
-from framework.context.tool_context import get_tenant_context
+from agentflow_core.cancellation import register_owned_call
+from agentflow_core.context.tool_context import get_tenant_context
 
 
 async def register_call(

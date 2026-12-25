@@ -5,13 +5,13 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Literal
 
-from framework import tool
-from framework.context.tool_context import get_tenant_id
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import accepted_reasoning_efforts
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools.argument_locks import chat_model_choices
-from framework.tools.image_generation_service import available_image_generation_models
+from agentflow_core import tool
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import accepted_reasoning_efforts
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools.argument_locks import chat_model_choices
+from agentflow_core.tools.image_generation_service import available_image_generation_models
 
 
 def _blended_rate(model: str) -> Decimal | None:

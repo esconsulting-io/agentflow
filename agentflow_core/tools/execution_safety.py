@@ -36,21 +36,21 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 
-from framework.content_provenance import content_trust_label
-from framework.database.admin_audit_store import record_audit_event
-from framework.database.connection import get_current_tenant, get_database
-from framework.exceptions import ToolError
-from framework.execution_contract import ToolOperation
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import get_connection_provider
-from framework.tools.registry import tool_registry
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.content_provenance import content_trust_label
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution_contract import ToolOperation
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import get_connection_provider
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.connections.requirements import Connection
-    from framework.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.connections.requirements import Connection
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

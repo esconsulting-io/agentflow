@@ -11,7 +11,7 @@ from typing import TypeAlias
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
+from agentflow_core.database.migration_models import EvaluationQuestionSet, EvaluationRun
 
 EvaluationRunRecord: TypeAlias = EvaluationRun
 """A stored evaluation run row."""

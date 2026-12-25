@@ -2,11 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from config import settings
-from framework.llm.billing.errors import ProviderBillableUsageMissingError
-from framework.llm.billing.provider_usage_pricing import require_rate_card_provider_usage
-from framework.llm.billing.usage_recording import require_provider_execution_accounting
-from framework.llm.litellm_service import LLMUsageAccountingError
+from agentflow_core.config import settings
+from agentflow_core.llm.billing.errors import ProviderBillableUsageMissingError
+from agentflow_core.llm.billing.provider_usage_pricing import require_rate_card_provider_usage
+from agentflow_core.llm.billing.usage_recording import require_provider_execution_accounting
+from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
 
 def test_missing_control_url_does_not_disable_provider_meter_validation(monkeypatch):

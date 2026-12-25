@@ -8,16 +8,16 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.migration_models import (
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.migration_models import (
     KnowledgeBaseDeletion,
     KnowledgeBaseModel,
     KnowledgeBaseObjectDeletion,
     KnowledgeBaseStorageWrite,
 )
-from framework.knowledge.kb_identity import lock_kb_identity
-from framework.storage.slide_asset_keys import slide_asset_original_key
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.knowledge.kb_identity import lock_kb_identity
+from agentflow_core.storage.slide_asset_keys import slide_asset_original_key
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

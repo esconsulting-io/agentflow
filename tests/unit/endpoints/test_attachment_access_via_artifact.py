@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import attachment_access
-from framework.database.base import ArtifactData
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import attachment_access
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]

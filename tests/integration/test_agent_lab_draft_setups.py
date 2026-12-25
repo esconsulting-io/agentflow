@@ -12,22 +12,22 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError
-from app.candidate_setup import resolve_candidate_setup
-from app.endpoints import agent_lab, agent_lab_session_state
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import ConversationRun
-from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
-from framework.guardrails.catalog import create_guardrail
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import PII_GUARDRAIL_ID
-from framework.models.candidate_config_overrides import ResourceChange, ResourceChanges
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_setup import resolve_candidate_setup
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import ConversationRun
+from agentflow_core.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
+from agentflow_core.guardrails.catalog import create_guardrail
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import PII_GUARDRAIL_ID
+from agentflow_core.models.candidate_config_overrides import ResourceChange, ResourceChanges
 from tests.fixtures.guardrail_chat import GuardrailModel, block_verdict, root_answers
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker

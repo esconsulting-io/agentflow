@@ -5,15 +5,18 @@ from typing import Annotated
 
 from fastapi import Depends, Query, Request, status
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.catalog_access import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.knowledge_bases.catalog_access import (
     denied_managed_file_identifiers,
     knowledge_base_catalog_access,
 )
-from app.endpoints.knowledge_bases.metadata_schema import (
+from agentflow_core.app.endpoints.knowledge_bases.metadata_schema import (
     KnowledgeBaseMetadataSample,
     MetadataSchemaAnalysis,
     MetadataSchemaResponse,
@@ -21,16 +24,16 @@ from app.endpoints.knowledge_bases.metadata_schema import (
     MultiKnowledgeBaseMetadataResponse,
     describe_metadata,
 )
-from app.middleware.auth import get_current_user
-from framework.database.connection import get_async_session, tenant_asyncpg_connection
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import get_async_session, tenant_asyncpg_connection
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_catalog_reads import readable_active_kb_ids
-from framework.knowledge.vectordb.reads import sample_chunk_metadata
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_catalog_reads import readable_active_kb_ids
+from agentflow_core.knowledge.vectordb.reads import sample_chunk_metadata
 
 
 @router.post(

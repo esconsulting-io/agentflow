@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal, TypedDict, cast
 
-from framework.utils.json_types import reject_non_json_constant
+from agentflow_core.utils.json_types import reject_non_json_constant
 
 WORKFLOW_OUTPUT_METADATA_KEY = "workflow_output"
 WORKFLOW_OUTPUT_VERSION = 1

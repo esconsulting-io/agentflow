@@ -40,5 +40,5 @@ RULE = Rule(
         f"Extract cohesive steps into named helpers until the body is at most {MAX_FUNCTION_LINES} lines. The "
         "signature, decorators and docstring do not count."
     ),
-    example="framework/tenant_discovery.py:130",
+    example="agentflow_core/tenant_discovery.py:130",
 )

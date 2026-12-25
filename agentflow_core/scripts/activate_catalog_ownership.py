@@ -14,12 +14,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from framework.catalog_authoring.catalog_ownership_activation import (
+from agentflow_core.catalog_authoring.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
-from framework.tenant_discovery import build_tenant_database_url, normalize_tenant_name
+from agentflow_core.tenant_discovery import build_tenant_database_url, normalize_tenant_name
 
 
 def parser() -> argparse.ArgumentParser:

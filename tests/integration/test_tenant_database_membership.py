@@ -11,8 +11,8 @@ from psycopg import sql
 import pytest
 from sqlalchemy.engine import make_url
 
-from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, catalog_lock_key, read_catalog
-from framework.tenant_discovery import (
+from agentflow_core.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, catalog_lock_key, read_catalog
+from agentflow_core.tenant_discovery import (
     discover_tenants_from_postgres,
     register_migrated_tenant,
     resolve_business_tenants,
@@ -26,7 +26,7 @@ def database_owner(owned_tenant):
     password = uuid4().hex
     admin_url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql").render_as_string(hide_password=False)
     tenant_url = make_url(admin_url).set(database=owned_tenant)
-    from framework.extensions.migrations import build_migration_plan
+    from agentflow_core.extensions.migrations import build_migration_plan
 
     schemas = [target.version_table_schema or "public" for target in build_migration_plan().targets]
     with psycopg.connect(admin_url, autocommit=True) as admin:
@@ -85,7 +85,7 @@ def database_owner(owned_tenant):
 def test_catalog_requires_positive_membership_and_workers_exclude_readiness(
     database_owner, disposable_processing_tenant, monkeypatch
 ):
-    from framework.database import tenant_registration
+    from agentflow_core.database import tenant_registration
 
     owned_tenant, owner_url = database_owner
     # Read the cluster catalog via our own session database, respecting the test connection guard.
@@ -134,8 +134,8 @@ def test_catalog_requires_positive_membership_and_workers_exclude_readiness(
 
 @pytest.mark.integration
 async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_legacy_writers(owned_tenant):
-    from framework.database.tenant_provisioning_state import catalog_settings, read_receipt, write_receipt
-    from framework.extensions.migrations import build_migration_plan
+    from agentflow_core.database.tenant_provisioning_state import catalog_settings, read_receipt, write_receipt
+    from agentflow_core.extensions.migrations import build_migration_plan
 
     env = {key: value for key, value in os.environ.items() if key not in {"TENANT", "TENANT_NAMES", "TENANT_DATABASES"}}
     env["POSTGRES_ADMIN_DB"] = make_url(env["DATABASE_URL"]).database
@@ -218,8 +218,8 @@ async def test_legacy_membership_cutover_preserves_comments_and_refuses_later_le
 async def test_registration_waits_for_catalog_writer_and_preserves_provisioning_receipt(database_owner, monkeypatch):
     import asyncio
 
-    from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.database.tenant_provisioning_state import catalog_settings, read_receipt
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.tenant_provisioning_state import catalog_settings, read_receipt
 
     tenant, url = database_owner
     monkeypatch.setenv("DATABASE_URL", url)
@@ -274,7 +274,7 @@ def test_migrating_missing_explicit_tenant_fails_without_creating_database():
 
     import psycopg
 
-    from scripts.migrate_tenants import run_tenant_migration
+    from agentflow_core.scripts.migrate_tenants import run_tenant_migration
 
     tenant = f"missing-{uuid.uuid4().hex}"
     env = {**os.environ, "TENANT": tenant}
@@ -291,11 +291,11 @@ async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(
 ):
     from dataclasses import replace
 
-    from framework.bootstrap import readiness
-    from framework.database import schema_readiness
-    from framework.database.connection import get_database
-    from framework.database.errors import TenantSchemaNotReady
-    from framework.extensions.migrations import MigrationPlan, build_migration_plan
+    from agentflow_core.bootstrap import readiness
+    from agentflow_core.database import schema_readiness
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.errors import TenantSchemaNotReady
+    from agentflow_core.extensions.migrations import MigrationPlan, build_migration_plan
 
     db = await get_database()
     env = dict(os.environ)
@@ -305,7 +305,7 @@ async def test_fleet_readiness_and_cold_admission_check_the_selected_tenant(
     if roster_source == "extension":
         env.pop("TENANT_NAMES")
         env["AGENTFLOW_TENANT_DISCOVERY_PROVIDER"] = "installation:tenants"
-        monkeypatch.setattr("framework.tenant_discovery.discover_extension_tenants", lambda _env: list(roster))
+        monkeypatch.setattr("agentflow_core.tenant_discovery.discover_extension_tenants", lambda _env: list(roster))
     env["POSTGRES_ADMIN_DB"] = make_url(env["DATABASE_URL"]).database
     plan = build_migration_plan()
     async with db.async_session_factory() as session:

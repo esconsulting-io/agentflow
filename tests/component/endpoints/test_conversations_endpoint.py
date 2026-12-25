@@ -22,9 +22,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.conversations import root_turn
-from app.endpoints import (
+from agentflow_core.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+)
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.conversations import root_turn
+from agentflow_core.app.endpoints import (
     conversation_goals,
     conversation_inspection,
     conversation_markers,
@@ -33,23 +39,17 @@ from app.endpoints import (
     conversation_views,
     conversations,
 )
-from framework.agent_lab.conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-)
-from framework.budget import tenant_budget_context
-from framework.context_usage import (
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     DEBUG_CAPTURE_METRIC_KEY,
 )
-from framework.conversation_management import conversation_service
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.conversations.conversation_info_service import ConversationInfo
-from framework.database import clock as database_clock
-from framework.database.base import (
+from agentflow_core.conversation_management import conversation_service
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.conversations.conversation_info_service import ConversationInfo
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ArtifactData,
@@ -61,24 +61,24 @@ from framework.database.base import (
     ConversationPartStatus,
     ConversationPartType,
 )
-from framework.database.conversation_pages import ConversationPage, ConversationPageFilters
-from framework.database.conversation_recovery import ConversationRecoverySource
-from framework.database.conversation_timeline_store import ConversationTimelineData
-from framework.database.goal_vocabulary import GoalRunStatus
-from framework.goals import feature_policy
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.goals.conversation_markers import goal_attention_marker_id
-from framework.goals.errors import GoalServiceError, GoalVersionConflictError
-from framework.goals.metadata import (
+from agentflow_core.database.conversation_pages import ConversationPage, ConversationPageFilters
+from agentflow_core.database.conversation_recovery import ConversationRecoverySource
+from agentflow_core.database.conversation_timeline_store import ConversationTimelineData
+from agentflow_core.database.goal_vocabulary import GoalRunStatus
+from agentflow_core.goals import feature_policy
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from agentflow_core.goals.conversation_markers import goal_attention_marker_id
+from agentflow_core.goals.errors import GoalServiceError, GoalVersionConflictError
+from agentflow_core.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
     GOAL_METADATA_ACTIVE_STATUS_KEY,
     GOAL_METADATA_ACTIVE_VERSION_KEY,
 )
-from framework.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.context_snapshot import build_context_usage_snapshot
-from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.goals.models import GoalCriterionData, GoalEventData, GoalEvidence, GoalRunData, GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.context_snapshot import build_context_usage_snapshot
+from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -144,7 +144,7 @@ def _build_test_app(current_user_dependency):
     app.include_router(conversations.router)
 
     async def bound_principal():
-        from framework.database.connection import set_current_tenant
+        from agentflow_core.database.connection import set_current_tenant
 
         principal = current_user_dependency()
         if isawaitable(principal):
@@ -857,8 +857,8 @@ def test_list_tenant_scope_conversations_requires_admin_or_all_scope():
 
 
 def test_selected_account_read_carries_verified_visibility_to_page_and_total(monkeypatch):
-    from app.endpoints import conversation_read_scope, scope_selection
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.app.endpoints import conversation_read_scope, scope_selection
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 
     root = ScopeRef(provider="test-scope", scope_type="product", scope_id="product-a")
     account = ScopeRef(provider="test-scope", scope_type="account", scope_id="account-a")
@@ -1134,7 +1134,7 @@ def test_search_conversations_rejects_blank_query():
     ],
 )
 def test_member_search_trims_query_and_ignores_selection(headers, monkeypatch):
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     monkeypatch.setattr(settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
     app = _build_test_app(_test_plain_user)
@@ -1703,7 +1703,7 @@ def test_create_conversation_dedups_on_origin_type_and_origin_id():
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock) as _,
         patch.object(conversations.ConversationService, "sync_managed_access_grants", new=sync_mock),
         patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
-        patch("app.endpoints.conversations.require_conversation_access", new=access_mock),
+        patch("agentflow_core.app.endpoints.conversations.require_conversation_access", new=access_mock),
     ):
         response = client.post(
             "/conversations",
@@ -1798,7 +1798,7 @@ def test_create_conversation_dedup_requires_editor_for_explicit_empty_context_re
         _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
         patch.object(conversations.ConversationService, "sync_context_refs", new=sync_refs_mock),
-        patch("app.endpoints.conversations.require_conversation_access", new=access_mock),
+        patch("agentflow_core.app.endpoints.conversations.require_conversation_access", new=access_mock),
     ):
         response = client.post(
             "/conversations",
@@ -1828,7 +1828,9 @@ def test_create_conversation_rejects_deduped_wrong_agent_scope():
     with (
         _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
-        patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)
+        ),
     ):
         response = client.post(
             "/conversations",
@@ -1856,7 +1858,9 @@ def test_create_conversation_rejects_deduped_unscoped_conversation():
     with (
         _mock_agent_lookup("agent_42"),
         patch.object(conversations.ConversationService, "get_or_create_conversation_by_origin", new=dedup_mock),
-        patch("app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.app.endpoints.conversations.require_conversation_access", new=AsyncMock(return_value=None)
+        ),
     ):
         response = client.post(
             "/conversations",
@@ -1935,8 +1939,11 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
             "get_conversation",
             new=AsyncMock(return_value=_make_conversation(conversation_id="conv_1")),
         ),
-        patch("app.endpoints.chat_message_persistence.reserve_seq_and_persist_user_message", new=persist_mock),
-        patch("app.endpoints.conversations.reserve_seq_and_persist_user_message", new=persist_mock),
+        patch(
+            "agentflow_core.app.endpoints.chat_message_persistence.reserve_seq_and_persist_user_message",
+            new=persist_mock,
+        ),
+        patch("agentflow_core.app.endpoints.conversations.reserve_seq_and_persist_user_message", new=persist_mock),
         patch.object(conversations.ConversationService, "get_conversation_part", new=get_part_mock),
     ):
         response = client.post(
@@ -2104,8 +2111,8 @@ def test_get_conversation_timeline_tenant_scope_skips_user_grants():
 
 
 def test_personal_runtime_timeline_keeps_its_signed_partition_despite_advisory_headers(monkeypatch):
-    from app.endpoints import execution_principal
-    from framework.context.tool_context import set_auth_principal
+    from agentflow_core.app.endpoints import execution_principal
+    from agentflow_core.context.tool_context import set_auth_principal
 
     frozen_partition = "scope:v1:sha256:" + "a" * 64
     principal = _test_user().model_copy(
@@ -2920,10 +2927,10 @@ async def test_conversation_stream_recovery_reports_shared_watchdog_attachment()
     detach = AsyncMock(return_value=None)
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -2962,10 +2969,10 @@ async def test_conversation_stream_recovery_deduplicates_root_call_watchdog_atta
 
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3010,10 +3017,10 @@ async def test_conversation_stream_recovery_does_not_detach_after_failed_attach(
     detach = AsyncMock(return_value=None)
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3054,10 +3061,10 @@ async def test_conversation_stream_recovery_detaches_all_watchdogs_after_cleanup
 
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_attached", new=_attach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3091,10 +3098,10 @@ async def test_conversation_stream_recovery_ignores_malformed_root_call_ids():
 
     with (
         patch.object(conversations.ConversationService, "list_runs", new=AsyncMock(return_value=runs)),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
-        patch("app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
-        patch("app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_attached", new=attach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_attached", new=attach),
+        patch("agentflow_core.app.endpoints.detached_stream.detached_run_subscriber_detached", new=detach),
+        patch("agentflow_core.app.endpoints.conversation_streams.detached_run_subscriber_detached", new=detach),
     ):
         events = [
             event
@@ -3465,7 +3472,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
 
     with (
         patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
         patch.object(conversation_streams, "create_sse_response", new=create_sse_response_mock),
     ):
@@ -3499,7 +3506,7 @@ async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_s
     with (
         patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot_mock),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=acquire_slot_mock),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversation_streams.stream_conversation_updates(
@@ -3533,7 +3540,7 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
 
     with (
         patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=_acquire),
         patch.object(
             conversation_streams, "open_conversation_stream", new=AsyncMock(return_value=fake_stream_events())
         ),
@@ -3554,7 +3561,7 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
     with (
         patch.object(conversation_streams, "require_conversation_access", new=AsyncMock(return_value=None)),
         patch.object(conversation_streams, "open_conversation_stream", new=open_stream_mock),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversation_streams.stream_conversation_updates(
@@ -3627,7 +3634,7 @@ def test_update_conversation_part_feedback_rejects_unavailable_agent_lab_candida
         patch.object(conversations, "get_database", new=AsyncMock(return_value=mock_db)),
         patch.object(conversations, "ConversationPartStore", return_value=mock_db),
         patch(
-            "app.agent_lab_sessions.available_agent_lab_agent_ids",
+            "agentflow_core.app.agent_lab_sessions.available_agent_lab_agent_ids",
             new=AsyncMock(return_value=set()),
         ),
         patch.object(
@@ -5853,7 +5860,7 @@ def test_get_conversation_context_usage_detail_redacts_private_and_preserves_lon
     secret,
     redacted,
 ):
-    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+    from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     app = _build_test_app(_test_user)
     client = TestClient(app)
@@ -5979,14 +5986,14 @@ def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     legacy_snapshot,
     monkeypatch,
 ):
-    from framework.context.message_roles import MessageRole
-    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+    from agentflow_core.context.message_roles import MessageRole
+    from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
     monkeypatch.setattr(
-        "framework.llm.context_snapshot.usage_helpers.count_local_tokens",
+        "agentflow_core.llm.context_snapshot.usage_helpers.count_local_tokens",
         lambda **kwargs: max(1, len(kwargs["text"].split())),
     )
-    monkeypatch.setattr("framework.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
+    monkeypatch.setattr("agentflow_core.llm.context_snapshot.get_model_context_window", lambda _model: 200_000)
     snapshot = build_context_usage_snapshot(
         model="openai/gpt-5.4",
         messages=[

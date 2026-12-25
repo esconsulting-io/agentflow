@@ -2,7 +2,7 @@
 
 import copy
 
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 
 def merge_json_objects(base: JsonObject, override: JsonObject) -> JsonObject:

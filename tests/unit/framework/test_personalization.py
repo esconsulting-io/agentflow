@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.personalization import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.personalization import (
     extract_personalization,
     normalize_personalization_update,
     response_preferences_override_block,

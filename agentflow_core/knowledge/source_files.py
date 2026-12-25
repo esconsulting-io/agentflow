@@ -14,16 +14,16 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.job_control.job_claim import lock_processing_claim_in_session
-from framework.database.migration_models import KBSourceFileModel
-from framework.domain_errors import SourceGenerationConflict
-from framework.security.redaction import redact_text
-from framework.storage.source_keys import validate_kb_source_object_key
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.job_control.job_claim import lock_processing_claim_in_session
+from agentflow_core.database.migration_models import KBSourceFileModel
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
-    from framework.database.job_control.job_claim import BatchJobOwnership
+    from agentflow_core.database.job_control.job_claim import BatchJobOwnership
 
 SourceFileState = Literal["uploaded", "queued", "processing", "indexed", "empty", "failed", "removed"]
 

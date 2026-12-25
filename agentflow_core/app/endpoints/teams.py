@@ -8,20 +8,20 @@ from fastapi.security import HTTPAuthorizationCredentials
 import jwt
 from pydantic import ValidationError
 
-from app.api_errors import ApiError
-from app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth import get_current_principal, security
-from app.teams_operations import current_user_email, enroll_current_user, get_bot, save_bot
-from framework.database.connection import tenant_context, validate_tenant_name
-from framework.database.errors import ConstraintViolation
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.teams.client import require_connector_url, validate_activity_token
-from framework.teams.events import normalize_teams_channel_message
-from framework.teams.jobs import TeamsTurnJob, queue_teams_turn
-from framework.teams.models import TeamsAccountConnection, TeamsBotSettings, TeamsBotView
-from framework.teams.service import list_bots
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import HUMAN_USER, TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.teams_operations import current_user_email, enroll_current_user, get_bot, save_bot
+from agentflow_core.database.connection import tenant_context, validate_tenant_name
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.teams.client import require_connector_url, validate_activity_token
+from agentflow_core.teams.events import normalize_teams_channel_message
+from agentflow_core.teams.jobs import TeamsTurnJob, queue_teams_turn
+from agentflow_core.teams.models import TeamsAccountConnection, TeamsBotSettings, TeamsBotView
+from agentflow_core.teams.service import list_bots
 
 router = APIRouter(prefix="/teams", tags=["teams"])
 

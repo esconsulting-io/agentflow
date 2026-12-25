@@ -4,7 +4,7 @@ from collections.abc import Callable
 import inspect
 from typing import Any, get_type_hints
 
-from framework.exceptions import MalformedSchemaError
+from agentflow_core.exceptions import MalformedSchemaError
 
 
 def _resolve_tool_type_hints(tool_name: str, func: Callable[..., Any]) -> dict[str, Any]:

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from framework.image_formats import VISION_FILE_TYPES
+from agentflow_core.image_formats import VISION_FILE_TYPES
 
 
 def is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:

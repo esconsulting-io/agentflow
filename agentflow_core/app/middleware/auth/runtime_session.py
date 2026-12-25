@@ -5,36 +5,36 @@ from __future__ import annotations
 from typing import Any, Literal
 import uuid
 
-from app.api_errors import ApiError
-from app.middleware.auth.claims import _extract_token_scopes
-from app.middleware.auth.principals import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth.claims import _extract_token_scopes
+from agentflow_core.app.middleware.auth.principals import (
     _bind_authenticated_principal,
     _require_authenticated_principal_id,
     verified_principal_ref,
 )
-from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
-from config.settings import settings
-from framework.budget import BudgetContext
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.execution.runtime_sessions import (
+from agentflow_core.app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
+from agentflow_core.budget import BudgetContext
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     load_runtime_snapshot_in_session,
     runtime_principal_key,
 )
-from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import (
+from agentflow_core.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import (
     AuthPrincipal as PluginAuthPrincipal,
     PluginProviderUnavailableError,
     ScopeRef,
     ValidatedScopePathResolver,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.security.redaction import exception_type_names, redact_text
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.security.redaction import exception_type_names, redact_text
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 

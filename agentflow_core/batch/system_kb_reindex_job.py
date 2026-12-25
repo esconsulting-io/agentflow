@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     FAIL_ON_STALE_RECOVERY_POLICY,
     create_job_in_session,
     defer_processing_job,
@@ -20,14 +20,18 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.database.connection import get_database
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.knowledge.system_kbs import SystemKBCatalogBusy, load_tenant_system_kb_specs, reindex_system_kb_sources
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.db_session import write_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.system_kbs import (
+    SystemKBCatalogBusy,
+    load_tenant_system_kb_specs,
+    reindex_system_kb_sources,
+)
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

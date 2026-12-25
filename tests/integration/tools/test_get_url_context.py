@@ -28,20 +28,20 @@ from pypdf import PdfWriter
 import pytest
 import pytest_asyncio
 
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import clear_context
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.extensions import PublicFetchPolicyError, register_public_fetch_policy
-from framework.models.executable import Event, EventType
-from framework.security import public_fetch_policy
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.research import url_context as url_context_module
+from agentflow_core.bundled.tools.research.url_context import get_url_context
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.extensions import PublicFetchPolicyError, register_public_fetch_policy
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.security import public_fetch_policy
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.pdf_documents import Fill, Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.research import url_context as url_context_module
-from tools.research.url_context import get_url_context
 
 pytestmark = [
     pytest.mark.integration,

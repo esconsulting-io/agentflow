@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from framework.conversation_management.conversation_service import (
+from agentflow_core.conversation_management.conversation_service import (
     STALE_CONVERSATION_RUN_AFTER,
     is_stale_conversation_run,
 )
-from framework.database.base import ConversationRunData
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 def _run(**overrides) -> ConversationRunData:

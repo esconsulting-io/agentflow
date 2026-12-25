@@ -21,17 +21,17 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 import mcp_types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from app.mcp_server.context import (
+from agentflow_core.app.mcp_server.context import (
     AgentMcpRequestContext,
     bind_agent_mcp_runtime,
     current_agent_mcp_context,
     resolve_agent_mcp_context,
 )
-from app.mcp_server.tools import TOOL_HANDLERS, AgentMcpToolError, tool_definition, visible_tool_names
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.json_types import JsonObject
+from agentflow_core.app.mcp_server.tools import TOOL_HANDLERS, AgentMcpToolError, tool_definition, visible_tool_names
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

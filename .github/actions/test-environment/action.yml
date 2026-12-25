@@ -77,7 +77,7 @@ runs:
     # Tests restrict network access to loopback, so provision this fixed asset before pytest.
     - name: Prefetch fixed tokenizer
       shell: bash
-      run: uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'
+      run: uv run python -c 'from agentflow_core.utils.token_count import fixed_tokenizer; fixed_tokenizer()'
 
     - uses: ./.github/actions/install-sugarbun
 
@@ -92,12 +92,12 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/agentflow-pyodide
-        key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
+        key: pyodide-${{ hashFiles('agentflow_core/sandbox/pyodide/assets.json') }}
 
     - name: Provision Pyodide sandbox assets
       shell: bash
       run: |
-        python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
+        python3 -I agentflow_core/scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
         echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
     # Semantic chunking loads its pinned boundary model with
@@ -109,12 +109,12 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/huggingface
-        key: hf-semantic-v2-${{ hashFiles('framework/knowledge/constants.py') }}
+        key: hf-semantic-v2-${{ hashFiles('agentflow_core/knowledge/constants.py') }}
 
     - name: Prefetch semantic boundary model
       shell: bash
       if: inputs.semantic-model == 'true' && steps.semantic-cache.outputs.cache-hit != 'true'
-      run: uv run python scripts/prefetch_semantic_model.py
+      run: uv run python agentflow_core/scripts/prefetch_semantic_model.py
 
     - name: Report the background bytecode compile
       if: inputs.compile-bytecode == 'true'

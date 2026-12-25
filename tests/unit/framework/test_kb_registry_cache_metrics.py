@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.knowledge import kb_registry
+from agentflow_core.knowledge import kb_registry
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +42,7 @@ async def test_miss_then_hit_sequence_emits_both_events(_mock_metrics_client):
     this is the core regression signal the dashboard will watch."""
     kb = _make_mock_kb("docs", "kb-1")
 
-    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
+    with patch("agentflow_core.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         # Cold miss before register.
         assert kb_registry.get_by_id("kb-1") is None
         await kb_registry.register(kb, auto_initialize=False)
@@ -62,7 +62,7 @@ async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metric
     both underlying lookups would double-count every name-lookup call and
     inflate the miss rate on the dashboard. Pin the single-emit contract."""
     kb = _make_mock_kb("docs", "kb-1")
-    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
+    with patch("agentflow_core.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         await kb_registry.register(kb, auto_initialize=False)
         # Name lookup via the composite helper — id path misses, name path hits.
         result = kb_registry.get("docs")
@@ -80,7 +80,7 @@ async def test_get_composite_emits_single_metric_with_composite_tag(_mock_metric
 
 
 async def test_get_composite_miss_emits_composite_miss(_mock_metrics_client):
-    with patch("framework.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
+    with patch("agentflow_core.knowledge.kb_registry.require_resolved_tenant_name", return_value="tenant_a"):
         result = kb_registry.get("never-registered")
 
     assert result is None
@@ -95,7 +95,7 @@ def test_emit_cache_metric_swallows_metrics_client_errors():
     """A broken MetricsClient must not break KB lookups — the safe_increment
     helper the emitter routes through swallows every exception."""
     with patch(
-        "framework.observability.metrics.MetricsClient.get",
+        "agentflow_core.observability.metrics.MetricsClient.get",
         side_effect=RuntimeError("datadog down"),
     ):
         # Direct calls on both event types; neither may raise.

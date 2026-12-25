@@ -13,15 +13,15 @@ from html import escape
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.database.connection import get_database
-from framework.mentions.catalog import mention_types_from_rows, read_mention_type_rows
-from framework.mentions.models import MentionDefinition
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.security.redaction import redact_text
-from framework.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.database.connection import get_database
+from agentflow_core.mentions.catalog import mention_types_from_rows, read_mention_type_rows
+from agentflow_core.mentions.models import MentionDefinition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 

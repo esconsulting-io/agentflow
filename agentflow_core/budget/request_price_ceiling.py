@@ -6,9 +6,9 @@ from decimal import ROUND_CEILING, Decimal
 import re
 from typing import Any
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.utils.usd import usd_units
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.utils.usd import usd_units
 
 
 def estimate_image_reservation(snapshot: AttemptPriceSnapshot, quantities: Mapping[str, Any]) -> AttemptPriceSnapshot:

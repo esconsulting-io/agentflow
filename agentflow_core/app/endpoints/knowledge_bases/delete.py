@@ -5,19 +5,22 @@ from uuid import UUID
 from fastapi import Depends, Request, Response, status
 from pydantic import BaseModel
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.shared import invalidate_tenant_runtime_caches
-from app.middleware.auth import get_current_user
-from framework.agent_tool_requirements import RequiredToolError
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_catalog_reads import count_kb_storage_writes, get_kb_deletion
-from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.shared import invalidate_tenant_runtime_caches
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_catalog_reads import count_kb_storage_writes, get_kb_deletion
+from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources
 
 
 @router.delete(

@@ -9,8 +9,8 @@ from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from framework.storage.s3_service import get_s3_service, is_s3_object_missing_error
-from framework.storage.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
+from agentflow_core.storage.s3_service import get_s3_service, is_s3_object_missing_error
+from agentflow_core.storage.source_keys import InvalidKBSourceObjectKeyError, validate_kb_source_object_key
 
 KBSourceObjectIntegrityReason = Literal[
     "missing_key",

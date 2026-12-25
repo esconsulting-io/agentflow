@@ -37,8 +37,8 @@ import xml.etree.ElementTree as ET
 
 import html5lib
 
-from config.settings import settings
-from framework.artifacts.html_charts import validate_html_chart_slots
+from agentflow_core.artifacts.html_charts import validate_html_chart_slots
+from agentflow_core.config.settings import settings
 
 MAX_HTML_BYTES = 512 * 1024
 MAX_HTML_DEPTH = 128

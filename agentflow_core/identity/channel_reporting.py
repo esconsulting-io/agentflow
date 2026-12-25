@@ -8,9 +8,9 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from framework.identity.display import PrincipalDisplay
-from framework.tenant_scope import CURRENT_TENANT
-from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
+from agentflow_core.identity.display import PrincipalDisplay
+from agentflow_core.tenant_scope import CURRENT_TENANT
+from agentflow_core.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 
 @dataclass(frozen=True)

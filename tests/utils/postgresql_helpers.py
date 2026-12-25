@@ -4,8 +4,8 @@ from typing import Any
 
 from sqlalchemy.dialects import postgresql
 
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 DEFAULT_POSTGRESQL_TEST_DSN = "postgresql+asyncpg://example/db"
 

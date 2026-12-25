@@ -12,9 +12,9 @@ import json
 
 import pytest
 
-from framework.chat_runs import question_manager as question_manager_module
-from framework.chat_runs.question_manager import QuestionManager
-from framework.models.question_models import (
+from agentflow_core.chat_runs import question_manager as question_manager_module
+from agentflow_core.chat_runs.question_manager import QuestionManager
+from agentflow_core.models.question_models import (
     QuestionItem,
     QuestionOption,
     QuestionRequest,

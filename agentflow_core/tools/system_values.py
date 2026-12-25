@@ -13,8 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-from framework.exceptions import ToolValidationError
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.exceptions import ToolValidationError
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 SystemValueName = Literal[
     "current_user_id",

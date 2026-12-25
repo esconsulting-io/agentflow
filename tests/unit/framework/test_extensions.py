@@ -11,13 +11,13 @@ from types import ModuleType
 from pydantic import BaseModel
 import pytest
 
-from framework import base_client as base_client_module, content_paths
-from framework.agents.agent_factory import AgentFactory
-from framework.base_client import BaseClientSingleton, get_client
-from framework.budget.scoped_config import BudgetScopedConfigSection, budget_scoped_config_section
-from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.content_sources.registry import ExtensionRegistry
-from framework.extensions import (
+from agentflow_core import base_client as base_client_module, content_paths
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.base_client import BaseClientSingleton, get_client
+from agentflow_core.budget.scoped_config import BudgetScopedConfigSection, budget_scoped_config_section
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from agentflow_core.content_sources.registry import ExtensionRegistry
+from agentflow_core.extensions import (
     AgentFlowAPI,
     AgentFlowExtension,
     ExtensionApiRouterMount,
@@ -48,8 +48,8 @@ from framework.extensions import (
     register_streaming_tags,
     register_workflow_event_provider,
 )
-from framework.extensions.api.validation import require_tenant_name
-from framework.extensions.contributions import (
+from agentflow_core.extensions.api.validation import require_tenant_name
+from agentflow_core.extensions.contributions import (
     ExtensionContributionError,
     ExtensionContributionRegistry,
     ExtensionModelPricingSource,
@@ -60,14 +60,14 @@ from framework.extensions.contributions import (
     register_agent_tool_defaults,
     register_readiness_check,
 )
-from framework.extensions.loader import (
+from agentflow_core.extensions.loader import (
     ExtensionLoadError,
     ExtensionLoadResult,
     load_configured_extensions,
     load_extensions,
 )
-from framework.integrations.shared_provider import shared_integration_provider_registry
-from framework.llm.model_registry import (
+from agentflow_core.integrations.shared_provider import shared_integration_provider_registry
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     SupportedModelId,
     get_default_enabled_model_ids,
@@ -79,21 +79,21 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
-from framework.plugins.contributed_resources import contributed_resources
-from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
-from framework.plugins.request_profiles import request_user_profile_provider_registry
-from framework.plugins.workflow_events import workflow_event_provider_registry
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-from framework.security.public_fetch_policy import (
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
+from agentflow_core.plugins.request_profiles import request_user_profile_provider_registry
+from agentflow_core.plugins.workflow_events import workflow_event_provider_registry
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.security.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
 )
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, get_supported_byo_model_ids
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.tools.registry import tool_registry
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, get_supported_byo_model_ids
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.tools.registry import tool_registry
 
 
 def test_auth_principal_accepts_provider_neutral_asserted_scope_without_metadata_conventions() -> None:
@@ -467,7 +467,7 @@ def test_extension_descriptor_rejects_ambiguous_identity(kwargs, message):
 @pytest.mark.parametrize("use_setup", [True, False])
 @pytest.mark.parametrize("tools", [("pick_greeting",), ()])
 def test_agent_setup_matches_registration_even_if_defaults_fail(monkeypatch, use_setup, tools):
-    from framework.extensions.api.agents import Agent
+    from agentflow_core.extensions.api.agents import Agent
 
     class GreetingAgent(Agent):
         pass
@@ -547,7 +547,7 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
         result = load_extensions(["full_surface_extension"], registry=registry)
         assert result.loaded_extensions[0].descriptor == descriptor
 
-        from framework.content_sources.registry import extension_registry
+        from agentflow_core.content_sources.registry import extension_registry
 
         registry_snapshot = extension_registry.snapshot()
         extension_registry.restore(registry.snapshot())
@@ -595,7 +595,7 @@ def test_extension_descriptors_expose_all_content_roots_before_registration_call
 
 @pytest.mark.parametrize("provide_auth", [True, False])
 def test_reentrant_extension_loading_validates_only_completed_registration(provide_auth: bool):
-    from framework.plugins.registry import PluginProviderNotFoundError
+    from agentflow_core.plugins.registry import PluginProviderNotFoundError
 
     registry = ExtensionRegistry()
     providers = PluginRegistry()
@@ -755,7 +755,7 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
     registry = ExtensionRegistry()
     agent_snapshot = AgentFactory.list_implementations()
     tool_snapshot = tool_registry.list_all_tools()
-    from framework.integrations import manifests, probes
+    from agentflow_core.integrations import manifests, probes
 
     manifest_snapshot = dict(manifests.INTEGRATION_MANIFESTS)
     external_key_snapshot = dict(manifests.EXTERNAL_API_KEY_PROVIDERS)
@@ -1509,7 +1509,7 @@ def test_extension_agent_artifact_defaults_reject_unknown_resources():
 
 
 def test_tool_runtime_policy_union_validation_and_rollback():
-    from framework.extensions import register_tool_runtime_policy
+    from agentflow_core.extensions import register_tool_runtime_policy
 
     registry = extension_contribution_registry
     snapshot = registry.snapshot()
@@ -1533,13 +1533,13 @@ def test_tool_runtime_policy_union_validation_and_rollback():
 
 
 def test_resource_policy_retargets_defaults_without_changing_core_content():
-    from framework.agents.new_agent_template import (
+    from agentflow_core.agents.new_agent_template import (
         default_artifact_ids_for_new_agents,
         default_skill_ids_for_new_agents,
     )
-    from framework.artifacts.defaults import artifact_id_for, load_artifact_defaults
-    from framework.execution.scoped_runtime import runtime_resource_is_enabled
-    from framework.skills.defaults import load_skill_defaults, skill_id_for
+    from agentflow_core.artifacts.defaults import artifact_id_for, load_artifact_defaults
+    from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+    from agentflow_core.skills.defaults import load_skill_defaults, skill_id_for
     from tests.fixtures.principals import authenticated_principal_fixture
 
     assert skill_id_for("skill-authoring") not in default_skill_ids_for_new_agents()
@@ -1666,7 +1666,7 @@ def test_settings_conflict_identifies_the_registering_extension(name, monkeypatc
 
 @pytest.mark.asyncio
 async def test_settings_require_bound_tenant_even_with_configured_default(monkeypatch):
-    from framework.database.connection import CURRENT_TENANT
+    from agentflow_core.database.connection import CURRENT_TENANT
 
     monkeypatch.setenv("TENANT", "configured")
     token = CURRENT_TENANT.set(None)
@@ -1711,7 +1711,7 @@ def test_core_range_is_advisory(monkeypatch, caplog, tmp_path, installed, projec
         return open_path(source if path == project_file else path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_source)
-    monkeypatch.setattr("framework.installation.loader.version", metadata_version)
+    monkeypatch.setattr("agentflow_core.installation.loader.version", metadata_version)
     registered = []
     module = ModuleType("range_extension")
     module.extension = AgentFlowExtension(
@@ -1727,7 +1727,7 @@ def test_core_range_is_advisory(monkeypatch, caplog, tmp_path, installed, projec
 
 
 def test_provider_advice_follows_selection_per_extension(monkeypatch):
-    from framework.plugins.defaults import (
+    from agentflow_core.plugins.defaults import (
         EmptyScopeDirectoryProvider,
         NoopAuthProvider,
         NoopScopeResolver,

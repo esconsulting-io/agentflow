@@ -2,11 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework import catalog_scope_policy
-from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
-from framework.context.tool_context import current_auth_principal
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent
+from agentflow_core import catalog_scope_policy
+from agentflow_core.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.plugins.catalog_scope import scope_refs_from_runtime_path
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 

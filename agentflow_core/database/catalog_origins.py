@@ -13,7 +13,7 @@ from sqlalchemy import exists, select, text
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     Agent,
     ArtifactModel,
     EvaluationCandidateAttempt,

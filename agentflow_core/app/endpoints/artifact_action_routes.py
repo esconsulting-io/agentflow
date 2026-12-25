@@ -8,16 +8,16 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Body, Depends, Path, Response
 from pydantic import BaseModel
 
-from app.authorization import RESOURCE_ACCESS, AuthorizationPolicy, authorize
-from app.endpoints import (
+from agentflow_core.app.authorization import RESOURCE_ACCESS, AuthorizationPolicy, authorize
+from agentflow_core.app.endpoints import (
     _artifact_podcast_episode as _podcast,
     _podcast_voice_catalog as _voice_catalog,
 )
-from app.endpoints.artifact_action_helpers import require_artifact
-from app.middleware.auth import get_current_user
-from framework.artifacts.defaults import ArtifactBackendActionMethod
-from framework.first_party.podcast_audio import REGENERATE_AUDIO_ROUTE
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints.artifact_action_helpers import require_artifact
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.artifacts.defaults import ArtifactBackendActionMethod
+from agentflow_core.first_party.podcast_audio import REGENERATE_AUDIO_ROUTE
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

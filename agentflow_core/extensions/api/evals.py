@@ -4,7 +4,7 @@
 closed instead of touching real data. Fixture engines, eval account helpers and reference clocks stay private.
 """
 
-from framework.evals.context import active_eval_environment, guard_business_egress
+from agentflow_core.evals.context import active_eval_environment, guard_business_egress
 
 __all__ = [
     "active_eval_environment",

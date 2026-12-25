@@ -16,24 +16,24 @@ from typing import TYPE_CHECKING, Any, Final, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database, tenant_write_scope
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.knowledge.chunking import (
+from agentflow_core.database.connection import get_database, tenant_write_scope
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
     chonkie_token_chunking_fingerprint,
     resolve_chunking_config,
     semantic_chunking_fingerprint,
 )
-from framework.knowledge.kb_config import CACHE_FINGERPRINT_KEY, KnowledgeBaseSettings
-from framework.knowledge.processing_status import get_processing_status, with_processing_status
-from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
-from framework.utils.db_session import write_scope
+from agentflow_core.knowledge.kb_config import CACHE_FINGERPRINT_KEY, KnowledgeBaseSettings
+from agentflow_core.knowledge.processing_status import get_processing_status, with_processing_status
+from agentflow_core.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 
 logger = get_logger()
 

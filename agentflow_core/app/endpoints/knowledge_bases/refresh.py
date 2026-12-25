@@ -8,15 +8,15 @@ from uuid import UUID
 
 from fastapi import Depends, Request, status
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     selected_knowledge_base_operation_scope,
 )
-from app.endpoints.knowledge_bases.response_models import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseRefreshCompletedResponse,
     KnowledgeBaseRefreshError,
     KnowledgeBaseRefreshFailedResponse,
@@ -26,9 +26,9 @@ from app.endpoints.knowledge_bases.response_models import (
     KnowledgeBaseRefreshResult,
     KnowledgeBaseRefreshStatus,
 )
-from app.middleware.auth import get_current_user
-from framework.batch.job_store import get_results, get_status, parse_job_metadata
-from framework.batch.refresh import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch.job_store import get_results, get_status, parse_job_metadata
+from agentflow_core.batch.refresh import (
     KB_REFRESH_OPERATION,
     KB_REINDEX_OPERATION,
     IndexJobConflictError,
@@ -36,14 +36,14 @@ from framework.batch.refresh import (
     submit_refresh_job,
     submit_reindex_job,
 )
-from framework.domain_errors import SourceGenerationConflict
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.security.redaction import redact_text
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.security.redaction import redact_text
 
 MAX_REFRESH_ERROR_LENGTH = 1000
 

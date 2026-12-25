@@ -11,17 +11,17 @@ from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, AsyncIterator
 
-from framework.catalog.agent_relationship_authority_service import require_active_sub_agent_relationships
-from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
-from framework.catalog.execution_locks import relationship_lock_key, tool_lock_keys
-from framework.database import connection
-from framework.database.catalog_locks import acquire_locks
-from framework.utils.db_session import write_scope
+from agentflow_core.catalog.agent_relationship_authority_service import require_active_sub_agent_relationships
+from agentflow_core.catalog.agent_tool_assignment_service import require_active_agent_tools
+from agentflow_core.catalog.execution_locks import relationship_lock_key, tool_lock_keys
+from agentflow_core.database import connection
+from agentflow_core.database.catalog_locks import acquire_locks
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.execution.runtime_context import ToolRuntimeContext
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
 
 
 @asynccontextmanager

@@ -27,29 +27,33 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from framework.connections.oauth_broker import (
+from agentflow_core.connections.oauth_broker import (
     ConnectionReauthRequiredError,
     ConnectionRefreshError,
     fresh_connection_secret,
 )
-from framework.connections.requirements import Connection, ConnectionRequiredError, MissingConnection
-from framework.connections.store import ConnectionRecord, OAuthTokenSecret
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.requirements import Connection, ConnectionRequiredError, MissingConnection
+from agentflow_core.connections.store import ConnectionRecord, OAuthTokenSecret
+from agentflow_core.connections.workspace_keys import (
     WorkspaceApiKey,
 )
-from framework.exceptions import ToolError
-from framework.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.connections import ConnectionProviderSpec, ConnectionRateLimitPolicy, url_is_under_base
-from framework.provider_catalog.integrations import (
+from agentflow_core.exceptions import ToolError
+from agentflow_core.oauth.protocol import OAUTH_HTTP_TIMEOUT_SECONDS
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.connections import (
+    ConnectionProviderSpec,
+    ConnectionRateLimitPolicy,
+    url_is_under_base,
+)
+from agentflow_core.provider_catalog.integrations import (
     IntegrationManifest,
     connection_provider_display_name,
 )
-from framework.security.public_http import public_http_transport
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.http_client import create_http_client
-from framework.utils.http_headers import parse_retry_after
+from agentflow_core.security.public_http import public_http_transport
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.http_headers import parse_retry_after
 
 if TYPE_CHECKING:
     pass

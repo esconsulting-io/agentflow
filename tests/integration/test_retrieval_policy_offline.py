@@ -13,19 +13,19 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import execution, shared
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import ConversationPart
-from framework.llm.providers import litellm_transport
-from framework.models.settings_patch import SettingsPatch
-from framework.settings.settings_service import SettingsService
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import execution, shared
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings.settings_service import SettingsService
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.test_retrieval import (  # noqa: F401
     _U1,

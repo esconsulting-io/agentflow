@@ -23,43 +23,43 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from config.settings import settings as config_settings
-from framework.artifacts.json_contract import json_values_equal
-from framework.batch.dispatch import process_async_job
-from framework.batch.job_store import create_job_in_session
-from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.job_control.job_identity import (
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.batch.dispatch import process_async_job
+from agentflow_core.batch.job_store import create_job_in_session
+from agentflow_core.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.job_control.job_identity import (
     SUBTREE_CANCELLATION_OPERATION,
     sub_agent_async_job_id,
 )
-from framework.database.migration_models import BatchJob, BatchJobItem
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.database.response_write_fences import (
+from agentflow_core.database.migration_models import BatchJob, BatchJobItem
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.database.response_write_fences import (
     RUN_WRITER_KEY,
     WriterIssuer,
     _parsed_run_fence,
     _run_fence,
 )
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.execution_contract import (
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_exact_str, is_unpadded_str, require_trimmed_str
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_exact_str, is_unpadded_str, require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.job_control.job_claim import BatchJobOwnership
-    from framework.database.response_write_fences import SelectedResponseWriter
+    from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+    from agentflow_core.database.response_write_fences import SelectedResponseWriter
 
 SUBTREE_SETTLE_TIMEOUT_SECONDS = 5.0
 STOPPED_SENDER_DELIVERY_REASON = "Sender stopped before this update was delivered"

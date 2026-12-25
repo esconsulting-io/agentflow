@@ -5,8 +5,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.plugins.contracts import PluginProviderUnavailableError, ScopeRef, ScopeWriteRequest
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError, ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
 
 
 class PromptBlockOwnershipError(ValueError):

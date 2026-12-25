@@ -14,22 +14,22 @@ from typing import TYPE_CHECKING, Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from framework.attachment_policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
-from framework.attachments.ingestion import get_attachment_content
-from framework.citations.handles import PageCitation
-from framework.citations.read_pages import cited_read_page
-from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
-from framework.exceptions import ToolError
-from framework.line_pages import render_line_page, select_line_page, split_page_lines
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
-from framework.utils.startup_slot import StartupSlot
-from framework.utils.text_digest import source_text_sha256
+from agentflow_core.attachment_policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMENT_STATUS_READY
+from agentflow_core.attachments.ingestion import get_attachment_content
+from agentflow_core.citations.handles import PageCitation
+from agentflow_core.citations.read_pages import cited_read_page
+from agentflow_core.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
+from agentflow_core.exceptions import ToolError
+from agentflow_core.line_pages import render_line_page, select_line_page, split_page_lines
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
+from agentflow_core.utils.startup_slot import StartupSlot
+from agentflow_core.utils.text_digest import source_text_sha256
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import ToolRuntimeContext
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

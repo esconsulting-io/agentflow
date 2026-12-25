@@ -15,12 +15,12 @@ import zlib
 
 import pytest
 
-from config.settings import settings
-from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.config.settings import settings
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import search_multiple_kbs
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.retrieval_metrics import relevance_metrics
 from tests.fixtures.vector_store import new_knowledge_base_id

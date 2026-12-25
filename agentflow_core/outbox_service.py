@@ -19,36 +19,36 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
-from framework.database.outbox_contract import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.nul_characters import log_nul_characters_replaced, replace_nul_characters
+from agentflow_core.database.outbox_contract import (
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     TerminalOutboxError,
     protected_outbox_target,
 )
-from framework.database.queue_claim import skip_locked_claim
-from framework.database.response_write_fences import (
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.database.response_write_fences import (
     WriterIssuer,
     capture_current_writer_in_session,
     guard_saved_writer_in_session,
     register_writer_intent_in_session,
     release_writer_intent_in_session,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     RootTurnAuthorityLost,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.security.redaction import redact_text
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.canonical_json import canonical_json_bytes
-from framework.utils.db_session import per_item_transactions, session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.canonical_json import canonical_json_bytes
+from agentflow_core.utils.db_session import per_item_transactions, session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

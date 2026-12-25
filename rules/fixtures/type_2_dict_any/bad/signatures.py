@@ -1,4 +1,4 @@
-# path: framework/services/example_service.py
+# path: agentflow_core/services/example_service.py
 from collections.abc import Callable
 from typing import Any, Dict, Optional
 

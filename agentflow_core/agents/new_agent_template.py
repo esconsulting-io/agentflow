@@ -14,18 +14,18 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
-from framework.execution_contract import ExecutionType
-from framework.installation.contributions import extension_contribution_registry
-from framework.mentions.catalog import list_mention_types
-from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.skills.defaults import load_skill_defaults
-from framework.tool_catalog import is_default_for_new_agent
-from framework.utils.db_session import session_scope
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.installation.contributions import extension_contribution_registry
+from agentflow_core.mentions.catalog import list_mention_types
+from agentflow_core.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.skills.defaults import load_skill_defaults
+from agentflow_core.tool_catalog import is_default_for_new_agent
+from agentflow_core.utils.db_session import session_scope
 
 # Placeholder identity for a not-yet-created agent's prompt catalog. It never collides with a code agent name, so
 # configurable dynamic blocks that target user-created agents resolve to it and no ``agents=[...]``-scoped block does.

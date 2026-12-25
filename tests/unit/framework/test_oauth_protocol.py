@@ -9,10 +9,10 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
-from config.settings import settings
-from framework.connections.oauth_broker import tenant_from_connection_state
-from framework.mcp.oauth_flow import tenant_from_direct_callback_state
-from framework.oauth.protocol import OAuthClient, PKCEParameters, build_authorization_url
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.oauth_broker import tenant_from_connection_state
+from agentflow_core.mcp.oauth_flow import tenant_from_direct_callback_state
+from agentflow_core.oauth.protocol import OAuthClient, PKCEParameters, build_authorization_url
 
 
 @pytest.mark.parametrize(

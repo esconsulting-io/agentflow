@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY, public_context_usage_from_metrics
-from framework.llm.model_registry import get_model_provider
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.json_types import JsonObject
+from agentflow_core.context_usage import DEBUG_CAPTURE_METRIC_KEY, public_context_usage_from_metrics
+from agentflow_core.llm.model_registry import get_model_provider
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

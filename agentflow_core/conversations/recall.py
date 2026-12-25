@@ -3,11 +3,11 @@
 from collections.abc import Collection
 from datetime import datetime
 
-from framework.database.base import ConversationPartData, ConversationRecallMatch
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.database.base import ConversationPartData, ConversationRecallMatch
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
 
 
 async def search_conversations_for_recall(

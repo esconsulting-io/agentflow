@@ -12,11 +12,11 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.guardrails.definition import GuardrailDefinition
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.guardrails.definition import GuardrailDefinition
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 # Upsert the code-declared guardrails and move untouched agent instances to the new defaults; see upsert_db_guardrails.

@@ -11,12 +11,12 @@ from typing import Any
 
 import pytest
 
-from framework.attachments.ingestion import _attachment_metadata
-from framework.attachments.parsers import get_parser
-from framework.context import entity_resolvers
-from framework.context.attached_document import attached_document
-from framework.context_aggregation import build_llm_input_with_context_tags
-from framework.database.base import AttachmentData
+from agentflow_core.attachments.ingestion import _attachment_metadata
+from agentflow_core.attachments.parsers import get_parser
+from agentflow_core.context import entity_resolvers
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.database.base import AttachmentData
 
 _RESOLVED = {
     "f-txt": {

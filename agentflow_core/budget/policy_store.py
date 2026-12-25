@@ -9,16 +9,16 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.budget.active_policy import (
+from agentflow_core.budget.active_policy import (
     ActiveBudgetPolicy,
     BudgetCapOverride,
     BudgetPolicyNotProvisionedError,
     get_active_budget_policy_in_session,
 )
-from framework.budget.audit import audit_budget_change
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_policy_changes import prepare_template_cap_changes_in_session
-from framework.budget.policy import BudgetPolicyDocument, require_single_funder_policy
+from agentflow_core.budget.audit import audit_budget_change
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_policy_changes import prepare_template_cap_changes_in_session
+from agentflow_core.budget.policy import BudgetPolicyDocument, require_single_funder_policy
 
 
 class BudgetPolicyConflictError(RuntimeError):

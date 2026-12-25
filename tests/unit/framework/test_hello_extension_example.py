@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from framework.knowledge.kb_templates import scan_kb_template_root
+from agentflow_core.knowledge.kb_templates import scan_kb_template_root
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 

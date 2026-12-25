@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from tools.data.forecast import _forecast
+from agentflow_core.bundled.tools.data.forecast import _forecast
 
 START = datetime(2025, 1, 1)
 PROGRAM = """

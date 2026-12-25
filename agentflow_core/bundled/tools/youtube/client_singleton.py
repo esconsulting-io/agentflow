@@ -7,16 +7,16 @@ from typing import Any, NoReturn
 
 import httpx
 
-from framework.base_client import BaseClientSingleton, client, get_client
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_current_tenant
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import integration_error_details
-from framework.security.redaction import redact_text
-from framework.tools.result_summarizers import TTL_REALTIME
-from framework.utils.http_client import create_http_client
-from framework.utils.single_flight_cache import SingleFlightTtlCache
+from agentflow_core.base_client import BaseClientSingleton, client, get_client
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import integration_error_details
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.result_summarizers import TTL_REALTIME
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
 

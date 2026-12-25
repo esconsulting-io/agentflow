@@ -15,33 +15,33 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 import uuid
 
-from config.settings import settings
-from framework.citations.citation_locator import build_kb_document_locator, parse_kb_document_locator
-from framework.citations.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
-from framework.citations.handles import PageCitation
-from framework.citations.read_pages import cited_read_page
-from framework.content_provenance import UNTRUSTED_REFERENCE, content_trust_header
-from framework.context.tool_context import get_tenant_id
-from framework.exceptions import ToolError
-from framework.knowledge.kb_source_objects import (
+from agentflow_core.citations.citation_locator import build_kb_document_locator, parse_kb_document_locator
+from agentflow_core.citations.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
+from agentflow_core.citations.handles import PageCitation
+from agentflow_core.citations.read_pages import cited_read_page
+from agentflow_core.config.settings import settings
+from agentflow_core.content_provenance import UNTRUSTED_REFERENCE, content_trust_header
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.run_access import require_readable_kb_document
-from framework.knowledge.source_text import SourceTextReference
-from framework.knowledge.sources.file import extract_file_bytes
-from framework.line_pages import READ_PAGE_CHARS, render_line_page, select_line_page, split_page_lines
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.storage.s3_service import get_s3_service
-from framework.utils.text_digest import source_text_sha256
+from agentflow_core.knowledge.run_access import require_readable_kb_document
+from agentflow_core.knowledge.source_text import SourceTextReference
+from agentflow_core.knowledge.sources.file import extract_file_bytes
+from agentflow_core.line_pages import READ_PAGE_CHARS, render_line_page, select_line_page, split_page_lines
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.text_digest import source_text_sha256
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import ToolRuntimeContext
-from framework.utils.loop_local import LoopLocal
-from framework.utils.single_flight_cache import SingleFlightTtlCache
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.utils.loop_local import LoopLocal
+from agentflow_core.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
 

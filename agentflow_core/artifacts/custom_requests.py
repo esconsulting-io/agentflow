@@ -8,8 +8,8 @@ import hashlib
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr
 from pydantic.alias_generators import to_camel
 
-from framework.artifacts.custom_renderer import custom_artifact_button_form, custom_artifact_component
-from framework.database.base import ArtifactContentConflict
+from agentflow_core.artifacts.custom_renderer import custom_artifact_button_form, custom_artifact_component
+from agentflow_core.database.base import ArtifactContentConflict
 
 BUTTON_CLICKED_ACTION = "button_clicked"
 AGENT_CALL_PATH = "/artifacts/{artifact_id}/call-agent"

@@ -8,13 +8,13 @@ import httpx2
 import pytest
 import sqlalchemy as sa
 
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.integrations.action_requests import parse_action_request_id
-from framework.integrations.mcp_projection_refresh import refresh_user_projection
-from framework.mcp import client as mcp_client
-from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.integrations.action_requests import parse_action_request_id
+from agentflow_core.integrations.mcp_projection_refresh import refresh_user_projection
+from agentflow_core.mcp import client as mcp_client
+from agentflow_core.mcp.service import McpService
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.integration.test_integration_action_completion import card as card
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -26,7 +26,7 @@ async def test_first_projection_recovers_only_current_bound_card_after_flow_clea
     get_encryption_service.cache_clear()
     server_id = card.entry_id.removeprefix("mcp:")
     try:
-        from scripts.sync_system_catalog import register_runtime_catalog_modules
+        from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 
         register_runtime_catalog_modules()
         await tenant_tools.sync_system_tools_to_db(card.db)

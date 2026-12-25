@@ -11,26 +11,26 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints import agent_lab_datasets as rows, evals
-from framework.agent_catalog import shared_registry
-from framework.batch.job_store import get_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evals.tool_behavior import tool_contract_hash
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.models.agent_models import AgentConfig
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import _request_payload_from_job
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.endpoints import agent_lab_datasets as rows, evals
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_current_tenant, get_database, tenant_context
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evals.tool_behavior import tool_contract_hash
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import time
 from uuid import NAMESPACE_URL, uuid5
 
-from framework.batch.job_store import BatchJobOwnership, ProviderPollOwnership
+from agentflow_core.batch.job_store import BatchJobOwnership, ProviderPollOwnership
 
 
 def make_batch_job_ownership(job_id: str) -> BatchJobOwnership:

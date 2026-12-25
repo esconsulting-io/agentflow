@@ -24,9 +24,9 @@ from urllib.parse import SplitResult, urlsplit
 
 import httpx
 
-from app.mcp_server.oauth.tickets import TicketError, sign_ticket, verify_ticket
-from framework.utils.http_client import create_http_client
-from framework.utils.local_ttl_cache import MISSING, TtlLruCache
+from agentflow_core.app.mcp_server.oauth.tickets import TicketError, sign_ticket, verify_ticket
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.local_ttl_cache import MISSING, TtlLruCache
 
 DCR_CLIENT_ID_PREFIX: Final = "mcpc_"
 CLAUDE_CODE_CLIENT_ID: Final = "https://claude.ai/oauth/claude-code-client-metadata"

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import agent_start_service as execution
+from agentflow_core.app import agent_start_service as execution
 
 
 def _kwargs(**overrides):
@@ -167,7 +167,7 @@ async def test_internal_eval_follow_up_turn_keeps_its_conversation_experiment(mo
     """A runner's later turn names its conversation; it continues that experiment and nothing else."""
     from fastapi import HTTPException
 
-    from app.endpoints import internal_evals
+    from agentflow_core.app.endpoints import internal_evals
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id("eval-runner"), tenant_name="tenant-a")

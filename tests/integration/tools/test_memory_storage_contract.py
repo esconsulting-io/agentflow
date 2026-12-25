@@ -9,22 +9,22 @@ import json
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.context.tool_context import clear_context, set_memory_policy
-from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
-from framework.database.connection import tenant_context
-from framework.memory import memory_service, prompt_memory
-from framework.memory.auto_recall import auto_recall_archival_memory
-from framework.memory.memory_service import format_memory_timestamp
-from framework.memory.reembed_job import queue_memory_reembed_if_needed
-from framework.memory.reembed_queue import MEMORY_REEMBED_OPERATION
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import EventType
-from framework.prompts.user_memory import render_user_memory
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory, save_memory
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.context.tool_context import clear_context, set_memory_policy
+from agentflow_core.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.memory import memory_service, prompt_memory
+from agentflow_core.memory.auto_recall import auto_recall_archival_memory
+from agentflow_core.memory.memory_service import format_memory_timestamp
+from agentflow_core.memory.reembed_job import queue_memory_reembed_if_needed
+from agentflow_core.memory.reembed_queue import MEMORY_REEMBED_OPERATION
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import EventType
+from agentflow_core.prompts.user_memory import render_user_memory
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant, tool_error, tool_result
-from tools.memory.memory_tools import recall_memory, save_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -193,7 +193,7 @@ async def test_semantic_search_failure_is_a_tool_error_not_a_keyword_answer(tena
 async def test_automatic_recall_failure_becomes_a_context_loading_warning(tenant: Tenant) -> None:
     """Fails when automatic recall swallows an embedder outage instead of reporting it, or chat does not turn it
     into the memory context-loading warning."""
-    from app.endpoints.chat_preparation import ContextLoadingWarning, auto_recall_warnings
+    from agentflow_core.app.endpoints.chat_preparation import ContextLoadingWarning, auto_recall_warnings
 
     await tenant.seed_memory("Acme renewal closes on September 30.")
     tenant.provider.fail_with = 503
@@ -317,11 +317,11 @@ async def test_an_old_reembedding_job_cannot_overwrite_the_new_models_vectors(
     then release the old job. The replacement's vectors and provenance must survive."""
     import litellm
 
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
     monkeypatch.setattr(
-        "framework.llm.provider_model_access.get_provider_metadata_client", lambda _url: litellm.aclient_session
+        "agentflow_core.llm.provider_model_access.get_provider_metadata_client", lambda _url: litellm.aclient_session
     )
     new_model = "openai/text-embedding-3-large"
     memory_id = await tenant.seed_memory("Project BLUEHERON launches in Rotterdam.")

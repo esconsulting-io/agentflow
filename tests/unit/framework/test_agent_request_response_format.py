@@ -3,10 +3,10 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
-from framework.llm import model_registry
-from framework.model_requests.response_formats import strict_json_schema
-from framework.utils.kwargs_utils import build_execution_kwargs
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
+from agentflow_core.llm import model_registry
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.utils.kwargs_utils import build_execution_kwargs
 
 
 def _response_format() -> dict:

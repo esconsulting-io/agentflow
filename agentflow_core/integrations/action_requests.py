@@ -11,19 +11,19 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.catalog_locks import acquire_locks
-from framework.database.connection import get_database
-from framework.database.migration_models import IntegrationActionRequest, visible_root_message_sql
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.attention import record_unattended_integration_attention
-from framework.integrations.states import IntegrationEntryState, resolve_integration_states
-from framework.plugins.budget_context import BudgetContext
-from framework.utils.db_session import write_scope
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.catalog_locks import acquire_locks
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import IntegrationActionRequest, visible_root_message_sql
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.attention import record_unattended_integration_attention
+from agentflow_core.integrations.states import IntegrationEntryState, resolve_integration_states
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.utils.db_session import write_scope
 
 _TOPIC = re.compile(r"^[a-z]+( [a-z]+)?$")
 

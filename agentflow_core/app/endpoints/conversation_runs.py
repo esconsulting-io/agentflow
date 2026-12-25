@@ -9,35 +9,35 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from fastapi.responses import StreamingResponse
 from redis.exceptions import RedisError
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.endpoints.conversation_cursor import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.conversation_cursor import (
     keyset_page,
     scoped_keyset_cursor,
 )
-from app.endpoints.conversation_principal import get_conversation_principal
-from app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
-from app.endpoints.detached_stream import (
+from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
+from agentflow_core.app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
+from agentflow_core.app.endpoints.detached_stream import (
     detached_run_subscriber_attached,
     detached_run_subscriber_detached,
     detached_run_subscriber_refresh,
 )
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.sse_event_shapes import stream_detached_event
-from app.schemas.conversation_stream import ConversationRunResponse
-from app.sse_admission import acquire_sse_slot_or_503
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import (
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.sse_event_shapes import stream_detached_event
+from agentflow_core.app.schemas.conversation_stream import ConversationRunResponse
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import (
     ConversationRunData,
     ConversationRunStatus,
 )
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.streaming.response import create_sse_response
-from framework.streaming.run_contract import RUN_SSE_MEDIA
-from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
-from framework.utils.redis_pool import get_blocking_redis
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.streaming.response import create_sse_response
+from agentflow_core.streaming.run_contract import RUN_SSE_MEDIA
+from agentflow_core.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+from agentflow_core.utils.redis_pool import get_blocking_redis
 
 router = APIRouter()
 

@@ -11,37 +11,37 @@ from xml.sax.saxutils import escape
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import cancellation
-from framework.chat_runs import agent_chat_runtime
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.context import tool_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import require_conversation_access
-from framework.conversations.system_events import write_system_event_in_session
-from framework.database import connection
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.migration_models import (
+from agentflow_core import cancellation
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.context import tool_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.conversations.system_events import write_system_event_in_session
+from agentflow_core.database import connection
+from agentflow_core.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.migration_models import (
     BatchJob,
     ConversationPart,
     ConversationRun,
     PersistenceOutbox,
     visible_root_message_sql,
 )
-from framework.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_requests import action_request_id, parse_action_request_id
-from framework.integrations.failure_ledger import record_integration_success
-from framework.integrations.integration_follow_up_tasks import stop_local_integration_follow_up
-from framework.integrations.states import UnknownIntegrationEntry, resolve_integration_states
-from framework.models.system_events import SystemEventKind
-from framework.outbox_service import enqueue_outbox_in_session
-from framework.provider_catalog.directory import get_integration_directory
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
+from agentflow_core.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_requests import action_request_id, parse_action_request_id
+from agentflow_core.integrations.failure_ledger import record_integration_success
+from agentflow_core.integrations.integration_follow_up_tasks import stop_local_integration_follow_up
+from agentflow_core.integrations.states import UnknownIntegrationEntry, resolve_integration_states
+from agentflow_core.models.system_events import SystemEventKind
+from agentflow_core.outbox_service import enqueue_outbox_in_session
+from agentflow_core.provider_catalog.directory import get_integration_directory
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
 
 INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION = "integration_connected_follow_up"
 

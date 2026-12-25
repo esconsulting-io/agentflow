@@ -8,12 +8,12 @@ from unittest.mock import patch
 
 import pytest
 
-from framework.agents._prompt_mixin import PromptMixin
-from framework.execution_contract import ExecutionType
-from framework.models.system_prompt_provenance import prompt_sha256
-from framework.prompts import PromptBuilder
-from framework.prompts.block_registry import prompt_block_registry, static_block
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.system_prompt_provenance import prompt_sha256
+from agentflow_core.prompts import PromptBuilder
+from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 

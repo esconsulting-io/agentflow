@@ -6,14 +6,14 @@ from uuid import uuid4
 
 import pytest
 
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.llm.providers import litellm_transport
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
 
@@ -28,7 +28,7 @@ async def test_sse_input_counts_and_done_keep_interleaved_write_calls_behind_res
     isolate_tool_registry,
     terminal,  # noqa: F811
 ):
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.tools.discovery import import_tool_modules
 
     client, agent_id, conversation_id = chat
     db = await get_database()

@@ -59,9 +59,9 @@ RULE = Rule(
     detector=Visitor(check),
     scope=PRODUCTION.but(
         exclude=[
-            "framework/database/tenant_provisioning*",
-            "framework/workers/tenant_provisioning_worker.py",
-            "framework/knowledge/parser_worker.py",
+            "agentflow_core/database/tenant_provisioning*",
+            "agentflow_core/workers/tenant_provisioning_worker.py",
+            "agentflow_core/knowledge/parser_worker.py",
         ]
     ),
     fix=(
@@ -70,7 +70,7 @@ RULE = Rule(
         '`if __name__ == "__main__":` block, the tenant provisioning and parser child processes (excluded above), or '
         "a sync teardown that first checked `asyncio.get_running_loop()` raised RuntimeError (no loop is running)."
     ),
-    example="framework/tools/sandbox/host_bridge.py",
+    example="agentflow_core/tools/sandbox/host_bridge.py",
     rationale=(
         "A second event loop in a worker thread blocks that thread for the whole coroutine and cannot use any "
         "loop-bound resource (DB pools, Redis, httpx clients) of the application loop."

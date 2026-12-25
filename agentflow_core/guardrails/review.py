@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Protocol
 
-from framework.database.base import ConversationRunData
-from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE, GuardrailEvaluationStatus
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE, GuardrailEvaluationStatus
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 _STATUS_PRIORITY: dict[str, int] = {
     GuardrailEvaluationStatus.CAUTION: 1,

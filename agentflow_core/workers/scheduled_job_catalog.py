@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
-from framework.extensions.contributions import (
+from agentflow_core.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
+from agentflow_core.extensions.contributions import (
     ExtensionContributionError,
     ExtensionScheduledJobContribution,
     extension_contribution_registry,
 )
-from framework.workers.provider_cost_reconciliation import (
+from agentflow_core.workers.provider_cost_reconciliation import (
     JOB_TYPE as PROVIDER_COST_JOB_TYPE,
     configured_scopes,
 )

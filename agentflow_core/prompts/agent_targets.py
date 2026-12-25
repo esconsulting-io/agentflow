@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.agent_catalog.definitions import agent_definitions
-from framework.execution_contract import ExecutionType
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.validation import validate_unique_string_list
+from agentflow_core.agent_catalog.definitions import agent_definitions
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.validation import validate_unique_string_list
 
 PROMPT_BLOCK_ROLE_VALUES = frozenset({ExecutionType.AGENT.value, ExecutionType.SUB_AGENT.value})
 

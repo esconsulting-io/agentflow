@@ -8,15 +8,15 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api_errors import ApiError
-from app.authorization import HUMAN_USER, authorize
-from app.middleware.auth import get_current_principal
-from framework.database.admin_audit_store import record_audit_event
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.records import SlackUserLinkRecord
-from framework.slack.user_links import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import HUMAN_USER, authorize
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.records import SlackUserLinkRecord
+from agentflow_core.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,
     SlackUserLinkError,
@@ -26,7 +26,7 @@ from framework.slack.user_links import (
     SlackUserLinkVerificationError,
     get_slack_user_link_service,
 )
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 router = APIRouter(prefix="/slack/user-link", tags=["slack-user-link"])

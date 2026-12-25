@@ -4,8 +4,8 @@ from collections.abc import Callable
 import threading
 from typing import Literal, NamedTuple
 
-from framework.artifacts import defaults
-from framework.datasets import DatasetPeriods
+from agentflow_core.artifacts import defaults
+from agentflow_core.datasets import DatasetPeriods
 
 TTL_REALTIME = 600  # 10 min – real-time extension data
 TTL_CRM = 1800  # 30 min – CRM records, tasks

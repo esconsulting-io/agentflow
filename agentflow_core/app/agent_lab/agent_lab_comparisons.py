@@ -10,35 +10,35 @@ from uuid import UUID
 from sqlalchemy import and_, cast, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 
-from framework import conversation_part_store
-from framework.context.usage import LLMUsageContext
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core import conversation_part_store
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Conversation,
     ConversationPart,
     ConversationRun,
     visible_root_message_part_filter,
 )
-from framework.execution.request_lock import try_acquire_request_lock
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.litellm_service import get_llm_service
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.agent_lab_comparisons import (
+from agentflow_core.execution.request_lock import try_acquire_request_lock
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.litellm_service import get_llm_service
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.agent_lab_comparisons import (
     AgentLabComparisonReceipt,
     AgentLabComparisonSide,
     AgentLabComparisonVerdict,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.plugins.budget_context import budget_context_scope
-from framework.security.redaction import redact_text
-from framework.utils.canonical_json import sorted_json_sha256
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.workers.agent_lab_recommendations import _response_text
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.plugins.budget_context import budget_context_scope
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.canonical_json import sorted_json_sha256
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.workers.agent_lab_recommendations import _response_text
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

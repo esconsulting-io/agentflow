@@ -6,7 +6,7 @@ import subprocess
 # The imports build over a million objects that live as long as the process. The collector would walk them again and
 # again, a fifth of the import time, and free next to nothing. Startup collects once (``freeze_startup_heap``).
 gc.disable()
-from app.asgi import app  # noqa: E402, F401 — uvicorn resolves "main:app" from this module
+from agentflow_core.app.asgi import app  # noqa: E402, F401 — uvicorn resolves "main:app" from this module
 
 gc.enable()
 
@@ -16,8 +16,8 @@ if __name__ == "__main__":
     import contextlib
     import os
 
-    from framework.observability.enhanced_logger import LogEventType, get_logger
-    from framework.security.redaction import exception_log_data
+    from agentflow_core.observability.enhanced_logger import LogEventType, get_logger
+    from agentflow_core.security.redaction import exception_log_data
 
     logger = get_logger()
 
@@ -50,7 +50,9 @@ if __name__ == "__main__":
             f"Starting Uvicorn server on port {port}...",
             event=LogEventType.SYSTEM_INFO,
         )
-        uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False, log_config=_UVICORN_LOG_CONFIG_PATH)
+        uvicorn.run(
+            "agentflow_core.main:app", host="0.0.0.0", port=port, reload=False, log_config=_UVICORN_LOG_CONFIG_PATH
+        )
     except Exception as e:
         logger.exception(
             "Error starting server",

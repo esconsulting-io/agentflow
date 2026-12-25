@@ -1,13 +1,13 @@
 """Public mention definition, provider and entity resolver contracts."""
 
-from framework.context.entity_resolvers import entity_resolver
-from framework.integrations.availability import get_integration_availability
-from framework.mentions.defaults import (
+from agentflow_core.context.entity_resolvers import entity_resolver
+from agentflow_core.integrations.availability import get_integration_availability
+from agentflow_core.mentions.defaults import (
     mention_display_config,
     register_mention_definitions,
     system_mention_definition,
 )
-from framework.mentions.models import (
+from agentflow_core.mentions.models import (
     DataObjectMentionConfig,
     MentionDataObject,
     MentionDataObjectField,
@@ -18,8 +18,8 @@ from framework.mentions.models import (
     MentionOptionHoverField,
     MentionSearchContext,
 )
-from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
-from framework.mentions.providers import (
+from agentflow_core.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from agentflow_core.mentions.providers import (
     is_mention_provider_registered,
     register_mention_provider as _register_mention_provider,
     register_placeholder_mention_provider,

@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 
-from framework.batch import provider_batches
-from framework.batch.provider_batches import ProviderBatchCredentialUnavailableError, ProviderBatchError
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.batch import provider_batches
+from agentflow_core.batch.provider_batches import ProviderBatchCredentialUnavailableError, ProviderBatchError
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.asyncio]
 

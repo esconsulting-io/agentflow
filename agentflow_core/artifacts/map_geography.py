@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from typing import Any
 
-from framework.core_paths import BUNDLED_ROOT
+from agentflow_core.core_paths import BUNDLED_ROOT
 
 _REFERENCE_ROOT = BUNDLED_ROOT / "skills" / "map-geography" / "references"
 RegionKey = tuple[str, str, str]

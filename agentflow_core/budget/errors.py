@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from framework.budget.partitions import next_month_reset_utc
+from agentflow_core.budget.partitions import next_month_reset_utc
 
 
 class BudgetEnforcementUnavailable(RuntimeError):

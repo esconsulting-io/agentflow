@@ -22,55 +22,55 @@ from typing import Literal, TypedDict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_selection import resolve_scoped_budget_principal
-from config.settings import LLM_BUDGET_PER_USER
-from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
-from framework.budget.active_policy import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.endpoints.scope_selection import resolve_scoped_budget_principal
+from agentflow_core.billing.scoped_usage_summary import ReportingCoverageUnavailable, load_scoped_usage_summary
+from agentflow_core.budget.active_policy import (
     ActiveBudgetPolicy,
     BudgetCapOverride,
     BudgetPolicyNotProvisionedError,
     get_active_budget_policy_in_session,
 )
-from framework.budget.contributed_context import (
+from agentflow_core.budget.contributed_context import (
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
 )
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.budget.effective_policy import resolve_effective_budget_policy
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_first_use import ensure_runtime_fence
-from framework.budget.funder_policy_changes import finish_context_policy_change
-from framework.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
-from framework.budget.partitions import next_month_reset_utc
-from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
-from framework.budget.policy_defaults import registered_budget_policy_default
-from framework.budget.policy_store import (
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.budget.effective_policy import resolve_effective_budget_policy
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_first_use import ensure_runtime_fence
+from agentflow_core.budget.funder_policy_changes import finish_context_policy_change
+from agentflow_core.budget.funder_runtime import AuthorityNotEnrolled, load_runtime_fence, runtime_authority
+from agentflow_core.budget.partitions import next_month_reset_utc
+from agentflow_core.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
+from agentflow_core.budget.policy_defaults import registered_budget_policy_default
+from agentflow_core.budget.policy_store import (
     BudgetPolicyConflictError,
     append_budget_policy_version_in_session,
     ensure_budget_policy_in_session,
     merge_budget_policy_in_session,
 )
-from framework.budget.providers import tenant_budget_context
-from framework.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
-from framework.database.connection import get_current_tenant, get_database
-from framework.error_codes import ErrorCode
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.contracts import (
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.budget.user_settings import list_user_monthly_budgets, set_user_monthly_budget
+from agentflow_core.config.settings import LLM_BUDGET_PER_USER
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.contracts import (
     PluginProviderUnavailableError,
     ScopeOption,
     ScopePath,
     ScopeRef,
 )
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.principal_ref import is_chat_bot_principal
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.principal_ref import is_chat_bot_principal
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/budget", tags=["admin-budget"])

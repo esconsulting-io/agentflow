@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 _RATE_LIMIT_INCREMENT_SCRIPT = """
 local count = redis.call("INCR", KEYS[1])

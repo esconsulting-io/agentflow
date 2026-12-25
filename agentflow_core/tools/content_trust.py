@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.content_provenance import UNTRUSTED_WEB, content_trust_label
+from agentflow_core.content_provenance import UNTRUSTED_WEB, content_trust_label
 
 UNTRUSTED_EXTERNAL = "untrusted_external"
 STORED_USER_DATA = "stored_user_data"

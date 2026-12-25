@@ -6,9 +6,9 @@ from typing import Annotated, Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.database.base import ConversationPartData
-from framework.goals.models import SUMMARY_MAX_CHARS, GoalContinuationData, GoalContinuationRequest, GoalSnapshot
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.goals.models import SUMMARY_MAX_CHARS, GoalContinuationData, GoalContinuationRequest, GoalSnapshot
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 class EvalGoalStartTurnRequest(BaseModel):

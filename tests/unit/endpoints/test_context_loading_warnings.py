@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.endpoints import chat_preparation as exec_mod
-from framework.execution_contract import ExecutionType
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.app.endpoints import chat_preparation as exec_mod
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 
 def test_system_prompt_degradation_warnings_render():
@@ -109,7 +109,7 @@ async def test_prompt_block_builder_value_error_degrades(monkeypatch):
 
 
 async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
-    from framework.evals.context import active_prompt_eval_environment
+    from agentflow_core.evals.context import active_prompt_eval_environment
 
     async def _capture_eval_environment_scope(*_args, **_kwargs):
         assert active_prompt_eval_environment() == "generic"

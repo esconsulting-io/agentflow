@@ -7,16 +7,16 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import func, select
 
-from app import agent_lab_sessions
-from app.endpoints import agent_lab_datasets as rows, evals
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationRun, ToolModel
-from framework.evals.tool_behavior import tool_contract_hash
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.endpoints import agent_lab_datasets as rows, evals
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import EvaluationRun, ToolModel
+from agentflow_core.evals.tool_behavior import tool_contract_hash
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

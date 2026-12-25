@@ -3,8 +3,8 @@ from typing import Any
 
 import pytest
 
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.slack import file_ingest
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.slack import file_ingest
 
 
 class _FakeResponse:

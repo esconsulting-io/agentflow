@@ -7,15 +7,15 @@ import json
 
 import aiohttp
 
-from framework.batch.job_store import get_status
-from framework.batch.models import CompletionRequest
-from framework.observability.enhanced_logger import get_logger
-from framework.security.url_safety import (
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     assert_url_fetch_allowed,
 )
-from framework.utils.http_client import create_http_session
+from agentflow_core.utils.http_client import create_http_session
 
 logger = get_logger()
 

@@ -6,20 +6,20 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.execution import runtime_partition
-from framework.execution.runtime_partition import (
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.execution import runtime_partition
+from agentflow_core.execution.runtime_partition import (
     PersonalScopePartition,
     PersonalScopePartitionRequired,
     bound_scope_partition,
     current_personal_scope_partition,
     current_runtime_scope_partition,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.memory import memory_service
-from framework.utils.principal_ref import PrincipalRef
-from framework.wiki import wiki_service
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.memory import memory_service
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.wiki import wiki_service
 
 _PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "fabrikam-fitness"}
 _HQ = {"provider": "fabrikam", "scopeType": "hq", "scopeId": "mt-fabrikam-studios-hq"}
@@ -190,7 +190,7 @@ async def test_unscoped_activated_chat_memory_access_never_reaches_storage() -> 
 
 @pytest.mark.usefixtures("activated")
 def test_request_selected_scope_survives_reauthentication_but_not_other_principals() -> None:
-    from framework.execution.runtime_partition import bind_request_selected_scope
+    from agentflow_core.execution.runtime_partition import bind_request_selected_scope
 
     bind_request_selected_scope(_admin(_EAST_RIVER))
     expected = canonical_scope_partition("fabrikam_fitness", list(_EAST_RIVER))
@@ -200,8 +200,8 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
     assert current_runtime_scope_partition() == expected
     assert current_personal_scope_partition() == expected
 
-    from framework.context.tool_context import build_internal_proxy_principal
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from agentflow_core.context.tool_context import build_internal_proxy_principal
+    from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
     proxy = build_internal_proxy_principal(tenant_id="fabrikam_fitness", user_id=_admin().user_id)
     snapshot = RuntimeScopeSnapshot.capture(proxy)
@@ -220,7 +220,7 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
 
 
 def test_request_selected_scope_rejects_unverified_or_signed_principals() -> None:
-    from framework.execution.runtime_partition import bind_request_selected_scope
+    from agentflow_core.execution.runtime_partition import bind_request_selected_scope
 
     with pytest.raises(ValueError):
         bind_request_selected_scope(_admin())

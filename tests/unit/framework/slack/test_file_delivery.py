@@ -8,7 +8,7 @@ import uuid
 import pytest
 from slack_sdk.errors import SlackApiError
 
-from framework.slack import file_delivery
+from agentflow_core.slack import file_delivery
 
 _PLACEHOLDER_UPDATE = {
     "channel": "C1",

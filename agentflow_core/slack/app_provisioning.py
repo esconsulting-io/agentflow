@@ -21,8 +21,8 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
-from framework.connections.store import (
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.store import (
     ConnectionRecord,
     ConnectionStatus,
     open_connection_secret,
@@ -30,19 +30,19 @@ from framework.connections.store import (
     save_workspace_secret,
     stored_workspace_connection,
 )
-from framework.database._sqlstate import sqlstate
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import Agent, SlackBot, SlackInstallation
-from framework.models.slack_provisioning import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
-from framework.security.fingerprints import credential_fingerprint
-from framework.settings.tenant_config_store import get_agent_display_name_overrides
-from framework.slack.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
-from framework.slack.user_links import slack_user_link_redirect_uris
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
-from framework.utils.display_name import resolve_agent_display_name
-from framework.utils.encryption import get_encryption_service
-from framework.utils.http_client import create_http_client
+from agentflow_core.database._sqlstate import sqlstate
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import Agent, SlackBot, SlackInstallation
+from agentflow_core.models.slack_provisioning import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
+from agentflow_core.slack.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
+from agentflow_core.slack.user_links import slack_user_link_redirect_uris
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.display_name import resolve_agent_display_name
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.http_client import create_http_client
 
 AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
 _ROTATION_PENDING = "rotation_pending"

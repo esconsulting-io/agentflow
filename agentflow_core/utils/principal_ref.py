@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, computed_field, field_validator
 
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.validation import is_exact_str
 
 SLACK_BOT_PROVIDER = "slack-bot"
 TEAMS_BOT_PROVIDER = "teams-bot"

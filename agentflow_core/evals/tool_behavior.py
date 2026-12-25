@@ -22,8 +22,8 @@ from pydantic.errors import PydanticInvalidForJsonSchema, PydanticSchemaGenerati
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from framework.models.recorded_tool_call import RecordedToolCall
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.models.recorded_tool_call import RecordedToolCall
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 class EvaluationToolMock(BaseModel):

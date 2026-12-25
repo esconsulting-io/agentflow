@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.models.executable import EventType
-from framework.tools.result_serialization import tool_result_to_json_string
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal.read_artifact import read_artifact
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.bundled.tools.internal.read_artifact import read_artifact
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 def _runtime(conversation_id="conv_qa", result_budget_tokens=60_000):
@@ -39,10 +39,12 @@ def saved_artifact(monkeypatch):
         lookups.append(artifact_id)
         return artifact
 
-    monkeypatch.setattr("framework.artifacts.artifact_service.ArtifactService.get_artifact", get_artifact)
-    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.artifacts.artifact_service.ArtifactService.get_artifact", get_artifact)
     monkeypatch.setattr(
-        "tools.internal.read_artifact.get_database",
+        "agentflow_core.bundled.tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner
+    )
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.read_artifact.get_database",
         AsyncMock(return_value=SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))),
     )
     return artifact, lookups
@@ -100,8 +102,10 @@ async def test_missing_or_revoked_reader_cannot_load_artifact(saved_artifact, mo
     artifact, lookups = saved_artifact
     verify = AsyncMock(return_value=False)
     database = AsyncMock(return_value=SimpleNamespace(verify_conversation_access=verify))
-    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("tools.internal.read_artifact.get_database", database)
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner
+    )
+    monkeypatch.setattr("agentflow_core.bundled.tools.internal.read_artifact.get_database", database)
     runtime = build_tool_runtime_context(
         call_id="call_denied",
         conversation_id="conv_qa",

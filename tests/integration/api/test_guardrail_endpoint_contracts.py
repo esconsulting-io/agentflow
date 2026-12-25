@@ -17,15 +17,15 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.guardrails import catalog as guardrail_catalog
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
-from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.models.agent_models import AgentConfig
+from agentflow_core.app.asgi import app
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.guardrails import catalog as guardrail_catalog
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID
+from agentflow_core.guardrails.execution import resolve_guardrail_execution_plan
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -605,8 +605,8 @@ async def test_missing_evaluator_catalog_is_readable_without_suspending_assigned
     act_as, guardrail_contract_client: AsyncClient, guardrail_agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No eligible evaluator must not turn the admin catalog into a 500 or disable existing guards."""
-    from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
-    from framework.guardrails.constants import ROOST_OPEN_SAFETY_GUARDRAIL_ID
+    from agentflow_core.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+    from agentflow_core.guardrails.constants import ROOST_OPEN_SAFETY_GUARDRAIL_ID
     from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
     act_as(_admin())

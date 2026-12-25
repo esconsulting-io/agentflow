@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from framework.database.base import PromptBlockData, PromptConfigData, PromptRevisionConflict
-from framework.prompts.prompt_config_service import (
+from agentflow_core.database.base import PromptBlockData, PromptConfigData, PromptRevisionConflict
+from agentflow_core.prompts.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
     PromptConfigService,
@@ -126,7 +126,7 @@ class _FakePromptConfigDB:
 
 @pytest.fixture
 def fake_prompt_config_db(monkeypatch: pytest.MonkeyPatch) -> _FakePromptConfigDB:
-    import framework.prompts.prompt_config_service as prompt_config_service
+    import agentflow_core.prompts.prompt_config_service as prompt_config_service
 
     db = _FakePromptConfigDB()
 
@@ -143,7 +143,7 @@ async def test_publish_requires_tenant_context_before_database_mutation(
     monkeypatch: pytest.MonkeyPatch,
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
-    import framework.prompts.prompt_config_service as prompt_config_service
+    import agentflow_core.prompts.prompt_config_service as prompt_config_service
 
     monkeypatch.setattr(prompt_config_service, "get_current_tenant", lambda: None)
 
@@ -214,7 +214,7 @@ async def test_list_effective_prompt_configs_times_out_authoritative_database_re
 ) -> None:
     import asyncio
 
-    import framework.prompts.prompt_config_service as prompt_config_service
+    import agentflow_core.prompts.prompt_config_service as prompt_config_service
 
     async def stalled_database_read(_user_id: str | None) -> list[PromptConfigData]:
         await asyncio.Event().wait()
@@ -468,7 +468,7 @@ async def test_update_mutation_rejects_unknown_block(
 async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_prompt_config_db):
     from types import SimpleNamespace
 
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
     fake_prompt_config_db.prompt_blocks = [
@@ -505,7 +505,7 @@ async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_
 async def test_scoped_draft_projection_excludes_sibling_shared_and_agent_rows(fake_prompt_config_db):
     from types import SimpleNamespace
 
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     owner = {"provider": "test", "scope_type": "hq", "scope_id": "hq-a"}
     fake_prompt_config_db.prompt_blocks = [

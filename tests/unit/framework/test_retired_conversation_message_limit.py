@@ -3,9 +3,9 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from framework.agents.agent import Agent
-from framework.database.migration_models import Agent as AgentRow
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agents.agent import Agent
+from agentflow_core.database.migration_models import Agent as AgentRow
+from agentflow_core.models.agent_models import AgentConfig
 
 
 def test_retired_message_count_is_rejected_by_agent_configuration() -> None:

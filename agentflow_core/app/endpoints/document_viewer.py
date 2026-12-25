@@ -10,43 +10,43 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel
 
-from app.agent_catalog import get_active_agent_catalog_entry
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.attachment_access import get_authorized_attachment_metadata
-from app.endpoints.download_headers import download_headers
-from app.endpoints.knowledge_bases.authorization import get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.file_metadata import (
+from agentflow_core.app.agent_catalog import get_active_agent_catalog_entry
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.attachment_access import get_authorized_attachment_metadata
+from agentflow_core.app.endpoints.download_headers import download_headers
+from agentflow_core.app.endpoints.knowledge_bases.authorization import get_authorized_kb_from_database
+from agentflow_core.app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_media_type,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
-from app.endpoints.shared import _resolve_agent_db_id
-from app.middleware.auth import get_current_user
-from framework.attachment_policy import AttachmentProcessingStatus
-from framework.attachments import get_attachment_content
-from framework.attachments.reader import load_attachment_text
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
-from framework.knowledge.kb_document_reader import load_kb_document_text
-from framework.knowledge.kb_original_lookup import KBOriginalReference, lookup_kb_original_reference
-from framework.knowledge.kb_source_objects import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
+from agentflow_core.app.endpoints.shared import _resolve_agent_db_id
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.attachment_policy import AttachmentProcessingStatus
+from agentflow_core.attachments import get_attachment_content
+from agentflow_core.attachments.reader import load_attachment_text
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.scoped_runtime import runtime_managed_file_is_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_document_lookup import lookup_kb_document_reference
+from agentflow_core.knowledge.kb_document_reader import load_kb_document_text
+from agentflow_core.knowledge.kb_original_lookup import KBOriginalReference, lookup_kb_original_reference
+from agentflow_core.knowledge.kb_source_objects import (
     KBSourceObject,
     KBSourceObjectIntegrityError,
     KBSourceObjectStoreError,
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.source_text import SourceTextReference
-from framework.knowledge.sources.slide_deck import load_slide_deck
-from framework.knowledge.upload_staging import MAX_FILE_SIZE
-from framework.line_pages import select_line_page, split_page_lines
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import get_s3_service
-from framework.utils.text_digest import source_text_sha256
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.knowledge.source_text import SourceTextReference
+from agentflow_core.knowledge.sources.slide_deck import load_slide_deck
+from agentflow_core.knowledge.upload_staging import MAX_FILE_SIZE
+from agentflow_core.line_pages import select_line_page, split_page_lines
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.text_digest import source_text_sha256
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 

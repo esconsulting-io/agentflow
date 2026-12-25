@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
-from framework.execution.request_lock import RequestLockLease
+from agentflow_core.execution.request_lock import RequestLockLease
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 TEST_LOCK_OWNER = "test-lock-owner"
@@ -61,6 +61,6 @@ def record_request_lock_releases(monkeypatch: Any, release: Callable[..., Awaita
     """Fake the request lock's Redis so each lease release reports ``(tenant_id, conversation_id, message_id,
     owner_token=)`` to ``release``. Pair with a stubbed acquire such as :func:`grant_request_lock`."""
     monkeypatch.setattr(
-        "framework.execution.request_lock.get_shared_redis",
+        "agentflow_core.execution.request_lock.get_shared_redis",
         AsyncMock(return_value=_ReleaseRecordingRedis(release)),
     )

@@ -6,8 +6,8 @@ from uuid import UUID, uuid4
 import pytest
 from redis.asyncio import Redis
 
-from framework.artifacts import artifact_view_service as views
-from framework.artifacts.view_models import ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
+from agentflow_core.artifacts import artifact_view_service as views
+from agentflow_core.artifacts.view_models import ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
 from tests.fixtures.prerequisites import require_session_redis_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -78,16 +78,16 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from framework.artifacts.catalog import Artifact
-    from framework.artifacts.custom_renderer import CustomArtifactDefinition
-    from framework.database.base import ArtifactData
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.models.executable import EventType
-    from framework.runtime_resources import view_controls
-    from framework.tool_results.result_bounding import tool_result_budget_tokens
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.internal import interact_artifact as module
-    from tools.internal.read_artifact import read_artifact
+    from agentflow_core.artifacts.catalog import Artifact
+    from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition
+    from agentflow_core.bundled.tools.internal import interact_artifact as module
+    from agentflow_core.bundled.tools.internal.read_artifact import read_artifact
+    from agentflow_core.database.base import ArtifactData
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.runtime_resources import view_controls
+    from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     source = (
         '@surface offices catalog=basic\n@root\n<Column id="layout">'
@@ -140,10 +140,16 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     storage = SimpleNamespace(verify_conversation_access=AsyncMock(return_value=True))
     monkeypatch.setattr(module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=storage))
-    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=storage))
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner
+    )
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.read_artifact.get_database", AsyncMock(return_value=storage)
+    )
     monkeypatch.setattr(view_controls, "get_database", AsyncMock(return_value=storage))
-    monkeypatch.setattr("framework.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[spec]))
+    monkeypatch.setattr(
+        "agentflow_core.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[spec])
+    )
     monkeypatch.setattr(module.ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
     runtime = build_tool_runtime_context(
         call_id="call-view",
@@ -238,7 +244,7 @@ async def test_native_tool_discovers_two_maps_and_does_not_finish_until_viewer_r
     assert inspected[-1]["images"] == [{"file_id": file_id, "caption": "Offices map"}]
     assert artifact.content == original
 
-    from framework.exceptions import ToolError
+    from agentflow_core.exceptions import ToolError
 
     with pytest.raises(ToolError, match="Point ID is not in this map"):
         async for _ in module.interact_artifact(
@@ -262,7 +268,7 @@ async def test_http_receipts_reject_wrong_viewer_and_invalid_outcomes(view_stora
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import artifact_views as routes
+    from agentflow_core.app.endpoints import artifact_views as routes
     from tests.fixtures.principals import authenticated_principal_fixture
 
     app = FastAPI()

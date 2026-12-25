@@ -9,14 +9,14 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, select, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import artifact_type_versions as versions, artifact_types as types
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.database.migration_models import AdminAuditEvent, ArtifactDefinitionVersion
-from framework.models.agent_models import AgentConfig
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import artifact_type_versions as versions, artifact_types as types
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import AdminAuditEvent, ArtifactDefinitionVersion
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

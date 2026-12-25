@@ -5,18 +5,18 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
-from framework.domain_errors import CatalogDraftError
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.evaluation_runs.skill_preview_acceptance import preview_plan, store_preview_receipt
-from framework.models.skill_preview import SkillPreviewReceipt, SkillPreviewResult, skill_definition_sha256
-from framework.security.redaction import redact_text
-from framework.skills.draft import SkillDraftContent
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.catalog_authoring.catalog_draft_service import require_catalog_draft
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.evaluation_runs.skill_preview_acceptance import preview_plan, store_preview_receipt
+from agentflow_core.models.skill_preview import SkillPreviewReceipt, SkillPreviewResult, skill_definition_sha256
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.skills.draft import SkillDraftContent
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

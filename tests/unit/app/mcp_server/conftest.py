@@ -6,11 +6,11 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
-from app.mcp_server.oauth import clients, upstream
-from config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS, OIDC_LOGIN_SETTINGS
-from config.settings import settings
-from framework.security.oidc_discovery import OidcDiscoveryCache
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.app.mcp_server.oauth import clients, upstream
+from agentflow_core.config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS, OIDC_LOGIN_SETTINGS
+from agentflow_core.config.settings import settings
+from agentflow_core.security.oidc_discovery import OidcDiscoveryCache
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_ISSUER,
     BASE_URL,

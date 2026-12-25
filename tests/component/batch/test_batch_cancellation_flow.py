@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel
 import pytest
 
-from framework.batch.background_follow_up import is_cancelled_background_result
-from framework.database.job_control.job_recovery import _recovered_background_result
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.job_control.background_result import background_result_extra_metadata
-from framework.models.executable import Event, EventMetadata
-from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.workers import background_execution as processor
-from framework.workers.background_execution import (
+from agentflow_core.batch.background_follow_up import is_cancelled_background_result
+from agentflow_core.database.job_control.job_recovery import _recovered_background_result
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from agentflow_core.job_control.background_result import background_result_extra_metadata
+from agentflow_core.models.executable import Event, EventMetadata
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.workers import background_execution as processor
+from agentflow_core.workers.background_execution import (
     _consume_background_runner_events,
     _execute_background_job,
     process_sub_agent_job,
@@ -100,12 +100,12 @@ async def _run_mock_background_job(
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
     with (
-        patch("framework.workers.background_execution.mark_processing", new=AsyncMock(return_value=None)),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.workers.background_execution.mark_processing", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()
         ) as complete_part,
     ):
         await process_tool_job(
@@ -228,12 +228,12 @@ async def test_execute_background_job_rejects_malformed_artifact_ids_before_pers
 async def test_process_sub_agent_job_skips_when_job_not_queued():
     sub_agent = _NeverRunTool()
     with (
-        patch("framework.workers.background_execution.mark_processing", new=AsyncMock(return_value=None)),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.workers.background_execution.mark_processing", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()
         ) as complete_part,
     ):
         await process_sub_agent_job(
@@ -264,9 +264,9 @@ async def test_process_sub_agent_job_cleans_up_registration_when_trace_flag_is_i
 
     with (
         patch(
-            "framework.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
+            "agentflow_core.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
-        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
+        patch("agentflow_core.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
         pytest.raises(ValueError, match="persist_trace_phases must be a boolean"),
     ):
         await process_sub_agent_job(
@@ -369,20 +369,22 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
 
     with (
         patch(
-            "framework.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
+            "agentflow_core.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
-        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
+        patch("agentflow_core.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
         patch(
-            "framework.workers.background_execution.mark_cancelled", new=AsyncMock(return_value=True)
+            "agentflow_core.workers.background_execution.mark_cancelled", new=AsyncMock(return_value=True)
         ) as mark_cancelled,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch(
+            "agentflow_core.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()
+        ),
     ):
         await process_tool_job(
             job_id="tool_job_cancelled",
@@ -420,20 +422,22 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
 
     with (
         patch(
-            "framework.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
+            "agentflow_core.workers.background_execution.register_call", new=AsyncMock(return_value=cancellation_token)
         ) as register_mock,
-        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
+        patch("agentflow_core.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
         patch(
-            "framework.workers.background_execution.mark_cancelled", new=AsyncMock(return_value=True)
+            "agentflow_core.workers.background_execution.mark_cancelled", new=AsyncMock(return_value=True)
         ) as mark_cancelled,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch(
+            "agentflow_core.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()
+        ),
     ):
         await process_sub_agent_job(
             job_id="sub_agent_job_cancelled",
@@ -468,17 +472,19 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
 
 async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
     with (
-        patch("framework.workers.background_execution.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
+        patch("agentflow_core.workers.background_execution.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.workers.background_execution.deregister_call", new=AsyncMock()) as deregister_mock,
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
-        patch("framework.workers.background_execution.mark_cancelled", new=AsyncMock()) as mark_cancelled,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.mark_cancelled", new=AsyncMock()) as mark_cancelled,
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch(
+            "agentflow_core.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()
+        ),
         pytest.raises(asyncio.CancelledError),
     ):
         await process_tool_job(

@@ -7,11 +7,11 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.tools.registry import tool_registry
-from framework.tools.tool_service import ToolCatalogRow, ToolService
+from agentflow_core.approval_config import ApprovalConfig, validate_approval_timeout_seconds
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool_service import ToolCatalogRow, ToolService
 
 
 class ApprovalWaiverDenied(PermissionError):

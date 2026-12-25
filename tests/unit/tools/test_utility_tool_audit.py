@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from framework.exceptions import ToolValidationError
-from tools.basic import calculator
-from tools.conversations import message_agent
-from tools.internal import background_sub_agents, load_skill, message_parent
-from tools.wiki import wiki_tools
+from agentflow_core.bundled.tools.basic import calculator
+from agentflow_core.bundled.tools.conversations import message_agent
+from agentflow_core.bundled.tools.internal import background_sub_agents, load_skill, message_parent
+from agentflow_core.bundled.tools.wiki import wiki_tools
+from agentflow_core.exceptions import ToolValidationError
 
 
 def test_calculator_schema_and_approval_are_side_effect_free() -> None:

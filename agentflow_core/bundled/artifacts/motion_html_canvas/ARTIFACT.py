@@ -2,14 +2,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from artifacts.motion_html_canvas.progress import MOTION_HTML_CANVAS_PROGRESS_UPDATES
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.html_safety import (
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.artifacts.html_safety import (
     HTML_SANDBOX_CONTRACT,
     MAX_MOTION_DURATION_SECONDS,
     MOTION_HTML_CONTRACT,
 )
-from framework.artifacts.preview import html_outline
+from agentflow_core.artifacts.preview import html_outline
+from agentflow_core.bundled.artifacts.motion_html_canvas.progress import MOTION_HTML_CANVAS_PROGRESS_UPDATES
 
 
 class MotionHtmlCanvasContent(BaseModel):

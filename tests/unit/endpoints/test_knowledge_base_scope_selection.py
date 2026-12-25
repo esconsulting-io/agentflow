@@ -4,11 +4,11 @@ from unittest.mock import AsyncMock
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import authorization
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import authorization
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

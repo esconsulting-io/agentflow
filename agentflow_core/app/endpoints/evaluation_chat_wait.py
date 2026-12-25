@@ -4,18 +4,18 @@ import asyncio
 import contextlib
 from typing import Any
 
-from app.api_errors import ApiError
-from app.endpoints.chat_replay import existing_chat_response_payload
-from framework.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
-from framework.database.base import CONVERSATION_RUN_TERMINAL_STATUSES
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
+from agentflow_core.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
+from agentflow_core.database.base import CONVERSATION_RUN_TERMINAL_STATUSES
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.error_codes import ErrorCode
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.json_types import JsonObject
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.json_types import JsonObject
 
 # The longest an evaluation waits for a chat's next commit before it reads the chat's run again.
 _EVALUATION_CHAT_RECHECK_SECONDS = 5

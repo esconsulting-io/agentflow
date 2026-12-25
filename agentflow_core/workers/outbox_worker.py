@@ -10,14 +10,14 @@ from __future__ import annotations
 from collections.abc import Callable, Collection
 from typing import Final, NoReturn
 
-from framework.database.connection import tenant_context
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import OutboxQueue, drain_outbox
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import OutboxQueue, drain_outbox
 
 # Importing the handlers module registers the core outbox handlers. App-owned handlers, such as Slack HTTP
 # callbacks, are registered by the lifespan worker before polling begins.
-from framework.workers import outbox_handlers  # noqa: F401 — side-effect import
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+from agentflow_core.workers import outbox_handlers  # noqa: F401 — side-effect import
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 logger = get_logger()
 

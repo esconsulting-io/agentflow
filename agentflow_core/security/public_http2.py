@@ -6,7 +6,7 @@ from typing import cast
 import httpcore2
 import httpx2
 
-from framework.security.public_network import SocketOption, connect_public_tcp
+from agentflow_core.security.public_network import SocketOption, connect_public_tcp
 
 
 class _PublicNetworkBackend(httpcore2.AsyncNetworkBackend):

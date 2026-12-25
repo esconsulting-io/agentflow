@@ -12,20 +12,20 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
-from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
-from framework.catalog.mcp_tools import ToolPersistence, _approval_timeout_from_config
-from framework.database.catalog_locks import acquire_locks, tool_lock_key
-from framework.database.connection import get_current_tenant, get_database
-from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
-from framework.integrations.custom_api_references import validate_custom_api_references
-from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
-from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
-from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.tool_auth import validate_tool_execution_policy
-from framework.tool_catalog import (
+from agentflow_core.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
+from agentflow_core.approval_config import ApprovalConfig, validate_approval_timeout_seconds
+from agentflow_core.catalog.mcp_tools import ToolPersistence, _approval_timeout_from_config
+from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.integrations.custom_api_models import parse_custom_api_tool_configuration
+from agentflow_core.integrations.custom_api_references import validate_custom_api_references
+from agentflow_core.integrations.dependency_metadata import normalize_tool_integration_dependencies
+from agentflow_core.integrations.tool_dependencies import parse_tool_integration_dependencies
+from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tool_auth import validate_tool_execution_policy
+from agentflow_core.tool_catalog import (
     BOUND_ARGUMENTS_KEY,
     CUSTOM_TOOL_SOURCE,
     LOCKED_ARGUMENTS_KEY,
@@ -34,26 +34,26 @@ from framework.tool_catalog import (
     ToolSource,
     validate_tool_source,
 )
-from framework.tools.argument_locks import (
+from agentflow_core.tools.argument_locks import (
     configured_locked_arguments,
     require_enabled_model_locks,
     validate_bound_arguments,
     validate_locked_arguments,
 )
-from framework.tools.custom_api_runtime import CustomApiTool
-from framework.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
-from framework.tools.mcp_runtime import McpTool
-from framework.tools.persistence import (
+from agentflow_core.tools.custom_api_runtime import CustomApiTool
+from agentflow_core.tools.history import TOOL_CONFIGURATION_DEFINITION_FIELDS, archive_tool_definition
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.tools.mcp_runtime import McpTool
+from agentflow_core.tools.persistence import (
     UnsupportedPythonToolError,
     _is_python_function_code_row,
     _validate_tool_runtime_contract,
 )
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

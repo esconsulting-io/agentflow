@@ -15,11 +15,11 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from framework.citations.wiki import parse_wiki_citation_locator
-from framework.database.base import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from agentflow_core.citations.wiki import parse_wiki_citation_locator
+from agentflow_core.database.base import (
     WikiDirectoryTreeEntryData,
     WikiPageData,
     WikiPageTreeEntryData,
@@ -27,9 +27,9 @@ from framework.database.base import (
     WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.wiki import (
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.wiki import (
     WikiCursor,
     WikiDirectory,
     WikiExpectedUpdatedAt,
@@ -50,7 +50,7 @@ from framework.wiki import (
     search_wiki,
     upsert_wiki_page,
 )
-from framework.wiki.history_service import (
+from agentflow_core.wiki.history_service import (
     WikiPageVersionNotFound,
     WikiPageVersionPage,
     get_wiki_page_version,

@@ -10,19 +10,19 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import delete, event, select, update
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agents
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.agent_configuration_errors import AgentNotAssignableError
-from framework.agents.agent import Agent as RuntimeAgent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog import agent_catalog_service
-from framework.context.tool_context import current_auth_principal, set_auth_principal
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSubagents
-from framework.decorators import agent
+from agentflow_core.agent_configuration_errors import AgentNotAssignableError
+from agentflow_core.agents.agent import Agent as RuntimeAgent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agents
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog import agent_catalog_service
+from agentflow_core.context.tool_context import current_auth_principal, set_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, AgentSubagents
+from agentflow_core.decorators import agent
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -8,9 +8,9 @@ from typing import Literal
 from fastapi import HTTPException
 import jwt
 
-from app.api_errors import ApiError
-from app.middleware.auth.claims import _extract_token_scopes
-from app.middleware.auth.trust import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth.claims import _extract_token_scopes
+from agentflow_core.app.middleware.auth.trust import (
     TrustedIssuers,
     _get_auth_service_trust_config,
     _get_jwks_client_for_url,
@@ -23,20 +23,20 @@ from app.middleware.auth.trust import (
     static_key_trust,
     user_trusted_issuers,
 )
-from config.auth_issuers import IssuerEntry
-from config.settings import settings
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import (
+from agentflow_core.config.auth_issuers import IssuerEntry
+from agentflow_core.config.settings import settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     RuntimeSessionError,
     runtime_session_audiences as _runtime_session_audiences,
     runtime_session_issuers as _runtime_session_issuers,
     runtime_session_secret,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.registry import is_builtin_provider
-from framework.security.oidc_discovery import OidcDiscoveryError
-from framework.security.redaction import exception_type_names, redact_text
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.registry import is_builtin_provider
+from agentflow_core.security.oidc_discovery import OidcDiscoveryError
+from agentflow_core.security.redaction import exception_type_names, redact_text
 
 logger = get_logger()
 

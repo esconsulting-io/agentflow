@@ -8,7 +8,7 @@ pytestmark = [pytest.mark.asyncio]
 
 
 async def test_search_web_closes_pooled_web_search_clients() -> None:
-    web_search_client = importlib.import_module("framework.integrations.web_search_client")
+    web_search_client = importlib.import_module("agentflow_core.integrations.web_search_client")
     web_search_client._http_clients.clients.clear()
 
     client = web_search_client.get_web_search_http_client()

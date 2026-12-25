@@ -9,8 +9,8 @@ import tomllib
 
 from packaging.version import Version
 
-from config.flag_registry import FLAGS
-from config.settings import Settings
+from agentflow_core.config.flag_registry import FLAGS
+from agentflow_core.config.settings import Settings
 from scripts import gen_settings_docs
 
 _ROOT = Path(__file__).parents[3]
@@ -38,10 +38,11 @@ def _boolean_flags() -> set[str]:
 def test_every_boolean_flag_is_registered() -> None:
     missing = sorted(_boolean_flags() - set(FLAGS))
     assert not missing, (
-        f"Register these flags in config/flag_registry.py with a kind (and remove_by if rollout): {missing}"
+        f"Register these flags in agentflow_core/config/flag_registry.py with a kind (and "
+        f"remove_by if rollout): {missing}"
     )
     unknown = sorted(set(FLAGS) - _boolean_flags())
-    assert not unknown, f"config/flag_registry.py lists flags nothing reads; remove them: {unknown}"
+    assert not unknown, f"agentflow_core/config/flag_registry.py lists flags nothing reads; remove them: {unknown}"
 
 
 def test_rollout_flags_are_removed_by_their_release() -> None:

@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.llm.billing import provider_usage_recording
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.llm.capacity import ProviderCapacity
-from framework.tenant_scope import current_tenant_id
+from agentflow_core.llm.billing import provider_usage_recording
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.tenant_scope import current_tenant_id
 
 
 def _resolved_credentials(*, pricing_authorization="scope_bound"):
@@ -27,7 +27,7 @@ def isolate_provider_dispatch_intent(fake_tenant_llm):
     # Existing tests below exercise explicitly configured scope-bound pricing.
     fake_tenant_llm.credentials = _resolved_credentials()
     with patch(
-        "framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
+        "agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting",
         new=AsyncMock(return_value=None),
     ):
         yield fake_tenant_llm
@@ -43,9 +43,9 @@ def isolate_provider_dispatch_intent(fake_tenant_llm):
     ],
 )
 async def test_standard_list_chat_captures_code_prices_without_rate_card_store(monkeypatch, model):
-    from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
-    from framework.llm.billing.provider_rate_cards import price_provider_rate_card
-    from framework.llm.model_registry import get_code_model_spec
+    from agentflow_core.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+    from agentflow_core.llm.billing.provider_rate_cards import price_provider_rate_card
+    from agentflow_core.llm.model_registry import get_code_model_spec
 
     store = AsyncMock(side_effect=AssertionError("Standard-list chat must not read persisted rate cards"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
@@ -72,9 +72,10 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
     assert any(rate.meter == "input_tokens" and rate.unit_price == input_price for rate in snapshot.rates)
     # Settlement must not consult today's catalog after capture.
     monkeypatch.setattr(
-        "framework.llm.billing.code_pricing.get_code_model_spec", lambda _model: pytest.fail("Repriced after capture")
+        "agentflow_core.llm.billing.code_pricing.get_code_model_spec",
+        lambda _model: pytest.fail("Repriced after capture"),
     )
-    from framework.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
+    from agentflow_core.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
 
     charge = price_provider_rate_card(
         rate_card=plan.rate_card,
@@ -88,7 +89,7 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
 
 
 async def test_charge_plan_captures_pricing_without_deployment_identity(monkeypatch):
-    from framework.billing.provider_billing_identity import platform_billing_identity
+    from agentflow_core.billing.provider_billing_identity import platform_billing_identity
 
     identity = platform_billing_identity(
         tenant_id="tenant-a", provider="openai", credential_components={"api_key": "test-key"}
@@ -109,7 +110,7 @@ async def test_charge_plan_captures_pricing_without_deployment_identity(monkeypa
 
 
 async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     card = ProviderRateCard(
         rate_card_id="provider-rate-card:test:google",
@@ -136,7 +137,9 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card
+    )
 
     plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",
@@ -150,7 +153,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
 
 
 async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispatch(monkeypatch):
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     card = ProviderRateCard(
         rate_card_id="provider-rate-card:test:openai:incomplete",
@@ -172,7 +175,9 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
             ),
         ),
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card
+    )
 
     with pytest.raises(ModelPricingMissingError):
         await capture_provider_charge_plan(
@@ -185,8 +190,8 @@ async def test_direct_provider_charge_plan_rejects_incomplete_card_before_dispat
 
 
 def _openai_charge_plan(*, cache_meters: tuple[str, ...]):
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "openai/gpt-5.4-mini"
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
@@ -229,7 +234,7 @@ def _openai_charge_plan(*, cache_meters: tuple[str, ...]):
 
 
 def test_missing_unused_cache_meters_keep_exact_rate_card_provenance() -> None:
-    from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+    from agentflow_core.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
 
     breakdown, used_requested_model_fallback = cost_breakdown_for_exact_model(
         model_name="openai/gpt-5.4-mini",
@@ -261,7 +266,7 @@ def test_missing_used_cache_meter_keeps_estimated_ceiling_provenance(
     cache_write_tokens: int,
     expected_meter: str,
 ) -> None:
-    from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+    from agentflow_core.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
 
     breakdown, used_requested_model_fallback = cost_breakdown_for_exact_model(
         model_name="openai/gpt-5.4-mini",
@@ -283,7 +288,7 @@ def test_missing_used_cache_meter_keeps_estimated_ceiling_provenance(
 
 
 def test_published_cache_meters_keep_exact_rate_card_provenance() -> None:
-    from framework.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
+    from agentflow_core.llm.billing.provider_usage_pricing import cost_breakdown_for_exact_model
 
     breakdown, used_requested_model_fallback = cost_breakdown_for_exact_model(
         model_name="openai/gpt-5.4-mini",
@@ -304,8 +309,8 @@ def test_published_cache_meters_keep_exact_rate_card_provenance() -> None:
 
 
 async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(monkeypatch):
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     model = "openai/gpt-5.4-mini"
     entries = tuple(
@@ -336,7 +341,9 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=entries,
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card
+    )
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = model
     service.request_timeout = 60
@@ -344,9 +351,9 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
     service._provider_capacity = ProviderCapacity(1)
 
     with (
-        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()),
-        patch("framework.llm.providers.litellm_transport.litellm") as provider,
+        patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_provider_attempt_failure", new=AsyncMock()),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as provider,
         pytest.raises(ModelPricingMissingError),
     ):
         provider.get_supported_openai_params.return_value = ["temperature", "stream"]
@@ -363,7 +370,7 @@ async def test_chat_rejects_unresolved_rate_dimension_before_provider_dispatch(m
 
 
 def test_provider_request_rate_dimensions_include_reasoning_effort():
-    from framework.llm.model_dispatch import _provider_request_rate_dimensions
+    from agentflow_core.llm.model_dispatch import _provider_request_rate_dimensions
 
     assert _provider_request_rate_dimensions(
         model="openai/gpt-5.4-mini",
@@ -376,7 +383,7 @@ def test_provider_request_rate_dimensions_include_reasoning_effort():
 
 
 def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
-    from framework.llm.model_dispatch import _provider_request_rate_dimensions
+    from agentflow_core.llm.model_dispatch import _provider_request_rate_dimensions
 
     assert _provider_request_rate_dimensions(
         model="anthropic/claude-opus-4-6",
@@ -389,7 +396,7 @@ def test_provider_request_rate_dimensions_make_omitted_tier_default_explicit():
 
 
 def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known():
-    from framework.llm.model_dispatch import _provider_request_rate_dimensions
+    from agentflow_core.llm.model_dispatch import _provider_request_rate_dimensions
 
     dimensions = _provider_request_rate_dimensions(
         model="bedrock/anthropic.claude-sonnet-5-5",
@@ -406,8 +413,8 @@ def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known
 
 
 async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monkeypatch):
-    from framework.llm import litellm_service
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     dispatch_model = "bedrock/us.anthropic.claude-sonnet-4-6"
     pricing_model = "bedrock/anthropic.claude-sonnet-4-6"
@@ -448,7 +455,9 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
             )
         ),
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card
+    )
 
     original_get_model_spec = litellm_service.get_model_spec
 
@@ -459,7 +468,7 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
             return None
         return original_get_model_spec(model)
 
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.get_model_spec", get_dispatch_model_spec)
+    monkeypatch.setattr("agentflow_core.llm.billing.provider_charge_plan.get_model_spec", get_dispatch_model_spec)
 
     plan = await capture_provider_charge_plan(
         model=dispatch_model,
@@ -474,9 +483,9 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
 
 
 def test_preflight_rejects_dynamic_tier_missing_from_any_mandatory_meter():
-    from framework.llm.billing.errors import ModelPricingMissingError
-    from framework.llm.billing.provider_charge_plan import _preflight_provider_rate_card
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.errors import ModelPricingMissingError
+    from agentflow_core.llm.billing.provider_charge_plan import _preflight_provider_rate_card
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "openai/gpt-5.4-mini"
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)
@@ -531,7 +540,7 @@ def test_preflight_rejects_dynamic_tier_missing_from_any_mandatory_meter():
 
 async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
     """A sealed standard-list card authorizes dispatch however old the catalog snapshot is."""
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     card = ProviderRateCard(
         rate_card_id="provider-rate-card:test:google:aged-snapshot",
@@ -558,7 +567,9 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lambda **_kwargs: card
+    )
 
     plan = await capture_provider_charge_plan(
         model="gemini/gemini-3.5-flash-lite",
@@ -580,15 +591,15 @@ def no_ambient_tenant():
 
 
 async def test_production_chat_rejects_tenantless_dispatch_before_provider(no_ambient_tenant, fake_tenant_llm):
-    from framework.llm import litellm_service
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"
     service.request_timeout = 60
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as provider_call,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", new=AsyncMock()) as provider_call,
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
         await service.create_chat_completion(
@@ -604,14 +615,14 @@ async def test_production_chat_rejects_tenantless_dispatch_before_provider(no_am
 
 
 async def test_production_responses_rejects_tenantless_dispatch_before_provider(no_ambient_tenant, fake_tenant_llm):
-    from framework.llm import litellm_service
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.4"
     service.request_timeout = 60
     with (
-        patch("framework.llm.providers.litellm_transport.litellm.aresponses", new=AsyncMock()) as provider_call,
+        patch("agentflow_core.llm.providers.litellm_transport.litellm.aresponses", new=AsyncMock()) as provider_call,
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
         await service.create_response(
@@ -627,7 +638,7 @@ async def test_production_responses_rejects_tenantless_dispatch_before_provider(
 
 
 async def test_raw_chat_usage_fails_when_usage_enqueue_does_not_commit():
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     response = SimpleNamespace(
         model="gpt-5.4-2026-03-05",
@@ -646,7 +657,7 @@ async def test_raw_chat_usage_fails_when_usage_enqueue_does_not_commit():
     )
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=record_usage),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=record_usage),
         pytest.raises(litellm_service.LLMUsageAccountingError, match="could not be durably recorded"),
     ):
         await provider_usage_recording.record_raw_chat_completion_usage(

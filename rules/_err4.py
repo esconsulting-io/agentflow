@@ -31,7 +31,8 @@ _TEXT_WORDS = frozenset(
     {"message", "msg", "text", "detail", "details", "error", "reason", "str", "format", "describe", "summary"}
     | {"summarize", "explain", "diagnostic", "redact", "repr"}
 )
-# A DomainOperationError's message is authored for the caller (ERR-3, framework/domain_errors.py), so a handler that
+# A DomainOperationError's message is authored for the caller (ERR-3,
+# agentflow_core/domain_errors.py), so a handler that
 # catches only those does not leak. Subclasses defined in another module are listed here; tests/unit/rules keeps the
 # list in step with the tree. Subclasses defined in the checked file are found by name. An HTTPException or ApiError
 # already is a client response: passing its detail on adds no new text.

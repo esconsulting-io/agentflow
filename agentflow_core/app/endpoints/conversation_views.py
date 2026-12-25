@@ -10,17 +10,18 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import Depends
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.budget_warning_service import BudgetWarningPayload
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints.principal_guards import (
+from agentflow_core.agent_lab.conversations import contains_agent_lab_metadata
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.budget_warning_service import BudgetWarningPayload
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_DEBUG_SCOPE,
     is_tenant_admin_principal,
     principal_has_scope,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     ORIGIN_METADATA_MAX_BYTES,
     ConversationAccessPolicy,
     _validate_context_refs,
@@ -28,29 +29,28 @@ from app.endpoints.shared import (
     _validate_origin_metadata,
     _validate_origin_string,
 )
-from app.middleware.auth import get_current_principal
-from app.schemas.conversation_stream import (
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.schemas.conversation_stream import (
     CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION,
     ConversationMarkerResponse,
     ConversationMetadataResponse,
     ConversationRunResponse,
 )
-from app.schemas.goals import (
+from agentflow_core.app.schemas.goals import (
     GoalOverviewResponse,
     goal_overview_response,
 )
-from framework.agent_lab.conversations import contains_agent_lab_metadata
-from framework.artifacts.artifact_service import ArtifactService
-from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_scope import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_scope import (
     ConversationCreationScopeAttribution,
     UnrecordedConversationCreationScope,
     creation_scope_attribution,
 )
-from framework.database import clock as database_clock
-from framework.database.base import (
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
@@ -66,32 +66,32 @@ from framework.database.base import (
     ConversationRunStatus,
     is_user_visible_part,
 )
-from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
-from framework.database.conversation_title_store import validate_title_metadata
-from framework.database.goal_vocabulary import GoalRunStatus
-from framework.database.response_write_fences import public_writer_metadata
-from framework.datasets import DatasetColumn
-from framework.error_codes import ErrorCode
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
-from framework.goals.metadata import (
+from agentflow_core.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from agentflow_core.database.conversation_title_store import validate_title_metadata
+from agentflow_core.database.goal_vocabulary import GoalRunStatus
+from agentflow_core.database.response_write_fences import public_writer_metadata
+from agentflow_core.datasets import DatasetColumn
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from agentflow_core.goals.metadata import (
     GOAL_METADATA_ACTIVE_ID_KEY,
     GOAL_METADATA_ACTIVE_STATUS_KEY,
     GOAL_METADATA_ACTIVE_VERSION_KEY,
     validate_goal_metadata_update,
 )
-from framework.goals.models import GOAL_OPEN_STATUSES, GoalSnapshot
-from framework.guardrails.review import (
+from agentflow_core.goals.models import GOAL_OPEN_STATUSES, GoalSnapshot
+from agentflow_core.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
 )
-from framework.identity.display import PrincipalDisplay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.approval_models import ApprovalTimelineState
-from framework.models.legacy_paging import DeprecatedOffset
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_exact_str
+from agentflow_core.identity.display import PrincipalDisplay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.approval_models import ApprovalTimelineState
+from agentflow_core.models.legacy_paging import DeprecatedOffset
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_exact_str
 
 CONVERSATION_TITLE_MAX_LENGTH = 255
 

@@ -4,18 +4,18 @@ from __future__ import annotations
 
 import importlib
 
-from config import environment as envvars
-from config.settings import AGENTFLOW_CONNECTION_PROVIDERS
-from framework.connections.providers import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import AGENTFLOW_CONNECTION_PROVIDERS
+from agentflow_core.connections.providers import (
     BUNDLED_CONNECTION_PROVIDERS_PACKAGE,
     ConnectionProviderConfigurationError,
     bundled_connection_provider,
     connection_provider_setting_names,
 )
-from framework.integrations.manifests import register_connection_provider
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
-from framework.tools.registry import tool_registry
+from agentflow_core.integrations.manifests import register_connection_provider
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
+from agentflow_core.tools.registry import tool_registry
 
 logger = get_logger()
 

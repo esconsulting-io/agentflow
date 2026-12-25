@@ -16,17 +16,20 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.engine import make_url
 
-from framework.database.connection import _tenant_database_registry, get_async_session, tenant_context
-from framework.database.job_control.conversation_root_turn_service import guard_root_turn_transaction
-from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable, fence_root_turn_transaction
-from framework.database.migration_models import ConversationRootTurnLease
-from framework.execution.root_turn_leases import (
+from agentflow_core.database.connection import _tenant_database_registry, get_async_session, tenant_context
+from agentflow_core.database.job_control.conversation_root_turn_service import guard_root_turn_transaction
+from agentflow_core.database.job_control.root_turn_authority import (
+    RootTurnAuthorityUnavailable,
+    fence_root_turn_transaction,
+)
+from agentflow_core.database.migration_models import ConversationRootTurnLease
+from agentflow_core.execution.root_turn_leases import (
     acquire_root_turn,
     release_root_turn,
     renew_root_turn,
 )
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.tenant_discovery import build_tenant_database_url
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.tenant_discovery import build_tenant_database_url
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -278,7 +281,7 @@ async def test_existing_tenant_migration_and_independent_tenant_credentials(turn
             {"id": other},
         )
     assert (await owner(other, turn[1])).conversation_id == other
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
     provisioner = TenantProvisioner()
     tenant = f"root-lease-{uuid.uuid4().hex[:12]}"

@@ -30,8 +30,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Emu, Inches, Length, Pt
 
-from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
-from framework.attachments.markdown_render import (
+from agentflow_core.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
+from agentflow_core.attachments.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     IMAGE_PLACEHOLDER_TEXT,
     collect_referenced_file_ids,
@@ -40,8 +40,8 @@ from framework.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.json_types import JsonObject
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from docx.text.paragraph import Paragraph

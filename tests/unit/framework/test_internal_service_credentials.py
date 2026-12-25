@@ -1,7 +1,7 @@
 import pytest
 
-from framework.content_sources.registry import DuplicateExtensionError, ExtensionRegistry, LoadedExtension
-from framework.extensions.contracts import AgentFlowExtension
+from agentflow_core.content_sources.registry import DuplicateExtensionError, ExtensionRegistry, LoadedExtension
+from agentflow_core.extensions.contracts import AgentFlowExtension
 
 
 def test_internal_proxy_capability_has_one_live_owner(monkeypatch):

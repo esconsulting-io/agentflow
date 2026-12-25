@@ -11,25 +11,25 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.database import connection
-from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.database.connection import require_resolved_tenant_name
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.installation import contributions
-from framework.integrations.availability import filter_required_integration_tools
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
-from framework.tools.discovery import import_tool_modules
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
-from framework.tools.registry import GlobalToolRegistry, tool_registry
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.catalog.agent_resource_tool_requirements import lock_catalog_resource_assignments
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
+from agentflow_core.database import connection
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.installation import contributions
+from agentflow_core.integrations.availability import filter_required_integration_tools
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.tools.registry import GlobalToolRegistry, tool_registry
+from agentflow_core.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

@@ -13,7 +13,7 @@ from collections.abc import Callable
 import json
 from typing import Any
 
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

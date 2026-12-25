@@ -3,8 +3,8 @@
 import json
 from typing import Any
 
-from framework.context_usage import CONTEXT_USAGE_PRIVACY_SCAN_VERSION
-from framework.utils.json_types import JsonObject
+from agentflow_core.context_usage import CONTEXT_USAGE_PRIVACY_SCAN_VERSION
+from agentflow_core.utils.json_types import JsonObject
 
 
 def context_metadata_redaction_limits(value: Any) -> tuple[int, int, int]:

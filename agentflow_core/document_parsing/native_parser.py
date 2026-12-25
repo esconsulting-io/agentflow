@@ -13,25 +13,25 @@ import tempfile
 from typing import Any, Literal
 import zipfile
 
-from config import environment as envvars
-from config.settings import settings
-from framework import native_parser_worker
-from framework.core_paths import IMPORT_ROOT
-from framework.document_parsing.image_text_policy import ImageTextExtractionError
-from framework.document_parsing.office_package import MAX_EXPANDED_PACKAGE_BYTES, OfficePackageError
-from framework.document_parsing.parser_transport import (
+from agentflow_core import native_parser_worker
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
+from agentflow_core.core_paths import IMPORT_ROOT
+from agentflow_core.document_parsing.image_text_policy import ImageTextExtractionError
+from agentflow_core.document_parsing.office_package import MAX_EXPANDED_PACKAGE_BYTES, OfficePackageError
+from agentflow_core.document_parsing.parser_transport import (
     MAX_NATIVE_BINARY_BYTES,
     MAX_NATIVE_MESSAGE_BYTES,
     MAX_NATIVE_SLIDE_DECODE_BYTES,
     decode_result,
 )
-from framework.document_parsing.slide_archive import SlideAssetError
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge_errors import ChunkingError, ZipExtractionError
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.loop_local import LoopLocal
-from framework.utils.subprocess_io import communicate_bounded
+from agentflow_core.document_parsing.slide_archive import SlideAssetError
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge_errors import ChunkingError, ZipExtractionError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.loop_local import LoopLocal
+from agentflow_core.utils.subprocess_io import communicate_bounded
 
 NativeReader = Literal[
     "attachment_text",

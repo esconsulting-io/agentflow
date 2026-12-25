@@ -10,16 +10,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.citations.citation_locator import (
+from agentflow_core.citations.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     explicit_chunk_index,
 )
-from framework.citations.document_source import (
+from agentflow_core.citations.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 
 def _is_pydantic_model(obj: Any) -> bool:

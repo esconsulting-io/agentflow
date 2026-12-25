@@ -22,19 +22,22 @@ from typing import Annotated, Any, Generic, TypeVar
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from pydantic import AfterValidator, BaseModel
 
-from app.api_errors import ApiError, api_error_responses
-from app.middleware.auth import get_current_user
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_request_options import validate_exact_non_empty_string
-from framework.catalog.agent_catalog_service import agent_metadata_read_session
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.base import AgentRef
-from framework.database.connection import get_database
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_request_options import validate_exact_non_empty_string
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.catalog.agent_catalog_service import agent_metadata_read_session
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import (
+    AGENT_CONFIGURATION_DENIED_MESSAGE,
+    principal_can_change_owned_resource,
+)
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentConfig
 
 SummaryT = TypeVar("SummaryT", bound=BaseModel)
 IdT = TypeVar("IdT")

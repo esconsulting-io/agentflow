@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import usage
+from agentflow_core.app.endpoints import usage
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

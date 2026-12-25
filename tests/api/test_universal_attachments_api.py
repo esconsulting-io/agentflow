@@ -15,14 +15,14 @@ from fastapi import HTTPException
 from httpx import AsyncClient
 import pytest
 
-from app.endpoints import (
+from agentflow_core.app.endpoints import (
     attachment_access as attachment_access_endpoints,
     attachments as attachments_endpoints,
     document_viewer as document_viewer_endpoints,
 )
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.identity.principal import AuthenticatedPrincipal
-import framework.storage.s3_service as s3_service_module
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+import agentflow_core.storage.s3_service as s3_service_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio]
@@ -230,7 +230,7 @@ def universal_attachments_harness(app_dependency_overrides, monkeypatch):
         _get_authorized_attachment_metadata,
     )
     monkeypatch.setattr(s3_service_module, "get_s3_service", _get_s3_service)
-    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", _get_s3_service)
+    monkeypatch.setattr("agentflow_core.app.endpoints.attachments.get_s3_service", _get_s3_service)
 
     yield state
 

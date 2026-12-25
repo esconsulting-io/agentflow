@@ -7,8 +7,8 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.context.system_context import data_provenance_disclosure, named_context_block
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
 
 CHILD_NOTICE_RESULT_KEY = "_child_notice_result"
 

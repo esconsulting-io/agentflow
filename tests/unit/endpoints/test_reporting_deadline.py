@@ -5,7 +5,7 @@ import asyncio
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import usage, usage_models
+from agentflow_core.app.endpoints import usage, usage_models
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

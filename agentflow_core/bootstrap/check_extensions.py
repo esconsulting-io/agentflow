@@ -3,8 +3,8 @@
 import logging
 import sys
 
-from framework.content_sources.registry import ExtensionLoadError, ExtensionLoadResult, PackagedViewError
-from framework.security.redaction import redact_text
+from agentflow_core.content_sources.registry import ExtensionLoadError, ExtensionLoadResult, PackagedViewError
+from agentflow_core.security.redaction import redact_text
 
 
 def check() -> ExtensionLoadResult:
@@ -12,7 +12,7 @@ def check() -> ExtensionLoadResult:
     previous = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
-        from framework.bootstrap.startup import Application  # noqa: PLC0415  # LAYER-1[registration]: CLI logs
+        from agentflow_core.bootstrap.startup import Application  # noqa: PLC0415  # LAYER-1[registration]: CLI logs
 
         return Application().load_composition(create_services=False)
     except (ExtensionLoadError, PackagedViewError) as exc:

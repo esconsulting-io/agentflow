@@ -7,10 +7,10 @@ it and it neither changes anything outside the caller's conversations nor calls 
 
 from fastapi import Request, status
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import principal_is_chat_only
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import principal_is_chat_only
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 CHAT_ONLY_DENIED_MESSAGE = "This account can only chat in this workspace."
 CHAT_ONLY_CALLBACK_DENIED_MESSAGE = "This account cannot send chat results to a callback address."

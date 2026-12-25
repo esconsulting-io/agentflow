@@ -45,6 +45,6 @@ RULE = Rule(
         "a closed allowlist checked at the site. A site that is safe names its case: "
         "`# noqa: S608  # QRY-5[<case>]: <reason>`."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py:135",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py:135",
     rationale="String-built SQL is an injection risk and defeats plan caching; bind parameters are neither.",
 )

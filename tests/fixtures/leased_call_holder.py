@@ -6,8 +6,8 @@ Usage: python -m tests.fixtures.leased_call_holder <call_id> <tenant> <user_id> 
 import asyncio
 import sys
 
-from framework import cancellation
-from framework.context.call_registration import register_call
+from agentflow_core import cancellation
+from agentflow_core.context.call_registration import register_call
 
 
 async def _hold(call_id: str, tenant: str, user_id: str) -> None:

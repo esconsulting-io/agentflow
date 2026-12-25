@@ -14,10 +14,9 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import admin_scopes, budget
-from config import settings as config
-from framework.budget import funder_runtime
-from framework.budget.contributions import (
+from agentflow_core.app.endpoints import admin_scopes, budget
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_budget_primary_context_provider,
     register_scoped_budget_definition_validator,
@@ -25,15 +24,16 @@ from framework.budget.contributions import (
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.budget.errors import BudgetLimitReached
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_first_use import ensure_runtime_fence
-from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.llm.providers import litellm_transport
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-from framework.usage_contracts.canonical_json import canonical_json_digest
+from agentflow_core.budget.errors import BudgetLimitReached
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.funder_first_use import ensure_runtime_fence
+from agentflow_core.config import settings as config
+from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_first_use import dispatch
@@ -125,7 +125,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 lambda _provider_id: SimpleNamespace(resolve_scope_path=resolve_scope_path),
             )
             monkeypatch.setattr(
-                "framework.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
+                "agentflow_core.scoping.scoped_config_override_service.revoke_runtime_snapshots_for_scope_in_session",
                 revoke,
             )
             app = FastAPI()

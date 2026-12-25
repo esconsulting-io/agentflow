@@ -16,11 +16,11 @@ import uuid
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import resolved_tenant_name
-from framework.knowledge.base import Document
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB
-from framework.knowledge_errors import IndexingError
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB
+from agentflow_core.knowledge_errors import IndexingError
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import document_chunks
 
@@ -32,7 +32,7 @@ async def local_kb_storage(monkeypatch, cleanup_created_knowledge_bases):
     # These DB tests insert source-object keys but never upload objects. Keep
     # database cleanup real and model the empty external storage boundary.
     storage = SimpleNamespace(delete_kb_files=AsyncMock(return_value=0))
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: storage)
     yield
     # Run while this boundary is installed; the global cleanup then has no rows.
     await cleanup_created_knowledge_bases()
@@ -152,7 +152,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows(local_kb_storage):
     chunking-strategy change that produces larger chunks). The 2 trailing
     chunks from the first pass must be gone.
     """
-    from framework.knowledge import kb_registry
+    from agentflow_core.knowledge import kb_registry
 
     kb = _knowledge_base_with_local_embedder(
         name=f"test_dedup_{uuid.uuid4().hex[:8]}",

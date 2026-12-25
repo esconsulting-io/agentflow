@@ -7,17 +7,17 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.exceptions import ToolError
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.plugins.workflow_events import (
+from agentflow_core.exceptions import ToolError
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import GoalContinuationCreate, GoalContinuationData, GoalRunData, GoalSnapshot
+from agentflow_core.plugins.workflow_events import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
-from framework.workers import goal_workflow_primitives
-from framework.workers.goal_workflow_primitives import (
+from agentflow_core.workers import goal_workflow_primitives
+from agentflow_core.workers.goal_workflow_primitives import (
     request_goal_workflow_primitive,
     start_goal_external_wait,
 )

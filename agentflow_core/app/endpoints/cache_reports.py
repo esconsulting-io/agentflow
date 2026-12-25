@@ -8,27 +8,27 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
-from app.api_errors import ApiError
-from app.endpoints.scope_selection import resolve_admin_scope_selection
-from app.middleware.auth import get_current_principal
-from app.scope_headers import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_selection import resolve_admin_scope_selection
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.scope_headers import (
     AGENTFLOW_SCOPE_ID_HEADER,
     AGENTFLOW_SCOPE_PATH_HEADER,
     AGENTFLOW_SCOPE_PROVIDER_HEADER,
     AGENTFLOW_SCOPE_TYPE_HEADER,
 )
-from framework.billing.scoped_cache_report import ScopedCacheReport, load_scoped_cache_report
-from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable
-from framework.billing.usage_cache_metrics import UsageRange
-from framework.budget.contributed_context import resolve_budget_context
-from framework.budget.contributions import scoped_cache_recorded_since
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_current_tenant
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import verified_scope_path
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopePath
+from agentflow_core.billing.scoped_cache_report import ScopedCacheReport, load_scoped_cache_report
+from agentflow_core.billing.scoped_usage_summary import ReportingCoverageUnavailable
+from agentflow_core.billing.usage_cache_metrics import UsageRange
+from agentflow_core.budget.contributed_context import resolve_budget_context
+from agentflow_core.budget.contributions import scoped_cache_recorded_since
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import verified_scope_path
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopePath
 
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 _PRIVATE = {"Cache-Control": "private, no-store"}

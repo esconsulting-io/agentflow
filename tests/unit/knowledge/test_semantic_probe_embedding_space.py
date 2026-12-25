@@ -2,8 +2,8 @@
 
 import re
 
-from framework.knowledge.vectordb import pgvector_db
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget
+from agentflow_core.knowledge.vectordb import pgvector_db
+from agentflow_core.knowledge.vectordb.pgvector_db import ChunkSearchTarget
 
 
 def _target(kb_id: str, space: str) -> ChunkSearchTarget:

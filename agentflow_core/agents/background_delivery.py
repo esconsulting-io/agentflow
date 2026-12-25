@@ -4,37 +4,37 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-from framework.agents.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
-from framework.agents.goal_turn_contract import enforce_goal_turn_contract
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.batch.background_follow_up import (
+from agentflow_core.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
+from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
+from agentflow_core.agents.goal_turn_contract import enforce_goal_turn_contract
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from agentflow_core.batch.background_follow_up import (
     background_completion_prompt,
     background_follow_up_seed_part_id,
     is_cancelled_background_result,
     manager_completion_notice,
 )
-from framework.batch.background_follow_up_jobs import (
+from agentflow_core.batch.background_follow_up_jobs import (
     BackgroundFollowUpPayload,
     _persist_completion_receipt,
     _validate_completion_source,
 )
-from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
-from framework.database.job_control.job_claim import (
+from agentflow_core.batch.internal_wake_jobs import run_internal_wake_job
+from agentflow_core.context.tool_context import build_internal_proxy_principal, clear_context, set_full_context
+from agentflow_core.database.job_control.job_claim import (
     BatchJobOwnership,
 )
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import require_trimmed_str
 
 logger = get_logger()
 

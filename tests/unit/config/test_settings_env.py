@@ -110,7 +110,7 @@ def test_sleep_time_maintenance_defaults_to_disabled():
 @pytest.mark.parametrize(("value", "expected"), [("true", True), ("TRUE", True), ("1", True), ("off", False)])
 @pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
 def test_sleep_time_maintenance_uses_the_shared_boolean_dialect(monkeypatch, setting_name, value, expected):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setenv(setting_name, value)
     assert config_settings._env_bool(setting_name, default=False) is expected
@@ -118,7 +118,7 @@ def test_sleep_time_maintenance_uses_the_shared_boolean_dialect(monkeypatch, set
 
 @pytest.mark.parametrize("setting_name", _SLEEP_TIME_SETTINGS)
 def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_name):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setenv(setting_name, "enabled")
     with pytest.raises(ValueError, match=f"{setting_name} must be a boolean value"):
@@ -126,7 +126,7 @@ def test_sleep_time_maintenance_rejects_ambiguous_values(monkeypatch, setting_na
 
 
 def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.delenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", raising=False)
     assert config_settings._env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True) is True
@@ -136,7 +136,7 @@ def test_env_bool_uses_default_for_unset_or_blank_values(monkeypatch):
 
 
 def test_env_bool_rejects_ambiguous_values(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setenv("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", "maybe")
     with pytest.raises(ValueError, match="AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED"):
@@ -144,7 +144,7 @@ def test_env_bool_rejects_ambiguous_values(monkeypatch):
 
 
 def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_ENABLED", "true")
     monkeypatch.setenv("RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED", "false")
@@ -156,7 +156,7 @@ def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypa
 
 
 def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.setenv("RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE", "5001")
     with pytest.raises(ValueError, match="at most 5000"):
@@ -168,7 +168,7 @@ def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypa
 @pytest.mark.parametrize("invalid_value", ["nan", "inf", "-1"])
 def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, invalid_value):
     """``float()`` happily returns inf/nan, and either one silently disables enforcement."""
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     setting_name = "LLM_BUDGET_PER_TENANT"
     monkeypatch.setenv(setting_name, invalid_value)
@@ -198,7 +198,7 @@ def test_llm_budget_cap_of_infinity_fails_startup(setting_name):
     ],
 )
 def test_kb_source_limits_reject_unsafe_configuration(monkeypatch, setting_name, invalid_value):
-    from config.settings import Settings
+    from agentflow_core.config.settings import Settings
 
     monkeypatch.setenv(setting_name, invalid_value)
     with pytest.raises(ValueError, match=setting_name):

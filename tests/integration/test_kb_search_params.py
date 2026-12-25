@@ -14,14 +14,14 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_async_session
-from framework.knowledge import multi_kb_search
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb.pgvector_db import ChunkSearchTarget
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge import multi_kb_search
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.vectordb.pgvector_db import ChunkSearchTarget
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

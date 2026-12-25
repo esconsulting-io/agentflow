@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_TENANT_GRANTEE_ID,
@@ -21,16 +21,16 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     Conversation,
     ConversationGrant,
     ConversationMarker,
     ConversationUserState,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 
@@ -153,7 +153,7 @@ def conversation_grant_id(conversation_id: str, grantee_type: str, grantee_id: s
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

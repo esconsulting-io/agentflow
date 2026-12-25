@@ -8,7 +8,7 @@ dependency image.
 
 from huggingface_hub import snapshot_download
 
-from framework.knowledge.constants import (
+from agentflow_core.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL,
     SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS,
     SEMANTIC_BOUNDARY_MODEL_REVISION,

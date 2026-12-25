@@ -7,13 +7,13 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_async_session, get_current_tenant, get_database
-from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_async_session, get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base, stored_config
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -238,9 +238,9 @@ async def test_archived_knowledge_base_link_is_hidden_and_reassigning_restores_t
     """Fails when a knowledge base link removed through the catalog (which sets ``archived_at``) still reaches a
     reader, including the agent's KB search scope, when assigning the knowledge base again does not restore the same
     row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
-    from framework.catalog.evaluation_config_integrity import configuration_fingerprint
-    from framework.knowledge.catalog import list_knowledge_bases
-    from framework.knowledge.kb_lookup import list_agent_knowledge_base_records
+    from agentflow_core.catalog.evaluation_config_integrity import configuration_fingerprint
+    from agentflow_core.knowledge.catalog import list_knowledge_bases
+    from agentflow_core.knowledge.kb_lookup import list_agent_knowledge_base_records
 
     owned = owned_count_kb
     db = await get_database()

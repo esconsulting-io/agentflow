@@ -16,10 +16,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.artifacts import StateAction, artifact
-from framework.datasets import ColumnTypeFamily
-from framework.tools.registry import tool_registry
-from framework.tools.result_summarizers import TTL_CRM, register_cached_tool
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.datasets import ColumnTypeFamily
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.result_summarizers import TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5

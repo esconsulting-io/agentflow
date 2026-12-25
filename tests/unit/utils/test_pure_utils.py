@@ -3,9 +3,9 @@
 from datetime import datetime, timezone
 import json
 
-from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.icon_resolver import get_icon_metadata
-from framework.utils.serialization import cleanup_json_response, safe_json_loads
+from agentflow_core.utils.datetime_utils import utc_now_naive
+from agentflow_core.utils.icon_resolver import get_icon_metadata
+from agentflow_core.utils.serialization import cleanup_json_response, safe_json_loads
 
 # ── cleanup_json_response ──
 

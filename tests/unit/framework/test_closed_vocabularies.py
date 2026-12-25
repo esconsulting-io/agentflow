@@ -7,13 +7,13 @@ from typing import get_args
 
 import sqlalchemy as sa
 
-from framework.connections.store import ConnectionOwnerKind
-from framework.database import closed_vocabularies as vocab
-from framework.database.migration_models import Base
-from framework.execution_contract import ExecutionType
-from framework.plugins.contracts import PrincipalType
-from framework.plugins.registry import SCOPED_RESOURCE_STRATEGIES
-from framework.utils.principal_ref import PrincipalKind
+from agentflow_core.connections.store import ConnectionOwnerKind
+from agentflow_core.database import closed_vocabularies as vocab
+from agentflow_core.database.migration_models import Base
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.plugins.contracts import PrincipalType
+from agentflow_core.plugins.registry import SCOPED_RESOURCE_STRATEGIES
+from agentflow_core.utils.principal_ref import PrincipalKind
 
 _IN_LIST = re.compile(r"\b(?P<column>[a-z_]+) IN \((?P<values>[^)]*)\)")
 

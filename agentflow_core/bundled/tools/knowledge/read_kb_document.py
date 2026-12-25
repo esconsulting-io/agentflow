@@ -6,12 +6,12 @@ from typing import Annotated
 
 from pydantic import Field
 
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.knowledge.kb_document_reader import TOOL_NAME, read_kb_document_page
-from framework.line_pages import LINE_PAGE_CONTRACT, MaxLines, StartLine
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.kb_document_reader import TOOL_NAME, read_kb_document_page
+from agentflow_core.line_pages import LINE_PAGE_CONTRACT, MaxLines, StartLine
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

@@ -2,9 +2,9 @@
 
 from typing import Any
 
-from framework.artifacts import StateAction, artifact
-from framework.spreadsheets.engine import prepare_spreadsheet
-from framework.spreadsheets.models import SpreadsheetContent
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.spreadsheets.engine import prepare_spreadsheet
+from agentflow_core.spreadsheets.models import SpreadsheetContent
 
 
 @artifact(

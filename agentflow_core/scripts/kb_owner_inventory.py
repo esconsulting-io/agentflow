@@ -18,9 +18,9 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from framework.plugins.contracts import TransactionalScopeWriteValidator
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
+from agentflow_core.plugins.contracts import TransactionalScopeWriteValidator
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.tenant_discovery import build_tenant_database_url, resolve_tenants
 
 MANIFEST_VERSION = 1
 Classification = Literal["owned", "unknown", "quarantined", "invalid"]
@@ -111,8 +111,8 @@ def _serialize_timestamp(value: object) -> str | None:
 
 
 def _declared_system_kb_ids(tenant: str) -> frozenset[str]:
-    from framework.knowledge.kb_templates import load_kb_templates
-    from framework.knowledge.system_kbs import SYSTEM_KB_SPECS
+    from agentflow_core.knowledge.kb_templates import load_kb_templates
+    from agentflow_core.knowledge.system_kbs import SYSTEM_KB_SPECS
 
     template_ids = {
         template.id
@@ -563,7 +563,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # classification evidence. Discovery failures must stop the rollout;
         # silently omitting a configured declaration would make a legitimate
         # system KB impossible to classify without fabricated evidence.
-        from framework.extensions.loader import load_configured_extensions
+        from agentflow_core.extensions.loader import load_configured_extensions
 
         load_configured_extensions()
         tenants = list(dict.fromkeys(args.tenants or resolve_tenants()))

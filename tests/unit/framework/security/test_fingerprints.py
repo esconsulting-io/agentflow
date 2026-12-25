@@ -5,8 +5,8 @@ import uuid
 
 import pytest
 
-from framework.security.fingerprints import credential_fingerprint
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
 
 @pytest.mark.protected_behavior("security-0293")

@@ -14,9 +14,9 @@ from collections.abc import Sequence
 
 from dotenv import load_dotenv
 
-from framework.observability.enhanced_logger import get_logger
-from framework.tenant_discovery import resolve_tenants
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tenant_discovery import resolve_tenants
 
 logger = get_logger()
 
@@ -62,8 +62,8 @@ def _tenant_reindex_exception_types() -> tuple[type[BaseException], ...]:
         exception_types = (*exception_types, SQLAlchemyError)
 
     try:
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
-        from framework.llm.litellm_errors import litellm_exception_types
+        from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError
+        from agentflow_core.llm.litellm_errors import litellm_exception_types
     except ImportError:
         return exception_types
     return (*exception_types, TenantBootstrapError, *litellm_exception_types())
@@ -92,15 +92,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def _resolve_reindex_tenants(explicit_tenants: Sequence[str] | None) -> list[str]:
     if explicit_tenants:
-        from framework.tenant_discovery import dedupe_tenants, normalize_tenant_name
+        from agentflow_core.tenant_discovery import dedupe_tenants, normalize_tenant_name
 
         return dedupe_tenants(normalize_tenant_name(tenant) for tenant in explicit_tenants)
     return resolve_tenants()
 
 
 async def _reindex_tenant(tenant_name: str, *, force_rebuild: bool) -> dict[str, int]:
-    from framework.database.connection import get_database, tenant_context
-    from framework.knowledge.system_kbs import load_tenant_system_kb_specs, reindex_system_kb_sources
+    from agentflow_core.database.connection import get_database, tenant_context
+    from agentflow_core.knowledge.system_kbs import load_tenant_system_kb_specs, reindex_system_kb_sources
 
     async with tenant_context(tenant_name):
         db = await get_database()

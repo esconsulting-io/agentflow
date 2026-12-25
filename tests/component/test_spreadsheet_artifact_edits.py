@@ -11,19 +11,23 @@ from unittest.mock import AsyncMock
 from openpyxl import load_workbook
 import pytest
 
-from framework.artifacts import artifact_review_markers as review_markers, reader as artifact_reader, writer as service
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.catalog import Artifact
-from framework.artifacts.content_edits import editable_artifact_content
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.spreadsheets.export import workbook_csv
-from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal.read_artifact import read_artifact
-from tools.internal.update_artifact import update_artifact
+from agentflow_core.artifacts import (
+    artifact_review_markers as review_markers,
+    reader as artifact_reader,
+    writer as service,
+)
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.artifacts.content_edits import editable_artifact_content
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.bundled.tools.internal.read_artifact import read_artifact
+from agentflow_core.bundled.tools.internal.update_artifact import update_artifact
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.spreadsheets.export import workbook_csv
+from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 def workbook():
@@ -83,7 +87,7 @@ async def test_dependent_values_and_spills_are_the_same_in_preview_and_formula_p
 
 
 async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_never_write(monkeypatch):
-    import tools.internal.update_artifact as editor
+    import agentflow_core.bundled.tools.internal.update_artifact as editor
 
     initial = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)
     current = ArtifactData(id="art_sheet", conversation_id="conv_sheet", artifact_type="spreadsheet", content=initial)
@@ -110,8 +114,10 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     monkeypatch.setattr(service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(editor, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(editor, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr("tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner)
-    monkeypatch.setattr("tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        "agentflow_core.bundled.tools.internal.read_artifact.ConversationGrantStore", lambda owner: owner
+    )
+    monkeypatch.setattr("agentflow_core.bundled.tools.internal.read_artifact.get_database", AsyncMock(return_value=db))
     catalog = Artifact(
         id="sheet",
         name="spreadsheet",
@@ -124,7 +130,7 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
         updated_at=datetime.now(timezone.utc),
     )
     monkeypatch.setattr(
-        "framework.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[catalog])
+        "agentflow_core.runtime_resources.artifacts.list_runtime_artifacts", AsyncMock(return_value=[catalog])
     )
     # The write path reads the spreadsheet's catalog entry for its summary and its review-marker version.
     monkeypatch.setattr(service, "get_artifact", AsyncMock(return_value=catalog))
@@ -213,9 +219,9 @@ async def test_header_download_and_agent_materialization_export_the_identical_sa
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.endpoints import artifacts
-    from framework.attachments.artifact_export import _build_from_artifact
-    from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE
+    from agentflow_core.app.endpoints import artifacts
+    from agentflow_core.attachments.artifact_export import _build_from_artifact
+    from agentflow_core.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE
     from tests.fixtures.principals import authenticated_principal_fixture
 
     saved = await service._prepare_owned_content("spreadsheet", workbook(), previous=None)

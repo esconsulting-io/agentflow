@@ -8,49 +8,49 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
-from app.agent_chat_execution import execute_agent_chat
-from app.api_errors import ApiError
-from app.authorization import authorize, machine_scope
-from app.endpoints.conversation_goals import start_authorized_conversation_goal
-from app.endpoints.conversation_principal import get_conversation_principal
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.eval_environment import validate_eval_environment_header
-from app.endpoints.execution import internal_router
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.meta import CatalogModelResponse, tenant_model_payloads
-from app.endpoints.principal_guards import (
+from agentflow_core.agents.goal_continuation_runner import (
+    goal_wake_follow_up_call_id,
+    run_goal_wake_follow_up,
+)
+from agentflow_core.agents.goal_start_follow_up import goal_start_follow_up_call_id
+from agentflow_core.app.agent_chat_execution import execute_agent_chat
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, machine_scope
+from agentflow_core.app.endpoints.conversation_goals import start_authorized_conversation_goal
+from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.eval_environment import validate_eval_environment_header
+from agentflow_core.app.endpoints.execution import internal_router
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.meta import CatalogModelResponse, tenant_model_payloads
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from app.endpoints.shared import BaseAgentRequest, get_agent_registry
-from app.middleware.auth import get_current_principal, security
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from app.schemas.goals import GoalOverviewResponse, GoalStartRequest
-from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
-from framework.agents.goal_continuation_runner import (
-    goal_wake_follow_up_call_id,
-    run_goal_wake_follow_up,
-)
-from framework.agents.goal_start_follow_up import goal_start_follow_up_call_id
-from framework.batch.goal_continuation_jobs import goal_continuation_follow_up_job_id
-from framework.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from framework.batch.job_store import get_status
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.connection import require_resolved_tenant_name
-from framework.error_codes import ErrorCode
-from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
-from framework.evals.context import EvalChatContext, eval_environment_scope
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalServiceError
-from framework.goals.wake_types import WakeReason
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.settings.tenant_config_store import get_agent_display_name_overrides
-from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
-from framework.utils.display_name import resolve_agent_display_name
-from framework.workers.agent_jobs import process_goal_continuation_follow_up_job, process_goal_timer_job
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, get_agent_registry
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from agentflow_core.app.schemas.goals import GoalOverviewResponse, GoalStartRequest
+from agentflow_core.app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
+from agentflow_core.batch.goal_continuation_jobs import goal_continuation_follow_up_job_id
+from agentflow_core.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
+from agentflow_core.evals.context import EvalChatContext, eval_environment_scope
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
+from agentflow_core.streaming.run_contract import AGENT_CHAT_RESPONSES
+from agentflow_core.utils.display_name import resolve_agent_display_name
+from agentflow_core.workers.agent_jobs import process_goal_continuation_follow_up_job, process_goal_timer_job
 
 
 class EvalConversationRunContextResponse(BaseModel):

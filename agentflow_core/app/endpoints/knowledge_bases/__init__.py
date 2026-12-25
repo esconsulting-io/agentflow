@@ -2,7 +2,7 @@ import importlib as _importlib
 
 from fastapi import APIRouter
 
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 # Primary routers
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
@@ -32,7 +32,7 @@ _submodules = [
     "update",
 ]
 for _mod in _submodules:
-    _importlib.import_module(f"app.endpoints.knowledge_bases.{_mod}")
+    _importlib.import_module(f"agentflow_core.app.endpoints.knowledge_bases.{_mod}")
 
 __all__ = [
     "router",

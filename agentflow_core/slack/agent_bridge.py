@@ -8,39 +8,42 @@ from html import escape
 import inspect
 from typing import Any
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.artifacts.markers import iter_artifact_markers, split_artifact_markers
-from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
-from framework.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
-from framework.conversation_management.conversation_service import STALE_CONVERSATION_RUN_AFTER, ConversationService
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, SLACK_THREAD_ORIGIN_TYPE
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.artifacts.markers import iter_artifact_markers, split_artifact_markers
+from agentflow_core.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
+from agentflow_core.channels.runtime import ChannelRuntimeRequest, ChannelRuntimeService
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.conversation_management.conversation_service import (
+    STALE_CONVERSATION_RUN_AFTER,
+    ConversationService,
+)
+from agentflow_core.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, SLACK_THREAD_ORIGIN_TYPE
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.error_codes import ErrorCode
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.models.executable import Event, EventType, is_reasoning_content_type
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
-from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
-from framework.slack.events import SlackTurn
-from framework.slack.interactive import (
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
+from agentflow_core.models.executable import Event, EventType, is_reasoning_content_type
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
+from agentflow_core.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
+from agentflow_core.slack.events import SlackTurn
+from agentflow_core.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
     SlackRegenerateRequest,
     build_interrupted_notice_blocks,
 )
-from framework.slack.stream_sink import (
+from agentflow_core.slack.stream_sink import (
     DEFAULT_SLACK_STREAM_BUFFER_CHARS,
     SlackStreamSink,
     delete_slack_message,
     post_slack_blocks_message,
     post_slack_message,
 )
-from framework.streaming.event_collection import visible_text_delta
-from framework.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.streaming.event_collection import visible_text_delta
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
 logger = get_logger()
 

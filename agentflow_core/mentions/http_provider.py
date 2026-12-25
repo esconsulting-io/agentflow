@@ -7,12 +7,17 @@ from urllib.parse import quote
 
 import httpx
 
-from framework.mentions.models import MentionDefinition, MentionHydrationResult, MentionOption, MentionSearchContext
-from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
-from framework.mentions.templates import render_mention_template
-from framework.security.redaction import redact_text, redact_value
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.http_client import create_http_client
+from agentflow_core.mentions.models import (
+    MentionDefinition,
+    MentionHydrationResult,
+    MentionOption,
+    MentionSearchContext,
+)
+from agentflow_core.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from agentflow_core.mentions.templates import render_mention_template
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.http_client import create_http_client
 
 HTTP_PROVIDER_CONFIG_SCHEMA: dict[str, Any] = {
     "type": "object",

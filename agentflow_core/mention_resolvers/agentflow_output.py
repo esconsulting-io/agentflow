@@ -27,21 +27,21 @@ import json
 import re
 from typing import Any
 
-from framework.artifacts.content_edits import editable_artifact_content
-from framework.artifacts.reader import ArtifactReader
-from framework.context.entity_resolvers import (
+from agentflow_core.artifacts.content_edits import editable_artifact_content
+from agentflow_core.artifacts.reader import ArtifactReader
+from agentflow_core.context.entity_resolvers import (
     EntityResolverResult,
     UnresolvedContextRef,
     build_unresolved_ref,
     entity_resolver,
 )
-from framework.context.prompt_text import xml_attr
-from framework.context.tool_context import get_user_id
-from framework.conversation_access import verify_conversation_access
-from framework.database.base import ArtifactData
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.context.prompt_text import xml_attr
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 

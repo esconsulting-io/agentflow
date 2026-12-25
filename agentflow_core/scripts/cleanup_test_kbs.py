@@ -33,8 +33,8 @@ import sys
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database, set_current_tenant
-from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
 
 _TEST_NAME_KEYWORDS = {"test", "fixture", "sample", "demo", "e2e", "scratch"}
 _TEST_KB_SHAPE_RE = re.compile(r"^[a-z]+kb[_-].*[0-9a-f]{6,}$", re.IGNORECASE)

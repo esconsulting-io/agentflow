@@ -18,10 +18,10 @@ import uuid
 
 from pydantic import ValidationError
 
-from framework.batch import async_job_payloads, refresh, webhooks
-from framework.batch.checkpoint_results import _format_checkpoint_results
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch import async_job_payloads, refresh, webhooks
+from agentflow_core.batch.checkpoint_results import _format_checkpoint_results
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     PendingJobItem,
     ProviderPollOwnership,
     cancel_provider_batch_poll,
@@ -43,9 +43,9 @@ from framework.batch.job_store import (
     save_results,
     verify_provider_poll_ownership,
 )
-from framework.batch.kb_ingest_steps import _begin_kb_source_records, _ingest_kb_source
-from framework.batch.models import CompletionRequest
-from framework.batch.provider_batch_pricing import (
+from agentflow_core.batch.kb_ingest_steps import _begin_kb_source_records, _ingest_kb_source
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.provider_batch_pricing import (
     _provider_batch_rate_card_breakdown,
     _provider_batch_service_tier,
     _provider_batch_usage_items,
@@ -56,7 +56,7 @@ from framework.batch.provider_batch_pricing import (
     _serialize_provider_charge_plan,
     deserialize_provider_charge_plan,
 )
-from framework.batch.provider_batches import (
+from agentflow_core.batch.provider_batches import (
     ProviderBatchCancelled,
     ProviderBatchCompleted,
     ProviderBatchCredentialUnavailableError,
@@ -76,42 +76,48 @@ from framework.batch.provider_batches import (
     submit_provider_batch,
     validate_provider_batch_model,
 )
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
-from framework.cancellation import OperationCancelled, deregister_call
-from framework.context.call_registration import register_call
-from framework.context.tool_context import (
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt, load_provider_dispatch_attempt
+from agentflow_core.cancellation import OperationCancelled, deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import (
     build_internal_proxy_principal,
     set_tenant_context,
 )
-from framework.database.connection import (
+from agentflow_core.database.connection import (
     set_current_tenant,
 )
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
 )
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
-from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import SourceProcessingFailure, fail_source_processing
-from framework.llm.billing import usage_recording
-from framework.llm.billing.dispatch_admission import PROVIDER_BATCH_DISPATCH_OPERATION, arm_provider_dispatch_accounting
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.llm.billing.usage_recording import record_provider_attempt_failure, require_provider_execution_accounting
-from framework.llm.providers.errors import ProviderRequestNotSent
-from framework.llm.task_executor import execute_operation
-from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, budget_context_scope
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal, current_auth_principal
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import SourceProcessingFailure, fail_source_processing
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.dispatch_admission import (
+    PROVIDER_BATCH_DISPATCH_OPERATION,
+    arm_provider_dispatch_accounting,
+)
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from agentflow_core.llm.billing.usage_recording import (
+    record_provider_attempt_failure,
+    require_provider_execution_accounting,
+)
+from agentflow_core.llm.providers.errors import ProviderRequestNotSent
+from agentflow_core.llm.task_executor import execute_operation
+from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, budget_context_scope
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.validation import require_trimmed_str
 
 logger = get_logger()
 BATCH_COMPLETION_CHUNK_SIZE = 100

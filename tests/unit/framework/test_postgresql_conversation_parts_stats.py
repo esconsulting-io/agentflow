@@ -3,15 +3,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     DatabaseConfig,
 )
-from framework.database.conversation_recovery import ConversationStreamStore
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
+from agentflow_core.database.conversation_recovery import ConversationStreamStore
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
 
 
 class _MappingResult:

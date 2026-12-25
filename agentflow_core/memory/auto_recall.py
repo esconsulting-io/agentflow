@@ -14,16 +14,16 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from typing import Generic, Literal, TypeVar
 
-from framework.cancellation import OperationCancelled
-from framework.conversations import recall
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
-from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
-from framework.memory.memory_service import recall_archival_matches
-from framework.memory.provenance import accessible_memory_sources
-from framework.memory.recall import MemoryRecallMatch
-from framework.memory_policy import MemoryPolicy
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.conversations import recall
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
+from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
+from agentflow_core.memory.memory_service import recall_archival_matches
+from agentflow_core.memory.provenance import accessible_memory_sources
+from agentflow_core.memory.recall import MemoryRecallMatch
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

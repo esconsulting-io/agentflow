@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-from framework.utils.validation import validate_unique_string_list
+from agentflow_core.utils.validation import validate_unique_string_list
 
 _NUMERIC_PREFIX = re.compile(r"^(\d+)-(.+)$")
 

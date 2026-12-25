@@ -5,8 +5,8 @@ from typing import Annotated, Any, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from framework.goals.wake_types import PROGRESS_WAKE_REASONS, WakeReason
-from framework.utils.validation import is_exact_str
+from agentflow_core.goals.wake_types import PROGRESS_WAKE_REASONS, WakeReason
+from agentflow_core.utils.validation import is_exact_str
 
 
 class AsyncJobTarget(BaseModel):

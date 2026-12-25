@@ -10,26 +10,26 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.catalog_locks import acquire_locks, tool_lock_key
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import get_s3_service
-from framework.tool_catalog import TOOLKIT_TOOL_SOURCE
-from framework.tools.jsdoc_tool_parser import (
+from agentflow_core.catalog.reserved_parameters import reject_reserved_tool_parameters
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.tool_catalog import TOOLKIT_TOOL_SOURCE
+from agentflow_core.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
     ParsedSandboxTool,
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
-from framework.tools.sandbox.module_source import load_module_source
-from framework.tools.tool_service import ToolService, validate_stored_argument_settings
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.tools.sandbox.module_source import load_module_source
+from agentflow_core.tools.tool_service import ToolService, validate_stored_argument_settings
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

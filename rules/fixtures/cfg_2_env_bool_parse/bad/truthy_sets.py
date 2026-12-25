@@ -1,6 +1,6 @@
 import os
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 TRACING = envvars.DD_TRACE_ENABLED.get("").lower() == "true"  # expect: CFG-2/env-bool-parse
 LLMOBS = envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in {"1", "true", "yes", "on"}  # expect: CFG-2/env-bool-parse

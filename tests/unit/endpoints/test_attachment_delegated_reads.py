@@ -7,10 +7,10 @@ from fastapi.security import SecurityScopes
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import attachment_access, attachments
-from app.middleware.auth import dependencies as auth_dependencies
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.app.endpoints import attachment_access, attachments
+from agentflow_core.app.middleware.auth import dependencies as auth_dependencies
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

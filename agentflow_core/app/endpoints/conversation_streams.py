@@ -12,16 +12,16 @@ from typing import Annotated, Any, TypeVar
 from fastapi import APIRouter, Depends, Header, Path, Query
 from fastapi.responses import StreamingResponse
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.budget_warning_service import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.budget_warning_service import (
     BudgetWarningPayload,
     list_for_viewer as list_budget_warnings_for_viewer,
 )
-from app.endpoints import conversation_stream_projection as stream_projection
-from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
-from app.endpoints.conversation_principal import get_conversation_principal
-from app.endpoints.conversation_views import (
+from agentflow_core.app.endpoints import conversation_stream_projection as stream_projection
+from agentflow_core.app.endpoints.conversation_changes import conversation_change_events, conversation_revision
+from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
+from agentflow_core.app.endpoints.conversation_views import (
     _attention_status_from_active_markers,
     _build_timeline_from_parts,
     _conversation_marker_to_response,
@@ -30,60 +30,60 @@ from app.endpoints.conversation_views import (
     _to_iso,
     conversation_run_to_response,
 )
-from app.endpoints.detached_stream import (
+from agentflow_core.app.endpoints.detached_stream import (
     detached_run_subscriber_attached,
     detached_run_subscriber_detached,
     detached_run_subscriber_refresh,
 )
-from app.endpoints.sse_event_shapes import (
+from agentflow_core.app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
     conversation_stream_complete_event,
 )
-from app.schemas.conversation_stream import (
+from agentflow_core.app.schemas.conversation_stream import (
     CONVERSATION_STREAM_RESPONSES,
     ConversationStreamEvent,
 )
-from app.sse_admission import acquire_sse_slot_or_503
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
-from framework.conversations.conversation_tail_projection import incremental_tail_parts, tail_scope
-from framework.database.attachment_store import AttachmentStore
-from framework.database.base import (
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService, is_stale_conversation_run
+from agentflow_core.conversations.conversation_tail_projection import incremental_tail_parts, tail_scope
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     CONVERSATION_RUN_OPEN_STATUSES,
     ConversationData,
     ConversationMarkerData,
     ConversationRunData,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_recovery import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_recovery import (
     ConversationChangeToken,
     ConversationRecoverySource,
     ConversationStreamStore,
     get_conversation_recovery_source,
 )
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.database.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.database.conversation_stream_signatures import pending_execution_signature
-from framework.error_codes import ErrorCode
-from framework.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.streaming.artifact_draft_projection import (
+from agentflow_core.database.conversation_stream_signatures import pending_execution_signature
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.guardrails.settlement import recover_stale_settlements, run_has_pending_settlement
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.streaming.artifact_draft_projection import (
     artifact_control_parts_changed,
     load_artifact_privacy_context,
     withhold_drafts_from_parts,
 )
-from framework.streaming.response import SSE_RESPONSE, create_sse_response
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import exact_str_or_none
+from agentflow_core.streaming.response import SSE_RESPONSE, create_sse_response
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import exact_str_or_none
 
 logger = get_logger()
 

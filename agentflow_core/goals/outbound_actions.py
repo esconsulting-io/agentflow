@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 GoalAutonomy = Literal["supervised", "autonomous"]
 

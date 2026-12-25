@@ -5,11 +5,11 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_async_session, get_database
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import read_source_file_page
-from framework.storage.s3_service import S3Service
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import read_source_file_page
+from agentflow_core.storage.s3_service import S3Service
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -201,7 +201,7 @@ async def test_catalog_projects_visible_sources_independently_of_global_job_stat
         await _write(database, source, version)
     await database.retire_source(version=versions[-1])
     principal = _with_denials(catalog_owner, [f"{kb.id}/hidden"])
-    from framework.knowledge.processing_status import write_processing_status
+    from agentflow_core.knowledge.processing_status import write_processing_status
 
     async with get_async_session() as session:
         await write_processing_status(session, kb.id, "processing")
@@ -279,7 +279,7 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     source_kb, catalog_owner, processing_tenant, monkeypatch
 ):
     """Editing or pausing an empty KB cannot reactivate search or rewrite its retained source generations."""
-    from app.endpoints.knowledge_bases import update as update_endpoint
+    from agentflow_core.app.endpoints.knowledge_bases import update as update_endpoint
 
     kb, database = source_kb
     await _set_access(kb, catalog_owner, public=True)

@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 from tenacity import wait_fixed
 
-from framework.exceptions import ToolExecutionError
-from framework.llm.retry_manager import RetryManager, RetryStrategy
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.llm.retry_manager import RetryManager, RetryStrategy
 
 
 def _retry_state(attempt_number: int) -> SimpleNamespace:
@@ -156,7 +156,7 @@ def test_retry_after_on_litellm_headers_is_read_when_response_headers_lack_it():
     import httpx
     from litellm.exceptions import RateLimitError
 
-    from framework.llm.retry_manager import provider_retry_after_seconds
+    from agentflow_core.llm.retry_manager import provider_retry_after_seconds
 
     request = httpx.Request("POST", "https://api.openai.com/v1/responses")
     exc = RateLimitError(
@@ -171,7 +171,7 @@ def test_retry_after_on_litellm_headers_is_read_when_response_headers_lack_it():
 
 
 async def test_provider_cooldown_stops_before_total_retry_deadline():
-    from framework.llm.providers.errors import ProviderRateLimitError
+    from agentflow_core.llm.providers.errors import ProviderRateLimitError
 
     attempts = 0
     config = RetryManager.configure_retry(

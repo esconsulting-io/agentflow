@@ -17,21 +17,21 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.integrations import availability as integration_availability
-from framework.llm.model_registry import (
+from agentflow_core.app.asgi import app
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.integrations import availability as integration_availability
+from agentflow_core.llm.model_registry import (
     get_model_provider,
     get_supported_model_ids,
     supports_json_schema_response_format,
 )
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
-from framework.models.agent_models import AgentConfig
-from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 from tests.fixtures.argument_lock_probes import argument_lock_probes  # noqa: F401 - registers the probe tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -710,10 +710,12 @@ async def test_tool_creation_reports_author_error_and_rolls_back_internal_failur
     refusal = await tool_contract_client.post("/api/v1/tools", json=invalid)
     assert (refusal.status_code, refusal.json()["code"]) == (422, "tool_invalid")
 
-    monkeypatch.setattr("app.asgi.local_development_features_enabled", lambda: False)
+    monkeypatch.setattr("agentflow_core.app.asgi.local_development_features_enabled", lambda: False)
     existing = await _create(tool_contract_client)
     failure = "catalog audit serialization failed"
-    monkeypatch.setattr("app.endpoints.tools.record_catalog_mutation", AsyncMock(side_effect=TypeError(failure)))
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.tools.record_catalog_mutation", AsyncMock(side_effect=TypeError(failure))
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
     ) as transport:

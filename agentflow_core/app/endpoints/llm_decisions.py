@@ -5,16 +5,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request, Security
 
-from app.api_errors import ApiError
-from app.authorization import authorize, user_or_machine_scope
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.middleware.auth import get_current_principal
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from framework.batch import job_cancellation
-from framework.cancellation import cancel_call
-from framework.context.tool_context import current_auth_principal
-from framework.decisions.jobs import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, user_or_machine_scope
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from agentflow_core.batch import job_cancellation
+from agentflow_core.cancellation import cancel_call
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.decisions.jobs import (
     DecisionConflict,
     cancel_decision_request,
     decision_job_id,
@@ -23,11 +23,11 @@ from framework.decisions.jobs import (
     retry_decisions,
     submit_decisions,
 )
-from framework.decisions.models import DecisionResponse, DecisionRetry, DecisionSubmission
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.async_tasks import fire_and_forget
-from framework.workers.batch_capacity import get_batch_job_background_capacity
+from agentflow_core.decisions.models import DecisionResponse, DecisionRetry, DecisionSubmission
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.workers.batch_capacity import get_batch_job_background_capacity
 
 router = APIRouter(prefix="/llm/decisions", tags=["Decisions"])
 Principal = Annotated[

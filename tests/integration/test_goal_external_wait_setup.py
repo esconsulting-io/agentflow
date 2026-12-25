@@ -5,11 +5,11 @@ from contextlib import suppress
 
 import pytest
 
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import GoalContinuationCreate
-from framework.plugins.workflow_events import WorkflowEventWaitHandle, workflow_event_provider_registry
-from framework.workers import goal_workflow_primitives
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import GoalContinuationCreate
+from agentflow_core.plugins.workflow_events import WorkflowEventWaitHandle, workflow_event_provider_registry
+from agentflow_core.workers import goal_workflow_primitives
 from tests.integration.test_atomic_goal_timer_wait import timer_goal  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

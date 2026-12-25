@@ -12,30 +12,30 @@ import httpx
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.budget.provider_dispatch_attempt import cancel_provider_dispatch_attempt
-from framework.context.usage import LLMUsageContext
-from framework.database.migration_models import LLMConfigurationModel
-from framework.llm.billing.code_pricing import code_catalog_rate_card
-from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.llm.billing.errors import LLMUsageAccountingError
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import price_provider_rate_card
-from framework.llm.billing.provider_usage_recording import provider_usage_metadata
-from framework.llm.billing.usage_recording import record_llm_usage_event
-from framework.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
-from framework.llm.model_registry import (
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.budget.provider_dispatch_attempt import cancel_provider_dispatch_attempt
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.migration_models import LLMConfigurationModel
+from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import price_provider_rate_card
+from agentflow_core.llm.billing.provider_usage_recording import provider_usage_metadata
+from agentflow_core.llm.billing.usage_recording import record_llm_usage_event
+from agentflow_core.llm.image_generation import ImageGenerationError, ImageGenerationOptions, ImageModelUnavailableError
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_image_generation_model_ids,
     get_model_spec,
     validate_image_generation_model_id,
 )
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.http_client import create_http_client
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.http_client import create_http_client
 
 IMAGE_OPERATION = "image_generation"
 

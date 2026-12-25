@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from framework.evals.context import guard_business_egress
-from framework.security.url_safety import PublicNetworkResolver, assert_url_fetch_allowed
-from framework.utils.http_client import create_http_session
+from agentflow_core.evals.context import guard_business_egress
+from agentflow_core.security.url_safety import PublicNetworkResolver, assert_url_fetch_allowed
+from agentflow_core.utils.http_client import create_http_session
 
 MAX_SANDBOX_HTTP_BYTES = 1024 * 1024
 

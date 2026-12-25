@@ -18,23 +18,23 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy import RowMapping
 
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.contributed_context import resolve_scoped_budget_funding
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.policy import require_single_funder_policy
-from framework.budget.recovery_role import require_recovery_role
-from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
-from framework.database.connection import get_current_tenant
-from framework.database.scoped_config_lock import lock_scoped_config
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
-from framework.usage_contracts.canonical_json import canonical_json_digest
-from framework.utils.redis_scripts import get_redis_script
-from framework.utils.usd import usd_units
-from framework.utils.validation import is_exact_str
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.contributed_context import resolve_scoped_budget_funding
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from agentflow_core.budget.funder_opening import opening_settled_in_session
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.policy import require_single_funder_policy
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.budget.user_reconciliation import reconcile_runs, reconcile_users
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.scoped_config_lock import lock_scoped_config
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest
+from agentflow_core.utils.redis_scripts import get_redis_script
+from agentflow_core.utils.usd import usd_units
+from agentflow_core.utils.validation import is_exact_str
 
 LEASE_SECONDS = 600
 PAGE_SIZE = 100

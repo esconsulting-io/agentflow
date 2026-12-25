@@ -11,12 +11,12 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
-from framework.database.mcp_tool_access import UNSETTLED_MARKER_STEP
-from framework.mcp_contract import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.mcp_tool_access import UNSETTLED_MARKER_STEP
+from agentflow_core.mcp_contract import (
     validate_uuid_string,
 )
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 @asynccontextmanager

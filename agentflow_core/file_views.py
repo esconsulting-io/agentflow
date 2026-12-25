@@ -36,33 +36,33 @@ from pydantic import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.attachment_metadata import metadata_conversation_id
-from framework.attachment_policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
-from framework.attachments.ingestion import get_attachment_metadata
-from framework.attachments.resolve import require_attachment_context_access
-from framework.citations.citation_locator import parse_kb_document_locator
-from framework.context.tool_context import get_tenant_id
-from framework.document_parsing.native_parser import (
+from agentflow_core.attachment_metadata import metadata_conversation_id
+from agentflow_core.attachment_policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
+from agentflow_core.attachments.ingestion import get_attachment_metadata
+from agentflow_core.attachments.resolve import require_attachment_context_access
+from agentflow_core.citations.citation_locator import parse_kb_document_locator
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.document_parsing.native_parser import (
     NativeDocumentParseError,
     read_native_document,
     run_native_parser_bytes,
 )
-from framework.document_parsing.pdf_render import SlideCrop
-from framework.document_parsing.slide_archive import MAX_DECK_BYTES, SlideDeck
-from framework.exceptions import ToolError, ToolValidationError
-from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
-from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
-from framework.knowledge.run_access import require_readable_kb_document
-from framework.knowledge.sources.slide_deck import MAX_VIEW_PAGES, asset_key, load_slide_deck, prepare_slide_deck
-from framework.llm.model_registry import get_model_provider, supports_vision
-from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-from framework.models.message_turns import counts_as_user_turn
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.storage.s3_service import get_s3_service
-from framework.vision.mcp_images import mcp_image_parts
-from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
-from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
+from agentflow_core.document_parsing.pdf_render import SlideCrop
+from agentflow_core.document_parsing.slide_archive import MAX_DECK_BYTES, SlideDeck
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
+from agentflow_core.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES, ProviderImageBudget
+from agentflow_core.knowledge.run_access import require_readable_kb_document
+from agentflow_core.knowledge.sources.slide_deck import MAX_VIEW_PAGES, asset_key, load_slide_deck, prepare_slide_deck
+from agentflow_core.llm.model_registry import get_model_provider, supports_vision
+from agentflow_core.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from agentflow_core.models.message_turns import counts_as_user_turn
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.vision.mcp_images import mcp_image_parts
+from agentflow_core.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
+from agentflow_core.vision.slide_selection import relevant_slides, retrieved_slide_context
 
 TOOL_NAME = "view_file"
 VIEW_PREPARED_STATUS = "view_prepared"

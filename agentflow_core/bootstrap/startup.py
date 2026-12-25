@@ -18,34 +18,34 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import environment as envvars
-from config.agent_identity import MAIN_AGENT_NAME
-from config.settings import AGENTFLOW_ALLOW_NO_DATABASE, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.composition import validate_composition
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.content_validation import log_content_summary
-from framework.context.discovery import import_context_modules
-from framework.context.entity_resolvers import register_entity_resolver
-from framework.database.connection import close_database, get_database, probe_database, tenant_context
-from framework.database_endpoint import validate_tenant_name
-from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.loader import ExtensionLoadResult, load_configured_extensions
-from framework.llm.batch_service import BatchLLMService
-from framework.llm.litellm_service import get_llm_service
-from framework.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
-from framework.mentions.defaults import load_mention_definitions
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.blocks import discover_extension_prompts
-from framework.security.redaction import exception_log_data
-from framework.slack.events import SLACK_THREAD_REF_SYSTEM
-from framework.slack.thread_context import resolve_slack_thread_entities
-from framework.tools.discovery import import_tool_modules
-from framework.utils.db_session import session_scope
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.bootstrap.composition import validate_composition
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import AGENTFLOW_ALLOW_NO_DATABASE, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
+from agentflow_core.content_validation import log_content_summary
+from agentflow_core.context.discovery import import_context_modules
+from agentflow_core.context.entity_resolvers import register_entity_resolver
+from agentflow_core.database.connection import close_database, get_database, probe_database, tenant_context
+from agentflow_core.database_endpoint import validate_tenant_name
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.extensions.loader import ExtensionLoadResult, load_configured_extensions
+from agentflow_core.llm.batch_service import BatchLLMService
+from agentflow_core.llm.litellm_service import get_llm_service
+from agentflow_core.mcp.oauth_config import explicit_mcp_oauth_configuration, validate_mcp_oauth_configuration
+from agentflow_core.mentions.defaults import load_mention_definitions
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.blocks import discover_extension_prompts
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.slack.events import SLACK_THREAD_REF_SYSTEM
+from agentflow_core.slack.thread_context import resolve_slack_thread_entities
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

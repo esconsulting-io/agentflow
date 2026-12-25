@@ -7,13 +7,18 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from framework.database.base import MemoryContentConflict, MemoryData
-from framework.error_codes import ErrorCode
-from framework.memory.listing import MemoryListPosition, decode_memory_cursor, encode_memory_cursor, memory_list_binding
-from framework.memory.memory_service import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from agentflow_core.database.base import MemoryContentConflict, MemoryData
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.memory.listing import (
+    MemoryListPosition,
+    decode_memory_cursor,
+    encode_memory_cursor,
+    memory_list_binding,
+)
+from agentflow_core.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MemoryKind,
     Scope,
@@ -26,8 +31,8 @@ from framework.memory.memory_service import (
     parse_memory_version,
     update_memory,
 )
-from framework.memory.prompt_memory import MemoryScopePartition
-from framework.memory.provenance import accessible_memory_sources
+from agentflow_core.memory.prompt_memory import MemoryScopePartition
+from agentflow_core.memory.provenance import accessible_memory_sources
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
 

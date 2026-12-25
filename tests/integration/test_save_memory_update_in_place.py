@@ -10,15 +10,15 @@ from typing import Literal
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.memory import memory_service
-from framework.memory.memory_service import Scope, format_memory_timestamp
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bundled.tools.memory import memory_tools
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.memory import memory_service
+from agentflow_core.memory.memory_service import Scope, format_memory_timestamp
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.memory import memory_tools
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

@@ -8,8 +8,8 @@ import psycopg
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from scripts.audit_tenant_labels import audit_tenant_labels
+from agentflow_core.database.connection import get_database
+from agentflow_core.scripts.audit_tenant_labels import audit_tenant_labels
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

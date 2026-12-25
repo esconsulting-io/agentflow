@@ -13,10 +13,10 @@ import json
 
 import sqlalchemy as sa
 
-from framework.artifacts.defaults import ArtifactDefault, load_artifact_defaults
-from framework.database.operator import readonly_tenant_connection
-from framework.extensions.loader import load_configured_extensions
-from framework.tenant_discovery import normalize_tenant_name, resolve_business_tenants
+from agentflow_core.artifacts.defaults import ArtifactDefault, load_artifact_defaults
+from agentflow_core.database.operator import readonly_tenant_connection
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.tenant_discovery import normalize_tenant_name, resolve_business_tenants
 
 
 async def audit_tenant(tenant: str, defaults: Sequence[ArtifactDefault]) -> dict:

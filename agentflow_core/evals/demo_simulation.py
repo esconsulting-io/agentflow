@@ -9,10 +9,10 @@ from __future__ import annotations
 import copy
 from typing import Any, NoReturn
 
-from framework.evals.actor import eval_actor_name, eval_actor_subject
-from framework.evals.environments import EvalEnvironmentInteractionOutcome, EvalEnvironmentInteractionRequest
-from framework.evals.errors import EvalEnvironmentDispatchError
-from framework.evals.eval_accounts import resolve_eval_record_key
+from agentflow_core.evals.actor import eval_actor_name, eval_actor_subject
+from agentflow_core.evals.environments import EvalEnvironmentInteractionOutcome, EvalEnvironmentInteractionRequest
+from agentflow_core.evals.errors import EvalEnvironmentDispatchError
+from agentflow_core.evals.eval_accounts import resolve_eval_record_key
 
 _ENTITY_LOOKUP_KEYS = frozenset(
     {

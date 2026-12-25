@@ -7,12 +7,12 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select, text
 
-from app.conversations import root_turn
-from app.endpoints import conversations
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import ConversationPart
-from framework.execution.root_turn import hold_root_turn
+from agentflow_core.app.conversations import root_turn
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.execution.root_turn import hold_root_turn
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -104,11 +104,11 @@ async def test_delete_tail_rejects_a_live_root_owner_then_replaces_and_invalidat
 
 
 async def test_tail_retry_keeps_unsettled_child_after_its_root_finishes(monkeypatch):
-    from framework.cancellation import deregister_call
-    from framework.context.call_registration import register_call
-    from framework.database.base import ConversationTruncationBlocked
-    from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-    from framework.database.migration_models import ConversationRun
+    from agentflow_core.cancellation import deregister_call
+    from agentflow_core.context.call_registration import register_call
+    from agentflow_core.database.base import ConversationTruncationBlocked
+    from agentflow_core.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+    from agentflow_core.database.migration_models import ConversationRun
 
     tenant = get_current_tenant()
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id("truncate-descendant-owner"))
@@ -197,10 +197,10 @@ async def test_tail_retry_keeps_unsettled_child_after_its_root_finishes(monkeypa
 async def test_padded_historical_root_never_cancels_another_live_identity():
     from fastapi import HTTPException
 
-    from app.endpoints.cancellation import cancel_active_runs_for_conversation
-    from framework.cancellation import deregister_call
-    from framework.context.call_registration import register_call
-    from framework.database.migration_models import ConversationRun
+    from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+    from agentflow_core.cancellation import deregister_call
+    from agentflow_core.context.call_registration import register_call
+    from agentflow_core.database.migration_models import ConversationRun
 
     tenant = get_current_tenant()
     principal = set_full_context_fixture(None, tenant, canonical_test_user_id("truncate-identity-owner"))

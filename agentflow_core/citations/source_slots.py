@@ -4,8 +4,8 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any, Literal
 
-from framework.citations.handles import citation_handle, citation_handle_ordinal
-from framework.utils.result_paths import parse_result_path
+from agentflow_core.citations.handles import citation_handle, citation_handle_ordinal
+from agentflow_core.utils.result_paths import parse_result_path
 
 SourceKind = Literal["retrieval", "search_web", "get_url_context"]
 SourcePath = tuple[str | int, ...]

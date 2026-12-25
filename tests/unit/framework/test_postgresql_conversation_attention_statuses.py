@@ -5,8 +5,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.migration_models import Conversation
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.migration_models import Conversation
 from tests.utils.postgresql_helpers import compile_postgresql_sql, make_postgresql_db
 
 

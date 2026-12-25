@@ -11,10 +11,10 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue
 
-from framework.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
-from framework.utils.json_types import JsonObject
-from framework.utils.redis_pool import get_blocking_redis, get_shared_redis
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.artifacts.view_models import ViewCredential, ViewOutcome, ViewReceipt, ViewRegistration, ViewTarget
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.redis_pool import get_blocking_redis, get_shared_redis
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 # The viewer has this long to answer; the request itself expires after the same 25 seconds. A BLPOP wait must stay
 # within redis_pool.BLOCKING_COMMAND_MAX_SECONDS.

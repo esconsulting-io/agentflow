@@ -3,14 +3,14 @@
 from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
-from framework.agent_catalog.definitions import agent_definitions
-from framework.database.base import AgentRef
-from framework.identity.authorization import (
+from agentflow_core.agent_catalog.definitions import agent_definitions
+from agentflow_core.database.base import AgentRef
+from agentflow_core.identity.authorization import (
     principal_can_administer_agent_resources as can_access_admin_agents,
     principal_can_author_agent_resources,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentAccess
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentAccess
 
 
 def can_access_agent(access: AgentAccess, principal: AuthenticatedPrincipal | None) -> bool:

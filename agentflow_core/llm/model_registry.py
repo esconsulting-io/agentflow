@@ -22,16 +22,16 @@ from pydantic import (
 )
 from typing_extensions import TypeIs
 
-from framework.image_formats import PROVIDER_IMAGE_BUDGETS
-from framework.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
-from framework.llm.operation_catalog import OPERATION_PRICES
-from framework.llm.platform_models import platform_models
-from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.utils.validation import is_exact_str
+from agentflow_core.image_formats import PROVIDER_IMAGE_BUDGETS
+from agentflow_core.llm.embedding_dimensions import CORE_EMBEDDING_CAPABILITIES, EmbeddingCapabilities
+from agentflow_core.llm.operation_catalog import OPERATION_PRICES
+from agentflow_core.llm.platform_models import platform_models
+from agentflow_core.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
-    from framework.llm.model_pricing import ExtensionModelPricingProvenance
+    from agentflow_core.llm.model_pricing import ExtensionModelPricingProvenance
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (

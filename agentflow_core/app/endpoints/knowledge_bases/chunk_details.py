@@ -2,14 +2,17 @@ from typing import Annotated
 
 from fastapi import Depends, Path, Request, status
 
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseChunkResponse
-from app.endpoints.knowledge_bases.serialization import document_to_chunk
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseChunkResponse
+from agentflow_core.app.endpoints.knowledge_bases.serialization import document_to_chunk
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @router.get(

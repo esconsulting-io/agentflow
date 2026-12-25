@@ -4,25 +4,25 @@ from typing import Any, NamedTuple, cast
 
 from pydantic import ValidationError
 
-from app import agent_lab_promotion as promotion, agent_lab_sessions
-from app.api_errors import ApiError
-from app.candidate_config import candidate_execution
-from app.endpoints import evals
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.error_codes import ErrorCode
-from framework.evals.candidate_verdicts import latest_judged_attempt
-from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
-from framework.evals.judge_contract import EvaluationJudgeContract
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.llm_config import merge_inherited_llm_config
-from framework.llm.reasoning import (
+from agentflow_core.app import agent_lab_promotion as promotion, agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_config import candidate_execution
+from agentflow_core.app.endpoints import evals
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.candidate_verdicts import latest_judged_attempt
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
+from agentflow_core.evals.judge_contract import EvaluationJudgeContract
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.llm_config import merge_inherited_llm_config
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.models.candidate_config_overrides import (
+from agentflow_core.models.candidate_config_overrides import (
     SETUP_KEY,
     CandidateConfigOverrides,
 )
-from framework.utils.invariants import present
+from agentflow_core.utils.invariants import present
 
 
 def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, ReasoningConfig, dict[str, Any]]:

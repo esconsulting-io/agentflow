@@ -1,6 +1,6 @@
 # API errors
 
-Every AgentFlow HTTP error response has one JSON shape, `ApiErrorBody`, built in one place (`app/api_errors.py`):
+Every AgentFlow HTTP error response has one JSON shape, `ApiErrorBody`, built in one place (`agentflow_core/app/api_errors.py`):
 
 ```json
 {
@@ -29,7 +29,7 @@ is the closed list.
 
 ## Error codes
 
-Codes are registered in `framework/error_codes.py`. `ErrorCode` lists every core code with exactly one owning area and
+Codes are registered in `agentflow_core/error_codes.py`. `ErrorCode` lists every core code with exactly one owning area and
 a description; the OpenAPI document publishes the whole registry, extension codes included, as the top-level
 `x-error-codes` list of `{code, owner, description}`. A code's value never changes once released.
 
@@ -47,7 +47,7 @@ by design.
 ## Layering
 
 Only `app/` (endpoints, middleware, exception handlers) builds HTTP errors. Services and framework code raise domain
-errors (`framework/domain_errors.py` or the module's own error type), and an `app/` handler maps them to `ApiError`.
+errors (`agentflow_core/domain_errors.py` or the module's own error type), and an `app/` handler maps them to `ApiError`.
 The `ERR-3/http-error-below-app` ratchet counts `ApiError` and `HTTPException` built outside `app/`.
 
 ## Raising errors
@@ -56,7 +56,7 @@ Core code raises `ApiError`:
 
 ```python
 from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.error_codes import ErrorCode
 
 raise ApiError(409, ErrorCode.TOOL_PERMISSION_REVIEW_REQUIRED, "Review the tool permissions before saving.")
 ```
@@ -76,7 +76,7 @@ Extensions define their own codes once, at import time, namespaced by their exte
 public facade:
 
 ```python
-from app.extension_api import ApiError, define_error_code
+from agentflow_core.app.extension_api import ApiError, define_error_code
 
 GREETING_UNAVAILABLE = define_error_code(
     "hello-extension", "greeting_unavailable", description="The greeting service is unavailable."

@@ -20,34 +20,34 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints import questions as questions_endpoint
-from app.middleware.auth import get_current_user
-from framework import conversation_part_store
-from framework.agents import nonblocking_questions
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.question_answer_follow_up import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents import nonblocking_questions
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.question_answer_follow_up import (
     question_answer_follow_up_job_id,
     question_answer_follow_up_seed_part_id,
     trigger_question_answer_follow_up,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import EventType
-from framework.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
-from framework.outbox_service import drain_outbox
-from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints import questions as questions_endpoint
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bundled.tools.internal import ask_question as ask_question_module
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.system_events import ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
-from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -80,7 +80,7 @@ async def question_chat(processing_tenant: str, monkeypatch: pytest.MonkeyPatch)
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", _resolve_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", _resolve_model)
     # The answer transaction schedules an inline outbox apply; tests drain the
     # committed row explicitly instead of racing that background task.
     monkeypatch.setattr(nonblocking_questions, "schedule_outbox_apply", lambda *_args: None)
@@ -205,8 +205,8 @@ def _messages_text(llm_call: dict[str, Any]) -> str:
 
 async def _process_follow_up_job(question_chat: SimpleNamespace, request_id: str) -> None:
     """Drain the committed outbox row and run the batch job it created, as the workers do."""
-    from framework.workers.agent_jobs import process_artifact_goal_follow_up_job
-    from framework.workers.batch_worker import _request_payload_from_job
+    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     async with tenant_context(question_chat.tenant):
         await drain_outbox()

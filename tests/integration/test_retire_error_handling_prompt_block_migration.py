@@ -11,7 +11,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import parse_database_url
+from agentflow_core.database.connection import parse_database_url
 
 pytestmark = [
     pytest.mark.integration,

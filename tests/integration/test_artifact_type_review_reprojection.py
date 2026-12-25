@@ -11,13 +11,13 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, event, select
 
-from framework.artifacts import Artifact
-from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
+from agentflow_core.artifacts import Artifact
+from agentflow_core.artifacts.artifact_review_markers import artifact_review_marker_projection
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from tests.utils import catalog_writes
 from tests.utils.catalog_writes import CatalogWrites
 

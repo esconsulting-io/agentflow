@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.artifacts import artifact_review_markers
-from framework.database.base import ArtifactData, ConversationMarkerData
+from agentflow_core.artifacts import artifact_review_markers
+from agentflow_core.database.base import ArtifactData, ConversationMarkerData
 
 
 def _artifact(

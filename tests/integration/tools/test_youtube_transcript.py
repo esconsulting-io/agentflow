@@ -26,27 +26,27 @@ import requests
 from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
 
-from framework import conversation_part_store
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.models.executable import Event, EventType
-from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.youtube.youtube_tools import MAX_YOUTUBE_TRANSCRIPT_CHARS, get_youtube_transcript
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+from agentflow_core.tools.result_summarizers import CACHE_THRESHOLD, cache_large_result
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.youtube.youtube_tools import MAX_YOUTUBE_TRANSCRIPT_CHARS, get_youtube_transcript
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 

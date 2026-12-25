@@ -9,10 +9,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import llm
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.providers.chat import project_chat_output
+from agentflow_core.app.endpoints import llm
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.providers.chat import project_chat_output
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -253,7 +253,7 @@ def test_chat_returns_usage_from_a_native_provider_completion():
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_follow_up_suggestions_share_the_server_generator_and_authenticated_model_policy(enabled):
-    from framework.agents import follow_up_suggestions
+    from agentflow_core.agents import follow_up_suggestions
 
     service = _tenant_model_service()
     if not enabled:

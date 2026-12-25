@@ -14,9 +14,9 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from framework.core_paths import REPO_ROOT
-from framework.security.redaction import redact_text
-from framework.tenant_discovery import (
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tenant_discovery import (
     TENANT_LIST_ENV_VARS,
     build_tenant_database_url,
     dedupe_tenants,

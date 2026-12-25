@@ -1,7 +1,10 @@
 """Permission helpers for tool management endpoints."""
 
-from app.endpoints.control_plane_permissions import has_resource_scope_for_machine, require_resource_scope_for_machine
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints.control_plane_permissions import (
+    has_resource_scope_for_machine,
+    require_resource_scope_for_machine,
+)
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 _TOOL_ADMIN_SCOPES = {"tools:admin", "tools:*"}
 

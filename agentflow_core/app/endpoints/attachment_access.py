@@ -6,31 +6,31 @@ from typing import Any
 
 from fastapi import HTTPException, Security, status
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.endpoints.principal_guards import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_SCOPE,
     is_tenant_admin_principal,
     require_user_principal,
 )
-from app.middleware.auth import get_current_principal
-from framework.artifacts.artifact_service import ArtifactService
-from framework.attachment_metadata import attachment_belongs_to_conversation, metadata_conversation_id
-from framework.attachments import (
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.attachment_metadata import attachment_belongs_to_conversation, metadata_conversation_id
+from agentflow_core.attachments import (
     collect_file_ids_from_artifact_content,
     get_attachment_metadata,
     validate_attachment_file_id,
 )
-from framework.attachments.ingestion import get_attachment_metadata_by_ids
-from framework.conversation_access import get_accessible_conversation_ids
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import conversation_part_attachment_reference_ids
-from framework.database.connection import get_database, tenant_context
-from framework.error_codes import ErrorCode
-from framework.file_inputs.user_content import gather_attachment_contents
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.attachments.ingestion import get_attachment_metadata_by_ids
+from agentflow_core.conversation_access import get_accessible_conversation_ids
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import conversation_part_attachment_reference_ids
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.file_inputs.user_content import gather_attachment_contents
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 _INACCESSIBLE_STATUS_CODES = frozenset(
     {

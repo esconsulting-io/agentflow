@@ -6,11 +6,11 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import MemoryContentConflict
-from framework.database.connection import get_database
-from framework.memory import memory_service
-from framework.memory.store import MemoryStore
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.base import MemoryContentConflict
+from agentflow_core.database.connection import get_database
+from agentflow_core.memory import memory_service
+from agentflow_core.memory.store import MemoryStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

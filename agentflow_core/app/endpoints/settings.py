@@ -11,14 +11,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
 
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth import get_current_user
-from framework.content_sources.registry import extension_registry
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.settings_patch import SettingsPatch
-from framework.settings.reader import SettingsDocument
-from framework.settings.settings_service import get_settings_service
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.settings.reader import SettingsDocument
+from agentflow_core.settings.settings_service import get_settings_service
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])

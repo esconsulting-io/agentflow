@@ -19,7 +19,7 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.attachment_policy import (
+from agentflow_core.attachment_policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
     ATTACHMENT_ERROR_PROCESSING_FAILED,
@@ -30,8 +30,8 @@ from framework.attachment_policy import (
     MAX_ATTACHMENT_FILE_COUNT,
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
 )
-from framework.attachments import slide_deck_queue
-from framework.attachments.extracted_text import (
+from agentflow_core.attachments import slide_deck_queue
+from agentflow_core.attachments.extracted_text import (
     METADATA_ONLY_IMAGE_SOURCES,
     StoredExtraction,
     extract_attachment_text,
@@ -39,27 +39,27 @@ from framework.attachments.extracted_text import (
     load_extraction,
     store_extraction,
 )
-from framework.attachments.parsers import (
+from agentflow_core.attachments.parsers import (
     MAX_TEXT_LENGTH,
     AttachmentParseError,
     TextParser,
     truncate_context_text,
 )
-from framework.context.tool_context import get_tenant_id
-from framework.database import connection
-from framework.database.attachment_store import AttachmentStore
-from framework.database.base import AttachmentData
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.image_formats import MAX_IMAGE_SIZE, VISION_FILE_TYPES
-from framework.knowledge.sources.slide_deck import asset_key, load_slide_deck
-from framework.knowledge.upload_staging import resolve_path_under_root
-from framework.llm.litellm_errors import is_litellm_exception
-from framework.llm.usage_helpers import count_local_tokens
-from framework.models.enums import FileType
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import get_s3_service
-from framework.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
-from framework.utils.file_digest import file_sha256
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database import connection
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.base import AttachmentData
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.image_formats import MAX_IMAGE_SIZE, VISION_FILE_TYPES
+from agentflow_core.knowledge.sources.slide_deck import asset_key, load_slide_deck
+from agentflow_core.knowledge.upload_staging import resolve_path_under_root
+from agentflow_core.llm.litellm_errors import is_litellm_exception
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.models.enums import FileType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.datetime_utils import as_utc_aware, iso_or_none, utc_now_aware
+from agentflow_core.utils.file_digest import file_sha256
 
 logger = get_logger()
 

@@ -16,16 +16,20 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints import execution as execution_routes, shared as shared_endpoint, tools as tools_endpoint
-from app.middleware.auth import get_current_user
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild as rebuild_history
-from framework.database.connection import get_database
-from framework.tools.tool_service import ToolService
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints import (
+    execution as execution_routes,
+    shared as shared_endpoint,
+    tools as tools_endpoint,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild as rebuild_history
+from agentflow_core.database.connection import get_database
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_chat_turn_admission import _events
 
@@ -99,7 +103,7 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     requests: list[dict] = []
     script: list[dict] = []
     monkeypatch.setattr(
-        "framework.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
+        "agentflow_core.llm.providers.litellm_transport.litellm.aresponses", _scripted_provider(requests, script)
     )
     app = FastAPI()
     app.include_router(execution_routes.router, prefix="/api/v1")

@@ -13,30 +13,28 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-)
+from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as StarletteRequest
 
-from app import candidate_config
-from app.agent_chat_execution import execute_agent_chat
-from app.api_errors import ApiError, legacy_detail_message
-from app.candidate_setup import attempt_setup, require_unchanged_setup
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_replay import existing_chat_response_payload
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
-from app.endpoints.eval_question_set_listing import evaluation_page_context
-from app.endpoints.eval_question_set_routes import _user_only, router as question_sets_router
-from app.endpoints.eval_report_responses import (
+from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+from agentflow_core.app import candidate_config
+from agentflow_core.app.agent_chat_execution import execute_agent_chat
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.candidate_setup import attempt_setup, require_unchanged_setup
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
+from agentflow_core.app.endpoints.eval_question_set_listing import evaluation_page_context
+from agentflow_core.app.endpoints.eval_question_set_routes import _user_only, router as question_sets_router
+from agentflow_core.app.endpoints.eval_report_responses import (
     EvaluationRunReportResponse,
     budget_limit_response,
     evaluation_judge_response,
     evaluation_run_report_response,
 )
-from app.endpoints.eval_request_models import (
+from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationBulkActionResponse,
     EvaluationRejudgeRequest,
     EvaluationRerunFailedRequest,
@@ -44,8 +42,8 @@ from app.endpoints.eval_request_models import (
     EvaluationRunBudgetResponse,
     EvaluationRunPreflightResponse,
 )
-from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
-from app.endpoints.eval_run_responses import (
+from agentflow_core.app.endpoints.eval_run_again import run_again_configurations, run_again_questions
+from agentflow_core.app.endpoints.eval_run_responses import (
     EvaluationBulkActionPreflightResponse,
     EvaluationRunListResponse,
     EvaluationRunPageResponse,
@@ -53,29 +51,26 @@ from app.endpoints.eval_run_responses import (
     _evaluation_run_list_item_response,
     evaluation_run_response,
 )
-from app.endpoints.evaluation_chat_wait import await_evaluation_chat_response, evaluation_attempt_error
-from app.endpoints.evaluation_conversations import EvaluationConversationListResponse, list_evaluation_conversations
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_user_principal
-from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.shared import BaseAgentRequest, get_agent_registry
-from app.evaluation_work import (
+from agentflow_core.app.endpoints.evaluation_chat_wait import await_evaluation_chat_response, evaluation_attempt_error
+from agentflow_core.app.endpoints.evaluation_conversations import (
+    EvaluationConversationListResponse,
+    list_evaluation_conversations,
+)
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.principal_guards import require_user_principal
+from agentflow_core.app.endpoints.request_context import set_request_tool_context
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, get_agent_registry
+from agentflow_core.app.evaluation_work import (
     EvaluationRunSetup,
     EvaluationWorkContexts,
     evaluation_work_item,
     load_evaluation_run_setup,
     read_evaluation_work_page,
 )
-from app.middleware.auth import get_current_principal, security
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from config.settings import (
-    AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
-    EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
-    EVALUATION_JUDGE_CONCURRENCY_LIMIT,
-)
-from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.artifacts.artifact_service import ArtifactService
-from framework.batch.job_store import (
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.batch.job_store import (
     PendingJobItem,
     get_status,
     mark_completed,
@@ -84,36 +79,41 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_admission import read_admission_headroom, read_run_headroom
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_runtime import runtime_authority
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_admission import read_admission_headroom, read_run_headroom
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_runtime import runtime_authority
+from agentflow_core.budget.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     observe_provider_dispatch_attempts,
     provider_charge_outstanding,
 )
-from framework.catalog.evaluation_config_integrity import require_configuration_fingerprint
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
-from framework.database.connection import get_async_session
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
-from framework.evals.calibration import JudgeReview
-from framework.evals.context import EvalChatContext
-from framework.evals.datasets import QuestionTurn
-from framework.evals.environments import (
+from agentflow_core.catalog.evaluation_config_integrity import require_configuration_fingerprint
+from agentflow_core.config.settings import (
+    AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
+    EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
+    EVALUATION_JUDGE_CONCURRENCY_LIMIT,
+)
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.attempt import prepare_eval_attempt, verify_eval_attempt
+from agentflow_core.evals.calibration import JudgeReview
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.datasets import QuestionTurn
+from agentflow_core.evals.environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentError,
 )
-from framework.evals.fair_turns import FairTurns
-from framework.evals.judge_artifacts import earlier_artifacts, save_turn_artifacts
-from framework.evals.judge_contract import (
+from agentflow_core.evals.fair_turns import FairTurns
+from agentflow_core.evals.judge_artifacts import earlier_artifacts, save_turn_artifacts
+from agentflow_core.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
@@ -121,7 +121,7 @@ from framework.evals.judge_contract import (
     capture_judge_contract,
     parse_judge_reply,
 )
-from framework.evals.judge_input import (
+from agentflow_core.evals.judge_input import (
     JUDGE_INSTRUCTIONS,
     JUDGE_MAX_CHARS,
     JudgeTurn,
@@ -131,7 +131,7 @@ from framework.evals.judge_input import (
     judge_context,
     tool_requirement_failures,
 )
-from framework.evals.judge_reviews import (
+from agentflow_core.evals.judge_reviews import (
     JudgeReviewConflict,
     JudgeReviewInput,
     JudgeReviewNotFound,
@@ -141,43 +141,46 @@ from framework.evals.judge_reviews import (
     get_run_judge_reviews,
     record_judge_review,
 )
-from framework.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
-from framework.evals.run_models import EvaluationBulkKind, EvaluationModelConfig
-from framework.evals.run_records import EvaluationRunRecord
-from framework.evals.run_requests import (
+from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
+from agentflow_core.evals.run_models import EvaluationBulkKind, EvaluationModelConfig
+from agentflow_core.evals.run_records import EvaluationRunRecord
+from agentflow_core.evals.run_requests import (
     EvaluationJudgeCreateRequest,
     EvaluationRunCreateRequest,
 )
-from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
-from framework.evaluation_runs.reports import failed_candidate_attempts, rejudge_candidate_attempts, run_judge
-from framework.evaluation_runs.skill_draft_preview_service import publish_preview, require_private_preview_access
-from framework.evaluation_runs.skill_preview_acceptance import preview_plan
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.evaluation_runs.evaluation_run_service import (
+    EvaluationQuestionSetNotFoundError,
+    EvaluationRunService,
+)
+from agentflow_core.evaluation_runs.reports import failed_candidate_attempts, rejudge_candidate_attempts, run_judge
+from agentflow_core.evaluation_runs.skill_draft_preview_service import publish_preview, require_private_preview_access
+from agentflow_core.evaluation_runs.skill_preview_acceptance import preview_plan
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
-from framework.llm.model_registry import (
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
+from agentflow_core.llm.model_registry import (
     is_supported_model,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     agent_turn_reasoning,
     reasoning_config_label,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.models.candidate_config_overrides import request_settings
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, RunBudget
-from framework.security.redaction import redact_text, redact_value
-from framework.tenant_models.model_settings import resolve_model_access_availability
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.utils.async_tasks import bounded_gather, queue_items
-from framework.utils.loop_local import LoopKeyed
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.models.candidate_config_overrides import request_settings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, RunBudget
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.utils.async_tasks import bounded_gather, queue_items
+from agentflow_core.utils.loop_local import LoopKeyed
+from agentflow_core.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 _REQUEST_RECOVERY_USER = _user_only(detail="Evaluation request recovery requires a user principal.")

@@ -9,17 +9,17 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     EvaluationQuestionSet,
     EvaluationQuestionSetCreateReceipt,
     EvaluationQuestionSetItem,
 )
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
-from framework.evals.run_builder import turn_rows
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
+from agentflow_core.evals.run_builder import turn_rows
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

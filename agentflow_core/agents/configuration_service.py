@@ -10,43 +10,46 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.agent_execution import DEFAULT_MAX_TURNS
-from config.agent_identity import is_main_agent
-from framework.agent_configuration_errors import (
+from agentflow_core.agent_configuration_errors import (
     AgentConfigurationConflict,
     AgentConfigurationTargetMissing,
     AgentNotAssignableError,
 )
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.agent_lab_source_changes import PreparedChanges, save_promoted_changes
-from framework.agents.resource_drafts import ResourceDraftCreation
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog import evaluation_config_integrity
-from framework.catalog.agent_catalog_access import (
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.agent_lab_source_changes import PreparedChanges, save_promoted_changes
+from agentflow_core.agents.resource_drafts import ResourceDraftCreation
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog import evaluation_config_integrity
+from agentflow_core.catalog.agent_catalog_access import (
     require_agent_catalog_read_access,
     require_agent_resource_visibility,
     require_configurable_agents,
 )
-from framework.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
-from framework.catalog.agent_resource_tool_requirements import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore, lock_agent_model_policy_in_session
+from agentflow_core.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
     validate_tool_assignment_ids,
 )
-from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
-from framework.catalog.execution_locks import relationship_lock_key
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.database._sqlstate import constraint_name
-from framework.database.agent_definition_history import (
+from agentflow_core.catalog.evaluation_config_integrity import (
+    capture_configuration,
+    require_person_editable_configuration,
+)
+from agentflow_core.catalog.execution_locks import relationship_lock_key
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from agentflow_core.config.agent_execution import DEFAULT_MAX_TURNS
+from agentflow_core.config.agent_identity import is_main_agent
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.database.agent_definition_history import (
     AGENT_NULLABLE_DEFINITION_FIELDS,
     AgentDefinitionRevisionConflict,
 )
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import (
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.migration_models import (
     Agent as AgentModel,
     AgentGuardrails,
     AgentSubagents,
@@ -54,46 +57,46 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.database.prompt_store import PromptStore
-from framework.execution_contract import ExecutionType
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     validate_knowledge_base_ids,
 )
-from framework.llm.llm_config import build_llm_config
-from framework.memory_policy import MemoryPolicy
-from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
-from framework.models.agent_models import (
+from agentflow_core.llm.llm_config import build_llm_config
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
+from agentflow_core.models.agent_models import (
     DEFAULT_KEEP_MESSAGES,
     SYSTEM_AGENT_EDITABLE_METADATA,
     TENANT_CONFIGURABLE_LLM_METADATA_KEY,
     AgentConfig,
 )
-from framework.models.prompt_chips import PromptChip
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
-from framework.prompts.catalog import (
+from agentflow_core.models.prompt_chips import PromptChip
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import DEFAULT_SUB_AGENT_VERBOSITY
+from agentflow_core.prompts.catalog import (
     default_prompt_block_ids,
     prompt_block_snapshots,
 )
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import (
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import (
     get_prompt_config_service,
     invalidate_prompt_block_caches,
     require_prompt_cache_tenant_name,
 )
-from framework.scoping.resource_binding_writes import delete_agent_bindings_in_session
-from framework.settings.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
-from framework.tools.approval_policy import require_approval_overrides_within_policy
-from framework.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.scoping.resource_binding_writes import delete_agent_bindings_in_session
+from agentflow_core.settings.tenant_config_service import invalidate_tenant_cache, set_agent_display_name_override
+from agentflow_core.tools.approval_policy import require_approval_overrides_within_policy
+from agentflow_core.tools.assignment import USER_ASSIGNMENT_SOURCE, ToolAssignmentOverrides
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 # Workspace-created agents compose their prompt in the sub-agent role, whatever agent they were cloned from.
 CREATED_AGENT_PROMPT_ROLE = ExecutionType.SUB_AGENT

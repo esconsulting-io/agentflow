@@ -1,6 +1,6 @@
 """Excel text extraction for knowledge ingestion (.xlsx, .xls)."""
 
-from framework.document_parsing.native_parser import read_native_document
+from agentflow_core.document_parsing.native_parser import read_native_document
 
 
 async def read_excel(file_path: str, max_rows: int | None = 1000) -> tuple[str, dict]:

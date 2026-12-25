@@ -15,8 +15,8 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.legacy_kb_rows import insert_legacy_kb, legacy_config
 from tests.fixtures.migration_operations import apply_revision_operation
 

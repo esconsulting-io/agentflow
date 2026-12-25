@@ -8,10 +8,10 @@ from typing import cast
 
 import pytest
 
-from framework.database.base import ConversationContextRefData, ConversationGrantData
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import ConversationContextRef
+from agentflow_core.database.base import ConversationContextRefData, ConversationGrantData
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import ConversationContextRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

@@ -12,8 +12,8 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
+from agentflow_core.database.connection import get_database
 from agentflow_core.migrations.reconciled_history import reconciled_steps
-from framework.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 ROOT = Path(__file__).resolve().parents[2]

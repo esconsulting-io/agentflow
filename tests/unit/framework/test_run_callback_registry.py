@@ -7,15 +7,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.execution import run_callback_registry as registry_mod
-from framework.execution.run_callback_registry import (
+from agentflow_core.execution import run_callback_registry as registry_mod
+from agentflow_core.execution.run_callback_registry import (
     CallbackSecretUndecryptableError,
     clear_legacy_run_callback as clear_run_callback,
     decrypt_run_callback_secret,
     read_legacy_run_callback as read_run_callback,
     register_run_callback,
 )
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.utils.encryption import get_encryption_service
 
 _SECRET = "s" * 32
 

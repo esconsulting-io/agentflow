@@ -3,8 +3,8 @@
 from typing import Any
 from uuid import UUID, uuid4
 
-from framework.job_admission import JobMetadata, create_maintenance_job_on_connection
-from framework.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.job_admission import JobMetadata, create_maintenance_job_on_connection
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
 
 KB_OBJECT_PURGE_OPERATION = "kb_object_purge"
 

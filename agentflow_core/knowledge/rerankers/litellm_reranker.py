@@ -9,38 +9,38 @@ import time
 from typing import Any
 import uuid
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import Document
-from framework.knowledge_errors import VectorDBError
-from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.llm.billing.pricing import CostBreakdown
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.llm.billing.provider_rate_cards import price_provider_rate_card
-from framework.llm.billing.provider_usage_pricing import (
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge_errors import VectorDBError
+from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from agentflow_core.llm.billing.pricing import CostBreakdown
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from agentflow_core.llm.billing.provider_rate_cards import price_provider_rate_card
+from agentflow_core.llm.billing.provider_usage_pricing import (
     apply_estimated_ceiling,
     captured_rate_card_dimensions,
     estimated_ceiling_breakdown,
     rate_card_accounting_model_name,
     response_model_name,
 )
-from framework.llm.billing.usage_recording import (
+from agentflow_core.llm.billing.usage_recording import (
     record_llm_usage_event,
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
-from framework.llm.litellm_service import (
+from agentflow_core.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,
 )
-from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL
-from framework.llm.providers.errors import provider_rejection_proves_no_spend
-from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
-from framework.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
-from framework.observability.enhanced_logger import get_logger
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.llm.operation_catalog import DEFAULT_RERANKER_MODEL
+from agentflow_core.llm.providers.errors import provider_rejection_proves_no_spend
+from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
+from agentflow_core.llm.usage_helpers import rerank_input_pricing, usage_field, usage_int
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 
@@ -487,7 +487,7 @@ class LiteLLMReranker:
         provider_started = False
         provider_request_id = attach_provider_request_correlation(rerank_kwargs, resolved_model_name)
         usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a rerank request is sent
+        from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a rerank request is sent
             send_rerank,
         )
 

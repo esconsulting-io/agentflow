@@ -11,14 +11,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import evals as evals_endpoint
-from framework import conversation_part_store
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.evals.datasets import QuestionTurn
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core import conversation_part_store
+from agentflow_core.app.endpoints import evals as evals_endpoint
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.evals.datasets import QuestionTurn
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.test_evaluation_bulk_actions import evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM

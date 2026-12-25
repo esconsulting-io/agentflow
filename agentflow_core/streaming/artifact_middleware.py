@@ -30,18 +30,18 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.artifacts import is_llm_authored_artifact_type
-from framework.artifacts.authored_content import AuthoredArtifactValidationError
-from framework.artifacts.data_views import (
+from agentflow_core.artifacts import is_llm_authored_artifact_type
+from agentflow_core.artifacts.authored_content import AuthoredArtifactValidationError
+from agentflow_core.artifacts.data_views import (
     VIEW_COMPONENTS,
     parse_view_attributes,
     validate_inline_view,
     validate_view_spec,
 )
-from framework.artifacts.defaults import ArtifactDefault, get_artifact_default
-from framework.artifacts.generation_errors import ArtifactFinalizationError, artifact_content_error_message
-from framework.artifacts.magazine_charts import resolve_magazine_payload
-from framework.artifacts.markers import (
+from agentflow_core.artifacts.defaults import ArtifactDefault, get_artifact_default
+from agentflow_core.artifacts.generation_errors import ArtifactFinalizationError, artifact_content_error_message
+from agentflow_core.artifacts.magazine_charts import resolve_magazine_payload
+from agentflow_core.artifacts.markers import (
     ARTIFACT_ID_PATTERN,
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
     ARTIFACT_MARKER_TAG_NAME,
@@ -49,33 +49,37 @@ from framework.artifacts.markers import (
     RESULT_CACHE_ID_PATTERN,
     json_for_xml,
 )
-from framework.artifacts.progress import (
+from agentflow_core.artifacts.progress import (
     artifact_progress_payload,
     artifact_progress_state,
     artifact_uses_progress_stream,
     terminal_artifact_state,
 )
-from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema
-from framework.artifacts.writer import ArtifactContentPermissionError, ArtifactPresentationContractError, ArtifactWriter
-from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
-from framework.cancellation import OperationCancelled
-from framework.citations.egress import expand_citation_arguments
-from framework.citations.handles import CitationHandleContractError
-from framework.context.tool_context import get_tenant_context
-from framework.database.base import ArtifactData
-from framework.database.connection import resolved_tenant_name
-from framework.dataset_store import (
+from agentflow_core.artifacts.specs import ArtifactContentValidationError, get_content_schema
+from agentflow_core.artifacts.writer import (
+    ArtifactContentPermissionError,
+    ArtifactPresentationContractError,
+    ArtifactWriter,
+)
+from agentflow_core.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.citations.egress import expand_citation_arguments
+from agentflow_core.citations.handles import CitationHandleContractError
+from agentflow_core.context.tool_context import get_tenant_context
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.dataset_store import (
     DatasetNotDeclaredError,
     DatasetUnavailableError,
     ResolvedDataset,
     resolve_dataset,
     resolve_public_cached_sources,
 )
-from framework.domain_errors import ToolDraftGenerationError
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.streaming.artifact_buffer import (
+from agentflow_core.domain_errors import ToolDraftGenerationError
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.streaming.artifact_buffer import (
     ARTIFACT_REF_TAG_CANDIDATE_PATTERN,
     ARTIFACT_REF_TAG_NAME,
     ARTIFACT_REF_TAG_PATTERN,
@@ -89,12 +93,12 @@ from framework.streaming.artifact_buffer import (
     _unbuffered_opener_pattern,
     _without_ref_attribute,
 )
-from framework.streaming.artifact_parsers import (
+from agentflow_core.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
-from framework.utils.async_tasks import bounded_gather, fire_and_forget
+from agentflow_core.utils.async_tasks import bounded_gather, fire_and_forget
 
 logger = get_logger()
 

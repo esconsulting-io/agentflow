@@ -7,13 +7,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.artifacts.catalog import get_artifact
-from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.preview import compute_artifact_preview
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.artifacts.catalog import get_artifact
+from agentflow_core.artifacts.custom_renderer import is_generated_custom_artifact_type
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.preview import compute_artifact_preview
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -6,11 +6,11 @@ import copy
 import json
 from typing import Any
 
-from framework.knowledge.base import Document
-from framework.knowledge.multi_kb_search import _format_search_results, nest_context_chunks
-from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.models.agent_models import RetrievalResult
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.multi_kb_search import _format_search_results, nest_context_chunks
+from agentflow_core.knowledge.search_contract import build_search_contract_metadata
+from agentflow_core.models.agent_models import RetrievalResult
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 
 _KB_ID = "kb-ops"
 _FALCON_SOURCE = "kb://kb-ops/doc-falcon"
@@ -359,7 +359,7 @@ def test_retrieval_outcomes_that_are_not_searches_reach_the_model_as_they_are() 
 
 def test_a_search_the_view_cannot_project_falls_back_to_the_raw_result(monkeypatch) -> None:
     """The model never reads a serialization failure for a search; live and replay fall back alike."""
-    from framework.citations import model_view
+    from agentflow_core.citations import model_view
 
     def _broken_view(_result: Any) -> dict[str, Any]:
         raise ValueError("unprojectable")

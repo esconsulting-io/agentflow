@@ -1,6 +1,6 @@
 """Authoring errors for model-written artifacts and the one message that reports them."""
 
-from framework.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
 
 
 class ArtifactFinalizationError(RuntimeError):

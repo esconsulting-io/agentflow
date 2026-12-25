@@ -9,12 +9,12 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.exc import DBAPIError
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationGrantData
-from framework.database.connection import parse_database_url
-from framework.database.conversation_grant_store import conversation_grant_id
-from framework.database.migration_models import Conversation, ConversationGrant
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.conversation_grant_store import conversation_grant_id
+from agentflow_core.database.migration_models import Conversation, ConversationGrant
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [
     pytest.mark.integration,
@@ -144,7 +144,7 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
             },
         ]
         with patch(
-            "framework.conversation_management.conversation_service.get_database",
+            "agentflow_core.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=database),
         ):
             await _sync(conversation_id, desired)
@@ -165,7 +165,7 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
         first_state = {row.id: (row.updated_at, row.revoked_at) for row in first_rows}
 
         with patch(
-            "framework.conversation_management.conversation_service.get_database",
+            "agentflow_core.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=database),
         ):
             await _sync(conversation_id, desired)
@@ -174,7 +174,7 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
         assert {row.id: (row.updated_at, row.revoked_at) for row in second_rows} == first_state
 
         with patch(
-            "framework.conversation_management.conversation_service.get_database",
+            "agentflow_core.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=database),
         ):
             await _sync(conversation_id, [])
@@ -216,7 +216,7 @@ async def test_managed_grant_reconciliation_rolls_back_revokes_when_upsert_fails
 
         with (
             patch(
-                "framework.conversation_management.conversation_service.get_database",
+                "agentflow_core.conversation_management.conversation_service.get_database",
                 new=AsyncMock(return_value=database),
             ),
             pytest.raises(DBAPIError),
@@ -295,7 +295,7 @@ async def test_concurrent_managed_grant_reconciliations_commit_one_complete_poli
             await session.commit()
 
         with patch(
-            "framework.conversation_management.conversation_service.get_database",
+            "agentflow_core.conversation_management.conversation_service.get_database",
             new=AsyncMock(return_value=database),
         ):
             await asyncio.gather(

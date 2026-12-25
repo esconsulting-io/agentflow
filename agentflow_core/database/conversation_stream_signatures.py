@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
 )

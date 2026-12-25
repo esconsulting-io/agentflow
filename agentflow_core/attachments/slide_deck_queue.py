@@ -1,9 +1,9 @@
 """Enqueue a PowerPoint for processing without importing the worker."""
 
-from framework.batch.job_store import create_job
-from framework.database.connection import tenant_context
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
 
 OPERATION = "slide_deck_prepare"
 

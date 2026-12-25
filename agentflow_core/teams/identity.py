@@ -5,14 +5,14 @@ from uuid import UUID
 
 import httpx
 
-from config.auth_static import static_key_issuer
-from config.settings import settings
-from framework.domain_errors import DomainOperationError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.security.public_http import public_http_transport
-from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
-from framework.utils.http_client import create_http_client
-from framework.utils.principal_ref import TEAMS_BOT_PROVIDER, PrincipalRef
+from agentflow_core.config.auth_static import static_key_issuer
+from agentflow_core.config.settings import settings
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.security.public_http import public_http_transport
+from agentflow_core.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.principal_ref import TEAMS_BOT_PROVIDER, PrincipalRef
 
 USERINFO_TIMEOUT_SECONDS = 10
 

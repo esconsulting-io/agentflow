@@ -1,17 +1,17 @@
 """Public artifact authoring contracts."""
 
-from framework.artifacts import (
+from agentflow_core.artifacts import (
     ArtifactBackendActionRoute,
     ProgressPhrase,
     StateAction,
     ToolAction,
     artifact,
 )
-from framework.artifacts.action_specs import EventAction
-from framework.artifacts.catalog import Artifact, get_artifact as _get_artifact, list_artifacts as _list_artifacts
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.message_attachments import MessageAttachmentContent
-from framework.database import connection
+from agentflow_core.artifacts.action_specs import EventAction
+from agentflow_core.artifacts.catalog import Artifact, get_artifact as _get_artifact, list_artifacts as _list_artifacts
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.message_attachments import MessageAttachmentContent
+from agentflow_core.database import connection
 
 
 async def get_artifact(

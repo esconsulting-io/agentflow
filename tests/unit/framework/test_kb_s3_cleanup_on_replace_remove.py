@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

@@ -16,25 +16,25 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agentflow_core._migration_imports import migration_imports
-from framework.budget import provider_dispatch_attempt as dispatch, provider_dispatch_attempt as dispatch_attempts
-from framework.budget.attempt_evidence import transition_attempt_in_session
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.context.usage import LLMUsageContext
-from framework.database import connection
-from framework.database.migration_models import (
+from agentflow_core.budget import provider_dispatch_attempt as dispatch, provider_dispatch_attempt as dispatch_attempts
+from agentflow_core.budget.attempt_evidence import transition_attempt_in_session
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database import connection
+from agentflow_core.database.migration_models import (
     LLMUsageAdjustment,
     LLMUsageEvent,
     PersistenceOutbox,
     PersistenceOutboxLlmUsage,
 )
-from framework.llm import litellm_service as llm, model_dispatch, provider_stream
-from framework.llm.billing import usage_recording
-from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.outbox_service import enqueue_outbox_in_session
-from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.llm import litellm_service as llm, model_dispatch, provider_stream
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.outbox_service import enqueue_outbox_in_session
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject, budget_context_scope
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, request_ceiling_charge
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -435,7 +435,7 @@ async def test_attempt_link_upgrade_preserves_history_and_legacy_delivery(monkey
 
 @pytest.mark.parametrize("independent", [True, False])
 async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, independent, deferred_projection):
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "bedrock/us.anthropic.claude-sonnet-4-6"
     base = "bedrock/anthropic.claude-sonnet-4-6"
@@ -628,7 +628,7 @@ async def test_outcome_and_delivery_intent_roll_back_together(monkeypatch, defer
 
 
 async def test_usage_delivery_recovers_after_commit_before_acknowledgement(monkeypatch, deferred_projection):
-    from framework import outbox_service
+    from agentflow_core import outbox_service
 
     async with isolated_attempts(monkeypatch) as (sessions, engine):
         attempt = await arm(scope("a"))

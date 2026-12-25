@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from config.settings import (
+from agentflow_core.config.settings import (
     AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED,
     DEFAULT_CONCURRENCY_LIMIT,
     settings,

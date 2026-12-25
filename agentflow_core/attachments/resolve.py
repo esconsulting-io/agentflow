@@ -12,17 +12,17 @@ from collections.abc import Mapping
 import mimetypes
 from typing import TYPE_CHECKING, Any
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachment_metadata import metadata_conversation_id
-from framework.attachment_policy import validate_attachment_file_id
-from framework.attachments.ingestion import get_attachment_metadata
-from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
-from framework.conversation_access import get_accessible_conversation_ids
-from framework.database.connection import tenant_session_scope
-from framework.exceptions import ToolError
-from framework.identity.authorization import principal_is_tenant_admin
-from framework.storage.s3_service import get_s3_service
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.attachment_metadata import metadata_conversation_id
+from agentflow_core.attachment_policy import validate_attachment_file_id
+from agentflow_core.attachments.ingestion import get_attachment_metadata
+from agentflow_core.config.settings import DEFAULT_CONCURRENCY_LIMIT
+from agentflow_core.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
+from agentflow_core.conversation_access import get_accessible_conversation_ids
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.authorization import principal_is_tenant_admin
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.async_tasks import bounded_gather
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -7,8 +7,8 @@ from typing import Any
 
 from sqlalchemy import and_, exists
 
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.migration_models import (
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.migration_models import (
     Conversation,
     ConversationContextRef,
     ConversationPart,

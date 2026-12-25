@@ -29,22 +29,23 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.outbox_service import enqueue_outbox
-from framework.request_capture import (
+from agentflow_core.bundled.tools.basic.calculator import calculator
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from agentflow_core.outbox_service import enqueue_outbox
+from agentflow_core.request_capture import (
     _redacted_canonical_bytes,
     _sha256,
     _system_prefix_messages,
     record_llm_request_snapshot,
 )
-from framework.request_snapshots.llm_request_snapshot_service import (
+from agentflow_core.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot,
     get_request_snapshots,
     get_request_snapshots_by_usage_event_keys,
 )
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
-from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
+from agentflow_core.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (
     CANONICAL_USAGE_COLUMNS_SQL,
@@ -52,7 +53,6 @@ from tests.integration.api.canonical_usage_columns import (
     canonical_usage_params,
     truncate_exact_usage_events,
 )
-from tools.basic.calculator import calculator
 
 pytestmark = [
     pytest.mark.integration,
@@ -83,10 +83,10 @@ async def _cleanup_tables(processing_tenant):
 
 @pytest.fixture
 def snapshot_writer():
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.recording import ExecutionService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
     from tests.fixtures.principals import canonical_test_user_id
 
     @asynccontextmanager
@@ -413,7 +413,7 @@ class TestRecordLlmRequestSnapshotHandler:
 
     @pytest.mark.asyncio
     async def test_conversation_call_outside_any_turn_records_no_snapshot(self):
-        from framework.conversation_management.conversation_service import ConversationService
+        from agentflow_core.conversation_management.conversation_service import ConversationService
         from tests.fixtures.principals import canonical_test_user_id
 
         conversation = await ConversationService.create_conversation(
@@ -680,7 +680,7 @@ class TestGetRequestSnapshotReadPath:
             # An intentionally-broken rebuilder that drops the user turn must flip the
             # stored capture-time verdict to False (real drift), independent of the
             # read-path re-check.
-            import framework.conversations.history_rebuilder as history_rebuilder
+            import agentflow_core.conversations.history_rebuilder as history_rebuilder
 
             async def _broken_rebuild(conversation_id, *args, **kwargs):
                 return []  # drops every turn
@@ -714,7 +714,7 @@ class TestGetRequestSnapshotReadPath:
             # The rebuild reproduces the sent history at capture (verdict True), but by
             # read time the conversation has advanced, so the read-path re-check differs.
             # That is benign advancement, not drift.
-            import framework.conversations.history_rebuilder as history_rebuilder
+            import agentflow_core.conversations.history_rebuilder as history_rebuilder
 
             sent_history = [{"role": "user", "content": "q1"}]
             advanced_history = [
@@ -918,8 +918,8 @@ async def _drain_until_clear() -> None:
 async def test_prompt_composition_backfills_snapshots_and_reports_only_authorized_text_coverage(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    from app.endpoints.usage_models import PromptCompositionDay
-    from framework.workers import prompt_composition_service as composition
+    from agentflow_core.app.endpoints.usage_models import PromptCompositionDay
+    from agentflow_core.workers import prompt_composition_service as composition
 
     messages = [
         {"role": "system", "content": "Be helpful."},

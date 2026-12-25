@@ -15,17 +15,17 @@ import uuid
 
 import pytest
 
-from framework.approval_config import ApprovalConfig
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import tenant_context
-from framework.decorators.tool import _process_approval_config
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import EventType
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.decorators.tool import _process_approval_config
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
@@ -166,7 +166,7 @@ async def test_always_policy_requires_approval(approval_config: ApprovalConfig |
 
 @pytest.mark.asyncio
 async def test_artifact_reviewed_execution_of_a_mandatory_tool_does_not_prompt_again() -> None:
-    """Mirrors ``framework/tools/artifact_actions.py``: the human approved the artifact already."""
+    """Mirrors ``agentflow_core/tools/artifact_actions.py``: the human approved the artifact already."""
     executed: list[str] = []
     tool = _delete_tool(_MANDATORY, executed)
 

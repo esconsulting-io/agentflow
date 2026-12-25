@@ -18,17 +18,17 @@ import uuid
 
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.database.proposed_assignments import assignment_text
-from framework.knowledge import kb_registry
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_text
-from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
-from framework.utils.db_session import session_scope
-from framework.utils.loop_local import LoopKeyed
+from agentflow_core.config.settings import DEFAULT_CONCURRENCY_LIMIT
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.utils.async_tasks import await_cancellation_safe, bounded_gather
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.loop_local import LoopKeyed
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -25,35 +25,35 @@ from openpyxl import load_workbook
 import pytest
 import pytest_asyncio
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.tool_context import (
     clear_context,
     get_tenant_id,
     get_user_id,
     service_principal_context,
     set_tenant_context,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, validate_tenant_name
-from framework.exceptions import ToolError
-from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execution_part_id
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.observability.usage_context import get_agent_id
-from framework.tool_results.result_bounding import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, validate_tenant_name
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution_contract import TRUNCATED_TOOL_RESULT_TYPE, build_execution_part_id
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.tool_results.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     count_tool_message_tokens,
     dumps_tool_message,
     fit_tool_messages_to_model,
     tool_result_budget_tokens,
 )
-from framework.tools.result_cache import get_result_cache
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.tools.result_cache import get_result_cache
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.root_turn import running_root_turn
 
@@ -115,17 +115,17 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import func, insert, select, update
 
-    from app.endpoints import conversations
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-    from framework.artifacts.result_preview import bounded_tool_result_to_jsonable, is_private_artifact_read_result
-    from framework.database.connection import get_async_session, tenant_context
-    from framework.database.migration_models import ConversationPart
-    from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-    from framework.first_party.builtins import cached_result as cached_result_module
-    from framework.result_cache.sources import CACHED_RESULTS_TABLE
-    from framework.tools import result_summarizers
+    from agentflow_core.app.endpoints import conversations
+    from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from agentflow_core.artifacts.result_preview import bounded_tool_result_to_jsonable, is_private_artifact_read_result
+    from agentflow_core.bundled.tools.attachments.save_as_file import _build_from_cache
+    from agentflow_core.database.connection import get_async_session, tenant_context
+    from agentflow_core.database.migration_models import ConversationPart
+    from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+    from agentflow_core.first_party.builtins import cached_result as cached_result_module
+    from agentflow_core.result_cache.sources import CACHED_RESULTS_TABLE
+    from agentflow_core.tools import result_summarizers
     from tests.fixtures.principals import authenticated_principal_fixture
-    from tools.attachments.save_as_file import _build_from_cache
 
     owner = get_user_id()
     conv = await _conversation(title="durable cr readers")
@@ -371,11 +371,11 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
 @pytest.mark.parametrize("reader", ["export", "dataset"])
 async def test_a_reader_waiting_for_the_outbox_returns_when_it_commits(monkeypatch, reader):
     """Fails when an outbox write leaves these readers to sit out their whole wait for it (ES-1191)."""
-    from framework import dataset_store
-    from framework.execution.recording import ExecutionService
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
-    from framework.first_party.builtins import cached_result as cached_result_module
-    from framework.outbox_service import drain_outbox, enqueue_outbox
+    from agentflow_core import dataset_store
+    from agentflow_core.execution.recording import ExecutionService
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from agentflow_core.first_party.builtins import cached_result as cached_result_module
+    from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
 
     module = cached_result_module if reader == "export" else dataset_store
     waiting = asyncio.Event()
@@ -432,7 +432,7 @@ async def test_a_reader_waiting_for_the_outbox_returns_when_it_commits(monkeypat
 @pytest.mark.asyncio
 async def test_cr_cache_id_does_not_resolve_under_other_tenant(disposable_processing_tenant):
     """An independently bound tenant cannot read or clear another tenant's cached conversation result."""
-    from framework.database.connection import tenant_context
+    from agentflow_core.database.connection import tenant_context
 
     tenant_a = _env_tenant()
     tenant_b = disposable_processing_tenant
@@ -509,7 +509,7 @@ async def test_principal_tenant_binding_resolves_cached_result():
     bind the tool-context tenant so ``ResultCache.get`` resolves instead of
     failing closed → 404 for every tenant.
     """
-    from app.middleware.auth import tenant as auth_tenant
+    from agentflow_core.app.middleware.auth import tenant as auth_tenant
 
     tenant = _env_tenant()
     payload = {"items": [{"id": 1, "name": "alice"}], "total": 1}

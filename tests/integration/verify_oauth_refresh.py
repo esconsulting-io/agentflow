@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from framework.mcp import token_refresh
+from agentflow_core.mcp import token_refresh
 from tests.fixtures.oauth_refresh_ownership import observe_refresh_transaction_ownership
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

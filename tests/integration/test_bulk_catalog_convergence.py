@@ -10,17 +10,17 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from framework.artifacts.defaults import ArtifactDefault
-from framework.bootstrap.resource_catalog import sync_resource_defaults
-from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
-from framework.database.prompt_store import PromptStore
-from framework.execution_contract import ExecutionType
-from framework.tools.registry import CodeToolSnapshot, tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.artifacts.defaults import ArtifactDefault
+from agentflow_core.bootstrap.resource_catalog import sync_resource_defaults
+from agentflow_core.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.tools.registry import CodeToolSnapshot, tool_registry
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.skills import build_skill_default
 from tests.integration.test_agent_model_access_removal import wait_until_blocked
 
@@ -49,19 +49,21 @@ async def _wait_until_blocked(observer, waiter_pid, blocker_pid):
 @pytest.mark.parametrize("system_count", [2, 50])
 async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_tenant, monkeypatch, system_count):
     """Concurrent startup must wait before touching rows held by prompt seeding."""
-    from framework.agents.sub_agent import SubAgent
+    from agentflow_core.agents.sub_agent import SubAgent
 
     db = await get_database()
     agent_ids = sorted(str(uuid4()) for _ in range(system_count))
     user_agent_id = str(uuid4())
     names = {agent_id: f"bootstrap-lock-{index}" for index, agent_id in enumerate(agent_ids)}
     monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
+        "agentflow_core.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
         lambda: dict.fromkeys(names.values(), SubAgent),
     )
     # Exercise real seed row locks/config persistence with an intentionally empty catalog.
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.build_prompt_block_catalog", lambda **_kwargs: [])
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [])
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.build_prompt_block_catalog", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        "agentflow_core.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: []
+    )
     async with db.async_session_factory() as session:
         session.add_all([Agent(id=agent_id, name=name, is_system_agent=True) for agent_id, name in names.items()])
         session.add(Agent(id=user_agent_id, name="bootstrap-lock-user", is_system_agent=False, sub_agent_count=77))
@@ -149,7 +151,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
     db = await get_database()
     agent_id, block_name = str(uuid4()), f"bootstrap_choice_{uuid4().hex}"
     monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [block_name]
+        "agentflow_core.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [block_name]
     )
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name="BootstrapChoice", is_system_agent=False))
@@ -227,7 +229,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
 
 async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(processing_tenant):
     """Missing and system-default compositions converge; tenant-authored compositions stay exact."""
-    from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
+    from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 
     db = await get_database()
     custom_id, missing_id, stale_id = (str(uuid4()) for _ in range(3))
@@ -462,13 +464,14 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
     agent_id = str(uuid4())
     tools = {f"bulk-tool-{i}": Tool(name=f"bulk-tool-{i}", description="Bulk", func=lambda: None) for i in range(300)}
     monkeypatch.setattr(
-        "framework.tools.discovery.import_tool_modules", lambda *_args, **_kwargs: SimpleNamespace(failed_modules={})
+        "agentflow_core.tools.discovery.import_tool_modules",
+        lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
     # Sync the real system tools first, so the measured syncs below see only this test's 300-tool bulk delta.
     isolate_tool_registry()
     system_tools = tool_registry.snapshot()
     monkeypatch.setattr(
-        "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
+        "agentflow_core.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
     )
     await create_tenant_tool_state().sync_system_tools_to_db(db)
     tool_registry.restore(
@@ -478,7 +481,7 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
         )
     )
     monkeypatch.setattr(
-        "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults",
+        "agentflow_core.extensions.contributions.extension_contribution_registry.agent_tool_defaults",
         lambda: {"MainAgent": frozenset(tools)},
     )
     async with db.async_session_factory() as session:
@@ -513,7 +516,7 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(
         assert state.active_tool_assignment_count() == 299
         tool_registry.restore(system_tools)
         monkeypatch.setattr(
-            "framework.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
+            "agentflow_core.extensions.contributions.extension_contribution_registry.agent_tool_defaults", lambda: {}
         )
         await state.sync_system_tools_to_db(db)
         async with db.async_session_factory() as session:
@@ -646,7 +649,7 @@ async def test_prompt_bootstrap_does_not_lock_unknown_release_agents(processing_
 
 async def test_current_known_prompt_snapshots_do_not_block_unrelated_bootstrap(processing_tenant):
     """A publisher holding a current known agent cannot stall no-op or another agent's initial convergence."""
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
 
     db = await get_database()
     tenant = get_current_tenant()

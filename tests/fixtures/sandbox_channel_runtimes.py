@@ -11,8 +11,8 @@ from dataclasses import dataclass
 import enum
 from typing import Any
 
-from framework.tools.sandbox.sugarbun_pool import SugarbunPoolLimits, SugarbunWorkerPool
-from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
+from agentflow_core.tools.sandbox.sugarbun_pool import SugarbunPoolLimits, SugarbunWorkerPool
+from agentflow_core.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
 class Behaviour(enum.Enum):

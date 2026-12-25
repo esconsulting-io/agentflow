@@ -8,16 +8,16 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from framework.budget import BudgetContext
-from framework.context.tool_context import (
+from agentflow_core.budget import BudgetContext
+from agentflow_core.context.tool_context import (
     get_auth_principal,
     get_knowledge_base_scope,
     get_tenant_id,
     get_user_id,
     resolve_interactive_client,
 )
-from framework.execution.mcp_runtime_cache import McpRuntimeCache
-from framework.execution.runtime_context import (
+from agentflow_core.execution.mcp_runtime_cache import McpRuntimeCache
+from agentflow_core.execution.runtime_context import (
     RETIRED_RUNTIME_CONTEXT_FIELDS,
     RuntimeContext,
     ToolClientContext,
@@ -27,9 +27,9 @@ from framework.execution.runtime_context import (
     ToolResourceScopes,
     ToolRuntimeContext,
 )
-from framework.memory_policy import MemoryPolicy
-from framework.observability.usage_context import get_agent_id
-from framework.utils.validation import is_exact_str
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.utils.validation import is_exact_str
 
 
 @dataclass(frozen=True, slots=True)

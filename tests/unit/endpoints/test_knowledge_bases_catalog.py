@@ -9,18 +9,18 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as catalog
-from app.endpoints.knowledge_bases import authorization
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
-from app.middleware.auth import get_current_user
-from framework.agent_tool_requirements import RequiredResourceError
-from framework.database.base import AgentRef
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.models.agent_models import AgentConfig
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.agent_tool_requirements import RequiredResourceError
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_assignment_routes, knowledge_bases_catalog as catalog
+from agentflow_core.app.endpoints.knowledge_bases import authorization
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.base import AgentRef
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 KB_ID = UUID("00000000-0000-4000-8000-0000000000a1")

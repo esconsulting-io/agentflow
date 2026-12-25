@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, cast as typing_cast
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     ArtifactData,
     ArtifactDraftData,
     ConversationAttentionStatus,
@@ -20,7 +20,7 @@ from framework.database.base import (
     ConversationOriginType,
     ConversationRunStatus,
 )
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     Conversation,
     ConversationContextRef,

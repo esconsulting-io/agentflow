@@ -11,13 +11,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     build_execution_response_part_id,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 # These handler names persist across deployments in queued rows.
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"

@@ -1,6 +1,6 @@
 from tenacity import AsyncRetrying, retry
 
-from framework.llm.retry_manager import RetryManager
+from agentflow_core.llm.retry_manager import RetryManager
 
 
 async def build(e, texts, config):

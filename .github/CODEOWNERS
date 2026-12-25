@@ -6,9 +6,9 @@
 
 # LAYER-3: the public extension API surface. Removing or breaking an entry needs a major EXTENSION_API_VERSION bump.
 /verification/extension_api_v1.json @esconsulting-io/engineers
-/framework/extensions/api/ @esconsulting-io/engineers
-/app/extension_api.py @esconsulting-io/engineers
-/app/extension_artifacts.py @esconsulting-io/engineers
+/agentflow_core/extensions/api/ @esconsulting-io/engineers
+/agentflow_core/app/extension_api.py @esconsulting-io/engineers
+/agentflow_core/app/extension_artifacts.py @esconsulting-io/engineers
 
 # The standalone web app (web/) is owned by its frontend maintainer, so Core
 # reviewers are not requested on UI-only pull requests.

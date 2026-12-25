@@ -9,10 +9,10 @@ agent prompt configuration.
 
 from __future__ import annotations
 
-from framework.execution_contract import ExecutionType
-import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
-from framework.prompts.runtime_blocks import configured_dynamic_block_names
+from agentflow_core.execution_contract import ExecutionType
+import agentflow_core.prompts  # noqa: F401 - trigger prompt block discovery
+from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
+from agentflow_core.prompts.runtime_blocks import configured_dynamic_block_names
 
 _USER_CONTEXT_BLOCKS = ("company_context",)
 

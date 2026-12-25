@@ -9,25 +9,25 @@ from typing import Annotated, Any, Iterator, Literal
 
 from pydantic import Field
 
-from config.settings import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.bundled.tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
+from agentflow_core.bundled.tools.workflows.events import load_workflow_event_catalog
+from agentflow_core.config.settings import (
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
     GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS,
     GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS,
 )
-from framework import ToolRuntimeContext
-from framework.database import clock as database_clock
-from framework.decorators.tool import tool
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
-from framework.tool_arguments import AppliesWhen, ToolArgumentModel
-from framework.utils.validation import validate_exact_string
-from framework.workers.goal_workflow_primitives import (
+from agentflow_core.database import clock as database_clock
+from agentflow_core.decorators.tool import tool
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
+from agentflow_core.tool_arguments import AppliesWhen, ToolArgumentModel
+from agentflow_core.utils.validation import validate_exact_string
+from agentflow_core.workers.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
-from tools.goals._tool_helpers import _active_goal_context, _json_object, _tool_error
-from tools.workflows.events import load_workflow_event_catalog
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
 WaitType = Literal["timer", "date", "event"]

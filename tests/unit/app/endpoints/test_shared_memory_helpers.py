@@ -1,4 +1,4 @@
-"""Unit tests for ``app/endpoints/shared.py`` memory recall + injection helpers."""
+"""Unit tests for ``agentflow_core/app/endpoints/shared.py`` memory recall + injection helpers."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from typing import Any
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.shared import _add_memory_recall_to_turn, _resolve_agent_db_id
-from framework.conversations.conversation_records import CONVERSATION_SECTION_HEADER_PREFIX
-from framework.memory.recall import MemoryRecallMatch
+from agentflow_core.app.endpoints.shared import _add_memory_recall_to_turn, _resolve_agent_db_id
+from agentflow_core.conversations.conversation_records import CONVERSATION_SECTION_HEADER_PREFIX
+from agentflow_core.memory.recall import MemoryRecallMatch
 
 RECALL_OWNER_USER_ID = "auth0|memory-owner"
 

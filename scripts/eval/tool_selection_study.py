@@ -20,15 +20,15 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from framework.evals.datasets import EvalDataset, EvaluationQuestionInput, QuestionTurn
-from framework.evals.judge_input import curated_judge_trace, tool_requirement_failures
-from framework.evals.regression import (
+from agentflow_core.evals.datasets import EvalDataset, EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.judge_input import curated_judge_trace, tool_requirement_failures
+from agentflow_core.evals.regression import (
     IncomparableRuns,
     ProductRunReceipt,
     product_scoring_receipt,
     request_overrides_digest,
 )
-from framework.evals.tool_selection import tool_argument_failures
+from agentflow_core.evals.tool_selection import tool_argument_failures
 from scripts.eval import experiment
 from scripts.eval.product import (
     ProductEvalClient,
@@ -46,10 +46,10 @@ def digest(value: Any) -> str:
 
 
 def capture(origin: str) -> dict[str, Any]:
-    from framework.first_party import builtins
-    from framework.tools.discovery import import_tool_modules
-    from framework.tools.registry import tool_registry
-    import tools as bundled_tools
+    import agentflow_core.bundled.tools as bundled_tools
+    from agentflow_core.first_party import builtins
+    from agentflow_core.tools.discovery import import_tool_modules
+    from agentflow_core.tools.registry import tool_registry
 
     validate_api_origin(origin)
     root = Path(__file__).resolve().parents[2]
@@ -67,13 +67,13 @@ def capture(origin: str) -> dict[str, Any]:
     for name in (
         "pyproject.toml",
         "uv.lock",
-        "framework/tools/tool.py",
-        "framework/decorators/tool.py",
-        "framework/tool_arguments.py",
-        "framework/llm/providers/responses.py",
+        "agentflow_core/tools/tool.py",
+        "agentflow_core/decorators/tool.py",
+        "agentflow_core/tool_arguments.py",
+        "agentflow_core/llm/providers/responses.py",
     ):
         sources[name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
-    for file in (root / "eval_environments").rglob("*.json"):
+    for file in (root / "agentflow_core/bundled/eval_environments").rglob("*.json"):
         sources[str(file.relative_to(root))] = hashlib.sha256(file.read_bytes()).hexdigest()
     revision_result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, text=True, capture_output=True)
     if revision_result.returncode != 0:
@@ -164,7 +164,7 @@ def plan(before: dict, after: dict, dataset_file: Path) -> dict[str, Any]:
         raise ValueError("Changed tools lack reviewed probes: " + ", ".join(sorted(set(changed) - covered)))
     selected = [case for case in cases if any(watched(turn) & set(changed) for turn in case.turns)]
     for case in selected:
-        fixture = f"eval_environments/{case.eval_environment}/ENVIRONMENT.json"
+        fixture = f"agentflow_core/bundled/eval_environments/{case.eval_environment}/ENVIRONMENT.json"
         if fixture not in before["source_files"] or before["source_files"][fixture] != after["source_files"].get(
             fixture
         ):
@@ -279,7 +279,7 @@ def load_request_snapshots(client: ProductEvalClient, conversation: str, trace: 
 
 
 def verify_definitions(trace: dict, request_snapshots: dict[str, dict], catalog: dict, names: set[str]) -> list[dict]:
-    from framework.llm.providers.responses import tools_to_responses_format
+    from agentflow_core.llm.providers.responses import tools_to_responses_format
 
     observations, receipts = [], []
     for call in generation_calls(trace):
@@ -592,7 +592,7 @@ def verify_question_sets(client: ProductEvalClient, body: dict, study: dict, bef
     candidates = body.get("candidates")
     if not isinstance(candidates, list) or len(candidates) != 1:
         raise IncomparableRuns("A tool study admits one explicit candidate model/reasoning policy")
-    from framework.llm.reasoning import ReasoningConfig
+    from agentflow_core.llm.reasoning import ReasoningConfig
 
     policy = before["candidate_policy"]
     if (

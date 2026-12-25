@@ -6,17 +6,17 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence
-from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
-from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.policy import require_single_funder_policy
-from framework.budget.providers import tenant_budget_context
-from framework.budget.recovery_role import require_recovery_role
-from framework.database.connection import get_current_tenant
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from agentflow_core.budget.funder_opening import opening_settled_in_session
+from agentflow_core.budget.identity import BudgetPeriod, TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.policy import require_single_funder_policy
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
 
 
 async def pending_usage_diagnostics(

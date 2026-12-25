@@ -7,7 +7,7 @@ import ast
 from rules.engine.api import Rule, Scope, SourceFile, Visitor
 
 # Worker code may not write ``while True`` at all: the supervision helpers own every worker loop.
-_WORKER_PATHS = ("app/lifespan.py", "framework/workers/")
+_WORKER_PATHS = ("agentflow_core/app/lifespan.py", "agentflow_core/workers/")
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
@@ -66,16 +66,25 @@ RULE = Rule(
     id="ASYNC-3/while-true",
     title="hand-rolled forever loop",
     detector=Visitor(check),
-    scope=Scope(include=("app/**", "framework/**"), exclude=("framework/workers/supervision.py",)),
+    scope=Scope(
+        include=("agentflow_core/app/**", "agentflow_core/**"),
+        exclude=(
+            "agentflow_core/workers/supervision.py",
+            "agentflow_core/scripts/**",
+            "agentflow_core/bundled/**",
+            "agentflow_core/migrations/**",
+        ),
+    ),
     mode="block",
     fix=(
         "Worker loops: write one bounded pass and let the framework loop it: `run_per_tenant_poller(...)` for "
         "per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` "
-        "(framework.workers.supervision; docs/supervised-workers.md). An owned task elsewhere iterates a helper from "
-        "framework.utils.async_tasks instead: `async for _tick in every(seconds)`, `async for item in "
+        "(agentflow_core.workers.supervision; docs/supervised-workers.md). An owned task "
+        "elsewhere iterates a helper from "
+        "agentflow_core.utils.async_tasks instead: `async for _tick in every(seconds)`, `async for item in "
         "queue_items(queue)` or `async for _ in event_signals(event)`."
     ),
-    example="framework/workers/outbox_worker.py",
+    example="agentflow_core/workers/outbox_worker.py",
     rationale=(
         "A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops "
         "and gives each tenant its own timeout and backoff. Outside workers, a loop that can only end by cancellation "

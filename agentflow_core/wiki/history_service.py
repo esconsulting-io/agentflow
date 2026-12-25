@@ -12,16 +12,16 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from framework.citations.wiki import parse_wiki_citation_locator
-from framework.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
-from framework.database.connection import get_database
-from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.text_digest import source_text_sha256
-from framework.utils.wiki_paths import validate_wiki_page_path
-from framework.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
-from framework.wiki.wiki_service import (
+from agentflow_core.citations.wiki import parse_wiki_citation_locator
+from agentflow_core.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.text_digest import source_text_sha256
+from agentflow_core.utils.wiki_paths import validate_wiki_page_path
+from agentflow_core.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
+from agentflow_core.wiki.wiki_service import (
     WikiPageExists,
     WikiPageNotFound,
     invalidate_wiki_prompt_cache,
@@ -29,7 +29,7 @@ from framework.wiki.wiki_service import (
     validate_wiki_cursor,
     validate_wiki_pagination,
 )
-from framework.wiki_summaries import validate_wiki_list_limit
+from agentflow_core.wiki_summaries import validate_wiki_list_limit
 
 __all__ = [
     "WIKI_PAGE_VERSION_RETENTION_DAYS",

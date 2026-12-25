@@ -8,19 +8,23 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.batch.kb_purge import process_kb_purge_job, request_purge_in_session
-from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, ScopedResourceBindingModel
-from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.knowledge import kb_registry
-from framework.knowledge.kb_identity import lock_kb_identity
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.batch.kb_purge import process_kb_purge_job, request_purge_in_session
+from agentflow_core.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.migration_models import (
+    KnowledgeBaseDeletion,
+    KnowledgeBaseModel,
+    ScopedResourceBindingModel,
+)
+from agentflow_core.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.kb_identity import lock_kb_identity
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -13,10 +13,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from framework.agents.turn_diagnostics import _trace_diagnostic_phase_events
-from framework.execution.trace_phases import TracePhase
-from framework.llm import model_dispatch as llm
-from framework.models.executable import ExecutionContext
+from agentflow_core.agents.turn_diagnostics import _trace_diagnostic_phase_events
+from agentflow_core.execution.trace_phases import TracePhase
+from agentflow_core.llm import model_dispatch as llm
+from agentflow_core.models.executable import ExecutionContext
 from tests.fixtures.llm_clock import fake_llm_clock
 
 SECTION = llm._OPEN_PROVIDER_STREAM_DIAGNOSTIC

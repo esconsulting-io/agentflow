@@ -10,9 +10,9 @@ import aiohttp
 from aiohttp import web
 import pytest
 
-from framework.knowledge.chunking import get_document_type_config
-from framework.knowledge.sources import website
-from framework.knowledge.sources.website import (
+from agentflow_core.knowledge.chunking import get_document_type_config
+from agentflow_core.knowledge.sources import website
+from agentflow_core.knowledge.sources.website import (
     MAX_CRAWL_DELAY_SECONDS,
     WebsiteIngestionError,
     WebsiteKnowledgeSource,
@@ -72,8 +72,8 @@ def _stub_fetch(monkeypatch: pytest.MonkeyPatch, robots_body: str | None, calls:
             return _Response(url, robots_body)
         return _Response(url, SEED_HTML if url == "https://example.test" else PAGE_HTML)
 
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("framework.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.fetch_text_with_safe_redirects", _fetch)
 
 
 @pytest.mark.asyncio
@@ -172,7 +172,7 @@ async def test_robots_crawl_delay_raises_and_caps_request_pacing(
     async def _sleep(delay: float) -> None:
         observed_delays.append(delay)
 
-    monkeypatch.setattr("framework.knowledge.sources.website.asyncio.sleep", _sleep)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.asyncio.sleep", _sleep)
 
     await _source(
         delay_between_requests=configured_delay,
@@ -205,9 +205,9 @@ async def _allow_loopback(url: str) -> str:
 
 @pytest.fixture
 def loopback_fetch_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("framework.security.url_safety.assert_url_fetch_allowed", _allow_loopback)
-    monkeypatch.setattr("framework.knowledge.sources.website.assert_url_fetch_allowed", _allow_loopback)
-    monkeypatch.setattr("framework.knowledge.sources.website.PublicNetworkResolver", aiohttp.DefaultResolver)
+    monkeypatch.setattr("agentflow_core.security.url_safety.assert_url_fetch_allowed", _allow_loopback)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.assert_url_fetch_allowed", _allow_loopback)
+    monkeypatch.setattr("agentflow_core.knowledge.sources.website.PublicNetworkResolver", aiohttp.DefaultResolver)
 
 
 @asynccontextmanager

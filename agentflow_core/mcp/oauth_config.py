@@ -1,9 +1,9 @@
 """One deployment admission contract for outbound MCP OAuth."""
 
-from config.settings import local_development_features_enabled, settings, settings as deployment_settings
-from framework.mcp_contract import validate_https_url
-from framework.oauth.protocol import url_origin, validate_url_in_origin_allowlist
-from framework.utils.conversation_links import conversation_url
+from agentflow_core.config.settings import local_development_features_enabled, settings, settings as deployment_settings
+from agentflow_core.mcp_contract import validate_https_url
+from agentflow_core.oauth.protocol import url_origin, validate_url_in_origin_allowlist
+from agentflow_core.utils.conversation_links import conversation_url
 
 
 def _callback_setting() -> str:

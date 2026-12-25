@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.executable import EventType
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.integration.tools.background_children import BackgroundChildren
 
 pytestmark = [pytest.mark.integration]

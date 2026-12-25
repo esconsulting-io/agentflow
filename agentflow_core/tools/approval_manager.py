@@ -11,18 +11,18 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 
-from config.settings import settings, settings as config_settings
-from framework.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
-from framework.approvals.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.json_contract import json_values_equal
-from framework.database.base import PendingApprovalPosition
-from framework.database.connection import require_resolved_tenant_name, tenant_write_scope
-from framework.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
-from framework.database.queue_claim import skip_locked_select
-from framework.execution import dispatch_wait_queries
-from framework.execution.dispatch_wait_queries import active_dispatch_wait_ids
-from framework.models.approval_models import (
+from agentflow_core.approvals.approval_redis_coordination import ApprovalRedisCoordinator, RemoteApprovalOutcome
+from agentflow_core.approvals.approval_statistics import ApprovalDashboardStatistics, load_approval_statistics
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.config.settings import settings, settings as config_settings
+from agentflow_core.database.base import PendingApprovalPosition
+from agentflow_core.database.connection import require_resolved_tenant_name, tenant_write_scope
+from agentflow_core.database.migration_models import ApprovalDispatchWait, ArtifactInstance, BatchJob
+from agentflow_core.database.queue_claim import skip_locked_select
+from agentflow_core.execution import dispatch_wait_queries
+from agentflow_core.execution.dispatch_wait_queries import active_dispatch_wait_ids
+from agentflow_core.models.approval_models import (
     ApprovalArgumentsLockedError,
     ApprovalDecisionOutcome,
     ApprovalDeniedError,
@@ -39,9 +39,9 @@ from framework.models.approval_models import (
     PendingApprovalPage,
     pending_approval_sort_key,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.json_types import JsonObject
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.redis_pool import get_shared_redis
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

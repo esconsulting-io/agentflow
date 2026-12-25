@@ -10,9 +10,9 @@ from typing import Any, Literal, cast
 from urllib.parse import urlparse
 import uuid
 
-from framework.mcp_contract import validate_header_name, validate_json_schema, validate_uuid_string
-from framework.security.url_safety import UnsafeUrlError, parse_http_url
-from framework.utils.validation import is_exact_str
+from agentflow_core.mcp_contract import validate_header_name, validate_json_schema, validate_uuid_string
+from agentflow_core.security.url_safety import UnsafeUrlError, parse_http_url
+from agentflow_core.utils.validation import is_exact_str
 
 CUSTOM_API_CONFIG_KEY = "custom_api"
 CUSTOM_API_CREATED_VIA = "custom_api_integration"

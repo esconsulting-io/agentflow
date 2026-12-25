@@ -26,7 +26,7 @@ from tests.stack_e2e.tools_helpers import subagent_body, tool_id
 
 pytestmark = [pytest.mark.stack, pytest.mark.live]
 
-# framework/utils/sse.py default MAX_SSE_CONNECTIONS_PER_USER (the stack does not override it).
+# agentflow_core/utils/sse.py default MAX_SSE_CONNECTIONS_PER_USER (the stack does not override it).
 STREAMS_PER_USER = 10
 
 

@@ -13,29 +13,29 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
-from framework.agents.sub_agent_progress_evidence import closed_task_evidence
-from framework.batch.job_store import is_terminal_async_job_status, public_async_job_status
-from framework.citations.egress import expand_visible_citation_parts
-from framework.context.prompt_text import sanitize_assistant_artifacts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core.agents.sub_agent_progress_evidence import closed_task_evidence
+from agentflow_core.batch.job_store import is_terminal_async_job_status, public_async_job_status
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.context.prompt_text import sanitize_assistant_artifacts
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.sub_agent_messaging_service import (
     UNFINISHED_STOP_NOTES,
     require_runtime_scope,
     retained_stop_state,
 )
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import tenant_session_scope
-from framework.execution_contract import (
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.execution_contract import (
     PENDING_EXECUTION_STATUSES,
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_INCOMPLETE,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.security.redaction import redact_text
-from framework.tools.content_trust import SUB_AGENT_OUTPUT
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.json_types import JsonObject
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.content_trust import SUB_AGENT_OUTPUT
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.utils.json_types import JsonObject
 
 PROGRESS_RECENT_PARTS = 20
 RECENT_ACTIVITY_LIMIT = 5

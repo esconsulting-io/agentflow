@@ -19,42 +19,42 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import conversations as conversation_endpoints
-from app.endpoints.conversation_stream_projection import snapshot_or_update_event
-from app.endpoints.conversation_streams import _build_conversation_stream_snapshot
-from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.child_drafts import artifact_draft_placeholder
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.writer import ArtifactDraftConflictError, ArtifactPresentationContractError
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_async_session, get_database
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
-from framework.models.approval_models import ApprovalRequest
-from framework.models.executable import Event, EventType
-from framework.request_capture import _redacted_canonical_bytes, _sha256
-from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
-from framework.streaming.artifact_draft_projection import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import conversations as conversation_endpoints
+from agentflow_core.app.endpoints.conversation_stream_projection import snapshot_or_update_event
+from agentflow_core.app.endpoints.conversation_streams import _build_conversation_stream_snapshot
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.child_drafts import artifact_draft_placeholder
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.writer import ArtifactDraftConflictError, ArtifactPresentationContractError
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY, build_execution_part_id
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.request_capture import _redacted_canonical_bytes, _sha256
+from agentflow_core.request_snapshots.llm_request_snapshot_service import get_request_snapshot
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.streaming.artifact_draft_projection import (
     LiveDraftWithholder,
     load_artifact_privacy_context,
     withhold_drafts_from_parts,
 )
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.streaming.event_json import event_to_public_dict
-from framework.streaming.response import create_sse_response
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.streaming.event_json import event_to_public_dict
+from agentflow_core.streaming.response import create_sse_response
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import (
@@ -880,13 +880,13 @@ async def test_tool_artifact_visibility_follows_the_actual_owner_not_a_nonnull_p
 async def test_private_child_snapshot_pages_keep_their_source_but_published_artifacts_remain_public(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-    from framework.context.tool_context import get_tools, set_tools
-    from framework.first_party.builtins.cached_result import _wait_for_execution_response
-    from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-    from framework.tools.result_cache import get_result_cache
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from agentflow_core.context.tool_context import get_tools, set_tools
+    from agentflow_core.first_party.builtins.cached_result import _wait_for_execution_response
+    from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
+    from agentflow_core.tools.result_cache import get_result_cache
     from tests.fixtures.principals import set_full_context_fixture
 
     db = await get_database()

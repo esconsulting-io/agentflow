@@ -16,29 +16,29 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import connection, response_write_fences
-from framework.database.base import ConversationPartData
-from framework.database.child_notice_receipts import (
+from agentflow_core.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import connection, response_write_fences
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.child_notice_receipts import (
     CHILD_NOTICE_RECEIPT_KEY,
     REGISTER_RECEIPT_SQL,
     consume_receipts_in_session,
     is_root_receipt,
     unconsumed_receipt_seqs,
 )
-from framework.database.connection import tenant_write_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.model_requests.message_seq import message_seq
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.model_requests.message_seq import message_seq
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.job_control.root_turn_authority import RootTurnLease
+    from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
 
 
 def _bound_root_turn() -> RootTurnLease | None:

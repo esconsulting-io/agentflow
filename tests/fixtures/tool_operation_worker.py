@@ -7,12 +7,12 @@ import sys
 
 import httpx
 
-from framework.database.connection import tenant_context
-from framework.observability.usage_context import set_agent_id
-from framework.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
-from framework.tools.tool import Tool
-from framework.workers import outbox_handlers  # noqa: F401 - the tool job enqueues default outbox handlers
-from framework.workers.background_execution import process_tool_job
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.observability.usage_context import set_agent_id
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, ToolRuntimeSnapshot
+from agentflow_core.tools.tool import Tool
+from agentflow_core.workers import outbox_handlers  # noqa: F401 - the tool job enqueues default outbox handlers
+from agentflow_core.workers.background_execution import process_tool_job
 from tests.fixtures.fast_child import report_ready
 from tests.fixtures.principals import set_full_context_fixture
 

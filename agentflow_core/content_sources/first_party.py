@@ -4,10 +4,10 @@ from functools import cache
 import importlib
 from pathlib import Path
 
-from config.settings import settings
-from framework.content_sources import discovery
+from agentflow_core.config.settings import settings
+from agentflow_core.content_sources import discovery
 
-BRAND_MODULE = "framework.first_party.brand"
+BRAND_MODULE = "agentflow_core.first_party.brand"
 
 
 def configured_first_party_modules() -> tuple[str, ...]:

@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock
 import pytest
 import sqlalchemy as sa
 
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -79,7 +79,7 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
 
 
 async def test_system_agents_keep_admin_model_config_after_bootstrap(owned_tenant: str, monkeypatch) -> None:
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     validate_model = AsyncMock()
     monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)

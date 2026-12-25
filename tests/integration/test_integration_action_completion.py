@@ -13,29 +13,29 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.integration_connected_follow_up import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.integration_connected_follow_up import (
     _completion_prompt,
     trigger_integration_connected_follow_up,
 )
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.integrations.action_completion import (
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     complete_integration_action,
     complete_integration_action_in_session,
     stop_integration_action,
 )
-from framework.integrations.action_requests import offer_integrations, parse_action_request_id
-from framework.mcp.service import McpService
-from framework.models.agent_models import AgentConfig
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.integrations.action_requests import offer_integrations, parse_action_request_id
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -196,12 +196,12 @@ async def test_cross_member_and_wrong_agent_cannot_resolve_card(card):
 
 
 async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog(card, monkeypatch):
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-    from framework.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
-    from framework.llm.tenant_model_policy import TenantModelPolicy
-    from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+    from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+    from agentflow_core.tools.tool_service import ToolService
     from tests.utils.mock_services import MockLLMService
 
     async def resolve_model(_tenant_id, model, **_kwargs):
@@ -212,9 +212,9 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", resolve_model)
     llm = MockLLMService(responses=["The account is connected; I can finish the export."])
-    from scripts.sync_system_catalog import register_runtime_catalog_modules
+    from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 
     register_runtime_catalog_modules()
     await tenant_tools.sync_system_tools_to_db(card.db)
@@ -259,10 +259,10 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
         return await original_factory(agent_id, llm_service=llm, **kwargs)
 
     monkeypatch.setattr(AgentFactory, "create_from_db", fresh_factory)
-    from framework.integrations.action_completion import integration_follow_up_call_id
-    from framework.outbox_service import drain_outbox
-    from framework.workers.agent_jobs import process_artifact_goal_follow_up_job
-    from framework.workers.batch_worker import _request_payload_from_job
+    from agentflow_core.integrations.action_completion import integration_follow_up_call_id
+    from agentflow_core.outbox_service import drain_outbox
+    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     await drain_outbox()
     job_id = integration_follow_up_call_id(card.request_id)
@@ -294,10 +294,10 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
 async def test_attention_is_member_and_agent_scoped_with_constant_read_cost(card):
     from sqlalchemy import event
 
-    from framework.database.migration_models import Agent
-    from framework.integrations.attention import list_integration_attention
-    from framework.integrations.failure_ledger import record_integration_failure
-    from framework.settings.tenant_config_service import set_agent_display_name_override
+    from agentflow_core.database.migration_models import Agent
+    from agentflow_core.integrations.attention import list_integration_attention
+    from agentflow_core.integrations.failure_ledger import record_integration_failure
+    from agentflow_core.settings.tenant_config_service import set_agent_display_name_override
 
     await set_agent_display_name_override(card.agent_id, "Export Specialist", updated_by=card.user_id)
 
@@ -376,13 +376,13 @@ async def test_http_completion_replays_live_root_and_rejects_runtime_sessions(ca
     from fastapi import FastAPI
     import httpx
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.connections import router as connections_router
-    from app.endpoints.integration_action_completion import router
-    from app.endpoints.integration_actions import router as integration_actions_router
-    from app.endpoints.mcp_connections import router as mcp_connections_router
-    from app.middleware.auth import get_current_user
-    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.connections import router as connections_router
+    from agentflow_core.app.endpoints.integration_action_completion import router
+    from agentflow_core.app.endpoints.integration_actions import router as integration_actions_router
+    from agentflow_core.app.endpoints.mcp_connections import router as mcp_connections_router
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
 
     app = FastAPI()
     app.include_router(router)
@@ -438,7 +438,7 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
     import httpx
     from sqlalchemy import event
 
-    from framework.agents.mcp_user_connections import member_can_connect_server
+    from agentflow_core.agents.mcp_user_connections import member_can_connect_server
 
     server_id = card.entry_id.removeprefix("mcp:")
     statements = []
@@ -461,9 +461,9 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
             sa.text("UPDATE agent_mcp_servers SET archived_at = now() WHERE agent_id=:id"), {"id": card.agent_id}
         )
     assert not await member_can_connect_server(server_id, card.principal)
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import mcp_server_oauth
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import mcp_server_oauth
+    from agentflow_core.app.middleware.auth import get_current_user
 
     oauth_server = await McpService.create_server(
         name=f"unassigned_oauth_{uuid4().hex[:8]}",
@@ -489,20 +489,20 @@ async def test_member_connect_admission_requires_reachable_assignment(card):
 @pytest.mark.protected_behavior("security-0346")
 @pytest.mark.parametrize("interactive", [True, False], ids=["chat-card", "unattended-attention-only"])
 async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, interactive, monkeypatch):
-    from connection_providers.notion.provider import PROVIDER
-    from framework.agents.conversation_memory import ConversationMemoryManager
-    from framework.agents.mcp_user_connections import member_can_connect_server
-    from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.integrations.states import resolve_integration_states
-    from framework.mcp_contract import McpToolConfiguration
-    from framework.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
-    from framework.provider_catalog.directory import get_integration_directory, record_catalog_install
-    from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-    from framework.tools.mcp_runtime import McpTool
-    from framework.tools.tool_manager import ToolManager
-    from framework.utils.async_tasks import drain_background_tasks
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+    from agentflow_core.agents.mcp_user_connections import member_can_connect_server
+    from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.bundled.connection_providers.notion.provider import PROVIDER
+    from agentflow_core.integrations.states import resolve_integration_states
+    from agentflow_core.mcp_contract import McpToolConfiguration
+    from agentflow_core.models.executable import EventType, ExecutionContext, reserve_owned_seq_block
+    from agentflow_core.provider_catalog.directory import get_integration_directory, record_catalog_install
+    from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
+    from agentflow_core.tools.mcp_runtime import McpTool
+    from agentflow_core.tools.tool_manager import ToolManager
+    from agentflow_core.utils.async_tasks import drain_background_tasks
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setitem(CONNECTION_PROVIDERS, "notion", PROVIDER)
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -528,8 +528,8 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
     assert state.state == "not_connected"
     assert [action.kind for action in state.actions] == ["connect"]
     assert await member_can_connect_server(server.id, card.principal)
-    from framework.exceptions import ToolError
-    from tools.internal.suggest_integrations import suggest_integrations
+    from agentflow_core.bundled.tools.internal.suggest_integrations import suggest_integrations
+    from agentflow_core.exceptions import ToolError
 
     with pytest.raises(ToolError) as hidden:
         [
@@ -634,12 +634,12 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
             from fastapi import FastAPI
             import httpx
 
-            from app.api_errors import ApiError, api_error_handler
-            from app.endpoints.integration_action_completion import router as completion_router
-            from app.endpoints.integration_actions import router as states_router
-            from app.endpoints.integration_assignments import router as assignment_router
-            from app.middleware.auth import get_current_user
-            from framework.integrations.action_completion import bind_integration_action_flow
+            from agentflow_core.app.api_errors import ApiError, api_error_handler
+            from agentflow_core.app.endpoints.integration_action_completion import router as completion_router
+            from agentflow_core.app.endpoints.integration_actions import router as states_router
+            from agentflow_core.app.endpoints.integration_assignments import router as assignment_router
+            from agentflow_core.app.middleware.auth import get_current_user
+            from agentflow_core.integrations.action_completion import bind_integration_action_flow
 
             request_id = actions[0]["id"]
             foreign = authenticated_principal_fixture(
@@ -660,7 +660,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
                 flow_id="owned-notion-flow",
                 principal=card.principal,
             )
-            from scripts.sync_system_catalog import register_runtime_catalog_modules
+            from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 
             register_runtime_catalog_modules()
             await tenant_tools.sync_system_tools_to_db(card.db)
@@ -688,7 +688,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
                     auth_type="oauth",
                     payload={"tokens": {"access_token": "local-test-token", "token_type": "Bearer"}},
                 )
-                from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+                from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
 
                 discovered = McpDiscoveryResult(
                     "notion",
@@ -709,7 +709,7 @@ async def test_real_mcp_auth_failure_persists_owned_action_or_attention(card, in
                 assert completed.status_code == 200, completed.text
                 assert completed.json()["status"] == "continuing"
         else:
-            from framework.integrations.attention import list_integration_attention
+            from agentflow_core.integrations.attention import list_integration_attention
 
             assert actions == []
             async with card.db.async_session_factory() as session:

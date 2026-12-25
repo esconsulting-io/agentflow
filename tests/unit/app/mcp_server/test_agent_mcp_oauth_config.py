@@ -7,13 +7,13 @@ import logging
 from pydantic import SecretStr
 import pytest
 
-from app.mcp_server.oauth.config import (
+from agentflow_core.app.mcp_server.oauth.config import (
     UpstreamEndpoints,
     load_oauth_server_config,
     report_deprecated_login_settings,
 )
-from config.settings import settings
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.config.settings import settings
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import AUTH0_ISSUER, BASE_URL, OIDC_ISSUER
 
 PUBLIC_TOKEN_URL = "https://idp.example.test/token"

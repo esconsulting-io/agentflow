@@ -5,7 +5,7 @@ from __future__ import annotations
 import litellm
 import pytest
 
-from framework.llm.usage_helpers import embedding_input_pricing, rerank_input_pricing, usage_details, usage_int
+from agentflow_core.llm.usage_helpers import embedding_input_pricing, rerank_input_pricing, usage_details, usage_int
 
 
 def test_usage_int_rejects_malformed_preferred_alias_even_when_later_alias_is_numeric() -> None:
@@ -53,7 +53,7 @@ def test_litellm_unit_pricing_ignores_boolean_and_string_rates(monkeypatch) -> N
 def test_litellm_projection_cannot_override_json_prices(monkeypatch) -> None:
     from decimal import Decimal
 
-    from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST
+    from agentflow_core.llm.operation_catalog import OPERATION_CATALOG_DIGEST
 
     monkeypatch.setitem(
         litellm.model_cost,

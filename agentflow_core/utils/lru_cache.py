@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 import threading
 from typing import Generic, TypeVar
 
-from framework.utils.local_ttl_cache import MISSING, _Missing
+from agentflow_core.utils.local_ttl_cache import MISSING, _Missing
 
 K = TypeVar("K")
 V = TypeVar("V")

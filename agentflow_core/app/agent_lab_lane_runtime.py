@@ -9,17 +9,21 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
-from app import agent_lab_sessions
-from app.agent_chat_execution import execute_agent_chat
-from app.api_errors import ApiError
-from app.candidate_setup import require_unchanged_setup
-from app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
-from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, ERROR_CODE_TURN_IN_FLIGHT, SubAgentCallRequest
-from app.evaluation_tool_behavior import validate_saved_tool_mocks
-from app.sub_agent_start_service import start_sub_agent
-from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
-from framework.batch.job_store import (
+from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+from agentflow_core.agent_lab.tool_behavior import agent_lab_tool_behavior_scope, stored_tool_behavior
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_chat_execution import execute_agent_chat
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_setup import require_unchanged_setup
+from agentflow_core.app.endpoints.agent_lab_dispatch import build_stored_dispatch_request, stored_dispatch_fingerprint
+from agentflow_core.app.endpoints.shared import (
+    ERROR_CODE_DUPLICATE_IN_FLIGHT,
+    ERROR_CODE_TURN_IN_FLIGHT,
+    SubAgentCallRequest,
+)
+from agentflow_core.app.evaluation_tool_behavior import validate_saved_tool_mocks
+from agentflow_core.app.sub_agent_start_service import start_sub_agent
+from agentflow_core.batch.job_store import (
     defer_processing_job,
     expire_stopped_dispatch_claim,
     get_job,
@@ -29,33 +33,33 @@ from framework.batch.job_store import (
     parse_job_metadata,
     run_with_processing_lease,
 )
-from framework.context.tool_context import set_full_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database.connection import get_database, tenant_context
-from framework.database.job_control.job_claim import (
+from agentflow_core.context.tool_context import set_full_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     job_claim_scope,
     lock_processing_claim_in_session,
 )
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.evals.context import EvalChatContext
-from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.candidate_config_overrides import SETUP_KEY
-from framework.models.proposed_setup import ProposedSetup
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
-from framework.security.redaction import redact_text
-from framework.utils.db_session import session_scope
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
-from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
-from framework.workers.batch_capacity import job_capacity_context
-from framework.workers.batch_worker import _request_payload_from_job
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.candidate_config_overrides import SETUP_KEY
+from agentflow_core.models.proposed_setup import ProposedSetup
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.workers.agent_lab_dispatch_jobs import RequestLaneClaim, lane_principal_snapshot
+from agentflow_core.workers.batch_capacity import job_capacity_context
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 
 
 @contextmanager

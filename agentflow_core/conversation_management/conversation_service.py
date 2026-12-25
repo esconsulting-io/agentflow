@@ -9,9 +9,9 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_list_filters import (
+from agentflow_core.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_list_filters import (
     validate_conversation_attention_viewer_scope,
     validate_conversation_feedback_filter,
     validate_conversation_list_read_filters,
@@ -20,59 +20,59 @@ from framework.conversation_list_filters import (
     validate_conversation_owner_filter,
     validate_conversation_owner_ids_filter,
 )
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.compare_selection import select_conversation_compare_variant
-from framework.conversations.history_reads import ConversationHistoryReader
-from framework.database import row_mapping
-from framework.database.agent_lab_approvals import update_agent_lab_auto_if_current
-from framework.database.connection import get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
-from framework.database.conversation_store import ConversationStore
-from framework.database.conversation_title_store import (
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.compare_selection import select_conversation_compare_variant
+from agentflow_core.conversations.history_reads import ConversationHistoryReader
+from agentflow_core.database import row_mapping
+from agentflow_core.database.agent_lab_approvals import update_agent_lab_auto_if_current
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.conversation_run_store import count_all_conversation_runs, list_all_conversation_runs
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.conversation_title_store import (
     DEFAULT_TITLE,
     TITLE_STATE_KEY,
     TitleState,
     validate_title_metadata,
 )
-from framework.database.job_control.conversation_root_turn_service import memory_checkpoint_store
-from framework.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
-from framework.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
-from framework.database.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
-from framework.execution import run_recovery
-from framework.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONVERSATION_RUN_AFTER
-from framework.execution.run_writes import conversation_run_store
-from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from agentflow_core.database.job_control.conversation_root_turn_service import memory_checkpoint_store
+from agentflow_core.database.migration_models import Conversation, ConversationPart, visible_root_message_part_filter
+from agentflow_core.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from agentflow_core.database.response_write_fences import PRIVATE_WRITER_METADATA_KEYS
+from agentflow_core.execution import run_recovery
+from agentflow_core.execution.run_recovery import ORPHANED_RUN_ERROR_INFO, STALE_CONVERSATION_RUN_AFTER
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 
 if TYPE_CHECKING:
-    from framework.database.response_write_fences import SelectedResponseWriter
+    from agentflow_core.database.response_write_fences import SelectedResponseWriter
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_lab.conversations import (
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_CONVERSATION_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
 )
-from framework.context.turn_input import (
+from agentflow_core.context.turn_input import (
     TURN_INPUT_ENRICHMENT_KEY,
     extract_turn_input_content,
 )
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database import base as conversation_rows
-from framework.database._sqlstate import (
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database import base as conversation_rows
+from agentflow_core.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
     sqlstate,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     CONVERSATION_ATTENTION_STATUSES,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
@@ -94,22 +94,26 @@ from framework.database.base import (
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_current_tenant
-from framework.database.conversation_pages import ConversationPage, ConversationPageFilters, ConversationPagePosition
-from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
-from framework.execution_contract import (
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.conversation_pages import (
+    ConversationPage,
+    ConversationPageFilters,
+    ConversationPagePosition,
+)
+from agentflow_core.database.conversation_store import build_access_grant_rows, build_context_ref_rows
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
+from agentflow_core.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
 )
-from framework.goals.metadata import validate_goal_metadata_update
-from framework.knowledge.search_models import ConversationHistoryMessage
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject, json_object_arg
-from framework.utils.validation import is_exact_str
+from agentflow_core.goals.metadata import validate_goal_metadata_update
+from agentflow_core.knowledge.search_models import ConversationHistoryMessage
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

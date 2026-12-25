@@ -9,19 +9,19 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
-from framework.attachments.ingestion import download_attachment_bytes, get_attachment_metadata_by_ids
-from framework.database.connection import tenant_context, tenant_write_scope
-from framework.database.outbox_contract import TerminalOutboxError
-from framework.outbox_service import enqueue_outbox_in_session, register_outbox_handler
-from framework.slack.block_kit import markdown_text_block
-from framework.slack.citations import render_slack_citations
-from framework.slack.identity import slack_member_identity
-from framework.slack.mrkdwn import apply_slack_broad_mention_policy
-from framework.slack.slack_integration_service import get_slack_integration_service
-from framework.slack.stream_sink import delete_slack_message
-from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
-from framework.utils.http_client import create_http_client
+from agentflow_core.attachments.ingestion import download_attachment_bytes, get_attachment_metadata_by_ids
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import tenant_context, tenant_write_scope
+from agentflow_core.database.outbox_contract import TerminalOutboxError
+from agentflow_core.outbox_service import enqueue_outbox_in_session, register_outbox_handler
+from agentflow_core.slack.block_kit import markdown_text_block
+from agentflow_core.slack.citations import render_slack_citations
+from agentflow_core.slack.identity import slack_member_identity
+from agentflow_core.slack.mrkdwn import apply_slack_broad_mention_policy
+from agentflow_core.slack.slack_integration_service import get_slack_integration_service
+from agentflow_core.slack.stream_sink import delete_slack_message
+from agentflow_core.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
+from agentflow_core.utils.http_client import create_http_client
 
 _UPLOAD = "slack_upload_file"
 _SHARE = "slack_share_file"

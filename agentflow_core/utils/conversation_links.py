@@ -3,7 +3,7 @@
 import re
 from urllib.parse import quote
 
-from config.settings import WEB_BASE_URL_TENANT_PLACEHOLDER
+from agentflow_core.config.settings import WEB_BASE_URL_TENANT_PLACEHOLDER
 
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 

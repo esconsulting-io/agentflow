@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.database.connection import tenant_context
-from framework.observability.enhanced_logger import DatadogHandler
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.observability.enhanced_logger import DatadogHandler
 
 
 async def test_logs_keep_the_tenant_from_emission_after_nested_scopes_exit(monkeypatch: pytest.MonkeyPatch):
@@ -15,7 +15,7 @@ async def test_logs_keep_the_tenant_from_emission_after_nested_scopes_exit(monke
         delivered.extend(json.loads(data))
         return SimpleNamespace(status_code=202)
 
-    monkeypatch.setattr("framework.observability.enhanced_logger.requests.post", send)
+    monkeypatch.setattr("agentflow_core.observability.enhanced_logger.requests.post", send)
     handler = DatadogHandler(api_key="test-key", flush_interval=60)
     try:
         handler.emit(logging.makeLogRecord({"msg": "outside"}))

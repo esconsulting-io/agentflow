@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
-from framework.extension_error_codes import is_registered_extension_code, registered_extension_codes
+from agentflow_core.extension_error_codes import is_registered_extension_code, registered_extension_codes
 
 
 class ErrorCode(StrEnum):

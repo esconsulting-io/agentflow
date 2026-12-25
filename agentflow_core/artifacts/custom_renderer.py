@@ -22,14 +22,14 @@ from pydantic import (
     model_validator,
 )
 
-from framework.artifacts.a2mdx_bindings import MISSING, iter_bindings, lookup_data_path, match_binding
-from framework.artifacts.a2mdx_components import (
+from agentflow_core.artifacts.a2mdx_bindings import MISSING, iter_bindings, lookup_data_path, match_binding
+from agentflow_core.artifacts.a2mdx_components import (
     FormInput,
     form_input_definition,
     resolve_component_value,
     validate_component_values,
 )
-from framework.artifacts.a2mdx_contract import (
+from agentflow_core.artifacts.a2mdx_contract import (
     COMPONENT_CONTRACT,
     A2MdxLocation,
     A2MdxNode,
@@ -37,8 +37,8 @@ from framework.artifacts.a2mdx_contract import (
     validate_tree_structure,
     walk_nodes,
 )
-from framework.artifacts.state_models import ArtifactStreamStatus
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.utils.validation import is_unpadded_str
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
 CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"

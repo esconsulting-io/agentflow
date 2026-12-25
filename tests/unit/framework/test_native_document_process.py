@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import docx
 import pytest
 
-from framework.document_parsing import native_parser
+from agentflow_core.document_parsing import native_parser
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -96,8 +96,8 @@ async def test_stopped_native_reader_reaps_process_and_releases_capacity(tmp_pat
     ],
 )
 async def test_pdf_view_distinguishes_worker_failure_from_encryption(monkeypatch, failure, error_type):
-    from framework import file_views
-    from framework.exceptions import ToolError
+    from agentflow_core import file_views
+    from agentflow_core.exceptions import ToolError
 
     monkeypatch.setattr(
         file_views,
@@ -116,8 +116,8 @@ async def test_pdf_view_distinguishes_worker_failure_from_encryption(monkeypatch
 async def test_kb_plain_text_is_decoded_in_owned_process_without_changing_newlines(tmp_path, monkeypatch):
     import asyncio
 
-    from framework.document_parsing.native_parser import NativeDocumentParseError
-    from framework.knowledge.sources.file import extract_file_bytes, extract_file_document
+    from agentflow_core.document_parsing.native_parser import NativeDocumentParseError
+    from agentflow_core.knowledge.sources.file import extract_file_bytes, extract_file_document
 
     processes = []
     spawn = asyncio.create_subprocess_exec
@@ -144,8 +144,8 @@ async def test_kb_plain_text_is_decoded_in_owned_process_without_changing_newlin
 @pytest.mark.parametrize(
     ("reader", "options", "unused"),
     [
-        ("document_metadata", {"content": "# Title"}, {"config.settings", "bs4", "requests"}),
-        ("docx", {}, {"config.settings", "pandas", "numpy"}),
+        ("document_metadata", {"content": "# Title"}, {"agentflow_core.config.settings", "bs4", "requests"}),
+        ("docx", {}, {"agentflow_core.config.settings", "pandas", "numpy"}),
     ],
 )
 async def test_a_reader_process_loads_only_what_its_document_needs(tmp_path, reader, options, unused):
@@ -160,7 +160,7 @@ async def test_a_reader_process_loads_only_what_its_document_needs(tmp_path, rea
     result_path = tmp_path / "result.json"
     process = await asyncio.create_subprocess_exec(
         sys.executable,
-        *("-X", "importtime", "-m", "framework.native_parser_worker", str(result_path), "60", "2048"),
+        *("-X", "importtime", "-m", "agentflow_core.native_parser_worker", str(result_path), "60", "2048"),
         cwd=Path(__file__).resolve().parents[3],
         stdin=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -170,5 +170,5 @@ async def test_a_reader_process_loads_only_what_its_document_needs(tmp_path, rea
 
     assert "Title" in json.dumps(json.loads(result_path.read_text())["result"])
     loaded = {line.rsplit("|", 1)[-1].strip() for line in imports.decode().splitlines()}
-    assert "framework.document_parsing.office_package" in loaded
+    assert "agentflow_core.document_parsing.office_package" in loaded
     assert not loaded & unused

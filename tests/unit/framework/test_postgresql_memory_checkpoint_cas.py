@@ -2,9 +2,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from framework.database.base import DatabaseConfig
-from framework.database.job_control.conversation_root_turn_service import memory_checkpoint_store
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.job_control.conversation_root_turn_service import memory_checkpoint_store
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 class _Result:

@@ -8,14 +8,14 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import mcp_servers
-from app.middleware.auth import get_current_user
-from framework.database.connection import get_async_session
-from framework.mcp import oauth_config, service as mcp_service
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.service import McpService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import mcp_servers
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.mcp import oauth_config, service as mcp_service
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.service import McpService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

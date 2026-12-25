@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.mentions.models import (
+from agentflow_core.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,

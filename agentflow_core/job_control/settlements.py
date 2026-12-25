@@ -12,29 +12,29 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 
-from config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
-from framework.database.connection import resolved_tenant_name
-from framework.database.job_control.job_identity import (
+from agentflow_core.config.settings import ASYNC_STALE_RECOVERY_MAX_ATTEMPTS
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.job_control.job_identity import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
     async_job_id,
 )
-from framework.database.job_control.job_recovery import (
+from agentflow_core.database.job_control.job_recovery import (
     STALE_ASYNC_RECOVERY_EXHAUSTED_ERROR,
     _classify_stale_async_items,
     _recovered_background_result,
 )
-from framework.database.response_write_fences import _identity, _lost, fence_part_writer_in_session
-from framework.execution_contract import (
+from agentflow_core.database.response_write_fences import _identity, _lost, fence_part_writer_in_session
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
-from framework.utils.canonical_json import canonical_json_bytes
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.validation import is_exact_str
+from agentflow_core.job_control.background_result import background_result_extra_metadata, background_result_output_data
+from agentflow_core.utils.canonical_json import canonical_json_bytes
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     pass

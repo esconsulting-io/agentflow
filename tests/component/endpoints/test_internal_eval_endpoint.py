@@ -9,22 +9,22 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import execution as execution_routes, internal_evals
-from app.endpoints.principal_guards import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import execution as execution_routes, internal_evals
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_CONVERSATIONS_SCOPE,
     MACHINE_EVAL_AGENTS_SCOPE,
     MACHINE_EVAL_CHAT_SCOPE,
 )
-from app.schemas.internal_evals import (
+from agentflow_core.app.schemas.internal_evals import (
     EvalGoalContinuationTurnRequest,
 )
-from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.wake_types import WakeReason
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -173,7 +173,7 @@ def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch, 
     app.dependency_overrides[execution_routes.get_current_principal] = principal
     client = TestClient(app)
     chat_mock = AsyncMock(return_value={"events": []})
-    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", chat_mock)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.execute_agent_chat", chat_mock)
 
     response = client.post(
         "/agents/agent-123/chat",
@@ -505,7 +505,7 @@ def test_internal_eval_models_allows_machine_principal(monkeypatch):
     app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    from app.endpoints.meta import catalog_model_payloads
+    from agentflow_core.app.endpoints.meta import catalog_model_payloads
 
     published = next(row for row in catalog_model_payloads() if row["id"] == "openai/gpt-5.4")
     tenant_payloads = AsyncMock(return_value=[published])
@@ -540,7 +540,7 @@ def test_internal_eval_models_rejects_user_principal(monkeypatch):
 def test_internal_eval_run_context_returns_guardrails(monkeypatch):
     from datetime import UTC, datetime
 
-    from framework.database.base import ConversationRunData
+    from agentflow_core.database.base import ConversationRunData
 
     app = _build_test_app()
     app.dependency_overrides[execution_routes.get_current_principal] = _machine_principal

@@ -8,18 +8,18 @@ from typing import Any
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
-from app.api_errors import ApiError
-from app.authorization import authorize, machine_scope
-from app.endpoints.principal_guards import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, machine_scope
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_SCHEDULED_JOBS_SCOPE,
     require_scoped_machine_principal,
 )
-from app.middleware.auth import get_current_principal
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.workers.scheduled_job_service import (
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.workers.scheduled_job_service import (
     DEFAULT_EXECUTION_LIMIT,
     MAX_EXECUTION_LIMIT,
     ScheduledJobExecution,

@@ -4,14 +4,14 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     PROMPT_BLOCK_BODY_MAX_CHARS,
     PROMPT_BLOCK_TOTAL_MAX_BYTES,
     BaseAgentRequest,
     InlinePromptBlock,
     prompt_block_payloads_for_principal,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -83,7 +83,7 @@ async def test_prompt_block_admin_check_surfaces_non_permission_failures(monkeyp
         raise HTTPException(status_code=503, detail="Auth service unavailable")
 
     monkeypatch.setattr(
-        "app.endpoints.shared.is_tenant_admin_principal",
+        "agentflow_core.app.endpoints.shared.is_tenant_admin_principal",
         fail_with_service_unavailable,
     )
 

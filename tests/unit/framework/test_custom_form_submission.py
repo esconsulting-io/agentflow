@@ -5,9 +5,9 @@ import hashlib
 from pydantic import ValidationError
 import pytest
 
-from framework.artifacts.custom_forms import prepare_form_submission
-from framework.artifacts.custom_renderer import CustomArtifactDefinition
-from framework.database.base import ArtifactContentConflict
+from agentflow_core.artifacts.custom_forms import prepare_form_submission
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition
+from agentflow_core.database.base import ArtifactContentConflict
 
 SOURCE = """@surface review catalog=basic
 @root

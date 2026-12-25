@@ -9,42 +9,42 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.background_follow_up import (
+from agentflow_core.batch.background_follow_up import (
     background_completion_prompt,
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
     owned_background_source,
 )
-from framework.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
-from framework.batch.job_store import create_job_in_session, is_terminal_async_job_status
-from framework.batch.subtree_cancellation import require_background_source_not_stopped
-from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.database.connection import get_database, tenant_write_scope
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.job_control.job_claim import (
+from agentflow_core.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
+from agentflow_core.batch.job_store import create_job_in_session, is_terminal_async_job_status
+from agentflow_core.batch.subtree_cancellation import require_background_source_not_stopped
+from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from agentflow_core.database.connection import get_database, tenant_write_scope
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.job_control.job_claim import (
     BatchJobOwnership,
     job_claim_scope,
     lock_processing_claim_in_session,
 )
-from framework.database.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
-from framework.database.response_write_fences import fence_current_root_turn
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.database.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION
+from agentflow_core.database.response_write_fences import fence_current_root_turn
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
 )
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.execution.tool_runtime import ToolRuntimeSnapshot
-from framework.execution_contract import (
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.job_admission import JobMetadata
-from framework.tool_results.response_content import format_tool_response_content
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import require_trimmed_str
 
 ExactString = Annotated[
     str,

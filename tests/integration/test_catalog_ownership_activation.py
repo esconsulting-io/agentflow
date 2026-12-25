@@ -8,16 +8,16 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
-from framework.catalog_authoring.catalog_ownership_activation import (
+from agentflow_core.app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
+from agentflow_core.catalog_authoring.catalog_ownership_activation import (
     CatalogOwnershipActivationInvalid,
     CatalogOwnershipActivationUnavailable,
     CatalogOwnershipInactive,
     change_catalog_ownership_activation,
     parse_drain_receipt,
 )
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes, drain_receipt  # noqa: F401
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 from tests.utils.catalog_writes import CatalogWrites
@@ -92,11 +92,11 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth import get_current_user
-    from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import artifact_types, catalog_scope, skills
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, create = scoped_draft
@@ -173,7 +173,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
 
 
 async def test_operator_dry_run_and_activation_are_explicit_and_atomic(processing_tenant, monkeypatch, tmp_path):
-    from scripts import activate_catalog_ownership as operator
+    from agentflow_core.scripts import activate_catalog_ownership as operator
 
     db = await get_database()
     raw = json.dumps(drain_receipt(processing_tenant), indent=2).encode() + b"\n"
@@ -290,11 +290,11 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth import get_current_user
-    from framework.database.migration_models import CatalogOwnershipActivation
-    from framework.plugins.contracts import ScopeOption, ScopePath
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import artifact_types, catalog_scope, skills
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.database.migration_models import CatalogOwnershipActivation
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, create = scoped_draft
@@ -361,7 +361,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
 async def test_receipt_freshness_is_checked_after_lock_wait(processing_tenant, monkeypatch):
     import asyncio
 
-    from framework.catalog_authoring import catalog_ownership_activation as activation
+    from agentflow_core.catalog_authoring import catalog_ownership_activation as activation
 
     db = await get_database()
     clock = [datetime.now(timezone.utc)]
@@ -424,7 +424,7 @@ async def test_receipt_freshness_is_checked_after_lock_wait(processing_tenant, m
 
 @pytest.mark.parametrize("failure", ["conflicting-owner", "digest-mismatch", "postparse-payload"])
 async def test_classifier_rejects_all_owners_atomically_before_activation(processing_tenant, failure):
-    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+    from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -571,7 +571,7 @@ async def test_classifier_rejects_all_owners_atomically_before_activation(proces
 
 
 async def test_cli_default_is_read_only_for_exact_owned_tenant(processing_tenant, monkeypatch):
-    from scripts.activate_catalog_ownership import parser, run
+    from agentflow_core.scripts.activate_catalog_ownership import parser, run
 
     for name in ("AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD", "AURORA_PORT"):
         monkeypatch.delenv(name, raising=False)
@@ -589,7 +589,7 @@ async def test_cli_default_is_read_only_for_exact_owned_tenant(processing_tenant
 async def test_writer_shared_guard_serializes_deactivation(processing_tenant):
     import asyncio
 
-    from framework.catalog_authoring.catalog_ownership_activation import require_catalog_owner_writes
+    from agentflow_core.catalog_authoring.catalog_ownership_activation import require_catalog_owner_writes
 
     db = await get_database()
     raw = json.dumps(drain_receipt(processing_tenant)).encode()
@@ -797,7 +797,7 @@ async def test_inactive_upsert_preserves_unowned_legacy_and_system_writes(proces
 async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(processing_tenant, kind):
     import asyncio
 
-    from framework.plugins.contracts import ScopeRef
+    from agentflow_core.plugins.contracts import ScopeRef
 
     db = await get_database()
     resource_id = str(uuid4())
@@ -886,7 +886,7 @@ async def test_absent_upsert_serializes_same_id_scoped_insert_and_deactivation(p
                 ContentCatalogStore(db).get_db_skill if kind == "skill" else ContentCatalogStore(db).get_db_artifact
             )(id=resource_id)
         )["description"] == "Unselected upsert"
-        from framework.catalog_ownership import catalog_owners
+        from agentflow_core.catalog_ownership import catalog_owners
 
         async with db.async_session_factory() as session:
             owners = await catalog_owners(session, "skill" if kind == "skill" else "artifact_type", [resource_id])

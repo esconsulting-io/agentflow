@@ -8,25 +8,25 @@ from fastapi import HTTPException, Request
 import pytest
 from sqlalchemy import text
 
-from app.agent_lab.agent_lab_promotions import retain_promotion_evidence
-from app.endpoints import (
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.agent_lab.agent_lab_promotions import retain_promotion_evidence
+from agentflow_core.app.endpoints import (
     agent_lab,
     agent_lab_post_promotion as checks,
     agent_lab_session_state,
     eval_run_responses,
     evals,
 )
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.database.connection import get_database
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.evaluation_lab import AgentLabPromotionEvidence
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.database.connection import get_database
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.evaluation_lab import AgentLabPromotionEvidence
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.regression import ProductRunReceipt, product_scoring_receipt
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

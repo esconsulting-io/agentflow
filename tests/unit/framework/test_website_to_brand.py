@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.first_party.brand.website import (
+from agentflow_core.first_party.brand.website import (
     _extract_assets,
     _extract_main_text,
     _extract_response_text,

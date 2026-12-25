@@ -17,15 +17,15 @@ from pptx import Presentation
 from pptx.util import Inches
 import pytest
 
-from framework.attachments import ingestion
-from framework.context.attached_document import attached_document
-from framework.context_aggregation import build_llm_input_with_context_tags
-from framework.document_parsing import pdf_render, slide_archive
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources import slide_deck
-from framework.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.attachments import ingestion
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.document_parsing import pdf_render, slide_archive
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge.chunking import ChunkingOverrides
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources import slide_deck
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 
 pytestmark = [pytest.mark.asyncio]
@@ -73,7 +73,7 @@ def write_deck(path: Path, count: int = 2) -> None:
 @pytest.fixture
 def cold_deck(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "framework.knowledge.sources.slide_deck.capture_kb_storage_identity", AsyncMock(return_value=None)
+        "agentflow_core.knowledge.sources.slide_deck.capture_kb_storage_identity", AsyncMock(return_value=None)
     )
     path = tmp_path / "source.pptx"
     write_deck(path)

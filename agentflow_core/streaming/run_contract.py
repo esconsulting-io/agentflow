@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
-from framework.models.executable import EventType
+from agentflow_core.models.executable import EventType
 
 
 class _WireModel(BaseModel):

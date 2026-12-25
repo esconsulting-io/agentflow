@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from framework.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
 
 
 @dataclass(frozen=True)

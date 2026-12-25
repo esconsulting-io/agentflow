@@ -12,7 +12,7 @@ import asyncio
 
 from sqlalchemy import text
 
-from framework.database.connection import get_database
+from agentflow_core.database.connection import get_database
 
 
 async def wipe() -> None:

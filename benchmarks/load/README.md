@@ -355,9 +355,9 @@ the intended result for a capacity test, and `--acceptance` sets limits for a ru
   ```
 
 ```bash
-uv run python scripts/db_migrate.py
+uv run python agentflow_core/scripts/db_migrate.py
 uv run python benchmarks/load/stub_provider.py --port 18200   # --first-token-ms, --tokens, --token-interval-ms
-uv run python -m uvicorn main:app --port 8021 --workers 1
+uv run python -m uvicorn agentflow_core.main:app --port 8021 --workers 1
 uv run python benchmarks/load/seed.py --base-url http://127.0.0.1:8021 --manifest /tmp/dataset.json
 uv run python benchmarks/load/run.py run --profile read_path --base-url http://127.0.0.1:8021 --dataset /tmp/dataset.json
 uv run python benchmarks/load/run.py run --profile chat --base-url http://127.0.0.1:8021 --rate 10 --duration 30s

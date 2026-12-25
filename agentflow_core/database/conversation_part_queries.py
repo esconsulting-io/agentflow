@@ -19,8 +19,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import response_write_fences
-from framework.database.base import (
+from agentflow_core.database import response_write_fences
+from agentflow_core.database.base import (
     CONVERSATION_PART_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
     TRACE_PHASE_PART_TYPES,
@@ -30,26 +30,26 @@ from framework.database.base import (
     ConversationPartType,
     is_user_visible_part,
 )
-from framework.database.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
-from framework.database.migration_models import (
+from agentflow_core.database.child_notice_receipts import REGISTER_RECEIPT_SQL, is_root_receipt
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ConversationPart,
     active_parts_filter,
 )
-from framework.database.row_mapping import FIELD_TO_COLUMN
-from framework.exceptions import OptimisticLockError
-from framework.execution_contract import (
+from agentflow_core.database.row_mapping import FIELD_TO_COLUMN
+from agentflow_core.exceptions import OptimisticLockError
+from agentflow_core.execution_contract import (
     ERROR_CLASSIFICATION_KEYS,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.trace_payloads import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.trace_payloads import (
     TracePhasePayloadWrite,
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
-from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY
 
 logger = get_logger()
 

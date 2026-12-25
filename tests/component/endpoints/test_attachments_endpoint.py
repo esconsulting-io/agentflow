@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException, UploadFile
 import pytest
 
-from app.endpoints import attachments
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import attachments
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -233,8 +233,8 @@ async def test_html_download_forces_attachment_disposition_and_nosniff():
 
     with (
         patch.object(attachments, "get_authorized_attachment_metadata", new=AsyncMock(return_value=metadata)),
-        patch("framework.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
-        patch("app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
+        patch("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
+        patch("agentflow_core.app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
     ):
         response = await attachments.download_universal_attachment(file_id="file-html", current_user=_user())
 
@@ -258,8 +258,8 @@ async def test_non_html_download_keeps_inline_disposition_and_nosniff():
 
     with (
         patch.object(attachments, "get_authorized_attachment_metadata", new=authorize),
-        patch("framework.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
-        patch("app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
+        patch("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: s3_service),
+        patch("agentflow_core.app.endpoints.attachments.get_s3_service", lambda _tenant: s3_service),
     ):
         user = _user()
         response = await attachments.download_universal_attachment(

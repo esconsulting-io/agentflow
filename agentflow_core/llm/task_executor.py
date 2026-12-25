@@ -9,12 +9,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from framework.llm.batch_service import BatchLLMService
-from framework.llm.labeling_templates import LABELING_TEMPLATES
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.llm.batch_service import BatchLLMService
+from agentflow_core.llm.labeling_templates import LABELING_TEMPLATES
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

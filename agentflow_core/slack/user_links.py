@@ -18,26 +18,26 @@ import jwt
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from config.settings import settings
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import (
     SlackUserLink,
 )
-from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
-from framework.llm.http_client import fetch_jwks
-from framework.oauth.flow_states import consume_flow_state, new_flow_state, required
-from framework.security.jwks import AsyncJwksCache
-from framework.slack.slack_integration_service import (
+from agentflow_core.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
+from agentflow_core.llm.http_client import fetch_jwks
+from agentflow_core.oauth.flow_states import consume_flow_state, new_flow_state, required
+from agentflow_core.security.jwks import AsyncJwksCache
+from agentflow_core.slack.slack_integration_service import (
     SlackInstallationNotFoundError,
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.encryption import get_encryption_service
-from framework.utils.http_client import create_http_client
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

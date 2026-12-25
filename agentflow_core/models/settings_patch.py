@@ -4,12 +4,12 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.chat_background_css import validate_chat_background_css
-from framework.personalization import (
+from agentflow_core.chat_background_css import validate_chat_background_css
+from agentflow_core.personalization import (
     DEFAULT_PERSONALIZATION,
     validate_personalization_update,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 
 class _SettingsSectionPatch(BaseModel):

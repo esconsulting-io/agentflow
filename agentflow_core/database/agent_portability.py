@@ -10,8 +10,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import JsonObjectBag
-from framework.database.migration_models import Agent
+from agentflow_core.database.base import JsonObjectBag
+from agentflow_core.database.migration_models import Agent
 
 _RESOURCE_QUERY = text("""
 SELECT jsonb_build_object(

@@ -2,8 +2,8 @@
 
 import pytest
 
-from config.settings import settings
-from framework.database import connection
+from agentflow_core.config.settings import settings
+from agentflow_core.database import connection
 
 
 @pytest.fixture(autouse=True)

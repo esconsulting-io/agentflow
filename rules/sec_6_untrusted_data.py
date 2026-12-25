@@ -79,7 +79,7 @@ def check_path_joins(file: SourceFile):
 
 _FIX_PATH = (
     "Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` "
-    "(framework/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. "
+    "(agentflow_core/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. "
     "Never rely on callers to have cleaned the name."
 )
 
@@ -96,7 +96,7 @@ RULES = [
             "and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an "
             "over-size stream from one that fits, and fail or truncate when the cap is hit."
         ),
-        example="framework/knowledge/parser_worker.py:374",
+        example="agentflow_core/knowledge/parser_worker.py:374",
         rationale=(
             "A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs "
             "the replica out of memory."
@@ -110,7 +110,7 @@ RULES = [
         scope=PRODUCTION,
         fixtures="sec_6_unsanitised_path_join",
         fix=_FIX_PATH,
-        example="framework/knowledge/upload_staging.py:100",
+        example="agentflow_core/knowledge/upload_staging.py:100",
         waiver_cases={
             "code-owned-name": (
                 "the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or "

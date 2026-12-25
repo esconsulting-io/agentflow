@@ -3,13 +3,13 @@
 from dataclasses import dataclass
 from typing import TypedDict
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     MemoryData,
 )
-from framework.database.connection import get_database
-from framework.execution.runtime_partition import current_personal_scope_partition
-from framework.memory.store import MemoryStore
-from framework.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_partition import current_personal_scope_partition
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
 
 
 async def get_memory_store() -> MemoryStore:

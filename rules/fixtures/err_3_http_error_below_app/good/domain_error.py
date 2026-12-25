@@ -1,5 +1,5 @@
-# path: framework/services/thing_service.py
-from framework.domain_errors import DomainOperationError
+# path: agentflow_core/services/thing_service.py
+from agentflow_core.domain_errors import DomainOperationError
 
 
 def load(thing_id: str) -> None:

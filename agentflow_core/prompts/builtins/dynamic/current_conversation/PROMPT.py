@@ -13,11 +13,11 @@ caches intact across conversations.
 
 from __future__ import annotations
 
-from config.settings import settings
-from framework.context.tool_context import get_conversation_id, get_tenant_id
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.errors import PromptBlockEmpty
-from framework.utils.conversation_links import conversation_url
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import get_conversation_id, get_tenant_id
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.utils.conversation_links import conversation_url
 
 _NOT_CONFIGURED = "Conversation links are not configured in this deployment; do not invent one."
 _GUIDANCE = (

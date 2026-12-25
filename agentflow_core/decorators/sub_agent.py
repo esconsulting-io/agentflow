@@ -5,17 +5,17 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import BaseModel
 
-from framework.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
-from framework.content_layout import validate_agent_names
-from framework.decorators.agent import build_agent_config
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
-from framework.models.agent_models import AgentAccess
-from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
-from framework.tools.registry import tool_registry
+from agentflow_core.artifacts.defaults import ProgressPhraseInput, normalize_progress_phrases
+from agentflow_core.content_layout import validate_agent_names
+from agentflow_core.decorators.agent import build_agent_config
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.decorators.tool import ApprovalConfigInput, _process_approval_config
+from agentflow_core.models.agent_models import AgentAccess
+from agentflow_core.personalization import DEFAULT_SUB_AGENT_VERBOSITY
+from agentflow_core.tools.registry import tool_registry
 
 if TYPE_CHECKING:
-    from framework.agents.sub_agent import SubAgent
+    from agentflow_core.agents.sub_agent import SubAgent
 
 SubAgentClass = TypeVar("SubAgentClass", bound="type[SubAgent]")
 
@@ -93,7 +93,7 @@ def sub_agent(
     """
 
     def decorator(cls: SubAgentClass) -> SubAgentClass:
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
+        from agentflow_core.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             SubAgent,
             SubAgentDefinition,
         )
@@ -141,7 +141,7 @@ def sub_agent(
             )
         except (ValueError, TypeError) as exc:
             raise InvalidDefinitionError("sub-agent", agent_name, str(exc)) from exc
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
+        from agentflow_core.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             AgentDefinition,
         )
 

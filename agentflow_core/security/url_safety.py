@@ -12,7 +12,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 
-from framework.security.public_fetch_policy import public_fetch_headers
+from agentflow_core.security.public_fetch_policy import public_fetch_headers
 
 
 class UnsafeUrlError(ValueError):

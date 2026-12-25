@@ -12,8 +12,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
-from framework.conversation_topics import SCHEDULED_JOB_TYPE
-from framework.conversation_topics.models import (
+from agentflow_core.conversation_topics import SCHEDULED_JOB_TYPE
+from agentflow_core.conversation_topics.models import (
     Classification,
     Topic,
     TopicOverview,
@@ -21,15 +21,15 @@ from framework.conversation_topics.models import (
     TopicSettings,
     TopicWrite,
 )
-from framework.conversation_topics.population import TOPIC_POPULATION_SQL
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.migration_models import visible_root_message_sql
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters
-from framework.utils.scheduled_job_time import calculate_next_run
+from agentflow_core.conversation_topics.population import TOPIC_POPULATION_SQL
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.migration_models import visible_root_message_sql
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters
+from agentflow_core.utils.scheduled_job_time import calculate_next_run
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

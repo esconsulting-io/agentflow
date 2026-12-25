@@ -7,7 +7,7 @@ and strip the seq without importing the heavyweight rebuilder.
 
 from typing import Any
 
-from framework.model_requests.message_metadata import HISTORY_BOOKKEEPING_KEYS, SEQ_KEY
+from agentflow_core.model_requests.message_metadata import HISTORY_BOOKKEEPING_KEYS, SEQ_KEY
 
 
 def message_seq(message: dict[str, Any]) -> int | None:

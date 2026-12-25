@@ -63,12 +63,12 @@ def require_binary(name: str, purpose: str) -> str:
 
 def require_sugarbun_runtime() -> None:
     """Fail the test when the SugarBun binding or its CLI is not installed."""
-    from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
+    from agentflow_core.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
 
     if not sugarbun_runtime_ready():
         _missing(
             "the SugarBun sandbox is unavailable. Install the sugarbun wheel built from the commit in "
-            "sandbox/sugarbun.ref (CI builds it through .github/actions/checkout-sugarbun)."
+            "agentflow_core/sandbox/sugarbun.ref (CI builds it through .github/actions/checkout-sugarbun)."
         )
 
 
@@ -81,7 +81,7 @@ def sugarbun_runtime() -> None:
 @pytest.fixture
 def pyodide_assets() -> str:
     """The verified Pyodide asset directory the Python sandbox loads."""
-    from framework.tools.sandbox.pyodide_assets import PyodideAssetError, require_pyodide_dir
+    from agentflow_core.tools.sandbox.pyodide_assets import PyodideAssetError, require_pyodide_dir
 
     try:
         return require_pyodide_dir()

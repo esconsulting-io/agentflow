@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import agents
-from framework.agents import configuration_service as agent_configuration_service
-from framework.llm.reasoning import ReasoningNotSupportedError
+from agentflow_core.agents import configuration_service as agent_configuration_service
+from agentflow_core.app.endpoints import agents
+from agentflow_core.llm.reasoning import ReasoningNotSupportedError
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -31,7 +31,7 @@ def _custom_agent() -> SimpleNamespace:
 async def test_agent_update_preserves_typed_reasoning_error_from_database_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("framework.agents.configuration_service.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.configuration_service.AgentDefinitionStore", lambda db: db)
     error = ReasoningNotSupportedError("the selected model cannot honor this reasoning intent")
 
     class _Session:

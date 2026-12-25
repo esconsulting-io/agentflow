@@ -17,14 +17,19 @@ Extensions import these dependencies from ``app.extension_api``.
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from app.middleware.auth.dependencies import get_current_principal, get_current_user, get_optional_user, security
+    from agentflow_core.app.middleware.auth.dependencies import (
+        get_current_principal,
+        get_current_user,
+        get_optional_user,
+        security,
+    )
 
 _DEPENDENCY_EXPORTS = frozenset({"get_current_principal", "get_current_user", "get_optional_user", "security"})
 
 
 def __getattr__(name: str) -> Any:
     if name in _DEPENDENCY_EXPORTS:
-        from app.middleware.auth import (  # noqa: PLC0415  # LAYER-1[public-export]: the package's submodules import each other, so its exports must not import them at package import time (a LAYER-2 cycle)
+        from agentflow_core.app.middleware.auth import (  # noqa: PLC0415  # LAYER-1[public-export]: the package's submodules import each other, so its exports must not import them at package import time (a LAYER-2 cycle)
             dependencies,
         )
 

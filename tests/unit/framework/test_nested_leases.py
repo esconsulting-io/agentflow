@@ -5,9 +5,9 @@ import contextlib
 
 import pytest
 
-from framework.database import nested_leases
-from framework.database.nested_leases import NestedLeaseError, allow_nested_lease
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.database import nested_leases
+from agentflow_core.database.nested_leases import NestedLeaseError, allow_nested_lease
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 
 class _FakeDatabase:
@@ -122,8 +122,8 @@ def test_unknown_policy_is_rejected() -> None:
 
 
 def test_a_site_key_drops_line_numbers_but_keeps_both_functions() -> None:
-    site = "framework/a.py:12 in inner <- held by framework/b.py:340 in outer"
-    assert nested_leases.site_key(site) == "framework/a.py in inner <- held by framework/b.py in outer"
+    site = "agentflow_core/a.py:12 in inner <- held by agentflow_core/b.py:340 in outer"
+    assert nested_leases.site_key(site) == "agentflow_core/a.py in inner <- held by agentflow_core/b.py in outer"
 
 
 def test_the_baseline_lists_production_holders() -> None:
@@ -132,6 +132,6 @@ def test_the_baseline_lists_production_holders() -> None:
     for line in _nested_lease_baseline():
         assert line.startswith("* <- held by ") and " in " in line and not line.startswith("* <- held by tests/"), line
     holder = next(iter(_nested_lease_baseline())).removeprefix("* <- held by ")
-    assert _nested_lease_baselined(f"framework/x.py in anything <- held by {holder}")
-    assert _nested_lease_baselined("framework/x.py in f <- held by tests/integration/test_x.py in test_y")
-    assert not _nested_lease_baselined("framework/x.py in f <- held by framework/y.py in not_listed")
+    assert _nested_lease_baselined(f"agentflow_core/x.py in anything <- held by {holder}")
+    assert _nested_lease_baselined("agentflow_core/x.py in f <- held by tests/integration/test_x.py in test_y")
+    assert not _nested_lease_baselined("agentflow_core/x.py in f <- held by agentflow_core/y.py in not_listed")

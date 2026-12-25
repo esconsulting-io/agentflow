@@ -16,11 +16,11 @@ from __future__ import annotations
 from collections.abc import Collection
 import difflib
 
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.knowledge.kb_templates import load_kb_templates
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import prompt_block_registry
-from framework.skills.defaults import load_skill_defaults
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.knowledge.kb_templates import load_kb_templates
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.skills.defaults import load_skill_defaults
 
 logger = get_logger()
 

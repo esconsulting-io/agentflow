@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from framework.utils import db_session
+from agentflow_core.utils import db_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -105,7 +105,7 @@ async def test_a_write_refuses_to_join_a_session_with_no_open_transaction():
     with pytest.raises(RuntimeError, match="no open transaction"):
         async with db_session.write_scope(_Database(), _as_session(_Session())):
             pass
-    from framework.database import connection
+    from agentflow_core.database import connection
 
     with pytest.raises(RuntimeError, match="no open transaction"):
         async with connection.tenant_write_scope(_as_session(_Session())):
@@ -114,7 +114,7 @@ async def test_a_write_refuses_to_join_a_session_with_no_open_transaction():
 
 @pytest.mark.asyncio
 async def test_the_tenant_scopes_open_through_the_tenant_database(monkeypatch):
-    from framework.database import connection
+    from agentflow_core.database import connection
 
     db = _Database()
 

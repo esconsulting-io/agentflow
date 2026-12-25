@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMUsageEvent
+from agentflow_core.database.migration_models import LLMUsageEvent
 
 # Provenance columns (PROVENANCE in rules/data_4_tenant_identity.py) may be read and filtered.
 LEDGER = "SELECT SUM(cost_usd) FROM llm_usage_events WHERE tenant_name = :tenant AND created_at >= :since"

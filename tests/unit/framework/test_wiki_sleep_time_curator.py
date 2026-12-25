@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.wiki import sleep_time_curator
-from framework.wiki.sleep_time_curator import (
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.wiki import sleep_time_curator
+from agentflow_core.wiki.sleep_time_curator import (
     MAX_WIKI_CURATOR_PATHS,
     run_sleep_time_wiki_curation,
 )
@@ -49,14 +49,14 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=relevant_mock),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
-        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=relevant_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
         patch(
-            "framework.conversations.system_events.SystemEventStore.add_system_event_part",
+            "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part",
             new=AsyncMock(),
         ) as event_mock,
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -124,14 +124,16 @@ async def test_wiki_curation_preserves_create_content_bytes(monkeypatch) -> None
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
-        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
         patch(
-            "framework.conversations.system_events.SystemEventStore.add_system_event_part",
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])
+        ),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch(
+            "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part",
             new=AsyncMock(),
         ),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -164,9 +166,11 @@ async def test_wiki_curation_rejects_malformed_decision_output(monkeypatch, malf
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch(
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])
+        ),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -199,10 +203,12 @@ async def test_wiki_curation_rejects_malformed_create_output(monkeypatch) -> Non
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
-        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch(
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])
+        ),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -260,16 +266,16 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
         patch(
-            "framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
             new=list_mock,
         ),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_mock),
-        patch("framework.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=get_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
         patch(
-            "framework.conversations.system_events.SystemEventStore.add_system_event_part",
+            "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part",
             new=AsyncMock(),
         ),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -324,10 +330,12 @@ async def test_wiki_curation_skips_low_confidence_without_reading_or_writing(mon
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
-        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch(
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])
+        ),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=get_page_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.upsert_wiki_page", new=upsert_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -370,16 +378,16 @@ async def test_wiki_curation_updates_relevant_section_of_large_page(monkeypatch)
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
         patch(
-            "framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
             new=AsyncMock(return_value=[_wiki_summary("projects/zeta.md", len(current.content))]),
         ),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
-        patch("framework.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
+        patch("agentflow_core.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
         patch(
-            "framework.conversations.system_events.SystemEventStore.add_system_event_part",
+            "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part",
             new=AsyncMock(),
         ),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -429,12 +437,12 @@ async def test_wiki_curation_skips_patch_when_old_text_is_duplicated(monkeypatch
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
         patch(
-            "framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
             new=AsyncMock(return_value=[_wiki_summary("projects/launch.md")]),
         ),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
-        patch("framework.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
+        patch("agentflow_core.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -475,12 +483,12 @@ async def test_wiki_curation_skips_empty_replacement(monkeypatch) -> None:
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
         patch(
-            "framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries",
             new=AsyncMock(return_value=[_wiki_summary("projects/launch.md")]),
         ),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
-        patch("framework.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=current)),
+        patch("agentflow_core.wiki.sleep_time_curator.edit_wiki_page", new=edit_mock),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
         await run_sleep_time_wiki_curation(
@@ -509,7 +517,7 @@ async def test_empty_content_response_is_not_completed_as_unchanged(monkeypatch,
         sleep_time_curator, "get_wiki_page", AsyncMock(return_value=None if action == "create" else _wiki_page())
     )
     monkeypatch.setattr(
-        "framework.utils.service_registry.ServiceRegistry.get",
+        "agentflow_core.utils.service_registry.ServiceRegistry.get",
         lambda *_args: SimpleNamespace(create_chat_completion=llm),
     )
     write = AsyncMock()
@@ -551,8 +559,8 @@ async def test_wiki_curation_propagates_failure_before_provider_dispatch(monkeyp
 
 
 async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None:
-    from config.agent_identity import MAIN_AGENT_NAME
-    from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+    from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+    from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
 
     observed: list[tuple[str | None, str | None]] = []
     responses = [
@@ -566,11 +574,13 @@ async def test_wiki_curation_attributes_spend_to_main_agent(monkeypatch) -> None
 
     monkeypatch.setattr(sleep_time_curator, "get_tenant_id", lambda: "tenant-1")
     with (
-        patch("framework.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch("framework.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
-        patch("framework.wiki.sleep_time_curator.upsert_wiki_page", new=AsyncMock()),
-        patch("framework.conversations.system_events.SystemEventStore.add_system_event_part", new=AsyncMock()),
-        patch("framework.utils.service_registry.ServiceRegistry.get") as svc_get,
+        patch(
+            "agentflow_core.wiki.sleep_time_curator.list_relevant_wiki_page_summaries", new=AsyncMock(return_value=[])
+        ),
+        patch("agentflow_core.wiki.sleep_time_curator.get_wiki_page", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.wiki.sleep_time_curator.upsert_wiki_page", new=AsyncMock()),
+        patch("agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", new=AsyncMock()),
+        patch("agentflow_core.utils.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_llm)
         set_agent_id("leaked-id")

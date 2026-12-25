@@ -47,12 +47,12 @@ jobs:
           # Join the lines into one negated Bash glob. Keep Core-only changes out of the other web jobs.
           non-code: "!(web/*|.github/workflows/web-ci.yml|.github/workflows/stack-e2e-full.yml|.github/actions/code-changed/*|\
             scripts/stack_e2e.sh|scripts/reserve_ports.py|tests/fixtures/northwind_oidc.py|examples/northwind_extension/*|\
-            app/endpoints/@(admin_scopes|scope_*|member_access|agents|catalog_scope|principal_guards|runtime_auth).py|\
-            app/middleware/auth/*|app/middleware/auth0_middleware.py|app/@(authorization|auth_failures|scope_headers).py|\
-            config/auth_*.py|framework/identity/*|framework/utils/principal_ref.py|framework/plugins/@(__init__|contracts|defaults|registry|scope_*|catalog_scope).py|\
-            framework/extensions/@(__init__|contracts|loader|registry|setup|runtime_session_service).py|framework/extensions/api/persistence.py|\
-            framework/bootstrap/@(composition|startup).py|framework/scoping/*|framework/catalog_scope_policy.py|\
-            framework/execution/@(runtime_scope_*|runtime_session*|runtime_partition|scoped_runtime).py)"
+            agentflow_core/app/endpoints/@(admin_scopes|scope_*|member_access|agents|catalog_scope|principal_guards|runtime_auth).py|\
+            agentflow_core/app/middleware/auth/*|agentflow_core/app/middleware/auth0_middleware.py|agentflow_core/app/@(authorization|auth_failures|scope_headers).py|\
+            agentflow_core/config/auth_*.py|agentflow_core/identity/*|agentflow_core/utils/principal_ref.py|agentflow_core/plugins/@(__init__|contracts|defaults|registry|scope_*|catalog_scope).py|\
+            agentflow_core/extensions/@(__init__|contracts|loader|registry|setup|runtime_session_service).py|agentflow_core/extensions/api/persistence.py|\
+            agentflow_core/bootstrap/@(composition|startup).py|agentflow_core/scoping/*|agentflow_core/catalog_scope_policy.py|\
+            agentflow_core/execution/@(runtime_scope_*|runtime_session*|runtime_partition|scoped_runtime).py)"
 
   northwind:
     needs: changes

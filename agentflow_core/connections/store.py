@@ -19,11 +19,11 @@ import sqlalchemy as sa
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.key_provider import ConnectionSecretContext, EncryptedSecret, get_key_provider
-from framework.database.connection import require_current_tenant
-from framework.database.migration_models import ConnectionModel
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.validation import is_exact_str
+from agentflow_core.connections.key_provider import ConnectionSecretContext, EncryptedSecret, get_key_provider
+from agentflow_core.database.connection import require_current_tenant
+from agentflow_core.database.migration_models import ConnectionModel
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.validation import is_exact_str
 
 ConnectionOwnerKind = Literal["user", "workspace"]
 ConnectionStatus = Literal["active", "needs_reauth", "revoked", "disabled"]

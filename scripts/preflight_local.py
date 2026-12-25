@@ -278,7 +278,7 @@ class LocalRun(ExitStack):
         )
         self.call([*COMPOSE, "exec", "-T", "postgres", "createdb", "-U", "agentflow", "schema_drift"])
         self.linux("make test-env")
-        self.linux("uv run python -c 'from framework.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
+        self.linux("uv run python -c 'from agentflow_core.utils.token_count import fixed_tokenizer; fixed_tokenizer()'")
         if self.profile and self.collect_profiles:
             self.linux("mkdir /tmp/profiles")
             plugin = Path(__file__).with_name("preflight_pytest.py")

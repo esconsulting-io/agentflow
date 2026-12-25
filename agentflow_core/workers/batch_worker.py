@@ -9,18 +9,17 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
-from config.settings import settings, settings as process_settings
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.foreground_continuations import foreground_continuation_processor
-from framework.agents.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
-from framework.artifacts.follow_up import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.foreground_continuations import foreground_continuation_processor
+from agentflow_core.agents.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
+from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
-from framework.attachments.slide_deck_jobs import process_slide_deck_job
-from framework.batch import system_kb_reindex_job
-from framework.batch.async_job_recovery import recover_stale_async_jobs
-from framework.batch.job_store import (
+from agentflow_core.attachments.slide_deck_jobs import process_slide_deck_job
+from agentflow_core.batch import system_kb_reindex_job
+from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+from agentflow_core.batch.job_store import (
     ASYNC_JOB_OPERATIONS,
     SubmittedProviderJobClaim,
     claim_submitted_provider_jobs,
@@ -30,43 +29,47 @@ from framework.batch.job_store import (
     get_pending_jobs,
     recover_stale_batch_jobs,
 )
-from framework.batch.kb_object_purge import process_kb_object_purge_job
-from framework.batch.kb_purge import process_kb_purge_job
-from framework.batch.legacy_extraction_backfill import process_legacy_extraction_job
-from framework.batch.processor import (
+from agentflow_core.batch.kb_object_purge import process_kb_object_purge_job
+from agentflow_core.batch.kb_purge import process_kb_purge_job
+from agentflow_core.batch.legacy_extraction_backfill import process_legacy_extraction_job
+from agentflow_core.batch.processor import (
     poll_submitted_provider_batch_job,
     process_batch_job,
     process_kb_index_job,
     process_kb_ingest_job,
     process_provider_batch_submission,
 )
-from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
-from framework.database.errors import DatabaseBusyError
-from framework.decisions.jobs import process_decision_job
-from framework.evals.run_job import evaluation_run_job_processor
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
-from framework.memory.reembed_job import process_memory_reembed_job
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import MetricsClient
-from framework.security.redaction import exception_log_data, redact_text
-from framework.slack.jobs import process_slack_turn_job
-from framework.teams.jobs import process_teams_turn_job
-from framework.tools import approval_manager
-from framework.tools.foreground_approvals import (
+from agentflow_core.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from agentflow_core.config.settings import settings, settings as process_settings
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.decisions.jobs import process_decision_job
+from agentflow_core.evals.run_job import evaluation_run_job_processor
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
+from agentflow_core.memory.reembed_job import process_memory_reembed_job
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.slack.jobs import process_slack_turn_job
+from agentflow_core.teams.jobs import process_teams_turn_job
+from agentflow_core.tools import approval_manager
+from agentflow_core.tools.foreground_approvals import (
     foreground_approval_processor,
     reconcile_foreground_approval_lifecycle,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.workers import agent_lab_recommendation_jobs, outbox_handlers  # noqa: F401 - register outbox handlers
-from framework.workers.agent_jobs import process_artifact_goal_follow_up_job, process_async_job
-from framework.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
-from framework.workers.batch_capacity import (
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.workers import (  # noqa: F401 - register outbox handlers
+    agent_lab_recommendation_jobs,
+    outbox_handlers,
+)
+from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job, process_async_job
+from agentflow_core.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
+from agentflow_core.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     get_batch_job_background_capacity,
     job_capacity_context,
 )
-from framework.workers.goal_wait_setup import process_goal_wait_setup_job
+from agentflow_core.workers.goal_wait_setup import process_goal_wait_setup_job
 
 logger = get_logger()
 _metrics = MetricsClient.get()

@@ -19,28 +19,28 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store, outbox_service
-from framework.agents import root_agent_follow_up_service
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
-from framework.chat_runs.agent_chat_runtime import start_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.child_notice_receipts import unconsumed_receipt_seqs
-from framework.database.connection import get_database
-from framework.database.outbox_contract import (
+from agentflow_core import conversation_part_store, outbox_service
+from agentflow_core.agents import root_agent_follow_up_service
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
+from agentflow_core.chat_runs.agent_chat_runtime import start_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.child_notice_receipts import unconsumed_receipt_seqs
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.outbox_contract import (
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
     HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
 )
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import (
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
 )
-from framework.llm.providers import litellm_transport
-from framework.outbox_service import enqueue_outbox
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.outbox_service import enqueue_outbox
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import (
     CompletionIntent,
@@ -133,7 +133,7 @@ async def run_human_turn(state: CompletionIntent, run_id: str):
 
 async def test_active_root_reads_completed_peer_evidence_and_a_completion_seam_result(completion_intent):
     """A running root reads actual newly completed peer results before its decisions and final answer."""
-    from framework.execution.root_turn_authority import detached_root_turn
+    from agentflow_core.execution.root_turn_authority import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)
@@ -312,9 +312,9 @@ async def test_failed_root_run_does_not_consume_its_receipt(completion_intent):
 
 async def test_one_successful_turn_consumes_every_receipt_in_its_input(completion_intent, monkeypatch):
     """Each receipt reaches provider input once, including one saved after lease acquisition."""
-    from framework.agents import root_agent_follow_up_service as follow_up
-    from framework.database.job_control.root_turn_authority import current_root_turn
-    from framework.execution.root_turn_authority import detached_root_turn
+    from agentflow_core.agents import root_agent_follow_up_service as follow_up
+    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+    from agentflow_core.execution.root_turn_authority import detached_root_turn
 
     state = completion_intent
     await assign_calculator(state.agent_id)
@@ -394,13 +394,13 @@ async def test_one_successful_turn_consumes_every_receipt_in_its_input(completio
 
 async def test_successful_chat_turn_consumes_the_receipts_in_its_input(chat, monkeypatch):  # noqa: F811
     """Fails if a foreground /chat turn that read a receipt leaves it pending, so the rerun would repeat it."""
-    from config import settings as config_settings
-    from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-    from framework.utils import redis_pool
+    from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+    from agentflow_core.config import settings as config_settings
+    from agentflow_core.utils import redis_pool
 
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", redis_url)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", redis_url)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", redis_url)
     redis_pool.reset_shared_redis()
     await close_funder_runtime()
     await start_funder_runtime()
@@ -661,7 +661,7 @@ async def test_a_yield_does_not_save_for_a_stopped_run_or_a_lost_lease(completio
 
 async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget_entry(completion_intent):
     """A foreground interruption must not strand the immutable run or replay an already-completed seed."""
-    from framework.utils.datetime_utils import utc_now_aware
+    from agentflow_core.utils.datetime_utils import utc_now_aware
     from tests.integration.tools.background_children import count_database_statements
 
     state = completion_intent

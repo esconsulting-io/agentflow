@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 
-from framework.evals.builtin_environments import builtin_eval_environments
-from framework.evals.environments import (
+from agentflow_core.evals.builtin_environments import builtin_eval_environments
+from agentflow_core.evals.environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentError,

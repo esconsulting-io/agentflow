@@ -2,14 +2,14 @@
 
 import threading
 
-from framework.guardrails.config import validate_guardrail_config
-from framework.guardrails.definition import GuardrailDefinition
-from framework.guardrails.validation import (
+from agentflow_core.guardrails.config import validate_guardrail_config
+from agentflow_core.guardrails.definition import GuardrailDefinition
+from agentflow_core.guardrails.validation import (
     validate_guardrail_check_every_n_messages,
     validate_guardrail_on_violation,
     validate_guardrail_on_violation_for_stage,
 )
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

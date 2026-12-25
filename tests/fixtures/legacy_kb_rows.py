@@ -9,7 +9,7 @@ import uuid
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
-from framework.database.connection import get_async_session
+from agentflow_core.database.connection import get_async_session
 
 with migration_imports():
     from agentflow_core.migrations import kb_cache_fingerprint_v1

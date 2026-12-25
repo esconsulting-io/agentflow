@@ -5,17 +5,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework import conversation_access
-from framework.artifacts import writer as artifact_service
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.conversation_management import conversation_service
-from framework.conversations import recall
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import Conversation
-from framework.execution import runtime_partition
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core import conversation_access
+from agentflow_core.artifacts import writer as artifact_service
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.conversation_management import conversation_service
+from agentflow_core.conversations import recall
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.execution import runtime_partition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 from tests.utils.principal_fakes import principal_namespace
 

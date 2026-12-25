@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.llm.billing import provider_usage_pricing
-from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.llm.model_registry import ModelSpec, get_model_spec
-from framework.llm.providers import litellm_transport
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.extensions import ExtensionModelPricingSource, register_platform_model_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.llm.billing import provider_usage_pricing
+from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from agentflow_core.llm.model_registry import ModelSpec, get_model_spec
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 
 _MODEL = "bedrock/us.anthropic.claude-sonnet-4-6"
 
@@ -76,7 +76,7 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     _register_priced_model()
     discovery = AsyncMock(return_value=frozenset({_MODEL}))
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=discovery),
     )
 
@@ -107,11 +107,11 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
 
 
 async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monkeypatch) -> None:
-    from framework.llm import litellm_service
+    from agentflow_core.llm import litellm_service
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset())),
     )
 
@@ -130,7 +130,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     credentials = _credentials()
@@ -148,11 +148,11 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
 
 
 async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeypatch) -> None:
-    from framework.llm import model_registry
+    from agentflow_core.llm import model_registry
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     spec = model_registry.get_code_model_spec(_MODEL)
@@ -171,7 +171,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
 
 
 async def test_catalog_readiness_uses_the_same_explicit_extension_authority() -> None:
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     service = TenantLLMService()
@@ -192,7 +192,7 @@ async def test_catalog_readiness_uses_the_same_explicit_extension_authority() ->
 
 
 async def test_catalog_readiness_ignores_legacy_scope_marker() -> None:
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     credentials = _credentials()
@@ -211,12 +211,12 @@ async def test_catalog_readiness_ignores_legacy_scope_marker() -> None:
 
 
 async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatchable(monkeypatch) -> None:
-    from framework.context.usage import LLMUsageContext
-    from framework.plugins.budget_context import BudgetContext, BudgetSubject
+    from agentflow_core.context.usage import LLMUsageContext
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
 
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await capture_provider_charge_plan(
@@ -240,9 +240,9 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
         )
 
     mark = AsyncMock(side_effect=arm)
-    monkeypatch.setattr("framework.budget.funder_admission.prepare_and_admit_provider_attempt", mark)
-    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: object())
-    monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
+    monkeypatch.setattr("agentflow_core.budget.funder_admission.prepare_and_admit_provider_attempt", mark)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.runtime_authority", lambda: object())
+    monkeypatch.setattr("agentflow_core.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="tenant-fabrikam")
 
@@ -273,7 +273,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
     before_registration = extension_contribution_registry.snapshot()
     _register_priced_model()
     monkeypatch.setattr(
-        "framework.llm.billing.provider_charge_plan.get_tenant_llm_service",
+        "agentflow_core.llm.billing.provider_charge_plan.get_tenant_llm_service",
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await capture_provider_charge_plan(
@@ -308,8 +308,8 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
 async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(monkeypatch) -> None:
     from dataclasses import replace
 
-    from framework.llm.billing import extension_model_pricing_authority as authority
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.llm.billing import extension_model_pricing_authority as authority
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     _register_priced_model()
     provenance = authority.get_extension_model_pricing_provenance(_MODEL)

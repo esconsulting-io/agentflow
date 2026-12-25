@@ -7,8 +7,8 @@ import hashlib
 from typing import Any
 import uuid
 
-from framework.agent_lab.conversations import is_agent_lab_session_conversation
-from framework.batch.job_store import (
+from agentflow_core.agent_lab.conversations import is_agent_lab_session_conversation
+from agentflow_core.batch.job_store import (
     create_job,
     fail_unfinished_job_if_stale,
     get_status,
@@ -17,27 +17,27 @@ from framework.batch.job_store import (
     mark_processing,
     run_with_processing_lease,
 )
-from framework.context.tool_context import service_principal_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.context.tool_context import service_principal_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
     AgentLabRecommendationProvenance,
     AgentLabRecommendationResult,
     AgentLabStoredProposal,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, budget_context_scope
-from framework.security.redaction import redact_text
-from framework.utils.json_types import JsonObject
-from framework.workers.agent_lab_recommendations import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, budget_context_scope
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.workers.agent_lab_recommendations import (
     agent_lab_auto_state,
     recommend_agent_lab_configurations,
     update_agent_lab_auto_state,

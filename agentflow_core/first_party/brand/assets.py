@@ -5,33 +5,33 @@ from __future__ import annotations
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.brand_values import has_brand_value
-from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.database.connection import (
+from agentflow_core.brand_values import has_brand_value
+from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     set_current_tenant,
 )
-from framework.first_party.brand import require_brand_capability
-from framework.first_party.brand.brand_profile_service import (
+from agentflow_core.first_party.brand import require_brand_capability
+from agentflow_core.first_party.brand.brand_profile_service import (
     get_persisted_brand_profile,
     render_and_persist_brand_skill,
     update_brand_profile,
     validate_brand_rendering,
 )
-from framework.first_party.brand.overview import BRAND_PROFILE_FIELDS
-from framework.first_party.brand.website import suggest_brand_profile_from_url
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.security.url_safety import assert_url_fetch_allowed
-from framework.settings.tenant_config_service import invalidate_tenant_cache
-from framework.settings.tenant_config_store import (
+from agentflow_core.first_party.brand.overview import BRAND_PROFILE_FIELDS
+from agentflow_core.first_party.brand.website import suggest_brand_profile_from_url
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.security.url_safety import assert_url_fetch_allowed
+from agentflow_core.settings.tenant_config_service import invalidate_tenant_cache
+from agentflow_core.settings.tenant_config_store import (
     BRAND_ASSET_FIELDS,
     TENANT_CONFIG_ID,
     get_persisted_brand_assets,
 )
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.db_session import write_scope
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

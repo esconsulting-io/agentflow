@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from framework.context.tool_context import get_tenant_id, get_user_id
+from agentflow_core.context.tool_context import get_tenant_id, get_user_id
 
 
 class _ExecutionTags(Protocol):

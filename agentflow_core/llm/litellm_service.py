@@ -39,18 +39,18 @@ from threading import Lock
 from typing import Any
 import warnings
 
-import config.settings as config
-from config.settings import (
+from agentflow_core import request_capture
+from agentflow_core.budget.errors import BudgetEnforcementUnavailable
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+import agentflow_core.config.settings as config
+from agentflow_core.config.settings import (
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     LITELLM_TIMEOUT,
 )
-from framework import request_capture
-from framework.budget.errors import BudgetEnforcementUnavailable
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.context.usage import get_usage_principal_id
-from framework.database.job_control import root_turn_authority
-from framework.llm import batch_completion
-from framework.llm._prompt_cache import (
+from agentflow_core.context.usage import get_usage_principal_id
+from agentflow_core.database.job_control import root_turn_authority
+from agentflow_core.llm import batch_completion
+from agentflow_core.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
@@ -61,27 +61,27 @@ from framework.llm._prompt_cache import (
     apply_prompt_cache_routing,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.billing import (
+from agentflow_core.llm.billing import (
     dispatch_admission,
     usage_recording,
 )
-from framework.llm.billing.errors import (
+from agentflow_core.llm.billing.errors import (
     LLMUsageAccountingError,
     ProviderChargeUnknownError,
     StreamTokenCountingError,
 )
-from framework.llm.billing.provider_receipts import openrouter_generation_id
-from framework.llm.billing.usage_recording import (
+from agentflow_core.llm.billing.provider_receipts import openrouter_generation_id
+from agentflow_core.llm.billing.usage_recording import (
     _decimal_cost,
     _resolve_usage_conversation_id,
     resolve_usage_event_key,
 )
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.generation_params import _optional_generation_params
-from framework.llm.http_client import capture_request_timing
-from framework.llm.llm_clock import llm_clock
-from framework.llm.llm_config import validate_top_p_value
-from framework.llm.model_dispatch import (
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.generation_params import _optional_generation_params
+from agentflow_core.llm.http_client import capture_request_timing
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.llm_config import validate_top_p_value
+from agentflow_core.llm.model_dispatch import (
     _LAST_EXECUTION_COST_USD,
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
@@ -113,7 +113,7 @@ from framework.llm.model_dispatch import (
     normalize_llm_parameters,
     reasoning_replay_scope,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     ResponsesAPIRequiredError,
     get_model_provider,
@@ -123,8 +123,8 @@ from framework.llm.model_registry import (
     supports_top_p,
     validate_model_response_format,
 )
-from framework.llm.provider_request_ledger import attempt_usage_event_key
-from framework.llm.provider_stream import (
+from agentflow_core.llm.provider_request_ledger import attempt_usage_event_key
+from agentflow_core.llm.provider_stream import (
     StreamIdleTimeout,
     _emit_llm_histograms_async,
     _emit_stream_open_metrics,
@@ -132,22 +132,22 @@ from framework.llm.provider_stream import (
     _ManagedStream,
     _prime_async_stream,
 )
-from framework.llm.providers import selection as chat_adapters
-from framework.llm.providers.chat import (
+from agentflow_core.llm.providers import selection as chat_adapters
+from agentflow_core.llm.providers.chat import (
     ChatRequest,
     InputTokenCounter,
     with_json_object_instruction,
 )
-from framework.llm.providers.errors import (
+from agentflow_core.llm.providers.errors import (
     LLMProtocolError,
     provider_rejection_proves_no_spend,
 )
-from framework.llm.providers.reasoning import apply_chat_reasoning_parameters
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.responses_request import _ResponsesRequest
-from framework.llm.service_tier import service_tier_for_model
-from framework.llm.stream_accounting import StreamAccountingMixin
-from framework.llm.stream_protocol import (
+from agentflow_core.llm.providers.reasoning import apply_chat_reasoning_parameters
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.responses_request import _ResponsesRequest
+from agentflow_core.llm.service_tier import service_tier_for_model
+from agentflow_core.llm.stream_accounting import StreamAccountingMixin
+from agentflow_core.llm.stream_protocol import (
     RedactedProviderDiagnosticError,
     ResponsesPreOutputEOFError,
     _assert_public_text_delta,
@@ -157,17 +157,17 @@ from framework.llm.stream_protocol import (
     _tool_catalog_diagnostics,
     _tool_names_from_response_tools,
 )
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
-from framework.llm.utils import extract_provider
-from framework.model_requests.parameters import dispatched_generation_parameters
-from framework.model_requests.provider_request import NativeRequestSnapshot, provider_reasoning_effort
-from framework.observability import llmobs, tracing
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import LLMObsSpanHandle
-from framework.observability.usage_context import get_agent_name
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.llm.thinking_history import ThinkingHistory, validate_thinking_history
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.model_requests.parameters import dispatched_generation_parameters
+from agentflow_core.model_requests.provider_request import NativeRequestSnapshot, provider_reasoning_effort
+from agentflow_core.observability import llmobs, tracing
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import LLMObsSpanHandle
+from agentflow_core.observability.usage_context import get_agent_name
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 # LiteLLM's ModelResponse Pydantic model defines choices as Union[Choices, StreamingChoices].
 # When serializing non-streaming responses, Pydantic warns that Choices doesn't match

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
+from agentflow_core.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
 
 class Database:

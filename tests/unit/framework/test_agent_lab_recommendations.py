@@ -8,15 +8,15 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.model_requests.response_formats import validate_response_format
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.model_requests.response_formats import validate_response_format
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabFeedback,
     AgentLabRecommendationResult,
 )
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.agent_lab_recommendations import (
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides, prompt_block_value
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.agent_lab_recommendations import (
     AGENT_LAB_METADATA_KEY,
     _compile_analyst_result,
     build_evidence_snapshot,
@@ -32,9 +32,13 @@ from framework.workers.agent_lab_recommendations import (
 def registered_analyst_prompt():
     from pathlib import Path
 
-    from framework.prompts.discovery import discover_prompts
+    from agentflow_core.prompts.discovery import discover_prompts
 
-    discover_prompts(Path(__file__).resolve().parents[3] / "prompts", skip_existing=True, raise_on_failure=True)
+    discover_prompts(
+        Path(__file__).resolve().parents[3] / "agentflow_core/bundled/prompts",
+        skip_existing=True,
+        raise_on_failure=True,
+    )
 
 
 def test_recommendation_names_the_executable_change_instead_of_an_unsupported_memory_policy() -> None:
@@ -298,7 +302,7 @@ async def test_auto_state_compare_and_swap_uses_the_stored_snapshot(monkeypatch)
         return conversation
 
     monkeypatch.setattr(
-        "framework.workers.agent_lab_recommendations.ConversationService.update_agent_lab_auto_if_current",
+        "agentflow_core.workers.agent_lab_recommendations.ConversationService.update_agent_lab_auto_if_current",
         update_if_current,
     )
 
@@ -455,7 +459,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         )
     )
     monkeypatch.setattr(
-        "framework.workers.agent_lab_recommendations.resolve_tenant_model",
+        "agentflow_core.workers.agent_lab_recommendations.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform"))),
     )
     if invalid in {"corrected_temperature", "inherited_temperature"}:
@@ -505,7 +509,7 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
 
 
 def test_generated_instruction_schema_routes_durable_behavior_and_runtime_accepts_it():
-    from framework.utils.inline_prompt_block import InlinePromptBlock
+    from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
     schema = recommendation_response_format()["json_schema"]["schema"]
     block_schema = schema["properties"]["proposals"]["items"]["properties"]["effective_config"]["properties"][
@@ -553,7 +557,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
                 ]
             )
 
-    monkeypatch.setattr("framework.workers.agent_lab_recommendations.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("agentflow_core.workers.agent_lab_recommendations.resolve_tenant_model", resolve_model)
     ServiceRegistry.register("llm_service", FakeLlm())
     try:
         snapshot = build_evidence_snapshot(
@@ -588,7 +592,7 @@ async def test_recommendations_use_tenant_task_model_and_strict_json(monkeypatch
     assert calls[0]["model"] == (analyst_model_id or "anthropic/tenant-house-model")
     import hashlib
 
-    from framework.workers.agent_lab_recommendations import analyst_prompt
+    from agentflow_core.workers.agent_lab_recommendations import analyst_prompt
 
     assert result.provenance.model_id == calls[0]["model"]
     assert result.provenance.reasoning == calls[0]["reasoning"]

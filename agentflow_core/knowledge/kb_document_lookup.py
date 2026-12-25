@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.connection import tenant_session_scope
-from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
-from framework.knowledge.source_text import validate_source_text
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+from agentflow_core.knowledge.source_text import validate_source_text
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

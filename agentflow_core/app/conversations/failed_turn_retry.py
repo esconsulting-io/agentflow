@@ -21,12 +21,12 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from framework import conversation_part_store
-from framework.chat_runs.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import conversation_part_queries, conversation_run_store
-from framework.database.base import (
+from agentflow_core import conversation_part_store
+from agentflow_core.chat_runs.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import conversation_part_queries, conversation_run_store
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
@@ -35,16 +35,16 @@ from framework.database.base import (
     ConversationRunData,
     PromptBlockDefinition,
 )
-from framework.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
-from framework.database.connection import get_database, tenant_session_scope, tenant_write_scope
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
-from framework.database.response_write_fences import revoke_response_writers_in_session
-from framework.models.system_events import SystemEventTriggerType
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
+from agentflow_core.database.connection import get_database, tenant_session_scope, tenant_write_scope
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
+from agentflow_core.database.response_write_fences import revoke_response_writers_in_session
+from agentflow_core.models.system_events import SystemEventTriggerType
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 _REQUEST_PART_TYPES = ("tool_request", "sub_agent_request")
 _RESPONSE_PART_TYPES = ("tool_response", "sub_agent_response")

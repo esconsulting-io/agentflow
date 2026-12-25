@@ -19,9 +19,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.base import ArtifactData
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -54,16 +54,16 @@ _MODERATOR = "anthropic/claude-sonnet-4-5-20250929"
 
 @pytest.fixture(autouse=True)
 def _seated_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.first_party.model_council.panel_artifacts import PanelModelSeating
+    from agentflow_core.first_party.model_council.panel_artifacts import PanelModelSeating
 
     async def seat(models, council_size, *, tool_name, panel_label):  # noqa: ARG001
         workspace_default = _SEATS[:3]
         members = tuple(models) if models is not None else workspace_default[:council_size]
         return PanelModelSeating(members=members, moderator=_MODERATOR, moderator_config={})
 
-    monkeypatch.setattr("framework.first_party.model_council.tool.resolve_panel_models", seat)
+    monkeypatch.setattr("agentflow_core.first_party.model_council.tool.resolve_panel_models", seat)
     monkeypatch.setattr(
-        "framework.first_party.model_council.tool.reserve_owned_seq_block", AsyncMock(return_value=(1, 1001))
+        "agentflow_core.first_party.model_council.tool.reserve_owned_seq_block", AsyncMock(return_value=(1, 1001))
     )
 
 
@@ -130,7 +130,7 @@ def _mock_llm_service(casting_payload: dict, synthesis_chunks: list[str]) -> Sim
 
 
 async def _run_tool(**overrides) -> list[dict[str, Any]]:
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     kwargs = {**_KWARGS, **overrides.pop("kwargs", {})}
     results = []
@@ -166,7 +166,7 @@ async def test_happy_path_council_size_2_rounds_1():
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
         """Fake one council member turn: yield an END with a canned per-model argument."""
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_messages.append(kwargs["message"])
         text = f"Turn argument from model {kwargs['model']}."
@@ -183,14 +183,16 @@ async def test_happy_path_council_size_2_rounds_1():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=created_artifact),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["The ", "Council ", "recommends ", "X."]),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(question="Should we ship the new feature?", council_size=2, rounds=1)
 
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     assert model_council.get().show_in_panel is False
     final = results[-1]
@@ -244,8 +246,8 @@ async def test_happy_path_council_size_2_rounds_1():
 
 
 async def test_member_rounds_keep_one_conversation_and_deliver_only_new_peer_contributions():
-    from framework.first_party.model_council.tool import MemberConversation, _run_member_turn
-    from framework.models.executable import Event, EventType
+    from agentflow_core.first_party.model_council.tool import MemberConversation, _run_member_turn
+    from agentflow_core.models.executable import Event, EventType
 
     member = _cast_member("Socrates", "risk", _SEATS[0], "skeptical")
     peer = _cast_member("Hypatia", "delivery", _SEATS[1], "pragmatic")
@@ -297,8 +299,8 @@ async def test_member_rounds_keep_one_conversation_and_deliver_only_new_peer_con
 
 
 async def test_member_turn_fallback_ignores_reasoning_deltas():
-    from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
-    from framework.models.executable import Event, EventMetadata, EventType
+    from agentflow_core.first_party.model_council.tool import MemberConversation, _run_member_model_turn
+    from agentflow_core.models.executable import Event, EventMetadata, EventType
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
         yield Event.delta(
@@ -311,7 +313,9 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
         yield Event(type=EventType.END, call_id="sub", parent_call_id=_CALL_ID, content={"result": None})
 
     with (
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         text, error = await _run_member_model_turn(
             model="anthropic/claude-opus-4-6",
@@ -329,11 +333,11 @@ async def test_member_turn_fallback_ignores_reasoning_deltas():
 
 
 async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_switch():
-    from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
-    from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
-    from framework.models.executable import Event, EventType
-    from framework.plugins.contracts import ScopeRef
-    from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+    from agentflow_core.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
+    from agentflow_core.first_party.model_council.tool import MemberConversation, _run_member_model_turn
+    from agentflow_core.models.executable import Event, EventType
+    from agentflow_core.plugins.contracts import ScopeRef
+    from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
@@ -350,7 +354,10 @@ async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_swit
     set_knowledge_base_scope(projection)
     try:
         with (
-            patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+            patch(
+                "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool",
+                new=_debater_events,
+            ),
         ):
             text, error = await _run_member_model_turn(
                 model="anthropic/claude-opus-4-6",
@@ -373,8 +380,8 @@ async def test_member_turn_inherits_kb_selection_owner_authority_and_memory_swit
 
 
 async def test_model_council_llm_calls_use_long_tool_request_timeout():
-    from framework.first_party.model_council import tool as council_module
-    from framework.first_party.model_council.panel_artifacts import PanelModelSeating
+    from agentflow_core.first_party.model_council import tool as council_module
+    from agentflow_core.first_party.model_council.panel_artifacts import PanelModelSeating
 
     captured_calls: list[dict[str, Any]] = []
     casting = {
@@ -443,7 +450,7 @@ async def test_error_delta_uses_persisted_error_content():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_casting_llm(RuntimeError("casting down")),
         ),
     ):
@@ -457,8 +464,8 @@ async def test_error_delta_uses_persisted_error_content():
 
 
 async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
-    from framework.cancellation import OperationCancelled
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.cancellation import OperationCancelled
+    from agentflow_core.first_party.model_council.tool import model_council
 
     update_states: list[dict[str, Any]] = []
 
@@ -472,7 +479,7 @@ async def test_operation_cancelled_marks_artifact_cancelled_and_propagates():
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=AsyncMock(side_effect=_capture_state)),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_casting_llm(OperationCancelled(_CALL_ID)),
         ),
         pytest.raises(OperationCancelled),
@@ -488,14 +495,14 @@ async def test_error_path_emits_in_voice_terminal_progress():
     ``status`` is the in-voice ``COUNCIL_ERROR_STATUS`` so the inline chip lands
     on a terminal line instead of freezing on the last live phase. The raw error
     stays confined to the result delta and the panel header, never the chip."""
-    from framework.first_party.model_council.personas import COUNCIL_ERROR_STATUS
+    from agentflow_core.first_party.model_council.personas import COUNCIL_ERROR_STATUS
 
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_casting_llm(RuntimeError("casting down")),
         ),
     ):
@@ -511,9 +518,9 @@ async def test_cancelled_path_emits_stood_down_progress_before_propagating():
     """A real cancellation (``OperationCancelled``, not ``aclose``) yields an
     in-voice ``cancelled`` progress before re-raising so the inline chip lands on
     a 'stood down' line rather than freezing on the last live phase."""
-    from framework.cancellation import OperationCancelled
-    from framework.first_party.model_council.personas import COUNCIL_CANCELLED_STATUS
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.cancellation import OperationCancelled
+    from agentflow_core.first_party.model_council.personas import COUNCIL_CANCELLED_STATUS
+    from agentflow_core.first_party.model_council.tool import model_council
 
     progress_statuses: list[str] = []
 
@@ -522,7 +529,7 @@ async def test_cancelled_path_emits_stood_down_progress_before_propagating():
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_casting_llm(OperationCancelled(_CALL_ID)),
         ),
         pytest.raises(OperationCancelled),
@@ -547,7 +554,7 @@ async def test_bounds_reject_out_of_range_values():
 
 async def test_model_council_schema_states_which_orchestration_modes_use_rounds_and_max_turns():
     """Fails when the provider-facing schema stops stating which orchestration_mode uses rounds and max_turns."""
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     properties = model_council.get().get_tool_definition()["function"]["parameters"]["properties"]
 
@@ -592,7 +599,7 @@ async def test_model_council_schema_states_which_orchestration_modes_use_rounds_
 
 
 async def test_deliberation_style_is_strict_tool_enum():
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     schema = model_council.get().args_schema.model_json_schema()
     style_schema = schema["properties"]["deliberation_style"]
@@ -616,7 +623,7 @@ async def test_deliberation_style_is_strict_tool_enum():
 
 
 async def test_judgment_type_is_strict_tool_selection():
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     schema = model_council.get().args_schema.model_json_schema()
     judgment_schema = schema["properties"]["judgment_type"]
@@ -673,7 +680,7 @@ async def test_court_judgment_type_updates_artifact_status():
         return _casting_response(casting)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         yield Event(
             type=EventType.END,
@@ -688,10 +695,12 @@ async def test_court_judgment_type_updates_artifact_status():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -706,7 +715,7 @@ async def test_court_judgment_type_updates_artifact_status():
 
 
 async def test_orchestration_mode_independent_passes_validation():
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     schema = model_council.get().args_schema.model_json_schema()
     mode_schema = schema["properties"]["orchestration_mode"]
@@ -732,7 +741,7 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
         return _make_artifact(content=dict(content))
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_messages.append(kwargs["message"])
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
@@ -749,10 +758,12 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -820,7 +831,7 @@ async def test_independent_orchestration_maps_turns_to_members_under_out_of_orde
         return _make_artifact(content=dict(content))
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         await asyncio.sleep(member_sleep[member_name])
@@ -838,10 +849,12 @@ async def test_independent_orchestration_maps_turns_to_members_under_out_of_orde
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["Reconciled ", "answer."]),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -867,15 +880,15 @@ async def test_independent_orchestration_maps_turns_to_members_under_out_of_orde
 
 
 async def test_rapporteur_alone_passes_judgment_validation():
-    from framework.first_party.model_council.tool import _require_judgment_type
+    from agentflow_core.first_party.model_council.tool import _require_judgment_type
 
     assert _require_judgment_type(["rapporteur"]) == ["rapporteur"]
     assert _require_judgment_type(("rapporteur",)) == ["rapporteur"]
 
 
 async def test_rapporteur_cannot_combine_with_other_sections():
-    from framework.exceptions import ToolError
-    from framework.first_party.model_council.tool import _require_judgment_type
+    from agentflow_core.exceptions import ToolError
+    from agentflow_core.first_party.model_council.tool import _require_judgment_type
 
     with pytest.raises(ToolError, match="rapporteur"):
         _require_judgment_type(["rapporteur", "consolidated_recommendation"])
@@ -929,7 +942,7 @@ async def test_rapporteur_run_attaches_structured_concordance():
         return _casting_response(casting)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         yield Event(
@@ -945,10 +958,12 @@ async def test_rapporteur_run_attaches_structured_concordance():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1035,7 +1050,7 @@ async def test_rapporteur_streams_sections_incrementally_with_stable_key_set():
         return _casting_response(casting)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         yield Event(
@@ -1051,10 +1066,12 @@ async def test_rapporteur_streams_sections_incrementally_with_stable_key_set():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         await _run_tool(
             question="Should we ship?",
@@ -1097,7 +1114,7 @@ def test_partial_concordance_withholds_analysis_until_a_section_has_content():
     stays None and the SPA can't flash its all-empty 'No notable divergence'
     line). Once any array gains an element, the analysis surfaces with all five
     keys present and only the populated one filled."""
-    from framework.first_party.model_council.tool import _partial_concordance
+    from agentflow_core.first_party.model_council.tool import _partial_concordance
 
     # The analysis object has opened with all arrays present but empty.
     opened_empty = (
@@ -1135,7 +1152,7 @@ def test_extract_concordance_surfaces_an_all_empty_final_analysis():
     """The AUTHORITATIVE final parse must still surface the analysis even when
     every array is genuinely empty — a true no-divergence result, where the SPA
     correctly shows 'No notable divergence' at the END of the stream."""
-    from framework.first_party.model_council.tool import _extract_concordance
+    from agentflow_core.first_party.model_council.tool import _extract_concordance
 
     payload = {
         "fused_answer": "The council largely agreed.",
@@ -1194,7 +1211,7 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
         return _json_response(director_responses.pop(0))
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         spoken.append(member_name)
@@ -1211,10 +1228,12 @@ async def test_directed_orchestration_uses_director_to_select_speaker_and_conven
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1246,7 +1265,7 @@ async def test_member_turn_error_does_not_kill_debate():
     call_count = {"n": 0}
 
     async def _flaky_debater(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         call_count["n"] += 1
         if call_count["n"] == 1:
@@ -1264,10 +1283,12 @@ async def test_member_turn_error_does_not_kill_debate():
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_flaky_debater),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_flaky_debater
+        ),
     ):
         results = await _run_tool(question="x", council_size=2, rounds=1)
 
@@ -1280,7 +1301,7 @@ async def test_member_turn_error_does_not_kill_debate():
 
 async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
     """A failed member has no fabricated dialogue in the artifact or synthesis."""
-    from framework.first_party.model_council.prompts import build_synthesis_prompt as _real_build
+    from agentflow_core.first_party.model_council.prompts import build_synthesis_prompt as _real_build
 
     casting = {
         "cast": [
@@ -1301,7 +1322,7 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
         return _real_build(question, cast, transcript, judgment_type)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         if member_name == "Hypatia":
@@ -1327,11 +1348,13 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
         patch.object(ArtifactService, "update_artifact_content", new=save_content),
         patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
         ),
-        patch("framework.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agentflow_core.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1354,7 +1377,7 @@ async def test_failed_member_is_excluded_from_prose_synthesis_transcript():
 async def test_failed_member_is_excluded_from_rapporteur_transcript():
     """A failed member must not feed its placeholder into the rapporteur prompt
     transcript (its absence is not a position)."""
-    from framework.first_party.model_council.prompts import build_rapporteur_prompt as _real_build
+    from agentflow_core.first_party.model_council.prompts import build_rapporteur_prompt as _real_build
 
     casting = {
         "cast": [
@@ -1391,7 +1414,7 @@ async def test_failed_member_is_excluded_from_rapporteur_transcript():
         return _casting_response(casting)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         if member_name == "Hypatia":
@@ -1416,11 +1439,13 @@ async def test_failed_member_is_excluded_from_rapporteur_transcript():
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("framework.first_party.model_council.tool.build_rapporteur_prompt", new=_capture_rapporteur_prompt),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agentflow_core.first_party.model_council.tool.build_rapporteur_prompt", new=_capture_rapporteur_prompt),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Should we ship?",
@@ -1444,7 +1469,7 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
     """When every member fails, the tool short-circuits before any synthesizer:
     no synthesis LLM call runs, the result is degraded with an honest message,
     rapporteur is None, and the artifact is still marked complete."""
-    from framework.first_party.model_council.personas import COUNCIL_DEGRADED_STATUS
+    from agentflow_core.first_party.model_council.personas import COUNCIL_DEGRADED_STATUS
 
     casting = {
         "cast": [
@@ -1470,7 +1495,7 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
         return _make_artifact(content=dict(content))
 
     async def _always_failing_debater(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         yield Event(
             type=EventType.ERROR,
@@ -1485,10 +1510,13 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=SimpleNamespace(create_chat_completion=create_chat_completion),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_always_failing_debater),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool",
+            new=_always_failing_debater,
+        ),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1515,7 +1543,7 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
 async def test_partial_failure_still_synthesizes_over_active_turns():
     """A partial failure (some members spoke) is unchanged: synthesis runs over the
     active turns only, the result is not degraded."""
-    from framework.first_party.model_council.prompts import build_synthesis_prompt as _real_build
+    from agentflow_core.first_party.model_council.prompts import build_synthesis_prompt as _real_build
 
     casting = {
         "cast": [
@@ -1530,7 +1558,7 @@ async def test_partial_failure_still_synthesizes_over_active_turns():
         return _real_build(question, cast, transcript, judgment_type)
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         member_name = kwargs["message"].split("YOU ARE ")[1].split(".")[0].strip()
         if member_name == "Hypatia":
@@ -1555,11 +1583,13 @@ async def test_partial_failure_still_synthesizes_over_active_turns():
         patch.object(ArtifactService, "update_artifact_content", new=_artifact_update_mock()),
         patch.object(ArtifactService, "update_artifact_state", new=_artifact_update_mock()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_mock_llm_service(casting, ["synth"]),
         ),
-        patch("framework.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch("agentflow_core.first_party.model_council.tool.build_synthesis_prompt", new=_capture_synthesis_prompt),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(question="Should we ship?", council_size=2, rounds=1)
 
@@ -1576,7 +1606,7 @@ async def test_partial_failure_still_synthesizes_over_active_turns():
 
 async def test_personas_helpers():
     """Pure-logic sanity check on the personas module."""
-    from framework.first_party.model_council.personas import (
+    from agentflow_core.first_party.model_council.personas import (
         COUNCIL_ROSTER,
         DELIBERATION_STYLE_GUIDANCE,
         DELIBERATION_STYLES,
@@ -1584,7 +1614,7 @@ async def test_personas_helpers():
         ROUND_MIDDLE_STATUS,
         ROUND_OPENING_STATUS,
     )
-    from framework.first_party.model_council.tool import _round_status
+    from agentflow_core.first_party.model_council.tool import _round_status
 
     assert len(COUNCIL_ROSTER) >= 5
     assert len(set(COUNCIL_ROSTER)) == len(COUNCIL_ROSTER), "roster must have no duplicates"
@@ -1622,8 +1652,8 @@ async def test_personas_helpers():
 )
 async def test_round_status_picks_three_way_flavor(round_num, total_rounds, expected_name):
     """Middle rounds get their own status line — they must not collapse to the opening line."""
-    from framework.first_party.model_council import personas as _model_council_personas
-    from framework.first_party.model_council.tool import _round_status
+    from agentflow_core.first_party.model_council import personas as _model_council_personas
+    from agentflow_core.first_party.model_council.tool import _round_status
 
     expected = getattr(_model_council_personas, expected_name)
     assert _round_status(round_num, total_rounds) == expected
@@ -1636,7 +1666,7 @@ async def test_model_council_does_not_declare_decorator_progress_phrases():
     a filler rotation. The unified emit pathway and the per-tool yields are
     mutually exclusive — see ``.cursor/rules/08-status-progress.mdc`` "When NOT to use it".
     """
-    from framework.first_party.model_council.tool import model_council
+    from agentflow_core.first_party.model_council.tool import model_council
 
     tool_instance = model_council.get()
     assert tool_instance.progress_updates == (), (
@@ -1679,7 +1709,7 @@ async def _run_vote(ballots: dict[str, Any], **overrides: Any) -> tuple[list[dic
         return _make_artifact(content=dict(content))
 
     async def _debater_events(self, **kwargs):  # noqa: ARG001
-        from framework.models.executable import Event, EventMetadata, EventType
+        from agentflow_core.models.executable import Event, EventMetadata, EventType
 
         yield Event(
             type=EventType.END,
@@ -1694,10 +1724,12 @@ async def _run_vote(ballots: dict[str, Any], **overrides: Any) -> tuple[list[dic
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
         patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch(
-            "framework.first_party.model_council.tool.ServiceRegistry.get",
+            "agentflow_core.first_party.model_council.tool.ServiceRegistry.get",
             return_value=_vote_llm_service(casting, ballots),
         ),
-        patch("agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events),
+        patch(
+            "agentflow_core.bundled.agents.model_council_agent.ModelCouncilAgent.execute_as_tool", new=_debater_events
+        ),
     ):
         results = await _run_tool(
             question="Ship it?",

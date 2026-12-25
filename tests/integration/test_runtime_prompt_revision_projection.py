@@ -5,11 +5,11 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.database.base import DatabaseConfig
-from framework.database.migration_models import PromptBlock
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptStore
-from framework.prompts import db_blocks
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.migration_models import PromptBlock
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.prompts import db_blocks
 
 
 async def test_runtime_prompt_reads_omit_history_preserving_current_body(

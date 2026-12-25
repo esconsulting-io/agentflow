@@ -20,8 +20,8 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.migration_models import OAuthFlowState
-from framework.database.queue_claim import skip_locked_claim
+from agentflow_core.database.migration_models import OAuthFlowState
+from agentflow_core.database.queue_claim import skip_locked_claim
 
 FlowKind = Literal["slack_install", "slack_user_link", "mcp_server", "connection"]
 FlowStatus = Literal["pending", "completed", "failed"]

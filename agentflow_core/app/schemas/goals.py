@@ -8,11 +8,11 @@ from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     ConversationMarkerData,
     ConversationMarkerKind,
 )
-from framework.database.goal_vocabulary import (
+from agentflow_core.database.goal_vocabulary import (
     GoalActorType,
     GoalCheckpointOutcome,
     GoalContinuationStatus,
@@ -22,8 +22,8 @@ from framework.database.goal_vocabulary import (
     GoalEvidenceSourceType,
     GoalRunStatus,
 )
-from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
-from framework.goals.models import (
+from agentflow_core.goals.metadata import GOAL_JOURNAL_METADATA_KEY
+from agentflow_core.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
     GOAL_ACTIVE_STATUSES,
     GOAL_CHECKPOINT_OUTCOMES,
@@ -40,9 +40,9 @@ from framework.goals.models import (
     StrictBool,
     StrictPositiveInt,
 )
-from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
-from framework.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.goals.outbound_actions import GoalAutonomy, goal_autonomy
+from agentflow_core.utils.datetime_utils import as_utc_aware, iso_or_none, seconds_between
+from agentflow_core.utils.validation import is_unpadded_str
 
 _MISSING = object()
 _VALIDATION_CONVERSATION_ID = "conversation_validation"

@@ -16,28 +16,28 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from framework.citations.egress import expand_visible_citation_parts
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import (
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     TRACE_PHASE_PART_TYPES,
     ConversationPartData,
 )
-from framework.database.connection import get_database
-from framework.request_snapshots.llm_request_snapshot_service import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.request_snapshots.llm_request_snapshot_service import (
     get_request_snapshot,
     get_request_snapshot_metadata,
     get_request_snapshots_by_usage_event_keys,
 )
-from framework.streaming.artifact_draft_projection import (
+from agentflow_core.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     public_request_snapshot_payload,
     withhold_drafts_from_parts,
 )
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

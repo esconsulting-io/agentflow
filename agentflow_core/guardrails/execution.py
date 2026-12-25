@@ -8,24 +8,27 @@ import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
-from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
-from framework.context.tool_context import get_auth_principal
-from framework.database.agent_assignment_store import ActiveGuardrailRow, AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import (
+from agentflow_core.config.settings import (
+    DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT,
+    DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
+)
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.agent_assignment_store import ActiveGuardrailRow, AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import (
     RuntimeResourceDecision,
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
-from framework.guardrails import evaluation_store
-from framework.guardrails.config import validate_guardrail_config
-from framework.guardrails.constants import (
+from agentflow_core.guardrails import evaluation_store
+from agentflow_core.guardrails.config import validate_guardrail_config
+from agentflow_core.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
     GUARDRAIL_CLEAR_STATE,
     GuardrailEvaluationStatus,
 )
-from framework.guardrails.definition import (
+from agentflow_core.guardrails.definition import (
     GUARDRAIL_CADENCES,
     GUARDRAIL_EVALUATOR_TYPES,
     GUARDRAIL_EXECUTION_MODES,
@@ -38,14 +41,17 @@ from framework.guardrails.definition import (
     is_custom_guardrail_slug,
     validate_guardrail_evaluator_settings,
 )
-from framework.guardrails.definitions import get_guardrail_definition
-from framework.guardrails.llm_evaluator import evaluate_guardrail_policies
-from framework.guardrails.review import build_guardrail_evaluation_record
-from framework.guardrails.validation import validate_guardrail_check_every_n_messages, validate_guardrail_on_violation
-from framework.observability.metrics import safe_increment
+from agentflow_core.guardrails.definitions import get_guardrail_definition
+from agentflow_core.guardrails.llm_evaluator import evaluate_guardrail_policies
+from agentflow_core.guardrails.review import build_guardrail_evaluation_record
+from agentflow_core.guardrails.validation import (
+    validate_guardrail_check_every_n_messages,
+    validate_guardrail_on_violation,
+)
+from agentflow_core.observability.metrics import safe_increment
 
 if TYPE_CHECKING:
-    from framework.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
 
 
 @dataclass(frozen=True, slots=True)

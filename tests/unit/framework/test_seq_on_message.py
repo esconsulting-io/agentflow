@@ -15,14 +15,14 @@ design safe:
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.llm.memory_config import MemoryConfig
-from framework.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.model_requests.message_seq import SEQ_KEY, message_seq, strip_seq_keys
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.agent_chat import model_turn_inputs
 
 

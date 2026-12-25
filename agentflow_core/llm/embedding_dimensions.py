@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from types import MappingProxyType
 
-from framework.llm.platform_models import platform_models
+from agentflow_core.llm.platform_models import platform_models
 
 # Width of ``kb_documents.embedding`` and ``memories.content_embedding``. A model that accepts a ``dimensions``
 # request parameter is asked for exactly this width; a narrower native vector is zero-extended to it, which leaves

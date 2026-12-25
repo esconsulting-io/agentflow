@@ -24,12 +24,12 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
-from app.asgi import app
-from app.middleware.auth import get_current_user
-from framework.database.connection import get_async_session
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 
 with migration_imports():
     from agentflow_core.migrations import kb_cache_fingerprint_v1

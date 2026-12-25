@@ -7,9 +7,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from app.endpoints.knowledge_bases.response_models import KnowledgeBasePreviewEvent
-from app.schemas.conversation_stream import ConversationStreamEvent
-from framework.utils.json_types import JsonObject
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBasePreviewEvent
+from agentflow_core.app.schemas.conversation_stream import ConversationStreamEvent
+from agentflow_core.utils.json_types import JsonObject
 
 
 def build_openapi_off_event_loop(app: FastAPI) -> None:

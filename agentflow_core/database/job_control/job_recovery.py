@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 

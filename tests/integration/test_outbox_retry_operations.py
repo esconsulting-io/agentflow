@@ -7,11 +7,11 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import outbox_operations as api
-from app.middleware.auth import get_current_principal
-from framework import outbox_service as outbox
-from framework.database.connection import get_async_session
+from agentflow_core import outbox_service as outbox
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import outbox_operations as api
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.database.connection import get_async_session
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -178,7 +178,7 @@ async def test_financial_receipt_exhaustion_retains_evidence_without_generic_ope
     from datetime import datetime, timezone
     import json
 
-    from framework.workers.outbox_recovery import OutboxRecoveryConflict, retry_parked_outbox
+    from agentflow_core.workers.outbox_recovery import OutboxRecoveryConflict, retry_parked_outbox
 
     principal = operator(processing_tenant)
     set_full_context_fixture(None, processing_tenant, principal.user_id, auth_principal=principal)

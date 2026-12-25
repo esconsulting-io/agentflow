@@ -1,7 +1,7 @@
 # path: tests/api/test_example.py
 from fastapi import FastAPI
 
-from app.middleware.auth import get_current_user
+from agentflow_core.app.middleware.auth import get_current_user
 
 
 async def test_route(api_client, admin_principal, app_dependency_overrides):
@@ -20,7 +20,7 @@ def _viewer_app():
 
 
 def test_built_app(principal):
-    from app.asgi import app as _unused  # noqa: F401
+    from agentflow_core.app.asgi import app as _unused  # noqa: F401
 
     app = _viewer_app()
     app.dependency_overrides[get_current_user] = lambda: principal

@@ -12,16 +12,16 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import (
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import (
     SessionFactory,
     bounded_session,
     fence_from_row,
     require_batch,
     require_tenant,
 )
-from framework.budget.recovery_role import require_recovery_role
-from framework.database.connection import get_current_tenant
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.database.connection import get_current_tenant
 
 RECLAIM_MAX_PAGES = 64
 RECLAIM_SECONDS = 5

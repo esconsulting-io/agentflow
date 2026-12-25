@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ArtifactModel,
     KnowledgeBaseModel,
     PromptBlock,
@@ -15,7 +15,7 @@ from framework.database.migration_models import (
     SkillModel,
     TenantMappingModel,
 )
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.plugins.contracts import ScopeRef
 
 
 async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequence[ScopeRef]) -> bool:

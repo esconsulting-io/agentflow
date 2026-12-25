@@ -9,83 +9,90 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_candidate_writes import (
-    AgentLabCandidateConflict,
-    AgentLabCandidateLocked,
-    commit_candidate_change,
-)
-from app.agent_lab.agent_lab_reads import (
-    get_agent_lab_run_states,
-    is_agent_lab_candidate,
-    load_agent_lab_candidate_data,
-)
-from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.conversation_title_generation import generate_title_background, log_title_generation_error
-from app.endpoints.agent_lab_models import (
-    AGENT_LAB_PROMPT_MAX_CHARS,
-    AGENT_LAB_SESSION_MESSAGE_PART_LIMIT,
-    AgentLabCreatedAgent,
-    AgentLabSeedAudit,
-)
-from app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
-from app.endpoints.agent_lab_seed import (
-    AgentLabSeed,
-    AgentLabSeedRequest,
-    agent_runtime_values,
-)
-from app.endpoints.attachments import AttachmentFileMetadataResponse
-from app.endpoints.shared import AgentRuntimeOverrides, _validate_attachment_id_list
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_lab.conversations import (
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_EXPERIMENT_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     is_agent_lab_session_conversation,
 )
-from framework.agent_lab.tool_behavior import stored_tool_behavior
-from framework.agents.conversation_system_prompts import get_system_prompt_uses
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database import conversation_title_store
-from framework.database.agent_lab_rows import list_lab_created_agents
-from framework.database.base import (
+from agentflow_core.agent_lab.tool_behavior import stored_tool_behavior
+from agentflow_core.agents.conversation_system_prompts import get_system_prompt_uses
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_candidate_writes import (
+    AgentLabCandidateConflict,
+    AgentLabCandidateLocked,
+    commit_candidate_change,
+)
+from agentflow_core.app.agent_lab.agent_lab_reads import (
+    get_agent_lab_run_states,
+    is_agent_lab_candidate,
+    load_agent_lab_candidate_data,
+)
+from agentflow_core.app.agent_lab_sessions import (
+    AgentLabExperimentCandidate,
+    AgentLabStoredCandidate,
+    AgentLabStoredMessageResponse,
+)
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.conversation_title_generation import (
+    generate_title_background,
+    log_title_generation_error,
+)
+from agentflow_core.app.endpoints.agent_lab_models import (
+    AGENT_LAB_PROMPT_MAX_CHARS,
+    AGENT_LAB_SESSION_MESSAGE_PART_LIMIT,
+    AgentLabCreatedAgent,
+    AgentLabSeedAudit,
+)
+from agentflow_core.app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
+from agentflow_core.app.endpoints.agent_lab_seed import (
+    AgentLabSeed,
+    AgentLabSeedRequest,
+    agent_runtime_values,
+)
+from agentflow_core.app.endpoints.attachments import AttachmentFileMetadataResponse
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides, _validate_attachment_id_list
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database import conversation_title_store
+from agentflow_core.database.agent_lab_rows import list_lab_created_agents
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     ConversationData,
     ConversationGrantAccessLevel,
     ConversationRunStatus,
 )
-from framework.database.connection import tenant_session_scope
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
-from framework.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
-from framework.evals.tool_behavior import ToolBehavior
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
+from agentflow_core.evals.tool_behavior import ToolBehavior
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabProposal,
 )
-from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.legacy_paging import DeprecatedOffset
-from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
-from framework.security.redaction import redact_text
-from framework.tool_catalog import SYSTEM_TOOL_SOURCE
-from framework.tools.argument_locks import configured_locked_arguments
-from framework.tools.registry import tool_registry
-from framework.tools.tool_service import tool_runtime_from_data
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.display_name import resolve_agent_display_name
-from framework.utils.icon_resolver import get_icon_metadata
-from framework.utils.validation import require_exact_str
-from framework.workers.agent_lab_recommendations import agent_lab_auto_state
+from agentflow_core.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.models.legacy_paging import DeprecatedOffset
+from agentflow_core.models.system_prompt_provenance import SystemPromptUse
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tool_catalog import SYSTEM_TOOL_SOURCE
+from agentflow_core.tools.argument_locks import configured_locked_arguments
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool_service import tool_runtime_from_data
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.display_name import resolve_agent_display_name
+from agentflow_core.utils.icon_resolver import get_icon_metadata
+from agentflow_core.utils.validation import require_exact_str
+from agentflow_core.workers.agent_lab_recommendations import agent_lab_auto_state
 
 logger = get_logger()
 

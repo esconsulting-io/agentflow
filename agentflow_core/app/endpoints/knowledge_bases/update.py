@@ -6,17 +6,21 @@ from urllib.parse import urlparse
 from fastapi import Depends, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import (
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import (
     KnowledgeBaseNotFound,
     knowledge_base_scope_write_errors,
     require_knowledge_base_admin,
 )
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.list_get import knowledge_base_detail
-from app.endpoints.knowledge_bases.processors import (
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.knowledge_bases.list_get import knowledge_base_detail
+from agentflow_core.app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
     MAX_KB_CRAWL_DEPTH,
@@ -24,34 +28,33 @@ from app.endpoints.knowledge_bases.processors import (
     MIN_KB_CHUNK_SIZE,
     validate_kb_animation_type,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
-from app.endpoints.shared import invalidate_tenant_runtime_caches
-from app.middleware.auth import get_current_user
-from framework.agent_tool_requirements import RequiredToolError
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.citations.document_source import FILE_SOURCE_TYPES
-from framework.database.connection import get_database
-from framework.document_parsing.image_text_policy import ImageTextConfig
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge import kb_registry
-from framework.knowledge.icon_contract import validate_kb_icon
-from framework.knowledge.index_state import reindex_required_change
-from framework.knowledge.kb_config import TextSearchConfiguration
-from framework.knowledge.kb_persistence import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from agentflow_core.app.endpoints.shared import invalidate_tenant_runtime_caches
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.citations.document_source import FILE_SOURCE_TYPES
+from agentflow_core.database.connection import get_database
+from agentflow_core.document_parsing.image_text_policy import ImageTextConfig
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.icon_contract import validate_kb_icon
+from agentflow_core.knowledge.index_state import reindex_required_change
+from agentflow_core.knowledge.kb_config import TextSearchConfiguration
+from agentflow_core.knowledge.kb_persistence import (
     KnowledgeBaseChanged,
     build_kb_config_dict,
     config_changes,
     update_knowledge_base_row,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge_errors import KnowledgeBaseQuarantinedError
-from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.validation import is_exact_str
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge_errors import KnowledgeBaseQuarantinedError
+from agentflow_core.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.validation import is_exact_str
 
 
 def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:

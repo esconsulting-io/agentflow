@@ -1,4 +1,4 @@
-# path: framework/workers/example_worker.py
+# path: agentflow_core/workers/example_worker.py
 import asyncio
 
 

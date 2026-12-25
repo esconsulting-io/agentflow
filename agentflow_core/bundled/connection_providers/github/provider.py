@@ -16,15 +16,15 @@ Operator settings, required when the provider is enabled: ``CONNECTIONS_GITHUB_C
 
 from __future__ import annotations
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.provider_catalog.connections import (
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.provider_catalog.connections import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
     ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
-from framework.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
+from agentflow_core.provider_catalog.integrations import IntegrationManifest, IntegrationToolBinding
 
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_TOOL_NAMES = (

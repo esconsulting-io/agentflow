@@ -4,9 +4,9 @@ import json
 import math
 from typing import Any
 
-from config.settings import settings
-from framework.artifacts.child_drafts import artifact_draft_placeholder
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.artifacts.child_drafts import artifact_draft_placeholder
+from agentflow_core.config.settings import settings
+from agentflow_core.utils.serialization import safe_json_serialize
 
 
 class _ClientBoundedToolResult(dict):

@@ -1,8 +1,8 @@
 """Compose tenant tool discovery with the installation's agent registrations."""
 
-from framework.agents.agent_factory import AgentFactory
-from framework.tools.registry import tool_registry
-from framework.tools.tenant_registry import TenantToolRegistry, TenantToolState
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tenant_registry import TenantToolRegistry, TenantToolState
 
 
 def create_tenant_tool_state() -> TenantToolState:

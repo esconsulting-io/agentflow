@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.bounded_transaction import TimeoutProfile, statement_lock_wait
+from agentflow_core.database.bounded_transaction import TimeoutProfile, statement_lock_wait
 
 
 def test_every_profile_has_distinct_bounds() -> None:

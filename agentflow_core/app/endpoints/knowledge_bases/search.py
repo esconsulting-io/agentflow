@@ -2,32 +2,32 @@ import asyncio
 
 from fastapi import Depends, Request, status
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     resolve_history_for_rewrite,
     selected_knowledge_base_operation_scope,
 )
-from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
-from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
-from app.middleware.auth import get_current_user
-from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.database.connection import get_async_session
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.internals.timeout_utils import TimeoutConfig
-from framework.knowledge.kb_catalog_reads import readable_kb_records
-from framework.knowledge.kb_lookup import resolve_knowledge_base_record
-from framework.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
-from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
-from framework.knowledge_errors import SearchError
-from framework.plugins.budget_context import budget_context_scope
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
+from agentflow_core.app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
+from agentflow_core.config.settings import DEFAULT_CONCURRENCY_LIMIT
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.internals.timeout_utils import TimeoutConfig
+from agentflow_core.knowledge.kb_catalog_reads import readable_kb_records
+from agentflow_core.knowledge.kb_lookup import resolve_knowledge_base_record
+from agentflow_core.knowledge.multi_kb_search import search_knowledge_bases, search_multiple_kbs
+from agentflow_core.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
+from agentflow_core.knowledge_errors import SearchError
+from agentflow_core.plugins.budget_context import budget_context_scope
+from agentflow_core.utils.async_tasks import bounded_gather
 
 
 def _search_invalid(exc: TypeError | ValueError) -> ApiError:

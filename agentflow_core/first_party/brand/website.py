@@ -35,18 +35,18 @@ from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field
 import tinycss2
 
-from framework.context.tool_context import get_tenant_id
-from framework.context.usage import LLMUsageContext
-from framework.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
-from framework.integrations import web_search_client
-from framework.llm import tenant_resolution
-from framework.llm.litellm_service import get_llm_service
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.model_requests.response_formats import strict_json_schema
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.security.redaction import exception_log_data
-from framework.security.url_safety import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.first_party.brand.structured_data import extract_semantic_metadata, registered_domain_parts
+from agentflow_core.integrations import web_search_client
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.litellm_service import get_llm_service
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.security.url_safety import (
     URL_MAX_REDIRECTS,
     URL_MAX_RESPONSE_BYTES,
     PublicNetworkResolver,
@@ -54,8 +54,8 @@ from framework.security.url_safety import (
     assert_url_fetch_allowed,
     fetch_text_with_safe_redirects,
 )
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.http_client import create_http_session
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.http_client import create_http_session
 
 logger = get_logger()
 BRAND_PROFILE_MAX_TOKENS = 4096

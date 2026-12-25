@@ -6,37 +6,37 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_promotions import load_promotion_evidence
-from app.api_errors import ApiError
-from app.authorization import AGENT_AUTHOR, authorize
-from app.endpoints import agent_lab_session_state, evals
-from app.endpoints.agent_assignment_routes import load_configurable_agent_config
-from app.endpoints.agent_lab_evaluations import LabEvaluationRequest
-from app.endpoints.execution_principal import get_execution_principal
-from app.middleware.auth import get_current_principal
-from framework.agents.agent_lab_source_changes import get_source_change
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.database.base import ConversationData
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.evaluation_lab import AgentLabPromotionEvidence
-from framework.evals.judge_contract import capture_judge_contract
-from framework.evals.regression import (
+from agentflow_core.agents.agent_lab_source_changes import get_source_change
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_promotions import load_promotion_evidence
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize
+from agentflow_core.app.endpoints import agent_lab_session_state, evals
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent_config
+from agentflow_core.app.endpoints.agent_lab_evaluations import LabEvaluationRequest
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.evaluation_lab import AgentLabPromotionEvidence
+from agentflow_core.evals.judge_contract import capture_judge_contract
+from agentflow_core.evals.regression import (
     IncomparableRuns,
     ProductRunReceipt,
     product_question_references,
     product_scoring_receipt,
 )
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_records import latest_promotion_evaluation_run_id
-from framework.evals.run_requests import EvaluationJudgeCreateRequest
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentConfig
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_records import latest_promotion_evaluation_run_id
+from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.evaluation_configuration import EvaluationAgentConfiguration
 
 router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab evaluations"])
 

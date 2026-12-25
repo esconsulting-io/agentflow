@@ -14,28 +14,33 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, JsonValue
 
-from app.api_errors import api_error_responses
-from app.endpoints.agent_assignment_routes import AgentIdPath, read_assigned
-from app.endpoints.agents import SUB_AGENT_ASSIGNMENTS, AgentSummary, ResolvedLLMConfig, tenant_model_policy
-from app.endpoints.artifact_types import (
+from agentflow_core.app.api_errors import api_error_responses
+from agentflow_core.app.endpoints.agent_assignment_routes import AgentIdPath, read_assigned
+from agentflow_core.app.endpoints.agents import (
+    SUB_AGENT_ASSIGNMENTS,
+    AgentSummary,
+    ResolvedLLMConfig,
+    tenant_model_policy,
+)
+from agentflow_core.app.endpoints.artifact_types import (
     ARTIFACT_TYPE_ASSIGNMENTS,
     ARTIFACT_TYPE_LIST_LIMIT,
     ArtifactTypeSummary,
     _load_summaries as load_artifact_type_summaries,
 )
-from app.endpoints.knowledge_bases.list_get import read_knowledge_base_page
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
-from app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENTS
-from app.endpoints.manifests import ApprovalMode, manifest_approval
-from app.endpoints.prompts import PromptReader, _load_agent_prompt_blocks, render_agent_request
-from app.endpoints.shared import AgentPromptBlocksResponse, SystemPromptPreviewRequest, get_agent_by_id
-from app.endpoints.skills import (
+from agentflow_core.app.endpoints.knowledge_bases.list_get import read_knowledge_base_page
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
+from agentflow_core.app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENTS
+from agentflow_core.app.endpoints.manifests import ApprovalMode, manifest_approval
+from agentflow_core.app.endpoints.prompts import PromptReader, _load_agent_prompt_blocks, render_agent_request
+from agentflow_core.app.endpoints.shared import AgentPromptBlocksResponse, SystemPromptPreviewRequest, get_agent_by_id
+from agentflow_core.app.endpoints.skills import (
     SKILL_ASSIGNMENTS,
     SKILL_LIST_LIMIT,
     SkillSummary,
     _load_summaries as load_skill_summaries,
 )
-from app.endpoints.tools import (
+from agentflow_core.app.endpoints.tools import (
     TOOL_ASSIGNMENTS,
     TOOL_LIST_LIMIT,
     AgentToolSummary,
@@ -43,27 +48,27 @@ from app.endpoints.tools import (
     ToolSummary,
     _load_summaries as load_tool_summaries,
 )
-from app.middleware.auth import security
-from framework.catalog.agent_catalog_service import agent_metadata_read_session
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.system_context import PromptPart
-from framework.context.tool_context import get_runtime_resources
-from framework.database.connection import get_database
-from framework.database.session import DbRow
-from framework.execution.scoped_runtime import merge_runtime_effective_settings
-from framework.execution_contract import ExecutionType
-from framework.identity.authorization import principal_can_author_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import get_model_spec, sort_model_ids_for_display
-from framework.llm.reasoning import supported_reasoning_efforts_payload
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import get_available_chat_model_ids
-from framework.models.agent_models import AgentConfig
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.catalog import PromptBlockCatalogItem
-from framework.settings.run_preferences import load_user_settings
-from framework.tenant_models.tenant_llm_service import resolved_agent_llm_config
-from framework.utils.json_types import JsonObject
+from agentflow_core.app.middleware.auth import security
+from agentflow_core.catalog.agent_catalog_service import agent_metadata_read_session
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.system_context import PromptPart
+from agentflow_core.context.tool_context import get_runtime_resources
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbRow
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_settings
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.authorization import principal_can_author_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import get_model_spec, sort_model_ids_for_display
+from agentflow_core.llm.reasoning import supported_reasoning_efforts_payload
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import get_available_chat_model_ids
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.catalog import PromptBlockCatalogItem
+from agentflow_core.settings.run_preferences import load_user_settings
+from agentflow_core.tenant_models.tenant_llm_service import resolved_agent_llm_config
+from agentflow_core.utils.json_types import JsonObject
 
 router = APIRouter(tags=["agents"])
 

@@ -2,9 +2,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from framework.context.entity_resolvers import build_unresolved_ref
-from framework.database.base import ArtifactData
-from framework.mention_resolvers import agentflow_output
+from agentflow_core.context.entity_resolvers import build_unresolved_ref
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.mention_resolvers import agentflow_output
 
 
 @pytest.fixture(autouse=True)

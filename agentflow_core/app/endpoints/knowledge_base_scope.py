@@ -6,25 +6,25 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope
-from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.endpoints.shared import logger
-from framework.context.tool_context import set_knowledge_base_scope
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.access_policy import can_read_knowledge_base
-from framework.knowledge.kb_catalog_reads import active_kb_scope_rows
-from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
-from framework.plugins.knowledge_scope import owner_scope_from_columns
-from framework.utils.db_session import session_scope
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
+from agentflow_core.app.endpoints.knowledge_bases.authorization import resolve_knowledge_base_scope
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_user_principal
+from agentflow_core.app.endpoints.shared import logger
+from agentflow_core.context.tool_context import set_knowledge_base_scope
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.access_policy import can_read_knowledge_base
+from agentflow_core.knowledge.kb_catalog_reads import active_kb_scope_rows
+from agentflow_core.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
+from agentflow_core.plugins.knowledge_scope import owner_scope_from_columns
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.session import DbSession
+    from agentflow_core.database.session import DbSession
 
 _PRIVATE_KB_ADMIN_DETAIL = "Tenant admin permission required for private knowledge bases."
 

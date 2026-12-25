@@ -1,9 +1,13 @@
 """Identity-bound encryption and decoding for tenant LLM configurations."""
 
-from framework.credential_binding import secret_associated_data
-from framework.llm.providers.bedrock_access import BEDROCK_PROVIDER_ID, BedrockCredentialPayload, decode_bedrock_payload
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.encryption import EncryptionService, get_encryption_service
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.llm.providers.bedrock_access import (
+    BEDROCK_PROVIDER_ID,
+    BedrockCredentialPayload,
+    decode_bedrock_payload,
+)
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.encryption import EncryptionService, get_encryption_service
 
 logger = get_logger()
 

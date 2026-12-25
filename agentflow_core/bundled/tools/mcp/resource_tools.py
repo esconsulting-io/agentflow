@@ -6,22 +6,22 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError
-from framework.catalog.execution_guard import execution_guard
-from framework.context.tool_context import get_auth_principal
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
-from framework.mcp.server_assignment import load_assigned_mcp_server
-from framework.tools.content_trust import UNTRUSTED_EXTERNAL
-from framework.tools.mcp_runtime import (
+from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError
+from agentflow_core.catalog.execution_guard import execution_guard
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.mcp.client import McpResourceListKind, McpResourcePage, validate_mcp_resource_uri
+from agentflow_core.mcp.server_assignment import load_assigned_mcp_server
+from agentflow_core.tools.content_trust import UNTRUSTED_EXTERNAL
+from agentflow_core.tools.mcp_runtime import (
     MCP_REQUEST_FAILURES,
     mark_mcp_request_success,
     mcp_request_tool_error,
     request_mcp_server,
 )
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 MAX_SERVER_NAME_CHARS = 128
 MAX_RESOURCE_URI_CHARS = 2048

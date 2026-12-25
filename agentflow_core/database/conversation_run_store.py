@@ -12,26 +12,26 @@ from sqlalchemy import Select, desc, exists, func, or_, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._postgresql_helpers import RECOVERABLE_FOREGROUND_STEP_SQL, _escape_like_pattern
-from framework.database.base import (
+from agentflow_core.database._postgresql_helpers import RECOVERABLE_FOREGROUND_STEP_SQL, _escape_like_pattern
+from agentflow_core.database.base import (
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ConversationRunData,
     ConversationRunStatus,
     GoalBackgroundTurnCountsData,
 )
-from framework.database.child_notice_receipts import consume_receipts_in_session
-from framework.database.conversation_pages import ConversationPagePosition
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import ConversationPart, ConversationRun
-from framework.database.queue_claim import skip_locked_claim
-from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.child_notice_receipts import consume_receipts_in_session
+from agentflow_core.database.conversation_pages import ConversationPagePosition
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.legacy_offset import with_legacy_offset
+from agentflow_core.database.migration_models import ConversationPart, ConversationRun
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.execution_contract import EXECUTION_REQUEST_PART_TYPES, PENDING_EXECUTION_STATUSES
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 async def list_all_conversation_runs(

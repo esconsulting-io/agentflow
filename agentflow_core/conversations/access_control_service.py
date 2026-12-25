@@ -4,9 +4,9 @@ Access control service for resource authorization.
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.conversation_access import verify_attachment_upload_access, verify_conversation_access
-from framework.database.base import ConversationGrantAccessLevel
-from framework.domain_errors import DomainOperationError
+from agentflow_core.conversation_access import verify_attachment_upload_access, verify_conversation_access
+from agentflow_core.database.base import ConversationGrantAccessLevel
+from agentflow_core.domain_errors import DomainOperationError
 
 
 class ConversationAccessDenied(DomainOperationError):

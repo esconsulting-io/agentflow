@@ -19,20 +19,20 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service as execution_endpoint
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import execution as execution_routes, shared as shared_endpoint
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from framework.agents.conversation_memory import HistoryBudgetExceeded
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.cancellation import OperationCancelled
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_store import ConversationStore
-from framework.execution import root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agents.conversation_memory import HistoryBudgetExceeded
+from agentflow_core.app import agent_start_service as execution_endpoint
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import execution as execution_routes, shared as shared_endpoint
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.execution import root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -54,7 +54,7 @@ async def chat(processing_tenant, monkeypatch):
         previous_registry = None
     shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
     db = await get_database()
-    from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+    from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
     from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "OPENROUTER_API_KEY")
@@ -105,7 +105,7 @@ def _fail_last_pre_handoff_step(monkeypatch, failure: BaseException) -> None:
     async def fail(**_kwargs):
         raise failure
 
-    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", fail)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails", fail)
 
 
 async def _post(client, agent_id: str, conversation_id: str, message_id: str, *, stream: bool) -> httpx.Response:
@@ -222,7 +222,7 @@ async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, mo
 
 @pytest.mark.parametrize("origin_type", [None, "goal_progress"])
 async def test_conversation_stop_reaches_older_wait_beyond_first_page(chat, monkeypatch, origin_type):
-    from app.endpoints import cancellation
+    from agentflow_core.app.endpoints import cancellation
 
     _, _, conversation_id = chat
     async with get_async_session() as session, session.begin():
@@ -283,7 +283,7 @@ async def test_postgres_admission_rejects_concurrent_input_without_the_redis_pre
         pass
 
     monkeypatch.setattr(execution_endpoint, "accept_chat_turn", accept_together)
-    monkeypatch.setattr("app.agent_chat_execution.guard_conversation_turn_serialization", skip_preflight)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.guard_conversation_turn_serialization", skip_preflight)
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
     message_ids = [f"up_{uuid.uuid4().hex[:12]}" for _ in range(2)]

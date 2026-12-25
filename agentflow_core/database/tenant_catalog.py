@@ -8,7 +8,7 @@ from typing import Any
 
 from psycopg import sql
 
-from framework.database_endpoint import validate_tenant_name
+from agentflow_core.database_endpoint import validate_tenant_name
 
 CATALOG_MARKER = "[agentflow-catalog:"
 _HEADER = "[agentflow-catalog:v1]\n"

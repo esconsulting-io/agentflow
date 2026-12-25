@@ -7,10 +7,10 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.database.outbox_contract import TerminalOutboxError
-from framework.observability.enhanced_logger import get_logger
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.utils.sql_identifiers import require_sql_identifiers
+from agentflow_core.database.outbox_contract import TerminalOutboxError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.utils.sql_identifiers import require_sql_identifiers
 
 logger = get_logger()
 

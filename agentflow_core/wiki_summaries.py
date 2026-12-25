@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     WikiDirectorySummaryData,
     WikiPageSummaryData,
 )
-from framework.database.connection import get_database
-from framework.database.wiki_store import WikiStore
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.wiki_store import WikiStore
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
 
 
 def validate_wiki_list_limit(limit: object) -> int:

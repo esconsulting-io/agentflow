@@ -9,21 +9,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api_errors import ApiError
-from app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
-from app.mcp_server.delegation import end_upstream_session
-from app.middleware.auth import get_current_user
-from config.agent_mcp_login import accepts_unrecorded_login_issuer, agent_mcp_login_issuer
-from config.settings import settings
-from framework.agent_mcp.contract import (
+from agentflow_core.agent_mcp.contract import (
     AGENT_MCP_TOOL_NAMES,
     AgentMcpToolName,
     agent_mcp_resource_url,
     default_server_name,
 )
-from framework.agent_mcp.exposure_service import (
+from agentflow_core.agent_mcp.exposure_service import (
     AgentMcpExposure,
     AgentMcpExposureView,
     delete_agent_mcp_exposure,
@@ -32,13 +24,21 @@ from framework.agent_mcp.exposure_service import (
     validate_enabled_tools,
     validate_server_name,
 )
-from framework.agent_mcp.grant_service import GrantOwner, list_user_connected_apps, revoke_user_connected_app
-from framework.database.admin_audit_store import record_audit_event
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.utils.principal_ref import normalize_issuer
-from framework.utils.validation import is_exact_str
+from agentflow_core.agent_mcp.grant_service import GrantOwner, list_user_connected_apps, revoke_user_connected_app
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import AGENT_RESOURCE_ADMIN, HUMAN_USER, authorize
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from agentflow_core.app.mcp_server.delegation import end_upstream_session
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.agent_mcp_login import accepts_unrecorded_login_issuer, agent_mcp_login_issuer
+from agentflow_core.config.settings import settings
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from agentflow_core.utils.principal_ref import normalize_issuer
+from agentflow_core.utils.validation import is_exact_str
 
 _ADMIN_MESSAGE = "Tenant admin permission required for agent changes."
 

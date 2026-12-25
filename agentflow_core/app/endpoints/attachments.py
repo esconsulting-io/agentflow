@@ -18,27 +18,26 @@ from fastapi.params import Form as FormParam
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
-from app.agent_catalog import get_active_agent_catalog_entry
-from app.api_errors import ApiError
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.conversation_access import require_attachment_upload_access, require_conversation_access
-from app.endpoints.attachment_access import (
+from agentflow_core.app.agent_catalog import get_active_agent_catalog_entry
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.conversation_access import require_attachment_upload_access, require_conversation_access
+from agentflow_core.app.endpoints.attachment_access import (
     attachment_deletable_by,
     get_attachment_read_principal,
     get_authorized_attachment_metadata,
     get_deletable_attachment_metadata,
     require_attachment_access_via_artifact,
 )
-from app.endpoints.document_viewer import DocumentViewerResponse, get_attachment_document_view
-from app.endpoints.download_headers import download_headers, download_responses
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
-from app.middleware.auth import get_current_user
-from config.settings import settings
-from framework.artifacts.attachment_formats import attachment_source_tags
-from framework.attachments import (
+from agentflow_core.app.endpoints.document_viewer import DocumentViewerResponse, get_attachment_document_view
+from agentflow_core.app.endpoints.download_headers import download_headers, download_responses
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.shared import MessageResponse, get_agent_by_id, require_conversation_agent_scope
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.artifacts.attachment_formats import attachment_source_tags
+from agentflow_core.attachments import (
     MAX_ATTACHMENT_FILE_SIZE_BYTES,
     AttachmentProcessingStatus,
     attachment_policy_payload,
@@ -49,19 +48,20 @@ from framework.attachments import (
     ingest_file,
     search_attachment_files,
 )
-from framework.attachments.ingestion import attachment_temp_path
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.attachment_store import AttachmentStore
-from framework.database.connection import get_database
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import principal_is_chat_only
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.image_formats import VISION_FILE_TYPES
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.models.enums import FileType
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.s3_service import get_s3_service
+from agentflow_core.attachments.ingestion import attachment_temp_path
+from agentflow_core.config.settings import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import principal_is_chat_only
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.image_formats import VISION_FILE_TYPES
+from agentflow_core.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from agentflow_core.models.enums import FileType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.s3_service import get_s3_service
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")

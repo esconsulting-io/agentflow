@@ -14,15 +14,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
-from app.api_errors import ApiError
-from app.middleware.auth import get_current_user
-from framework.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-from framework.goals.feature_policy import is_goal_feature_enabled
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_model_policy
+from agentflow_core.goals.feature_policy import is_goal_feature_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ReasoningCapabilities,
     get_model_catalog_ids,
@@ -34,17 +34,17 @@ from framework.llm.model_registry import (
     sort_model_ids_for_display,
     supports_vision,
 )
-from framework.llm.provider_model_access import ProviderModelAccess
-from framework.llm.reasoning import (
+from agentflow_core.llm.provider_model_access import ProviderModelAccess
+from agentflow_core.llm.reasoning import (
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.llm.tenant_model_access import resolve_scope_provider_access
-from framework.llm.tenant_resolution import get_available_chat_model_ids
-from framework.observability.enhanced_logger import get_logger
-from framework.tenant_models.model_settings import resolve_model_access_availability
-from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.llm.tenant_model_access import resolve_scope_provider_access
+from agentflow_core.llm.tenant_resolution import get_available_chat_model_ids
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
 
 logger = get_logger()
 

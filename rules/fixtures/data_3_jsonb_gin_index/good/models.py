@@ -1,4 +1,4 @@
-# path: framework/database/migration_models.py
+# path: agentflow_core/database/migration_models.py
 from sqlalchemy import Column, Index, Text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import TSVECTOR

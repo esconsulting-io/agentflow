@@ -15,17 +15,17 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Security
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import agent_lab_sessions
-from app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations import root_turn
-from app.conversations.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
-from app.conversations.timeline_service import is_visible_feedback_assistant_part
-from app.endpoints.artifact_response import ArtifactResponse, artifacts_to_responses
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
-from app.endpoints.conversation_cursor import (
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_catalog import get_active_agent_catalog_entry, require_main_agent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations import root_turn
+from agentflow_core.app.conversations.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
+from agentflow_core.app.conversations.timeline_service import is_visible_feedback_assistant_part
+from agentflow_core.app.endpoints.artifact_response import ArtifactResponse, artifacts_to_responses
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.chat_message_persistence import reserve_seq_and_persist_user_message
+from agentflow_core.app.endpoints.conversation_cursor import (
     conversation_cursor_context,
     decode_conversation_cursor,
     decode_message_seq_cursor,
@@ -33,23 +33,23 @@ from app.endpoints.conversation_cursor import (
     encode_message_seq_cursor,
     message_seq_cursor_context,
 )
-from app.endpoints.conversation_goals import router as conversation_goals_router
-from app.endpoints.conversation_inspection import router as conversation_inspection_router
-from app.endpoints.conversation_list_filters import (
+from agentflow_core.app.endpoints.conversation_goals import router as conversation_goals_router
+from agentflow_core.app.endpoints.conversation_inspection import router as conversation_inspection_router
+from agentflow_core.app.endpoints.conversation_list_filters import (
     conversation_context_ref_filter,
     validate_owner_user_id_filter,
     validate_owner_user_ids_filter,
 )
-from app.endpoints.conversation_markers import router as conversation_markers_router
-from app.endpoints.conversation_principal import (
+from agentflow_core.app.endpoints.conversation_markers import router as conversation_markers_router
+from agentflow_core.app.endpoints.conversation_principal import (
     ConversationWriter,
     _require_conversation_api_access,
     get_conversation_principal,
 )
-from app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
-from app.endpoints.conversation_runs import router as conversation_runs_router
-from app.endpoints.conversation_streams import router as conversation_streams_router
-from app.endpoints.conversation_views import (
+from agentflow_core.app.endpoints.conversation_read_scope import resolve_conversation_read_visibility
+from agentflow_core.app.endpoints.conversation_runs import router as conversation_runs_router
+from agentflow_core.app.endpoints.conversation_streams import router as conversation_streams_router
+from agentflow_core.app.endpoints.conversation_views import (
     _DATASET_CACHE_ID,
     AttentionStatusQuery,
     ConversationAccessLevelQuery,
@@ -89,16 +89,16 @@ from app.endpoints.conversation_views import (
     _timeline_approval_states,
     _to_iso,
 )
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_CONVERSATIONS_ALL_SCOPE,
     MACHINE_CONVERSATIONS_SCOPE,
     is_tenant_admin_principal,
     principal_has_scope,
     require_tenant_admin_principal,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     CALL_ID_MAX_LENGTH,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
@@ -106,18 +106,18 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
     require_conversation_agent_scope,
 )
-from app.middleware.auth import get_current_principal
-from app.schemas.conversation_stream import ConversationMetadataResponse
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.markers import iter_artifact_markers
-from framework.cancellation import cancel_call, wait_for_call_inactive
-from framework.catalog.agent_catalog_service import agent_metadata_read_session
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.conversation_info_service import get_conversation_info
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import (
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.schemas.conversation_stream import ConversationMetadataResponse
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.markers import iter_artifact_markers
+from agentflow_core.cancellation import cancel_call, wait_for_call_inactive
+from agentflow_core.catalog.agent_catalog_service import agent_metadata_read_session
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.conversation_info_service import get_conversation_info
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
     CONVERSATION_ORIGIN_TYPES,
@@ -127,38 +127,38 @@ from framework.database.base import (
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
-from framework.database.conversation_timeline_store import ConversationTimelineStore
-from framework.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable
-from framework.dataset_store import DatasetUnavailableError, resolve_dataset
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolError
-from framework.execution.request_lock import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.database.conversation_timeline_store import ConversationTimelineStore
+from agentflow_core.database.job_control.root_turn_authority import RootTurnAuthorityUnavailable
+from agentflow_core.dataset_store import DatasetUnavailableError, resolve_dataset
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.request_lock import (
     CONVERSATION_TURN_LOCK_MESSAGE,
     RequestLockUnavailable,
     try_acquire_request_lock,
 )
-from framework.execution.root_turn import RootTurnBusy
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.first_party.builtins.cached_result import read_visible_cached_tool_result
-from framework.guardrails.review import index_runs_by_message_id
-from framework.identity.display import load_principal_displays
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.llm_parameter_receipts import get_final_saved_agent_definition
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.tracing import tag_span
-from framework.security.redaction import redact_text
-from framework.streaming.artifact_draft_projection import (
+from agentflow_core.execution.root_turn import RootTurnBusy
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.first_party.builtins.cached_result import read_visible_cached_tool_result
+from agentflow_core.guardrails.review import index_runs_by_message_id
+from agentflow_core.identity.display import load_principal_displays
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.llm_parameter_receipts import get_final_saved_agent_definition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.tracing import tag_span
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.streaming.artifact_draft_projection import (
     load_artifact_privacy_context,
     withhold_drafts_from_parts,
 )
-from framework.tools.result_summarizers import cached_result_items
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.decimal_format import canonical_decimal
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.tools.result_summarizers import cached_result_items
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.decimal_format import canonical_decimal
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
 

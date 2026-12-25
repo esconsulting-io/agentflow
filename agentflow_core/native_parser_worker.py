@@ -4,6 +4,6 @@ Only the child loads the knowledge readers, which themselves use document_parsin
 """
 
 if __name__ == "__main__":
-    from framework.knowledge.parser_worker import main
+    from agentflow_core.knowledge.parser_worker import main
 
     main()

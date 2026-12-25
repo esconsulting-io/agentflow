@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from config.master_key import master_key_bytes
+from agentflow_core.config.master_key import master_key_bytes
 
 ENVIRONMENT_KEY_ID = "env-hkdf-v1"
 _ENVIRONMENT_KEY_INFO = b"agentflow:connections:secret-encryption:v1"

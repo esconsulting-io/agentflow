@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy as sa
 
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agents.agent_factory import AgentFactory
-from framework.database.connection import tenant_session_scope
-from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

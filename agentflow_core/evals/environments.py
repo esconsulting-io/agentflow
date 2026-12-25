@@ -13,9 +13,9 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from framework.exceptions import ExtensionContributionError
-from framework.integration_subject import SharedIntegrationSubject
-from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
 
 class EvalEnvironmentError(ExtensionContributionError):

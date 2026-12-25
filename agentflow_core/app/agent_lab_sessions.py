@@ -6,30 +6,30 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent_lab.agent_lab_reads import list_available_agent_lab_agent_ids
-from app.api_errors import ApiError
-from app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
-from framework.agent_lab.conversations import (
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
     is_agent_lab_session_conversation,
 )
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.catalog.evaluation_config_integrity import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent as SubAgentBase
+from agentflow_core.app.agent_lab.agent_lab_reads import list_available_agent_lab_agent_ids
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides, RecordedAgentRuntimeOverrides
+from agentflow_core.catalog.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     configuration_fingerprint,
     require_configuration_fingerprint,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.error_codes import ErrorCode
-from framework.evals.evaluation_lab import EvaluationLabSource
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.evaluation_lab import EvaluationLabSource
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides, RecordedSetup
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
 
 AGENT_LAB_EVENT_KEY = "agent_lab_event"
 AGENT_LAB_MESSAGE_EVENT = "message"

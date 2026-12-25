@@ -254,7 +254,10 @@ class ComprehensiveAPITests:
 
         if not result.success:
             print("❌ Server is not running or not accessible!")
-            print("   Please start the server with: python3 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload")
+            print(
+                "   Please start the server with: python3 -m uvicorn agentflow_core.main:app "
+                "--host 0.0.0.0 --port 8000 --reload"
+            )
             raise AssertionError()  # Test failed
         print_test("API documentation endpoint")
         result = self.client.get("/docs")

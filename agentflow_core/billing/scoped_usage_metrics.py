@@ -6,9 +6,9 @@ from typing import Literal
 
 import sqlalchemy as sa
 
-from framework.billing.scoped_usage_summary import reporting_scope_predicate
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.billing.scoped_usage_summary import reporting_scope_predicate
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.plugins.budget_context import BudgetContext
 
 # A request part contributes once to each reporting dimension. PostgreSQL can
 # populate all four groups from one scan of the authorized conversation parts.

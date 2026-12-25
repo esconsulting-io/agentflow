@@ -11,15 +11,15 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
-from framework.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
-from framework.context.prompt_text import xml_attr
-from framework.context.system_context import wrap_turn_context
-from framework.context.tool_context import get_tenant_id
-from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
-from framework.conversations.history_reads import ConversationHistoryReader, attach_child_notice_result
-from framework.database.base import (
+from agentflow_core.citations.authority import authority_from_metadata, response_source_hint, search_source_hint
+from agentflow_core.citations.keys import CITATION_CONTENT_FORMAT_KEY, CITATION_SOURCE_HINT_KEY
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
+from agentflow_core.context.prompt_text import xml_attr
+from agentflow_core.context.system_context import wrap_turn_context
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
+from agentflow_core.conversations.history_reads import ConversationHistoryReader, attach_child_notice_result
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
@@ -27,32 +27,32 @@ from framework.database.base import (
     compare_variant_index,
     split_compare_variant_root_call_id,
 )
-from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
-from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS
-from framework.execution_contract import (
+from agentflow_core.database.connection import require_canonical_tenant_session, resolved_tenant_name
+from agentflow_core.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     is_execution_request_part_type,
     is_execution_response_part_type,
 )
-from framework.llm.model_registry import get_model_spec
-from framework.mcp_result_view import mcp_result_images
-from framework.model_requests.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.system_events import SystemEventTriggerType
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.stored_tool_results import tool_result_from_storage
-from framework.tool_results.response_content import (
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.mcp_result_view import mcp_result_images
+from agentflow_core.model_requests.message_metadata import REASONING_PROVENANCE_KEY, TOOL_IMAGE_BLOCKS_KEY
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.system_events import SystemEventTriggerType
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.stored_tool_results import tool_result_from_storage
+from agentflow_core.tool_results.response_content import (
     _completed_without_output_content,
     _is_completed_without_output_marker,
     _tool_result_to_json_string_with_retrieval_source,
     format_tool_response_content,
 )
-from framework.tool_results.result_serialization import (
+from agentflow_core.tool_results.result_serialization import (
     cached_tool_result_summary,
 )
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.shared_cache import SharedCache
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.shared_cache import SharedCache
 
 logger = get_logger()
 

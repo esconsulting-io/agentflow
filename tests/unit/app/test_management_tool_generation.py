@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.tools.jsdoc_tool_parser import parse_sandbox_tools_from_source
+from agentflow_core.tools.jsdoc_tool_parser import parse_sandbox_tools_from_source
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")

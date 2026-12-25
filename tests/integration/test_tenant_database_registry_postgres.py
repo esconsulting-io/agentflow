@@ -9,11 +9,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 
-from framework.database.admission_retry import interactive_admission_retry
-from framework.database.base import DatabaseConfig
-from framework.database.errors import DatabaseBusyError
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.database.admission_retry import interactive_admission_retry
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 
 pytestmark = [
     pytest.mark.integration,
@@ -112,7 +112,7 @@ async def test_chat_recovers_one_refused_checkout_without_replaying_the_transact
         if metric == "database.admission.saturated":
             refused.set()
 
-    monkeypatch.setattr("framework.database.tenant_registry.safe_increment", observe)
+    monkeypatch.setattr("agentflow_core.database.tenant_registry.safe_increment", observe)
 
     async def chat():
         async with interactive_admission_retry("chat"), database.async_session_factory() as session:
@@ -226,8 +226,8 @@ async def test_postgres_failure_cancellation_and_shutdown_return_borrowers(manag
 async def test_real_pool_reports_checkout_and_hold_once_in_both_registry_modes(enabled, monkeypatch):
     from collections import Counter
 
-    import framework.database.connection_metrics as connection_metrics
-    import framework.database.tenant_registry as registry_module
+    import agentflow_core.database.connection_metrics as connection_metrics
+    import agentflow_core.database.tenant_registry as registry_module
 
     counts = Counter()
     timings = Counter()
@@ -312,7 +312,7 @@ async def test_effective_defaults_bound_managed_burst_and_retain_one_idle_connec
     """The production defaults admit eleven leases over a one-idle-slot, eleven-physical-slot pool."""
     from contextlib import AsyncExitStack
 
-    from framework.database.connection import parse_database_url
+    from agentflow_core.database.connection import parse_database_url
 
     for name in (
         "DB_POOL_SIZE",
@@ -356,8 +356,8 @@ async def test_database_timezone_cannot_shift_utc_naive_orm_defaults(processing_
 
     from sqlalchemy import func, select
 
-    from framework.database.connection import get_database
-    from framework.database.migration_models import Agent
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.migration_models import Agent
 
     assert processing_tenant.startswith("owned-test-")
     current = await get_database()

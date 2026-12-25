@@ -8,8 +8,8 @@ from collections.abc import Collection
 import re
 from typing import Any, Literal, cast, get_args
 
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.validation import validate_unique_string_list
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.validation import validate_unique_string_list
 
 PromptMessage = Literal["system", "user"]
 

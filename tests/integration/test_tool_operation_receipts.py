@@ -10,16 +10,16 @@ from aiohttp import web
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.batch import async_job_recovery, job_store
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.job_admission import JobMetadata
-from framework.tools.operation_receipts import operation_key
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core import conversation_part_store
+from agentflow_core.batch import async_job_recovery, job_store
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.tools.operation_receipts import operation_key
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.fast_child import create_fast_child
 from tests.integration import test_root_turn_ownership as ownership
 
@@ -154,10 +154,10 @@ async def test_crashed_once_worker_is_not_reexecuted_after_stale_recovery(
 async def test_once_receipt_covers_generator_effects_and_retains_only_evidence(processing_tenant):
     from sqlalchemy.engine import Engine
 
-    from framework.models.executable import EventType
-    from framework.tools.progress import ToolProgress
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.progress import ToolProgress
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool import Tool
 
     started, release = asyncio.Event(), asyncio.Event()
     mutations, statements = [], []
@@ -221,9 +221,9 @@ async def test_once_receipt_covers_generator_effects_and_retains_only_evidence(p
 
 
 async def test_failed_once_generator_retains_unknown_outcome_and_refuses_reentry(processing_tenant):
-    from framework.models.executable import EventType
-    from framework.tools.progress import ToolProgress
-    from framework.tools.tool import Tool
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.progress import ToolProgress
+    from agentflow_core.tools.tool import Tool
 
     effects = []
 

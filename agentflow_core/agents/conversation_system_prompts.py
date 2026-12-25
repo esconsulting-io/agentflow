@@ -15,23 +15,23 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import PromptBlockDefinition
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.proposed_assignments import proposed_setup_sha256
-from framework.execution.runtime_context import StoredSystemPrompt
-from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
-from framework.memory_policy import MemoryPolicy
-from framework.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.catalog import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.proposed_assignments import proposed_setup_sha256
+from agentflow_core.execution.runtime_context import StoredSystemPrompt
+from agentflow_core.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.system_prompt_provenance import SystemPromptProvenance, SystemPromptUse
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from agentflow_core.prompts.catalog import (
     build_prompt_block_catalog,
     default_prompt_block_ids,
     managed_system_block_names,
     project_prompt_block_ids,
 )
-from framework.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
-from framework.utils.json_types import JsonObject
+from agentflow_core.prompts.company_context_deltas import COMPANY_CONTEXT_NAMES, COMPANY_CONTEXT_PROTOCOL
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

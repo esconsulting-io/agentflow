@@ -13,10 +13,10 @@ import json
 import re
 from typing import Any
 
-from framework.integrations.tool_dependencies import IntegrationDependencyMode
-from framework.tools.sandbox.discovery_errors import SandboxDiscoverError, SandboxValidationUnavailable
-from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
-from framework.tools.sandbox.sugarbun_discover import discover_exported_tools_with_sugarbun
+from agentflow_core.integrations.tool_dependencies import IntegrationDependencyMode
+from agentflow_core.tools.sandbox.discovery_errors import SandboxDiscoverError, SandboxValidationUnavailable
+from agentflow_core.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from agentflow_core.tools.sandbox.sugarbun_discover import discover_exported_tools_with_sugarbun
 
 _CUSTOMER_TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _MODULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")

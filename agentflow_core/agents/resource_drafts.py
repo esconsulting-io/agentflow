@@ -6,13 +6,13 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.state_models import ArtifactStreamStatus
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_authoring.catalog_draft_service import lock_catalog_draft, mark_catalog_draft_created
-from framework.database.migration_models import ArtifactInstance
-from framework.guardrails.authoring import GuardrailCreateRequest
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.authoring import KnowledgeBaseCreateDefinition
+from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog_authoring.catalog_draft_service import lock_catalog_draft, mark_catalog_draft_created
+from agentflow_core.database.migration_models import ArtifactInstance
+from agentflow_core.guardrails.authoring import GuardrailCreateRequest
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.authoring import KnowledgeBaseCreateDefinition
 
 ResourceDraftKind = Literal["agent", "guardrail", "knowledge_base"]
 

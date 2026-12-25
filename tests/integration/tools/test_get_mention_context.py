@@ -22,20 +22,20 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.discovery import import_context_modules
-from framework.context.tool_context import clear_context
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.database.migration_models import Agent, Attachment, KnowledgeBaseModel
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.first_party.builtins.mention_context import get_mention_context
-from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.mentions.store import MentionTypeStore
-from framework.models.executable import Event, EventType
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.datetime_utils import iso_or_none
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.discovery import import_context_modules
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.database.migration_models import Agent, Attachment, KnowledgeBaseModel
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.first_party.builtins.mention_context import get_mention_context
+from agentflow_core.knowledge.kb_persistence import build_kb_config_dict
+from agentflow_core.mentions.store import MentionTypeStore
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import iso_or_none
+from agentflow_core.utils.serialization import safe_json_serialize
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
@@ -147,7 +147,7 @@ async def seeded() -> AsyncIterator[Seeded]:
         )
     finally:
         clear_context()
-        from framework.knowledge import kb_registry
+        from agentflow_core.knowledge import kb_registry
 
         kb_registry.clear(global_clear=True)
         await close_database()
@@ -393,8 +393,8 @@ async def test_mention_id_with_surrounding_whitespace_is_rejected_not_trimmed(se
 
 async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(seeded: Seeded) -> None:
     """One failed dynamic source must not mark a healthy same-ID mention unavailable in model context."""
-    from framework.context.entity_resolvers import resolve_entities
-    from framework.context_aggregation import build_llm_input_with_context_tags
+    from agentflow_core.context.entity_resolvers import resolve_entities
+    from agentflow_core.context_aggregation import build_llm_input_with_context_tags
 
     broken_key = "broken_ticket"
     async with tenant_context(seeded.tenant):
@@ -434,7 +434,7 @@ async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(
 
 async def test_unavailable_tenant_mention_type_is_reported_unavailable_not_missing(seeded: Seeded) -> None:
     """Fails when a context ref to an unavailable tenant-configured type reads to the model as a deleted entity."""
-    from framework.context.entity_resolvers import UnavailableContextRef, resolve_entities
+    from agentflow_core.context.entity_resolvers import UnavailableContextRef, resolve_entities
 
     async with tenant_context(seeded.tenant):
         db = await get_database()
@@ -475,8 +475,8 @@ async def test_mention_catalog_outage_is_a_typed_provider_failure(seeded: Seeded
 
 async def test_core_mention_batches_bound_catalog_metadata_and_grant_reads(seeded: Seeded) -> None:
     """Ten distinct KB and conversation-file refs cost the same five SQL reads as one of each."""
-    from framework.context.entity_resolvers import resolve_entities
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.context.entity_resolvers import resolve_entities
+    from agentflow_core.conversation_management.conversation_service import ConversationService
 
     async with tenant_context(seeded.tenant):
         db = await get_database()

@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from framework.billing.usage_adjustments import LlmUsageAdjustment
+from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment
 
 
 def test_adjustment_round_trip_is_linked_attributed_and_digest_protected() -> None:

@@ -87,7 +87,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     ),
     # worker loop, not a job type: lifespan._run_conversation_run_reaper -> agent_mcp/run_service.py:211
     "agent_mcp_runs": Retention(
-        loop="app/lifespan.py:_run_conversation_run_reaper",
+        loop="agentflow_core/app/lifespan.py:_run_conversation_run_reaper",
         clock="updated_at",
         window="RUN_RETENTION_DAYS (30 days); uncertain failures kept until grant revoked",
     ),
@@ -130,7 +130,7 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "budget_warning_deliveries": Cascade(parent="conversations"),  # at most one per warning threshold per conversation
     # worker loop, not a job type: app/lifespan.py:643 -> framework/tools/result_cache.py:299
     "cached_results": Retention(
-        loop="app/lifespan.py:_run_expired_cache_cleanup",
+        loop="agentflow_core/app/lifespan.py:_run_expired_cache_cleanup",
         clock="expires_at",
         window="row TTL (expires_at), swept hourly in batches of 1000",
     ),

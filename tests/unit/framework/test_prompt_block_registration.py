@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import pytest
 
-from framework.prompts.block_registry import (
+from agentflow_core.prompts.block_registry import (
     PromptBlockCacheKey,
     PromptBlockRegistration,
     PromptBlockRegistry,
     _is_same_prompt_block_source,
     wrap_prompt_block,
 )
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
 
 
 class TestCategoryValidation:

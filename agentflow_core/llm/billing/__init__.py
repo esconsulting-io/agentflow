@@ -4,7 +4,7 @@ Admitted calls use the rate schedule captured at dispatch or the provider's
 exact receipt. The legacy compute_cost API reads the current model catalog.
 """
 
-from framework.llm.billing.pricing import (
+from agentflow_core.llm.billing.pricing import (
     PRICING_VERSION,
     CostBreakdown,
     compute_cost,

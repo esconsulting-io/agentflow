@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.tenant_provisioning_jobs import process_provisioning_page
-from framework.observability.enhanced_logger import get_logger
-from framework.workers.supervision import run_periodic
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_provisioning_jobs import process_provisioning_page
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.workers.supervision import run_periodic
 
 logger = get_logger()
 
@@ -45,7 +45,7 @@ async def run_tenant_provisioning_worker() -> NoReturn:
 if __name__ == "__main__":
     import asyncio
 
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     if not settings.AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED:
         raise SystemExit("Explicitly enable AGENTFLOW_TENANT_PROVISIONING_WORKER_ENABLED for the operator worker")

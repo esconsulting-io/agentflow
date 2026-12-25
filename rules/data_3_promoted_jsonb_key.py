@@ -84,13 +84,13 @@ RULE = Rule(
     detector=Visitor(check),
     mode="block",
     # The ORM declares the generated columns' expressions; that is the one place the keys are read.
-    scope=PRODUCTION.but(exclude=["framework/database/migration_models.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/database/migration_models.py"]),
     fix=(
         "Read the generated column: batch_jobs.operation / batch_jobs.idempotency_key (BatchJob.operation), "
         "tools.revision, conversation_runs.agent_id and conversation_runs.retained_stop_* "
         "(job_id, tenant_id, authority, requested_by, scope_partition_key, has_scope_partition_key, started_at)."
     ),
-    example="framework/batch/job_store.py",
+    example="agentflow_core/batch/job_store.py",
     rationale=(
         "Filters, uniqueness and optimistic locks on JSONB keys bypass the typed columns' CHECKs and indexes "
         "(CQ-034). Migration 0476 made each key a generated column; reading the key again reintroduces the drift."

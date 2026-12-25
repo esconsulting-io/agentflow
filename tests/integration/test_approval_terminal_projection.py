@@ -7,15 +7,15 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
-from framework.database.connection import get_database
-from framework.database.conversation_recovery import ConversationStreamStore
-from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
-from framework.execution.run_writes import conversation_run_store
-from framework.models.approval_models import ApprovalStatus
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_recovery import ConversationStreamStore
+from agentflow_core.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.models.approval_models import ApprovalStatus
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -127,7 +127,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     change_token_before = await ConversationStreamStore(db).get_conversation_stream_change_token(conversation_id)
     # Marker polling must observe resolution even when the application clock lags PostgreSQL.
     monkeypatch.setattr(
-        "framework.database.conversation_part_queries.utc_now_aware", lambda: now - timedelta(minutes=1)
+        "agentflow_core.database.conversation_part_queries.utc_now_aware", lambda: now - timedelta(minutes=1)
     )
     if repair_existing:
         assert await ArtifactService.resolve_terminal_approval_markers() == 1

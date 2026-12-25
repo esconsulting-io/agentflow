@@ -5,9 +5,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
 
-from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
-from framework.utils.principal_ref import PrincipalRef
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.validation import is_unpadded_str
 
 ExactTaskId = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 BindingId = Annotated[

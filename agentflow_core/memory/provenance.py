@@ -4,9 +4,9 @@ from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.conversation_access import get_accessible_conversation_ids
-from framework.database.connection import get_database
-from framework.utils.db_session import session_scope
+from agentflow_core.conversation_access import get_accessible_conversation_ids
+from agentflow_core.database.connection import get_database
+from agentflow_core.utils.db_session import session_scope
 
 
 async def accessible_memory_sources(

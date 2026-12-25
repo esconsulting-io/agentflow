@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.job_control.job_recovery import _decode_json_column
-from framework.database.legacy_offset import legacy_offset_sql
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.utils.db_session import session_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_recovery import _decode_json_column
+from agentflow_core.database.legacy_offset import legacy_offset_sql
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -10,98 +10,98 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any
 
-from framework.agents._models import (
+from agentflow_core.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.approval_selection import require_selected_foreground_approval_tools
-from framework.agents.hydration_retention import evict_tool_results_at_turn_start
-from framework.agents.latency_stages import build_latency_stage_summary_ms
-from framework.agents.tool_dispatch import _record_context_error
-from framework.agents.tool_executor import ToolExecutor
-from framework.agents.turn_diagnostics import (
+from agentflow_core.agents.approval_selection import require_selected_foreground_approval_tools
+from agentflow_core.agents.hydration_retention import evict_tool_results_at_turn_start
+from agentflow_core.agents.latency_stages import build_latency_stage_summary_ms
+from agentflow_core.agents.tool_dispatch import _record_context_error
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.agents.turn_diagnostics import (
     _complete_trace_phase,
     _dispatch_trace_phase_completion,
     _mark_run_llmobs_error,
     _record_request_context_custom_metrics,
 )
-from framework.agents.turn_response import _record_blocking_guardrail_evaluation
-from framework.batch.child_notice_receipts import record_input_receipts
-from framework.cancellation import OperationCancelled
-from framework.context.message_roles import (
+from agentflow_core.agents.turn_response import _record_blocking_guardrail_evaluation
+from agentflow_core.batch.child_notice_receipts import record_input_receipts
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.context.message_roles import (
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
 )
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.context.tool_context import (
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.context.tool_context import (
     get_auth_principal,
     get_tenant_id,
 )
-from framework.conversations.history_reads import attach_child_notice_result
-from framework.conversations.history_rebuilder import (
+from agentflow_core.conversations.history_reads import attach_child_notice_result
+from agentflow_core.conversations.history_rebuilder import (
     build_sub_agent_scoped_history,
     resolve_user_turn_started_at,
 )
-from framework.database.base import ConversationPartData
-from framework.database.child_notice_receipts import is_root_receipt
-from framework.evals.reference import eval_environment_now
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.delegation_events import DelegationParked
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import effective_memory_policy
-from framework.execution.trace_phases import (
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.child_notice_receipts import is_root_receipt
+from agentflow_core.evals.reference import eval_environment_now
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.delegation_events import DelegationParked
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.scoped_runtime import effective_memory_policy
+from agentflow_core.execution.trace_phases import (
     TracePhase,
     TracePhaseRecorder,
     trace_phase_events_from_exception,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     ExecutionType,
     terminal_outcome_from_metadata,
 )
-from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.guardrails.execution import (
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
     evaluate_guardrails,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.parsing import guardrail_conversation_context
-from framework.guardrails.prompt_block import resolve_prompt_guardrail_turn
-from framework.llm.context_snapshot import attach_context_usage_snapshot
-from framework.llm.model_registry import normalize_supported_model_id, supports_vision
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.model_requests.response_formats import (
+from agentflow_core.guardrails.parsing import guardrail_conversation_context
+from agentflow_core.guardrails.prompt_block import resolve_prompt_guardrail_turn
+from agentflow_core.llm.context_snapshot import attach_context_usage_snapshot
+from agentflow_core.llm.model_registry import normalize_supported_model_id, supports_vision
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel, resolve_tenant_model, resolve_vision_model
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.model_requests.response_formats import (
     ResponseFormat,
     validate_response_format,
 )
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import (
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import (
     Event,
     EventType,
     ExecutionContext,
     ExecutionMetrics,
 )
-from framework.models.turn_budget import parse_turn_budget_checkpoint
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import (
+from agentflow_core.models.turn_budget import parse_turn_budget_checkpoint
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.security.redaction import redact_text
-from framework.tools.foreground_approvals import resumed_foreground_turn_budget
-from framework.utils.async_tasks import fire_and_forget
-from framework.vision.image_parts import count_attachment_images
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.foreground_approvals import resumed_foreground_turn_budget
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.vision.image_parts import count_attachment_images
 
 if TYPE_CHECKING:
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
 logger = get_logger()
 

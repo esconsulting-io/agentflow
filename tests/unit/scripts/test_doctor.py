@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from scripts import doctor
+from agentflow_core.scripts import doctor
 
 
 def test_parse_env_file_reads_simple_values(tmp_path: Path):

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from framework.memory import prompt_memory
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.user_memory import render_user_memory
+from agentflow_core.memory import prompt_memory
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.user_memory import render_user_memory
 
 
 @prompt_block(name="user_memory", no_cache=True, supports_evaluation=True)

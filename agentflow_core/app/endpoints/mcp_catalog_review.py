@@ -6,15 +6,15 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_writer
-from app.endpoints.mcp_server_contracts import _require_mcp_admin
-from app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, resource_writer
+from agentflow_core.app.endpoints.mcp_server_contracts import _require_mcp_admin
+from agentflow_core.app.endpoints.mcp_server_provisioning import _invalidate_mcp_catalog_caches
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService
 
 router = APIRouter(tags=["mcp-servers"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

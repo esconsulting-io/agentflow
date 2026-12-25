@@ -2,9 +2,9 @@
 
 from typing import Any
 
-from framework.catalog.mcp_tools import _approval_timeout_from_config, validate_mcp_tool_configuration
-from framework.integrations.custom_api_models import parse_custom_api_tool_configuration
-from framework.tool_catalog import (
+from agentflow_core.catalog.mcp_tools import _approval_timeout_from_config, validate_mcp_tool_configuration
+from agentflow_core.integrations.custom_api_models import parse_custom_api_tool_configuration
+from agentflow_core.tool_catalog import (
     BOUND_ARGUMENTS_KEY,
     CUSTOM_TOOL_SOURCE,
     LOCKED_ARGUMENTS_KEY,
@@ -13,7 +13,7 @@ from framework.tool_catalog import (
     ToolSource,
     validate_tool_source,
 )
-from framework.tools.tool import Tool
+from agentflow_core.tools.tool import Tool
 
 _CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {

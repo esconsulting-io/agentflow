@@ -5,15 +5,15 @@ from xml.etree import ElementTree
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
-from framework.extensions import register_resource_policy
-from framework.extensions.contributions import extension_contribution_registry
-from framework.observability.usage_context import set_agent_id
-from framework.prompts import catalog_block
-from framework.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.skills import Skill
+from agentflow_core.context.tool_context import clear_context, set_runtime_resources, set_tools
+from agentflow_core.extensions import register_resource_policy
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.observability.usage_context import set_agent_id
+from agentflow_core.prompts import catalog_block
+from agentflow_core.prompts.builtins.dynamic.available_skills import PROMPT as available_skills_prompt
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.skills import Skill
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill
 
@@ -126,7 +126,7 @@ async def test_runtime_policy_denial_never_enters_skill_prompt_or_shared_cache_k
 
 @pytest.mark.parametrize("admin_only", [False, True])
 async def test_extension_authoring_policy_separates_admin_and_runtime_catalogs(admin_only: bool) -> None:
-    from framework.context.tool_context import set_auth_principal
+    from agentflow_core.context.tool_context import set_auth_principal
 
     set_tools(["load_skill"])
     admin = authenticated_principal_fixture(
@@ -254,8 +254,8 @@ def test_scope_key_separates_tool_availability_states() -> None:
 
 
 def test_scope_key_isolates_goal_catalog_from_ordinary_turns() -> None:
-    from framework.context.tool_context import bind_resource_scopes_from_request_context
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.context.tool_context import bind_resource_scopes_from_request_context
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
     set_tools(["load_skill"])
     bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))

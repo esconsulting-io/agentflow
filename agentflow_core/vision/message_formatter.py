@@ -6,10 +6,10 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 
 from typing import Any
 
-from framework.context.attached_document import attached_document
-from framework.context.document_rendering import render_attached_document
-from framework.observability.enhanced_logger import get_logger
-from framework.vision.file_status import is_ready_vision_file
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context.document_rendering import render_attached_document
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.vision.file_status import is_ready_vision_file
 
 logger = get_logger()
 

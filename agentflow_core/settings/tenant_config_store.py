@@ -10,12 +10,12 @@ import json
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 # Fixed UUID for the singleton ``tenant_config`` row — seeded in migration
 # 0030_tenant_config so every tenant DB starts with exactly one row.

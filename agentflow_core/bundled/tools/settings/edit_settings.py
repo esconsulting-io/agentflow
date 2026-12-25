@@ -12,75 +12,78 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.agent_identity import is_main_agent
-from framework import ToolRuntimeContext, tool
-from framework.agent_catalog import shared_registry
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_request_options import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
 )
-from framework.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
-from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
-from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_resource_tool_requirements import (
+from agentflow_core.agents.configuration_service import validate_artifact_ids, validate_skill_ids, validate_tool_ids
+from agentflow_core.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
+from agentflow_core.bundled.tools.settings._agent_values import agent_base_values
+from agentflow_core.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_resource_tool_requirements import (
     PrivateToolAssignmentError,
     lock_catalog_resource_assignments,
 )
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
-from framework.content_sources.registry import extension_registry
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
-from framework.database.admin_audit_store import record_audit_event
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.exceptions import ToolError
-from framework.identity.authorization import AGENT_CONFIGURATION_DENIED_MESSAGE, principal_can_change_owned_resource
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_background_css import CHAT_BACKGROUND_CSS_FORMAT
+from agentflow_core.config.agent_identity import is_main_agent
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.context.tool_context import get_auth_principal, get_is_tenant_admin
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, ArtifactModel, KnowledgeBaseModel, SkillModel, ToolModel
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.authorization import (
+    AGENT_CONFIGURATION_DENIED_MESSAGE,
+    principal_can_change_owned_resource,
+)
+from agentflow_core.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorizer,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
 )
-from framework.knowledge.knowledge_base_scope_service import (
+from agentflow_core.knowledge.knowledge_base_scope_service import (
     runtime_knowledge_base_assignment_authorizer,
     runtime_visible_knowledge_base_scope,
 )
-from framework.llm.llm_config import (
+from agentflow_core.llm.llm_config import (
     apply_llm_config_update,
     validate_llm_config_update,
 )
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.models.approval_models import RequiredApproval
-from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
-from framework.models.settings_patch import SettingsPatch
-from framework.personalization import validate_style, validate_verbosity, validate_voice
-from framework.prompts.agent_targets import validate_agent_execution_role
-from framework.prompts.catalog import project_prompt_block_ids
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import (
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.approval_models import RequiredApproval
+from agentflow_core.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.personalization import validate_style, validate_verbosity, validate_voice
+from agentflow_core.prompts.agent_targets import validate_agent_execution_role
+from agentflow_core.prompts.catalog import project_prompt_block_ids
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import (
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
-from framework.security.redaction import redact_text
-from framework.settings.reader import SettingsDocument
-from framework.settings.settings_service import get_settings_service
-from framework.tool_arguments import AppliesWhen
-from framework.tools.registry import tool_registry
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.validation import is_exact_str
-from tools.settings._agent_values import agent_base_values
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.settings.reader import SettingsDocument
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.tool_arguments import AppliesWhen
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 _TOOL_NAME = "edit_settings"

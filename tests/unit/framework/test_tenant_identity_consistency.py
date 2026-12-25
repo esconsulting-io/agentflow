@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config.settings import settings
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.context import tool_context
-from framework.database import connection
-from framework.llm import model_dispatch as dispatch_llm
-from framework.tenant_scope import CURRENT_TENANT
-from framework.tools.registry import GlobalToolRegistry
-from framework.tools.tenant_registry import TenantToolRegistry
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.config.settings import settings
+from agentflow_core.context import tool_context
+from agentflow_core.database import connection
+from agentflow_core.llm import model_dispatch as dispatch_llm
+from agentflow_core.tenant_scope import CURRENT_TENANT
+from agentflow_core.tools.registry import GlobalToolRegistry
+from agentflow_core.tools.tenant_registry import TenantToolRegistry
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.asyncio]
@@ -92,8 +92,8 @@ async def test_warm_provider_credentials_require_matching_bound_identity(monkeyp
     """Warm and cold paths must enforce the same tenant, without a DB read on a valid hit."""
     from contextlib import asynccontextmanager
 
-    from framework.connections import workspace_keys
-    from framework.tenant_models import tenant_llm_service as llm
+    from agentflow_core.connections import workspace_keys
+    from agentflow_core.tenant_models import tenant_llm_service as llm
 
     monkeypatch.setenv("TENANT", "configured_tenant")
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
@@ -167,7 +167,7 @@ async def test_warm_provider_credentials_require_matching_bound_identity(monkeyp
 
 @pytest.mark.parametrize("identity_source", ["execution", "principal"])
 async def test_warm_tenant_settings_cannot_bypass_execution_identity(monkeypatch, identity_source):
-    from framework.settings import tenant_config_service
+    from agentflow_core.settings import tenant_config_service
 
     tenant = "cache_boundary_a"
     connection.set_current_tenant(tenant)

@@ -7,8 +7,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import (
+from agentflow_core.agents.agent import Agent as RuntimeAgent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import (
     agents,
     artifact_types,
     conversations,
@@ -18,12 +20,10 @@ from app.endpoints import (
     skills,
     tools,
 )
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.agents.agent import Agent as RuntimeAgent
-from framework.agents.agent_factory import AgentFactory
-from framework.context.tool_context import current_auth_principal, set_auth_principal
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.context.tool_context import current_auth_principal, set_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Agent,
     AgentSkills,
     AgentSubagents,
@@ -31,7 +31,7 @@ from framework.database.migration_models import (
     PromptConfig,
     SkillModel,
 )
-from framework.decorators import agent
+from agentflow_core.decorators import agent
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -8,10 +8,10 @@ from typing import Any
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.scoping.tenant_mapping_service import TenantMappingService
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.scoping.tenant_mapping_service import TenantMappingService
 
 
 class _ScalarRows:

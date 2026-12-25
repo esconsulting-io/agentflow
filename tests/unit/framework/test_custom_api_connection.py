@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 
-from framework.integrations import custom_api_connection as connection
-from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
-from framework.integrations.custom_api_models import validate_custom_api_test_config
-from framework.security.url_safety import UnsafeUrlError
+from agentflow_core.integrations import custom_api_connection as connection
+from agentflow_core.integrations.custom_api_catalog import CustomApiRuntimeDefinition, get_custom_api_catalog
+from agentflow_core.integrations.custom_api_models import validate_custom_api_test_config
+from agentflow_core.security.url_safety import UnsafeUrlError
 
 ID = "18d0447a-8bca-47e7-a687-bdf757b86175"
 

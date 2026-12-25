@@ -5,17 +5,17 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from framework.batch.job_store import create_job
-from framework.batch.payloads import GoalProgressPayload
-from framework.database.connection import get_current_tenant
-from framework.evals.context import active_eval_environment
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.goals.models import GoalSnapshot
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.json_types import JsonObject
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.batch.payloads import GoalProgressPayload
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.evals.context import active_eval_environment
+from agentflow_core.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from agentflow_core.goals.models import GoalSnapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.json_types import JsonObject
 
 GOAL_PROGRESS_FOLLOW_UP_OPERATION = "goal_progress_follow_up"
 logger = get_logger()

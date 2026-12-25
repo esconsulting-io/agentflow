@@ -3,11 +3,11 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.custom_renderer import A2mdxAssetReference
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.attachment_metadata import attachment_belongs_to_conversation
-from framework.database.migration_models import Attachment
-from framework.models.enums import FileType
+from agentflow_core.artifacts.custom_renderer import A2mdxAssetReference
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.attachment_metadata import attachment_belongs_to_conversation
+from agentflow_core.database.migration_models import Attachment
+from agentflow_core.models.enums import FileType
 
 _ASSET_TYPES = {
     "Image": FileType.image_types(),

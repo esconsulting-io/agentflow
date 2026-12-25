@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids
-from framework.llm.reasoning import REASONING_BUDGET_TOKENS, ReasoningConfig
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_spec, get_supported_model_ids
+from agentflow_core.llm.reasoning import REASONING_BUDGET_TOKENS, ReasoningConfig
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 BUDGET_MODELS = [
     "anthropic/claude-opus-4-5-20251101",
@@ -56,15 +56,15 @@ async def wire_call(monkeypatch, fake_tenant_llm):
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
         legacy_handler = Mock(side_effect=AssertionError("Native Anthropic initialized a LiteLLM HTTP handler"))
-        monkeypatch.setattr("framework.llm.providers.litellm_transport.shared_request_client", legacy_handler)
+        monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.shared_request_client", legacy_handler)
         fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "native-test-key"})
-        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
+        monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", AsyncMock())
         legacy = AsyncMock(side_effect=AssertionError("Native Anthropic entrypoint reached LiteLLM transport"))
-        monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)
+        monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", legacy)
         monkeypatch.setattr(
-            "framework.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True)
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", AsyncMock(return_value=True)
         )
         service = LiteLLMService()
 

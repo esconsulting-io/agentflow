@@ -28,20 +28,20 @@ from pathlib import Path
 import sys
 from typing import Any, cast
 
-from framework.content_frontmatter import parse_frontmatter
-from framework.content_layout import split_order_prefix
-from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.content_sources.registry import content_report
-from framework.core_paths import BUNDLED_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import (
+from agentflow_core.content_frontmatter import parse_frontmatter
+from agentflow_core.content_layout import split_order_prefix
+from agentflow_core.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from agentflow_core.content_sources.registry import content_report
+from agentflow_core.core_paths import BUNDLED_ROOT, IMPORT_ROOT, PACKAGE_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import (
     Category,
     PromptBlockRegistration,
     prompt_block_name_context,
     prompt_block_registry,
     static_block,
 )
-from framework.security.redaction import exception_log_data
+from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 
@@ -218,11 +218,14 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
 def _import_prompt_module(path: Path, *, name: str) -> None:
     """Import a PROMPT.py file by filesystem path (no package required)."""
     module_name = f"_prompts.{name}"
+    if path.is_relative_to(PACKAGE_ROOT):
+        module_name = ".".join(path.relative_to(IMPORT_ROOT).with_suffix("").parts)
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load prompt module from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    sys.modules[f"_prompts.{name}"] = module
     before = dict(prompt_block_registry._blocks)
 
     try:
@@ -233,6 +236,7 @@ def _import_prompt_module(path: Path, *, name: str) -> None:
         # Don't leave a broken module in sys.modules — the next discovery scan
         # or a direct import would see a half-initialized module.
         sys.modules.pop(module_name, None)
+        sys.modules.pop(f"_prompts.{name}", None)
         prompt_block_registry._blocks = before
         raise
 

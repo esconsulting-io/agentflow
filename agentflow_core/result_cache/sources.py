@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_database
-from framework.database.migration_models import CachedResult
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import CachedResult
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

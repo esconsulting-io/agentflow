@@ -9,7 +9,7 @@ from typing import Literal, LiteralString
 from psycopg import sql
 import sqlalchemy as sa
 
-from framework.billing.usage_summary import USAGE_SUMMARY_PROJECTION_VERSION
+from agentflow_core.billing.usage_summary import USAGE_SUMMARY_PROJECTION_VERSION
 
 
 def metrics_rollup_window(*, durations: bool = False) -> sql.Composed:

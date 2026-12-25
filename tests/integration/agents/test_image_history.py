@@ -26,51 +26,55 @@ from PIL import Image, ImageDraw
 import pytest
 from sqlalchemy import text
 
-from app.asgi import app
-from app.endpoints import chat_preparation, shared as shared_endpoint
-from app.endpoints.agent_lab_session_state import AgentLabCandidate, _create_agent_lab_candidate_conversation
-from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import get_current_user
-from framework import file_views, request_capture
-from framework.agents._models import RuntimeContextInvariants
-from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest, conversation_summary_message
-from framework.attachments.ingestion import get_attachment_metadata
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.attached_document import attached_document
-from framework.context.tool_context import clear_context
-from framework.context.turn_input import build_turn_input_artifact
-from framework.context_aggregation import build_llm_input_with_context_tags
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import ConversationPart
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_context import RuntimeContext
-from framework.file_inputs import attachment_images
-from framework.file_inputs.attachment_images import resolve_attachment_images
-from framework.file_inputs.user_content import build_user_content
-from framework.file_views import _unsupported
-from framework.image_formats import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
-from framework.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import (
+from agentflow_core import file_views, request_capture
+from agentflow_core.agents._models import RuntimeContextInvariants
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest, conversation_summary_message
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import chat_preparation, shared as shared_endpoint
+from agentflow_core.app.endpoints.agent_lab_session_state import (
+    AgentLabCandidate,
+    _create_agent_lab_candidate_conversation,
+)
+from agentflow_core.app.endpoints.attachment_access import gather_authorized_attachment_contents
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.attachments.ingestion import get_attachment_metadata
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bundled.tools.attachments.view_file import view_file
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.context.turn_input import build_turn_input_artifact
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.file_inputs import attachment_images
+from agentflow_core.file_inputs.attachment_images import resolve_attachment_images
+from agentflow_core.file_inputs.user_content import build_user_content
+from agentflow_core.file_views import _unsupported
+from agentflow_core.image_formats import PROVIDER_IMAGE_BUDGETS, VISION_FILE_TYPES
+from agentflow_core.llm._prompt_cache import _apply_anthropic_history_cache, resolve_anthropic_cache_ttls
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import (
     supports_vision,
 )
-from framework.llm.tenant_resolution import resolve_vision_model
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import ExecutionContext
-from framework.request_capture import record_llm_request_snapshot
-from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshot
-from framework.storage.s3_service import get_s3_service
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.service_registry import ServiceRegistry
-from framework.vision.analyzer import VisionAnalyzer
+from agentflow_core.llm.tenant_resolution import resolve_vision_model
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.request_capture import record_llm_request_snapshot
+from agentflow_core.request_snapshots.llm_request_snapshot_service import get_request_snapshot
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.vision.analyzer import VisionAnalyzer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.tools.kb_files_world import (
@@ -79,7 +83,6 @@ from tests.integration.tools.kb_files_world import (
     run_tool,
     tool_result,
 )
-from tools.attachments.view_file import view_file
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -899,7 +902,7 @@ async def test_a_headless_run_over_history_images_runs_on_the_vision_model(
     monkeypatch.setattr(agent, "_build_system_messages", lambda **_kwargs: [])
     monkeypatch.setattr(agent, "_resolve_runtime_context_invariants", lambda _rc: RuntimeContextInvariants())
     monkeypatch.setattr(agent.memory_manager, "compact_history", _keep)
-    monkeypatch.setattr("framework.agents.agent_run.start_llmobs_span", lambda *_a, **_k: None)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.start_llmobs_span", lambda *_a, **_k: None)
 
     context = ExecutionContext(call_id="headless_call", root_call_id="headless_call")
     context.conversation_history = list(history)

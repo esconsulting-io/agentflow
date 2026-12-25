@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.routing import APIRoute
 
-from app.authorization import (
+from agentflow_core.app.authorization import (
     RESOURCE_ACCESS,
     TENANT_ADMIN,
     AuthorizationPolicy,
@@ -33,7 +33,7 @@ def _allowlisted() -> set[tuple[str, str]]:
 
 
 def _verifies_principal(dependant) -> bool:
-    from app.middleware.auth import get_current_principal, get_current_user
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 
     return dependant.call in (get_current_principal, get_current_user) or any(
         _verifies_principal(child) for child in dependant.dependencies
@@ -41,7 +41,7 @@ def _verifies_principal(dependant) -> bool:
 
 
 def _route_policies():
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     for route in app.routes:
         if not isinstance(route, APIRoute):
@@ -90,7 +90,7 @@ def test_authorize_refuses_an_unregistered_policy():
 def test_authorize_marks_the_policy_and_keeps_the_route_auth_dependency():
     from fastapi import Depends, FastAPI
 
-    from app.middleware.auth import get_current_principal
+    from agentflow_core.app.middleware.auth import get_current_principal
 
     app = FastAPI()
 
@@ -116,8 +116,8 @@ def test_gate_policy_refuses_with_a_coded_403_and_passes_the_principal_through()
     from fastapi import Depends, FastAPI, Header
     from fastapi.testclient import TestClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.authorization import HUMAN_USER
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.authorization import HUMAN_USER
 
     def principal(x_kind: str = Header()):
         return SimpleNamespace(principal_kind=x_kind)
@@ -137,9 +137,9 @@ def test_gate_policy_refuses_with_a_coded_403_and_passes_the_principal_through()
 
 
 def test_scope_families_accept_exactly_their_principals():
-    from app.authorization import HUMAN_MEMBER, machine_only_scope, machine_scope, resource_writer
-    from framework.identity.principal import AuthenticatedPrincipal
-    from framework.utils.principal_ref import PrincipalRef
+    from agentflow_core.app.authorization import HUMAN_MEMBER, machine_only_scope, machine_scope, resource_writer
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.utils.principal_ref import PrincipalRef
 
     def principal(kind, scopes=(), token_use=None):
         identity = PrincipalRef(kind=kind, provider="auth0", issuer="https://issuer/", subject="s")

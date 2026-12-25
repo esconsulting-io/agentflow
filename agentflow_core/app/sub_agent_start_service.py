@@ -10,7 +10,7 @@ from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 
-from app.agent_start_service import (
+from agentflow_core.app.agent_start_service import (
     _ROOT_TURN_BUSY_RETRY_AFTER_SECONDS,
     _acquire_request_lock_and_slot,
     _conversation_creation_payload_from_request,
@@ -36,26 +36,26 @@ from app.agent_start_service import (
     reload_chat_conversation_for_turn,
     resolve_or_create_conversation,
 )
-from app.agent_tool_preflight import (
+from agentflow_core.app.agent_tool_preflight import (
     _prepare_tool_preflight,
     _request_needs_tool_validation,
     _tool_preflight_before_conversation_create,
     _ToolPreflightState,
 )
-from app.api_errors import ApiError
-from app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
-from app.endpoints.chat_preparation import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
+from agentflow_core.app.endpoints.chat_preparation import (
     admit_agent_chat_input,
     prepare_agent_chat_run,
 )
-from app.endpoints.chat_replay import existing_chat_response_payload
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     require_user_or_scoped_machine_principal,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     ERROR_CODE_ROOT_TURN_BUSY,
     SubAgentCallRequest,
@@ -64,39 +64,39 @@ from app.endpoints.shared import (
     logger,
     require_sub_agent,
 )
-from app.runtime_call_ids import ensure_runtime_call_id_available
-from framework.batch.client_request_cancellation import begin_client_request_execution
-from framework.cancellation import OperationCancelled
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.app.runtime_call_ids import ensure_runtime_call_id_available
+from agentflow_core.batch.client_request_cancellation import begin_client_request_execution
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
 )
-from framework.catalog.execution_guard import execution_start_guard
-from framework.chat_runs import agent_chat_runtime
-from framework.context.tool_context import set_artifacts, set_knowledge_bases, set_memory_policy, set_skills
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
-from framework.database.connection import get_database
-from framework.database.job_control.root_turn_authority import RootTurnLease
-from framework.error_codes import ErrorCode
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.scoped_runtime import (
+from agentflow_core.catalog.execution_guard import execution_start_guard
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.context.tool_context import set_artifacts, set_knowledge_bases, set_memory_policy, set_skills
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.execution.root_turn import RootTurnBusy, hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
     resource_is_enabled_by_runtime_decisions,
     runtime_model_policy_overlay,
     runtime_resource_decisions,
 )
-from framework.guardrails.prompt_block import prepare_prompt_guardrails
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.tracing import tag_span
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.prompts.prompt_config_service import PromptConfigReadTimeout
-from framework.streaming.agent_events import AgentDelivery
-from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
-from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
+from agentflow_core.guardrails.prompt_block import prepare_prompt_guardrails
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.tracing import tag_span
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout
+from agentflow_core.streaming.agent_events import AgentDelivery
+from agentflow_core.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from agentflow_core.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
+from agentflow_core.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
 
 
 async def start_sub_agent(

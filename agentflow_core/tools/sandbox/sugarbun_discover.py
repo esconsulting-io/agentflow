@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from framework.tools.sandbox.discovery_errors import SandboxDiscoverError, SandboxValidationUnavailable
-from framework.tools.sandbox.sugarbun_sdk import (
+from agentflow_core.tools.sandbox.discovery_errors import SandboxDiscoverError, SandboxValidationUnavailable
+from agentflow_core.tools.sandbox.sugarbun_sdk import (
     AGENTFLOW_SANDBOX_MODULE,
     SugarbunUnavailable,
     agentflow_sandbox_virtual_modules,

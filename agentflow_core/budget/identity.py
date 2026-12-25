@@ -8,9 +8,9 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import re
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.budget.policy import exact_usd
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.budget.policy import exact_usd
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
 
 MAX_BUDGET_COUNTERS_PER_OPERATION = 16
 _KEY_SCHEMA_VERSION = 1

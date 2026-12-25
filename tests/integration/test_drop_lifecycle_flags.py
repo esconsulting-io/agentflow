@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import get_database
+from agentflow_core.database.connection import get_database
 from tests.fixtures.legacy_lifecycle import legacy_lifecycle_schema
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

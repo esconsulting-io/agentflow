@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 
-from framework.database.connection import get_current_tenant
-from framework.storage.s3_service import get_s3_service
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
 
 _MODULE_SOURCE_CACHE_MAX_BYTES = 32 * 1024 * 1024
 _MODULE_SOURCE_CACHE: LruCache[str, bytes] = LruCache(

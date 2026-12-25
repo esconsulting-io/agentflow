@@ -5,12 +5,12 @@ from typing import Annotated, Literal, NoReturn
 from pydantic import Field, StrictBool
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import ToolRuntimeContext
-from framework.database.base import MemoryContentConflict
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.memory.memory_service import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.database.base import MemoryContentConflict
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from agentflow_core.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
     MAX_MEMORY_QUERY_CHARS,
     MemoryExpiry,
@@ -25,13 +25,13 @@ from framework.memory.memory_service import (
     update_memory,
     validate_memory_id,
 )
-from framework.memory.provenance import accessible_memory_sources
-from framework.memory.recall import MemoryRecallMatch, MemorySearchUnavailable
-from framework.memory.sleep_time import suppress_memory_creation
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.tools.content_trust import STORED_USER_DATA
-from framework.tools.runtime_context import require_runtime_user_id
+from agentflow_core.memory.provenance import accessible_memory_sources
+from agentflow_core.memory.recall import MemoryRecallMatch, MemorySearchUnavailable
+from agentflow_core.memory.sleep_time import suppress_memory_creation
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.content_trust import STORED_USER_DATA
+from agentflow_core.tools.runtime_context import require_runtime_user_id
 
 logger = get_logger()
 

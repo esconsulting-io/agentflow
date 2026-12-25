@@ -9,11 +9,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.endpoints import conversation_goals, conversation_views, conversations
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.goals.feature_policy import GoalFeatureDisabledError
-from framework.goals.models import GoalEventData, GoalRunData, GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints import conversation_goals, conversation_views, conversations
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.goals.feature_policy import GoalFeatureDisabledError
+from agentflow_core.goals.models import GoalEventData, GoalRunData, GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

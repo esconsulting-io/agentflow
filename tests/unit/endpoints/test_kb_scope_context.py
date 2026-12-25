@@ -7,20 +7,20 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.knowledge_bases import authorization as authorization_module
-from app.endpoints.knowledge_bases.authorization import (
+from agentflow_core.app.endpoints.knowledge_bases import authorization as authorization_module
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     resolve_knowledge_base_scope,
     visible_knowledge_base_ids,
 )
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.knowledge import knowledge_base_scope_service as scope_service_module
-from framework.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.knowledge import knowledge_base_scope_service as scope_service_module
+from agentflow_core.knowledge.knowledge_base_scope_service import knowledge_base_scope_allows
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.asyncio

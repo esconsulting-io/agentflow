@@ -19,23 +19,23 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 
-from app import agent_run_callbacks
-from framework.database.base import ConversationRunData
-from framework.execution import run_callback_delivery as delivery_mod, run_callback_registry as registry_mod
-from framework.execution.run_callback_delivery import (
+from agentflow_core.app import agent_run_callbacks
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.execution import run_callback_delivery as delivery_mod, run_callback_registry as registry_mod
+from agentflow_core.execution.run_callback_delivery import (
     CALLBACK_SIGNATURE_HEADER,
     canonical_callback_body,
     deliver_run_callback,
     enqueue_run_completion_callback,
     sign_callback_body,
 )
-from framework.security.url_safety import (
+from agentflow_core.security.url_safety import (
     UnsafeUrlError,
     UrlHostResolutionError,
     UrlHostResolutionTimeoutError,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 
 _BODY = {"run_id": "run-1", "conversation_id": "conv-1", "message_id": "msg-1", "run_status": "completed"}
 _SECRET = "s" * 32
@@ -86,7 +86,7 @@ async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id:
     )
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock(return_value="outbox-1")
-    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     assert await enqueue_run_completion_callback(
         run_id=run_id, conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -119,8 +119,8 @@ def test_handler_is_registered_with_the_default_set() -> None:
     delivery module through the enqueue path, so relying on that import parks
     every row as an unknown handler.
     """
-    from framework.outbox_service import _handlers
-    from framework.workers.outbox_handlers import register_default_outbox_handlers
+    from agentflow_core.outbox_service import _handlers
+    from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 
     register_default_outbox_handlers()
 
@@ -215,7 +215,7 @@ async def test_plaintext_registration_is_refused_without_clearing_or_copying_it(
     redis.store[registry_mod._key("run-1")] = original
     monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     enqueue = AsyncMock()
-    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.enqueue_outbox", enqueue)
     assert (
         await enqueue_run_completion_callback(
             run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -448,9 +448,9 @@ async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: p
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        "framework.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
+        "agentflow_core.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
@@ -469,12 +469,12 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     """
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
-        "framework.execution.run_callback_delivery.read_legacy_run_callback",
+        "agentflow_core.execution.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.enqueue_outbox", enqueue)
     cleared = AsyncMock()
-    monkeypatch.setattr("framework.execution.run_callback_delivery.clear_legacy_run_callback", cleared)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.clear_legacy_run_callback", cleared)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="failed"
@@ -504,10 +504,10 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     """
     enqueue = AsyncMock()
     monkeypatch.setattr(
-        "framework.execution.run_callback_delivery.read_legacy_run_callback",
+        "agentflow_core.execution.run_callback_delivery.read_legacy_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
-    monkeypatch.setattr("framework.execution.run_callback_delivery.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.execution.run_callback_delivery.enqueue_outbox", enqueue)
 
     with pytest.raises(ValueError, match="message_id"):
         await enqueue_run_completion_callback(
@@ -526,7 +526,7 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
     registry lookup would reject a perfectly normal goal follow-up run.
     """
     monkeypatch.setattr(
-        "framework.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
+        "agentflow_core.execution.run_callback_delivery.read_legacy_run_callback", AsyncMock(return_value=None)
     )
 
     assert (
@@ -541,7 +541,7 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
 
 
 def _chat_request(**overrides: Any):
-    from app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
     # Non-streaming: callbacks are only honoured on the buffered path, so the
     # validator rejects them on a streaming request.
@@ -618,7 +618,7 @@ async def test_a_terminal_run_enqueues_its_delivery(
     ``cancelled`` would leave it parked forever on exactly the runs it most
     needs to hear about.
     """
-    from framework.execution import run_recovery as service_mod
+    from agentflow_core.execution import run_recovery as service_mod
 
     enqueue = AsyncMock(return_value=True)
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
@@ -639,7 +639,7 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
     ``None`` means the run was already terminal, so another caller owns the
     notification. This is what keeps delivery once-per-run.
     """
-    from framework.execution import run_recovery as service_mod
+    from agentflow_core.execution import run_recovery as service_mod
 
     enqueue = AsyncMock()
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
@@ -650,7 +650,7 @@ async def test_notify_is_silent_when_the_compare_and_set_lost(monkeypatch: pytes
 
 
 async def test_notify_is_silent_for_a_run_that_is_not_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.execution import run_recovery as service_mod
+    from agentflow_core.execution import run_recovery as service_mod
 
     enqueue = AsyncMock()
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
@@ -662,7 +662,7 @@ async def test_notify_is_silent_for_a_run_that_is_not_terminal(monkeypatch: pyte
 
 async def test_a_failed_notification_does_not_fail_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run's outcome is already committed; losing the wake is the lesser harm."""
-    from framework.execution import run_recovery as service_mod
+    from agentflow_core.execution import run_recovery as service_mod
 
     enqueue = AsyncMock(side_effect=RuntimeError("outbox unavailable"))
     monkeypatch.setattr(service_mod, "enqueue_run_completion_callback", enqueue)
@@ -683,7 +683,7 @@ async def test_a_failed_notification_does_not_fail_the_run(monkeypatch: pytest.M
 
 
 def _callback_request(**overrides: Any):
-    from app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
     payload: dict[str, Any] = {
         "message": "hello",
@@ -708,7 +708,7 @@ async def test_a_chat_turn_registers_its_callback_against_the_run(monkeypatch: p
 
 
 async def test_a_turn_without_a_callback_registers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.endpoints.shared import BaseAgentRequest
+    from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
     register = AsyncMock()
     monkeypatch.setattr(agent_run_callbacks, "register_run_callback", register)
@@ -756,7 +756,7 @@ def test_sub_agent_calls_reject_the_callback_fields() -> None:
     callback would wait out its whole deadline. Rejecting is the honest answer
     until the surface actually registers one.
     """
-    from app.endpoints.shared import SubAgentCallRequest
+    from agentflow_core.app.endpoints.shared import SubAgentCallRequest
 
     for field, value in (("callback_url", "https://example.com/hook"), ("callback_secret", _SECRET)):
         with pytest.raises(ValueError, match="not supported for sub-agent calls"):
@@ -805,9 +805,9 @@ async def test_a_registered_callback_returns_accepted_run_without_waiting_for_th
     finalization, dedup-lock release, and error persistence, so returning early
     must hand off rather than abandon.
     """
-    from app import agent_start_service as execution_mod
-    from app.endpoints.detached_stream import agent_turn_http_response
-    from framework.streaming.run_contract import CallbackChatAccepted
+    from agentflow_core.app import agent_start_service as execution_mod
+    from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+    from agentflow_core.streaming.run_contract import CallbackChatAccepted
 
     started = asyncio.Event()
     finished = asyncio.Event()
@@ -863,7 +863,7 @@ async def test_the_accepted_path_wins_over_the_automated_in_progress_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An automated caller that also registered a callback is not reading this response."""
-    from app import agent_start_service as execution_mod
+    from agentflow_core.app import agent_start_service as execution_mod
 
     monkeypatch.setattr(execution_mod, "execute_non_stream_run", AsyncMock(return_value={}))
     in_progress = AsyncMock(return_value={"run_status": "running", "from": "in_progress"})
@@ -900,7 +900,7 @@ async def test_a_turn_without_a_callback_still_blocks_for_its_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Today's behaviour must be untouched for every caller that did not opt in."""
-    from app import agent_start_service as execution_mod
+    from agentflow_core.app import agent_start_service as execution_mod
 
     monkeypatch.setattr(
         execution_mod,

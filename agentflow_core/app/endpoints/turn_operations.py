@@ -7,27 +7,27 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 from starlette.requests import Request
 
-from app import agent_chat_execution
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
-from app.endpoints.chat_preparation import validate_regenerate_target
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.execution import AgentChatPrincipal, router
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.failed_turn_retry import restore_accepted_chat_input
-from app.endpoints.shared import (
+from agentflow_core.agent_request_options import validate_exact_non_empty_string
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_accepted_chat_turn_target
+from agentflow_core.app.endpoints.chat_preparation import validate_regenerate_target
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.execution import AgentChatPrincipal, router
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.failed_turn_retry import restore_accepted_chat_input
+from agentflow_core.app.endpoints.shared import (
     AgentRuntimeOverrides,
     BaseAgentRequest,
     ClientSessionContext,
     ClientTimezone,
 )
-from app.middleware.auth import security
-from framework.agent_request_options import validate_exact_non_empty_string
-from framework.conversation_management.conversation_service import ConversationService
-from framework.error_codes import ErrorCode
-from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
-from framework.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.app.middleware.auth import security
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.streaming.run_contract import AGENT_CHAT_RESPONSES
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
 _TURN_RESPONSES: dict[int | str, dict[str, Any]] = {**AGENT_CHAT_RESPONSES}
 

@@ -7,19 +7,19 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
-from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.database.connection import tenant_session_scope
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.batch.background_follow_up import background_follow_up_seed_part_id
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import BatchJob, ConversationPart
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import BatchJob, ConversationPart
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Row

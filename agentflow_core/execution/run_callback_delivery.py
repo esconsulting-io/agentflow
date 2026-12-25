@@ -16,31 +16,31 @@ import json
 
 import aiohttp
 
-from framework.database.outbox_contract import TerminalOutboxError
-from framework.execution.run_callback_registry import (
+from agentflow_core.database.outbox_contract import TerminalOutboxError
+from agentflow_core.execution.run_callback_registry import (
     CallbackSecretUndecryptableError,
     clear_legacy_run_callback,
     decrypt_run_callback_secret,
     read_callback_delivery,
     read_legacy_run_callback,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.outbox_service import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.outbox_service import (
     OutboxRetryPolicy,
     enqueue_outbox,
     register_outbox_handler,
     schedule_outbox_apply,
 )
-from framework.security.url_safety import (
+from agentflow_core.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     UrlHostResolutionError,
     assert_url_fetch_allowed,
 )
-from framework.utils.http_client import create_http_session
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.utils.http_client import create_http_session
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import require_trimmed_str
 
 logger = get_logger()
 

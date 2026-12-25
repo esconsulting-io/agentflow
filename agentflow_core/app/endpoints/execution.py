@@ -6,22 +6,22 @@ from fastapi import APIRouter, Depends, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
-from app import agent_chat_execution, agent_prewarm
-from app.authorization import authorize, user_or_machine_scope
-from app.conversation_access import require_conversation_access
-from app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_failed_turn_retry_target
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.failed_turn_retry import (
+from agentflow_core.app import agent_chat_execution, agent_prewarm
+from agentflow_core.app.authorization import authorize, user_or_machine_scope
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.failed_turn_retry import FailedTurnRetryRefused, load_failed_turn_retry_target
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.failed_turn_retry import (
     FailedTurnRetryRequest,
     failed_turn_retry_http_error,
     restore_failed_turn_request,
 )
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import get_current_principal, security
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.streaming.run_contract import AGENT_CHAT_RESPONSES
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.streaming.run_contract import AGENT_CHAT_RESPONSES
 
 router = APIRouter(
     prefix="",
@@ -137,7 +137,7 @@ async def prewarm_agent_cache(
 
 
 # These modules register the specialized HTTP routes on these shared router objects.
-from app.endpoints import (  # noqa: E402, F401
+from agentflow_core.app.endpoints import (  # noqa: E402, F401
     conversation_compression as _conversation_compression,
     direct_runs as _direct_runs,
     internal_evals as _internal_evals,

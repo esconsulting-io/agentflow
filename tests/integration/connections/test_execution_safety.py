@@ -17,25 +17,25 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.connections.requirements import Connection
-from framework.connections.runtime import CONNECTION_EGRESS_DENIED_ERROR_TYPE
-from framework.connections.store import OAuthTokenSecret, save_user_oauth_connection
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.integrations.manifests import register_connection_provider
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.provider_catalog.connections import ConnectionCapability
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.execution_safety import record_untrusted_content, require_write_operation
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.connections.runtime import CONNECTION_EGRESS_DENIED_ERROR_TYPE
+from agentflow_core.connections.store import OAuthTokenSecret, save_user_oauth_connection
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.manifests import register_connection_provider
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.provider_catalog.connections import ConnectionCapability
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.execution_safety import record_untrusted_content, require_write_operation
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.connections import API_BASE, AUTH_HOST, FakeProvider, provider_manifest
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture

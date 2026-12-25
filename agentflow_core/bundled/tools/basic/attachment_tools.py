@@ -4,21 +4,21 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
-from framework.attachments import ingest_bytes
-from framework.attachments.reader import TEXT_FILE_CONTENT_TYPES, TEXT_FILE_EXTENSIONS, fetch_text_attachment_bytes
-from framework.context.tool_context import get_conversation_id, get_user_id
-from framework.decorators import tool
-from framework.first_party.builtins.attachment_reads import (
+from agentflow_core.artifacts.attachment_formats import WORKSPACE_FILE_SOURCE_TAG
+from agentflow_core.attachments import ingest_bytes
+from agentflow_core.attachments.reader import TEXT_FILE_CONTENT_TYPES, TEXT_FILE_EXTENSIONS, fetch_text_attachment_bytes
+from agentflow_core.context.tool_context import get_conversation_id, get_user_id
+from agentflow_core.decorators import tool
+from agentflow_core.first_party.builtins.attachment_reads import (
     AttachmentFileId,
     _authorized_metadata,
     _error,
     _execution_error,
     _require_tenant,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 
 logger = get_logger()
 

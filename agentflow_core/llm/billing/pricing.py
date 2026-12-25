@@ -47,7 +47,7 @@ xAI publishes model-specific batch discounts rather than a single rate table.
 from decimal import Decimal
 from typing import Literal, TypedDict
 
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     RateTable,
     ServiceTierRateTables,
@@ -57,13 +57,13 @@ from framework.llm.model_registry import (
     get_model_spec,
     serialize_rate_table,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.usage_contracts.cache_rates import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.usage_contracts.cache_rates import (
     _ANTHROPIC_1H_CACHE_WRITE_INPUT_MULTIPLIER,
     _CONSERVATIVE_CACHE_RATE_MULTIPLIERS,
     CacheBucket,
 )
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
 
 logger = get_logger()
 

@@ -27,13 +27,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY, TRUNCATED_TOOL_RESULT_TYPE
-from framework.llm.model_registry import get_model_context_window
-from framework.message_tokens import _count_message_tokens
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.result_paths import child_path, parse_result_path
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY, TRUNCATED_TOOL_RESULT_TYPE
+from agentflow_core.llm.model_registry import get_model_context_window
+from agentflow_core.message_tokens import _count_message_tokens
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.result_paths import child_path, parse_result_path
+from agentflow_core.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 

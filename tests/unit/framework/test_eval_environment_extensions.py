@@ -8,16 +8,16 @@ from types import ModuleType
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import internal_evals
-from app.endpoints.internal_evals import validate_eval_environment_header
-from app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
-from app.endpoints.shared import BaseAgentRequest
-from framework.content_sources.discovery import discover_extensions
-from framework.content_sources.registry import ExtensionRegistry
-from framework.evals import dispatcher
-from framework.evals.context import EvalChatContext
-from framework.evals.environment_registry import EvalEnvironmentRegistry, eval_environment_registry
-from framework.extensions import (
+from agentflow_core.app.endpoints import internal_evals
+from agentflow_core.app.endpoints.internal_evals import validate_eval_environment_header
+from agentflow_core.app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.content_sources.discovery import discover_extensions
+from agentflow_core.content_sources.registry import ExtensionRegistry
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.environment_registry import EvalEnvironmentRegistry, eval_environment_registry
+from agentflow_core.extensions import (
     AgentFlowExtension,
     EvalEnvironmentArgumentPhase,
     EvalEnvironmentArgumentRequest,
@@ -27,8 +27,8 @@ from framework.extensions import (
     EvalEnvironmentReferenceGuidance,
     register_eval_environment,
 )
-from framework.extensions.loader import load_extensions
-from framework.extensions.migrations import build_migration_plan
+from agentflow_core.extensions.loader import load_extensions
+from agentflow_core.extensions.migrations import build_migration_plan
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 

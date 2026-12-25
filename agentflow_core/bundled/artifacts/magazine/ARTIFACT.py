@@ -2,8 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-from framework.artifacts.preview import html_outline
+from agentflow_core.artifacts import ProgressPhrase, StateAction, artifact
+from agentflow_core.artifacts.preview import html_outline
 
 
 class MagazineContent(BaseModel):

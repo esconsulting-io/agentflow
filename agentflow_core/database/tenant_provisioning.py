@@ -27,29 +27,29 @@ import psycopg
 from psycopg import sql
 from sqlalchemy.engine.url import URL
 
-from config import environment as envvars
-from framework.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
-from framework.database.connection import tenant_context, validate_tenant_name
-from framework.database.migration_plan import build_migration_plan
-from framework.database.schema_readiness import current_lineages
-from framework.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
-from framework.database.tenant_names import excluded_tenant_database_names
-from framework.database.tenant_provisioning_jobs import operation
-from framework.database.tenant_provisioning_state import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.database.base import asyncpg_pgbouncer_connect_args, db_pgbouncer_mode_enabled
+from agentflow_core.database.connection import tenant_context, validate_tenant_name
+from agentflow_core.database.migration_plan import build_migration_plan
+from agentflow_core.database.schema_readiness import current_lineages
+from agentflow_core.database.tenant_catalog import CATALOG_QUERY, catalog_lock_key, comment_statement, read_catalog
+from agentflow_core.database.tenant_names import excluded_tenant_database_names
+from agentflow_core.database.tenant_provisioning_jobs import operation
+from agentflow_core.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
     provisioning_lock,
     read_receipt,
     write_receipt,
 )
-from framework.database.tenant_registration import register_migrated_tenant
-from framework.database_endpoint import DatabaseEndpoint
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_text
-from framework.tenant_scope.provisioning import tenant_setup
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
-from scripts import db_migrate
+from agentflow_core.database.tenant_registration import register_migrated_tenant
+from agentflow_core.database_endpoint import DatabaseEndpoint
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.scripts import db_migrate
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.tenant_scope.provisioning import tenant_setup
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
 logger = get_logger()
 # Per-pipe cap on `scripts/db_migrate.py --migrations-only` output (Python logging, Alembic warnings, a traceback on

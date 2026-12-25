@@ -10,20 +10,20 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
-from framework.database.closed_vocabularies import SCOPED_RESOURCE_TYPE_VALUES
-from framework.database.migration_models import Agent, ArtifactModel, ScopedResourceBindingModel, SkillModel
-from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.scoping._scoped_storage_common import (
+from agentflow_core.catalog_ownership import CatalogOwnershipUnavailable, require_catalog_writes_available
+from agentflow_core.database.closed_vocabularies import SCOPED_RESOURCE_TYPE_VALUES
+from agentflow_core.database.migration_models import Agent, ArtifactModel, ScopedResourceBindingModel, SkillModel
+from agentflow_core.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+from agentflow_core.plugins.contracts import ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.scoping._scoped_storage_common import (
     validate_json_object,
     validate_key,
     validate_required_string,
     validate_string_list,
 )
-from framework.security.redaction import is_sensitive_key
-from framework.utils.json_types import JsonObject
+from agentflow_core.security.redaction import is_sensitive_key
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

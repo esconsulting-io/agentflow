@@ -16,22 +16,22 @@ from typing import Any
 from urllib.parse import urlencode
 import uuid
 
-from config.settings import settings
-from framework.database.connection import tenant_context
-from framework.extensions.loader import load_configured_extensions
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.commands import parse_slack_command
-from framework.slack.events import SlackTurn
-from framework.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
-from framework.slack.slack_integration_service import (
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.commands import parse_slack_command
+from agentflow_core.slack.events import SlackTurn
+from agentflow_core.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
+from agentflow_core.slack.slack_integration_service import (
     SlackAppNotConfiguredError,
     SlackIntegrationError,
     SlackIntegrationService,
     get_slack_integration_service,
 )
-from framework.slack.socket_worker import run_bolt_socket_mode_worker
-from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
-from framework.tenant_discovery import resolve_business_tenants
+from agentflow_core.slack.socket_worker import run_bolt_socket_mode_worker
+from agentflow_core.slack.turn_job import SlackTurnJob, queue_slack_turn
+from agentflow_core.tenant_discovery import resolve_business_tenants
 
 logger = get_logger()
 

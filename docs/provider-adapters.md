@@ -1,7 +1,7 @@
 # Chat provider adapters
 
 `LiteLLMService.create_chat_completion` selects a transport from the resolved provider after tenant model policy
-and capability validation. Both streaming and non-streaming calls use `framework/llm/providers/chat.py`.
+and capability validation. Both streaming and non-streaming calls use `agentflow_core/llm/providers/chat.py`.
 `create_response` retains its existing Responses transport; providers routed from that entry point to chat
 completions use the same chat adapter selection.
 
@@ -143,7 +143,7 @@ normal funded native tool-loop/history regression protect the shared counting an
 
 ## Failure and cancellation
 
-Native transports use the shared errors in `framework/llm/providers/errors.py`. Only connection, rate-limit and unavailable
+Native transports use the shared errors in `agentflow_core/llm/providers/errors.py`. Only connection, rate-limit and unavailable
 errors enter interactive retries. `raise_for_provider_status` retains the actual `httpx.HTTPStatusError` cause for an HTTP
 rejection. The existing explicit status allowlist decides whether that rejection proves no spend. An error event inside an
 accepted stream has no HTTP rejection cause and remains uncertain spend, even if its payload contains a 4xx code.
@@ -238,15 +238,15 @@ Local counting and code-owned price lookups require no network setup.
 
 ## Receipt settlement ownership
 
-Provider transports return native receipts. `framework.llm.billing.provider_usage_recording`
+Provider transports return native receipts. `agentflow_core.llm.billing.provider_usage_recording`
 settles raw chat/Responses and embedding receipts through the same captured charge
 plan, exact pricing and durable ledger writer used by streamed completions. The
 module also owns the redacted usage and observed response identity metadata shared
 by stream and completed-response paths. It does not import the transport service.
 
-`framework.llm.billing.dispatch_admission` owns request admission and funding before
-send. `framework.budget.provider_dispatch_attempt` owns durable dispatch phases
-and unknown outcomes. `framework.llm.billing.usage_recording` owns the canonical usage
+`agentflow_core.llm.billing.dispatch_admission` owns request admission and funding before
+send. `agentflow_core.budget.provider_dispatch_attempt` owns durable dispatch phases
+and unknown outcomes. `agentflow_core.llm.billing.usage_recording` owns the canonical usage
 writer and transactional outbox handoff. The transport service calls these owners;
 there is no second accounting facade or independent balance in the transport.
 

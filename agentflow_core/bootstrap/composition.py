@@ -9,16 +9,16 @@ reference to an agent, tool, skill or artifact type that is not registered fails
 
 from collections.abc import Mapping
 
-from framework.agent_configuration_errors import AgentNotAssignableError
-from framework.agents.sub_agent import SubAgent
-from framework.artifacts import defaults
-from framework.content_validation import validate_content_targeting
-from framework.extensions import contributions
-from framework.integrations import manifests, probes
-from framework.skills.defaults import load_skill_defaults
-from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
-from framework.tools.registry import tool_registry
-from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
+from agentflow_core.agent_configuration_errors import AgentNotAssignableError
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.artifacts import defaults
+from agentflow_core.content_validation import validate_content_targeting
+from agentflow_core.extensions import contributions
+from agentflow_core.integrations import manifests, probes
+from agentflow_core.skills.defaults import load_skill_defaults
+from agentflow_core.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 
 def _validate_sub_agent_parents(registered_agents: Mapping[str, type]) -> None:

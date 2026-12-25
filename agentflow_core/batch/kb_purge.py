@@ -9,23 +9,27 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     create_job_in_session,
     defer_processing_job,
     mark_completed_in_session,
     mark_processing,
     run_with_processing_lease,
 )
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
-from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.job_admission import JobMetadata
-from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
-from framework.storage.s3_service import get_s3_service
-from framework.utils.db_session import write_scope
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.database.job_control.job_claim_fence import fence_active_job_claim_in_session
+from agentflow_core.database.migration_models import (
+    KnowledgeBaseDeletion,
+    KnowledgeBaseModel,
+    KnowledgeBaseStorageWrite,
+)
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

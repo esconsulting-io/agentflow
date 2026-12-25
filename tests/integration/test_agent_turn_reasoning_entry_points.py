@@ -35,7 +35,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from framework.llm._prompt_cache import _prompt_cache_key_part
+from agentflow_core.llm._prompt_cache import _prompt_cache_key_part
 
 pytestmark = [
     pytest.mark.integration,
@@ -95,7 +95,7 @@ def _efforts(turns: list[dict[str, Any]]) -> set[Any]:
 @pytest_asyncio.fixture
 async def asgi_lifespan_client(dev_auth_bypass) -> AsyncIterator[httpx.AsyncClient]:
     assert os.environ.get("AGENTFLOW_E2E_CAPTURE_DIR"), "Run against the isolated E2E stack env"
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -117,11 +117,11 @@ async def _set_main_reasoning(
 
 
 async def _slack_turn(text: str) -> None:
-    from app.channel_runtime import AgentFlowChannelRuntimeService
-    from app.middleware.auth.dependencies import _get_dev_user
-    from config.agent_identity import MAIN_AGENT_NAME
-    from framework.slack.agent_bridge import build_runtime_request
-    from framework.slack.events import normalize_slack_event
+    from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+    from agentflow_core.app.middleware.auth.dependencies import _get_dev_user
+    from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+    from agentflow_core.slack.agent_bridge import build_runtime_request
+    from agentflow_core.slack.events import normalize_slack_event
 
     principal = await _get_dev_user(None)
     ts = f"1737678{uuid.uuid4().int % 1000:03d}.{uuid.uuid4().int % 1_000_000:06d}"

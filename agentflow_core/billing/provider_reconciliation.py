@@ -10,10 +10,10 @@ import json
 import httpx
 from sqlalchemy import text
 
-from config import environment as envvars
-from framework.database.connection import get_database, tenant_context
-from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.utils.db_session import session_scope
+from agentflow_core.config import environment as envvars
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.llm.providers.bedrock_identity import create_aws_client
+from agentflow_core.utils.db_session import session_scope
 
 
 def provider_billing_headers(provider: str) -> dict[str, str]:

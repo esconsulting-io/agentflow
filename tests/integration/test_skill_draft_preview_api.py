@@ -11,23 +11,23 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import evals, skill_draft_preview as api
-from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget import tenant_budget_context
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.migration_models import BatchJob, ConversationGrant, EvaluationRun, SkillModel, ToolModel
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY
-from framework.llm.providers import litellm_transport
-from framework.skills.draft import SkillDraftContent
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import evals, skill_draft_preview as api
+from agentflow_core.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.migration_models import BatchJob, ConversationGrant, EvaluationRun, SkillModel, ToolModel
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.skills.draft import SkillDraftContent
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker
 from tests.integration.test_manager_wait_runtime import _function_call
@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepare
 
 @pytest.fixture
 def preview_registry():
-    from framework.agent_catalog.shared_registry import get_agent_registry, set_agent_registry
+    from agentflow_core.agent_catalog.shared_registry import get_agent_registry, set_agent_registry
 
     try:
         previous = get_agent_registry()
@@ -56,7 +56,7 @@ async def test_public_skill_preview_is_atomic_private_recoverable_and_revocation
     preview_registry,
     monkeypatch,
 ):
-    from framework.bootstrap.tenant_tools import create_tenant_tool_state
+    from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
 
     state = funded_agent_runtime
     db = await get_database()

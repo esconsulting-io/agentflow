@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.api_errors import ApiError, legacy_detail_message
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.error_codes import ErrorCode
 
 if TYPE_CHECKING:
-    from app.endpoints.eval_run_responses import EvaluationBulkActionPreflightResponse
+    from agentflow_core.app.endpoints.eval_run_responses import EvaluationBulkActionPreflightResponse
 
 
 def require_bulk_action_headroom(preflight: EvaluationBulkActionPreflightResponse) -> None:

@@ -14,7 +14,7 @@ from rules._ast import call_name
 from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
 _NAIVE_HELPERS = frozenset({"utc_now_naive", "as_utc_naive", "now_naive"})
-_OWNERS = frozenset({"framework/utils/datetime_utils.py", "framework/database/clock.py"})
+_OWNERS = frozenset({"agentflow_core/utils/datetime_utils.py", "agentflow_core/database/clock.py"})
 
 
 def check(file: SourceFile):
@@ -35,10 +35,10 @@ RULE = Rule(
     scope=PRODUCTION.but(exclude=sorted(_OWNERS)),
     fix=(
         "Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / "
-        "`as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still "
+        "`as_utc_aware()` from agentflow_core.utils.datetime_utils. The naive helpers exist only for the columns still "
         "listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another."
     ),
-    example="framework/workers/outbox_handlers.py:216",
+    example="agentflow_core/workers/outbox_handlers.py:216",
     rationale=(
         "Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to "
         "timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host."

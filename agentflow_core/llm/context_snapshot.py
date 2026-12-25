@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.context_usage import (
+from agentflow_core.context_usage import (
     CONTEXT_USAGE_DETAIL_METRIC_KEY,
     CONTEXT_USAGE_SUMMARY_METRIC_KEY,
     measure_context_usage,
 )
-from framework.llm import usage_helpers
-from framework.llm.model_registry import get_model_context_window
+from agentflow_core.llm import usage_helpers
+from agentflow_core.llm.model_registry import get_model_context_window
 
 
 def attach_context_usage_snapshot(context: Any, snapshot: dict[str, Any]) -> None:

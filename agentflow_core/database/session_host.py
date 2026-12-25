@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from framework.database.tenant_registry import SessionFactory
+    from agentflow_core.database.tenant_registry import SessionFactory
 
 
 class SessionHost(Protocol):

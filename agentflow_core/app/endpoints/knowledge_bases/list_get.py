@@ -8,45 +8,45 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Query, Request, Response
 
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
-from app.endpoints.knowledge_bases.authorization import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseNotFound
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     knowledge_base_owner_scope_path,
 )
-from app.endpoints.knowledge_bases.catalog_access import (
+from agentflow_core.app.endpoints.knowledge_bases.catalog_access import (
     KnowledgeBaseCatalogAccess,
     denied_managed_file_identifiers,
     knowledge_base_catalog_access,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
-from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.endpoints.resource_models import ResourceAgentRef
-from app.middleware.auth import get_current_user
-from framework.agent_catalog.access import visible_agent_associations
-from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.base import AgentRef
-from framework.database.connection import get_database
-from framework.database.session import DbRow
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.access_policy import can_write_knowledge_base
-from framework.knowledge.kb_catalog_reads import read_catalog_rows
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import get_processing_status
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_user_principal
+from agentflow_core.app.endpoints.resource_models import ResourceAgentRef
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbRow
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.access_policy import can_write_knowledge_base
+from agentflow_core.knowledge.kb_catalog_reads import read_catalog_rows
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processing_status import get_processing_status
+from agentflow_core.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import (
     KnowledgeBaseScopeAuthority,
     owner_scope_from_columns,
 )
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.session import DbSession
+    from agentflow_core.database.session import DbSession
 
 _KB_ADMIN_DETAIL = "Tenant admin permission required for this knowledge base operation."
 

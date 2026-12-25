@@ -16,7 +16,7 @@ import re
 
 import pytest
 
-from framework import content_paths
+from agentflow_core import content_paths
 from tests.fixtures.skills import build_skill_default
 
 
@@ -53,7 +53,7 @@ class TestExplicitRoot:
     def test_name_comes_from_folder_not_frontmatter(self, tmp_path: Path):
         _write_skill(tmp_path, "folder-is-name", "Name must come from folder.")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         skills = scan_skill_root(tmp_path)
         assert [s.name for s in skills] == ["folder-is-name"]
@@ -61,7 +61,7 @@ class TestExplicitRoot:
     def test_numeric_prefix_is_stripped_from_name(self, tmp_path: Path):
         _write_skill(tmp_path, "10-ordered-skill", "Numeric prefix is stripped.")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         skills = scan_skill_root(tmp_path)
         assert [s.name for s in skills] == ["ordered-skill"]
@@ -74,7 +74,7 @@ class TestExplicitRoot:
             encoding="utf-8",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.required_tools == ("create_podcast_episode",)
@@ -88,7 +88,7 @@ class TestExplicitRoot:
             encoding="utf-8",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.frontmatter == {"requires_any_tools": ["create_html_canvas", "create_motion_html_canvas"]}
@@ -102,7 +102,7 @@ class TestExplicitRoot:
             encoding="utf-8",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.frontmatter == {"requires_tools": ["create_podcast_episode"]}
@@ -112,7 +112,7 @@ class TestExplicitRoot:
         decomposed = "café-skill"  # "café-skill" with combining acute
         _write_skill(tmp_path, decomposed, "NFKC stability.")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="lowercase alphanumeric"):
             scan_skill_root(tmp_path)
@@ -121,7 +121,7 @@ class TestExplicitRoot:
         _write_skill(tmp_path, "real-skill", "Real.")
         _write_skill(tmp_path, "_template", "Template copy-starting-point.")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         skills = scan_skill_root(tmp_path)
         names = {s.name for s in skills}
@@ -129,14 +129,14 @@ class TestExplicitRoot:
         assert "_template" not in names
 
     def test_nonexistent_root_returns_empty_without_raising(self, tmp_path: Path):
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         assert scan_skill_root(tmp_path / "does_not_exist") == []
 
     def test_invalid_skill_raises(self, tmp_path: Path):
         _write_skill(tmp_path, "bad-skill", "")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="description"):
             scan_skill_root(tmp_path)
@@ -149,7 +149,7 @@ class TestExplicitRoot:
             encoding="utf-8",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="tags: Input should be a valid list"):
             scan_skill_root(tmp_path)
@@ -162,15 +162,15 @@ class TestExplicitRoot:
             encoding="utf-8",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="Missing SKILL.md"):
             scan_skill_root(tmp_path)
 
 
 def test_podcast_skill_requires_only_the_authored_podcast_artifact():
-    from framework.skills import defaults as skill_defaults_module
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.skills import defaults as skill_defaults_module
+    from agentflow_core.skills.defaults import scan_skill_root
 
     skills = {skill.name: skill for skill in scan_skill_root(skill_defaults_module.default_skills_root())}
 
@@ -180,8 +180,8 @@ def test_podcast_skill_requires_only_the_authored_podcast_artifact():
 
 class TestContentRoots:
     def test_distinct_extension_skill_sources_fail_instead_of_dropping_the_second(self, monkeypatch, tmp_path):
-        from framework.content_sources import ContentCollisionError
-        from framework.skills import defaults
+        from agentflow_core.content_sources import ContentCollisionError
+        from agentflow_core.skills import defaults
 
         roots = [tmp_path / "first", tmp_path / "second"]
         for root, body in zip(roots, ("First body.", "Second body."), strict=True):
@@ -208,7 +208,7 @@ class TestContentRoots:
         extension_root = tmp_path / "extension" / "skills"
         _write_skill(extension_root, "extension-unique-skill", "A skill the extension shipped.")
 
-        from framework.skills.defaults import load_skill_defaults
+        from agentflow_core.skills.defaults import load_skill_defaults
 
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: [extension_root])
 
@@ -217,8 +217,8 @@ class TestContentRoots:
         assert "extension-unique-skill" in names, "Extension skill should appear in the default (no-arg) load"
 
     def test_framework_wins_on_extension_name_collision(self, monkeypatch, tmp_path: Path):
-        from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import load_skill_defaults, skill_id_for
+        from agentflow_core.skills import defaults as skill_defaults_module
+        from agentflow_core.skills.defaults import load_skill_defaults, skill_id_for
 
         framework_skill = build_skill_default(
             id=skill_id_for("shared-name"),
@@ -261,8 +261,8 @@ class TestContentRoots:
         )
 
     def test_base_wins_on_framework_name_collision(self, monkeypatch, tmp_path: Path):
-        from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import load_skill_defaults, scan_skill_root
+        from agentflow_core.skills import defaults as skill_defaults_module
+        from agentflow_core.skills.defaults import load_skill_defaults, scan_skill_root
 
         roots = {layer: tmp_path / layer / "skills" for layer in ("base", "framework", "extension")}
         for layer, root in roots.items():
@@ -294,7 +294,7 @@ class TestContentRoots:
         _write_skill(root_a, "skill-from-a", "First extension root.")
         _write_skill(root_b, "skill-from-b", "Second extension root.")
 
-        from framework.skills.defaults import load_skill_defaults
+        from agentflow_core.skills.defaults import load_skill_defaults
 
         monkeypatch.setattr(
             content_paths,
@@ -307,12 +307,12 @@ class TestContentRoots:
         assert {"skill-from-a", "skill-from-b"} <= names
 
     def test_no_external_roots_matches_framework_only(self, monkeypatch):
-        from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import load_skill_defaults, scan_skill_root
+        from agentflow_core.skills import defaults as skill_defaults_module
+        from agentflow_core.skills.defaults import load_skill_defaults, scan_skill_root
 
         monkeypatch.setattr(content_paths, "base_content_roots", lambda _kind: ())
         monkeypatch.setattr(content_paths, "extension_content_roots", lambda _kind: ())
-        monkeypatch.setattr("framework.content_sources.first_party.default_content_roots", lambda: ())
+        monkeypatch.setattr("agentflow_core.content_sources.first_party.default_content_roots", lambda: ())
 
         framework_only = scan_skill_root(skill_defaults_module.default_skills_root())
         default_call = load_skill_defaults()
@@ -334,7 +334,7 @@ def test_invalid_skill_fails_discovery(tmp_path: Path, folder_name: str, frontma
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(f"---\n{frontmatter}\n---\n{body}\n", encoding="utf-8")
 
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.skills.defaults import scan_skill_root
 
     with pytest.raises(ValueError):
         scan_skill_root(tmp_path)
@@ -365,7 +365,7 @@ def test_invalid_skill_agents_are_rejected(tmp_path: Path, frontmatter_agents: s
         f"description: Bad agents.\n{frontmatter_agents}",
     )
 
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.skills.defaults import scan_skill_root
 
     with pytest.raises(ValueError, match=re.escape(expected_substring)):
         scan_skill_root(tmp_path)
@@ -378,7 +378,7 @@ def test_padded_skill_description_is_rejected(tmp_path: Path):
         "description: ' Padded description '\ntags: []",
     )
 
-    from framework.skills.defaults import scan_skill_root
+    from agentflow_core.skills.defaults import scan_skill_root
 
     with pytest.raises(ValueError, match=re.escape("description cannot contain leading or trailing whitespace")):
         scan_skill_root(tmp_path)
@@ -390,7 +390,7 @@ class TestTagsField:
     def test_absent_defaults_to_empty_list(self, tmp_path: Path):
         _write_skill(tmp_path, "no-tags-skill", "No tags declared.")
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.tags == (), "Skills without a tags field should default to ()"
@@ -402,7 +402,7 @@ class TestTagsField:
             "description: Explicit empty.\ntags: []",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.tags == ()
@@ -414,7 +414,7 @@ class TestTagsField:
             "description: Has tags.\ntags:\n  - email\n  - drafting\n  - agent-playbook",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         [skill] = scan_skill_root(tmp_path)
         assert skill.tags == ("email", "drafting", "agent-playbook")
@@ -426,7 +426,7 @@ class TestTagsField:
             "description: Dup tags.\ntags:\n  - email\n  - email\n  - drafting",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match=re.escape("Duplicate tag 'email'")):
             scan_skill_root(tmp_path)
@@ -438,7 +438,7 @@ class TestTagsField:
             "description: Whitespace.\ntags:\n  - '  email  '\n  - 'drafting'",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match=re.escape("cannot contain surrounding whitespace")):
             scan_skill_root(tmp_path)
@@ -475,13 +475,13 @@ class TestTagsField:
             f"description: Bad tags.\n{frontmatter_tags}",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match=re.escape(expected_substring)):
             scan_skill_root(tmp_path)
 
     def test_too_many_tags_rejected(self, tmp_path: Path):
-        from framework.skills.validation import MAX_TAGS_PER_SKILL
+        from agentflow_core.skills.validation import MAX_TAGS_PER_SKILL
 
         too_many = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1))
         _write_skill_with_frontmatter(
@@ -490,13 +490,13 @@ class TestTagsField:
             f"description: Too many tags.\ntags:\n{too_many}",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match=re.escape(f"At most {MAX_TAGS_PER_SKILL} tags allowed")):
             scan_skill_root(tmp_path)
 
     def test_too_long_tag_rejected(self, tmp_path: Path):
-        from framework.skills.validation import MAX_SKILL_TAG_LENGTH
+        from agentflow_core.skills.validation import MAX_SKILL_TAG_LENGTH
 
         long_tag = "a" * (MAX_SKILL_TAG_LENGTH + 1)
         _write_skill_with_frontmatter(
@@ -505,7 +505,7 @@ class TestTagsField:
             f"description: Long tag.\ntags:\n  - {long_tag}",
         )
 
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match=re.escape(f"exceeds {MAX_SKILL_TAG_LENGTH} chars")):
             scan_skill_root(tmp_path)
@@ -518,8 +518,8 @@ class TestTagsField:
             "description: Extra key.\ntags:\n  - ok\nfoo: bar",
         )
 
-        from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import scan_skill_root
+        from agentflow_core.skills import defaults as skill_defaults_module
+        from agentflow_core.skills.defaults import scan_skill_root
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         [skill] = scan_skill_root(tmp_path)
@@ -530,7 +530,7 @@ class TestTagsField:
 
 class TestShippedSkillRuntimeCatalog:
     def test_html_template_registry_is_discoverable(self):
-        from framework.skills.defaults import default_skills_root, scan_skill_root
+        from agentflow_core.skills.defaults import default_skills_root, scan_skill_root
 
         skills = scan_skill_root(default_skills_root())
         skill = next(s for s in skills if s.name == "html-template-registry")
@@ -548,7 +548,7 @@ class TestShippedSkillRuntimeCatalog:
         assert len([path for path in skill.files if path.endswith("/template.html")]) == 32
 
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
-        from framework.skills.defaults import default_skills_root, scan_skill_root
+        from agentflow_core.skills.defaults import default_skills_root, scan_skill_root
 
         skills = scan_skill_root(default_skills_root())
         by_name = {skill.name: skill for skill in skills}

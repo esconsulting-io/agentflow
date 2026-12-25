@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import ToolRuntimeContext
-    from framework.mcp_contract import McpCredentialStatus
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
+    from agentflow_core.mcp_contract import McpCredentialStatus
 
 
 class GrantIdentity(Protocol):

@@ -15,12 +15,12 @@ terminal-result poll tool.
 
 from typing import Any
 
-from framework import ToolRuntimeContext, tool
-from framework.agents.sub_agent_progress_service import build_progress_snapshot
-from framework.artifacts import ProgressPhrase
-from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
-from framework.conversations.agent_message_service import send_task_message
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.agents.sub_agent_progress_service import build_progress_snapshot
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+from agentflow_core.conversations.agent_message_service import send_task_message
+from agentflow_core.conversations.sub_agent_messaging_service import (
     AgentMessage,
     BackgroundTaskId,
     load_owned_sub_agent_job,

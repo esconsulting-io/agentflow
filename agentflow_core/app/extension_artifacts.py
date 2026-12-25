@@ -1,15 +1,15 @@
 """Supported HTTP contracts for trusted extension artifact actions."""
 
-from app.endpoints.artifact_action_helpers import (
+from agentflow_core.app.endpoints.artifact_action_helpers import (
     RequireArtifact,
     queue_goal_progress_for_artifact_state_actions,
     require_artifact,
 )
-from app.endpoints.artifact_response import (
+from agentflow_core.app.endpoints.artifact_response import (
     ArtifactResponse,
     artifact_to_response,
 )
-from app.endpoints.artifact_tool_actions import (
+from agentflow_core.app.endpoints.artifact_tool_actions import (
     ArtifactReviewDiscardResponse,
     discard_reviewed_artifact,
     execute_artifact_tool_mutation,

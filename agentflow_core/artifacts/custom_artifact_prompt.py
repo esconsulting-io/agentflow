@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 
-from framework.artifacts.a2mdx_components import MAP_COUNTRY_IDS
-from framework.artifacts.a2mdx_diagram import DiagramGraph
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts.a2mdx_components import MAP_COUNTRY_IDS
+from agentflow_core.artifacts.a2mdx_diagram import DiagramGraph
+from agentflow_core.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_TITLE_GUIDANCE,
     a2mdx_asset_references,
     component_data_contracts,

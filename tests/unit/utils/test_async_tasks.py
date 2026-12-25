@@ -2,7 +2,7 @@
 
 import asyncio
 
-from framework.utils.async_tasks import (
+from agentflow_core.utils.async_tasks import (
     _background_tasks,
     drain_background_tasks,
     fire_and_forget,

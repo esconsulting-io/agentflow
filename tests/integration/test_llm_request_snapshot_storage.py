@@ -27,14 +27,14 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework import request_capture as snapshot_service
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.file_inputs.attachment_images import image_parts_as_references
-from framework.model_requests.provider_request import provider_request_snapshot
-from framework.outbox_service import drain_outbox, enqueue_outbox, get_outbox_retry_policy
-from framework.request_capture import (
+from agentflow_core import request_capture as snapshot_service
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from agentflow_core.file_inputs.attachment_images import image_parts_as_references
+from agentflow_core.model_requests.provider_request import provider_request_snapshot
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox, get_outbox_retry_policy
+from agentflow_core.request_capture import (
     BLOB_REAP_SLACK,
     BLOB_TOUCH_INTERVAL,
     PROVIDER_ELEMENT_FIELDS,
@@ -48,9 +48,9 @@ from framework.request_capture import (
     _system_prefix_messages,
     record_llm_request_snapshot,
 )
-from framework.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
-from framework.workers.outbox_handlers import _record_llm_request_snapshot
-from framework.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS, handle_llm_request_snapshot_reaper
+from agentflow_core.request_snapshots.llm_request_snapshot_service import get_request_snapshots_by_usage_event_keys
+from agentflow_core.workers.outbox_handlers import _record_llm_request_snapshot
+from agentflow_core.workers.scheduled_job_handlers import _ORPHAN_LLM_REQUEST_BLOBS, handle_llm_request_snapshot_reaper
 from tests.fixtures.request_snapshot_payloads import compress_b64
 from tests.integration.api.canonical_usage_columns import truncate_exact_usage_events
 
@@ -100,9 +100,9 @@ def write_format(request, monkeypatch):
 @pytest.fixture
 def conversation_turns():
     """Open successive root turns on one conversation, as the turns of a chat."""
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.root_turn import hold_root_turn
-    from framework.execution.root_turn_authority import bind_root_turn
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.root_turn import hold_root_turn
+    from agentflow_core.execution.root_turn_authority import bind_root_turn
     from tests.fixtures.principals import canonical_test_user_id
 
     user_id = canonical_test_user_id("auth0|snapshot-storage")
@@ -499,7 +499,7 @@ async def test_manifest_rows_stay_readable_and_reapable_after_manifest_writes_ar
 
 def test_decomposed_provider_fields_are_not_credential_keys():
     """A credential key is dropped from the request; decomposing it instead would store it."""
-    from framework.security.redaction import is_sensitive_key
+    from agentflow_core.security.redaction import is_sensitive_key
 
     assert not any(is_sensitive_key(key) for key in ("body", *PROVIDER_ELEMENT_FIELDS, *PROVIDER_WHOLE_FIELDS))
 
@@ -742,7 +742,7 @@ async def test_whole_blob_payload_queued_by_the_previous_release_is_applied_by_t
 
 @pytest.mark.asyncio
 async def test_prompt_composition_estimates_manifest_and_whole_blob_rows_identically(manifest_writes):
-    from framework.workers import prompt_composition_service as composition
+    from agentflow_core.workers import prompt_composition_service as composition
 
     messages = [
         {"role": "system", "content": "Be helpful."},

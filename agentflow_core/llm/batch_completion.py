@@ -6,20 +6,20 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from framework.cancellation import OperationCancelled
-from framework.llm.billing.errors import LLMUsageAccountingError
-from framework.llm.billing.provider_usage_pricing import response_model_name
-from framework.llm.billing.usage_recording import resolve_usage_event_key
-from framework.llm.capacity import bulk_provider_work
-from framework.llm.model_dispatch import _LAST_EXECUTION_COST_USD
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.stream_protocol import _redact_provider_diagnostic
-from framework.llm.usage_helpers import usage_field
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError
+from agentflow_core.llm.billing.provider_usage_pricing import response_model_name
+from agentflow_core.llm.billing.usage_recording import resolve_usage_event_key
+from agentflow_core.llm.capacity import bulk_provider_work
+from agentflow_core.llm.model_dispatch import _LAST_EXECUTION_COST_USD
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.stream_protocol import _redact_provider_diagnostic
+from agentflow_core.llm.usage_helpers import usage_field
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
 logger = get_logger()
 

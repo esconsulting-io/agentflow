@@ -1,11 +1,11 @@
 """Which tools a chat-only member's turn may use (``AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS``, docs/chat-only-members.md)."""
 
-from config.settings import settings
-from framework.context.tool_context import get_auth_principal
-from framework.exceptions import ToolExecutionError
-from framework.identity.authorization import principal_is_chat_only
-from framework.tenant_scope import CURRENT_TENANT
-from framework.tool_catalog import SYSTEM_TOOL_SOURCE
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.identity.authorization import principal_is_chat_only
+from agentflow_core.tenant_scope import CURRENT_TENANT
+from agentflow_core.tool_catalog import SYSTEM_TOOL_SOURCE
 
 # Bundled tools that read or write only the caller's conversation, or read what an admin already gave the agent.
 # A bundled or extension tool that is not listed is refused, so a new tool starts out refused. Never list one that

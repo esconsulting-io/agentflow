@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from framework.evals.attempt import verify_eval_attempt
-from framework.evals.environments import EvalEnvironmentAttemptPhase
-from framework.models.executable import ExecutionContext
-from framework.observability.usage_context import get_agent_id, get_agent_name
+from agentflow_core.evals.attempt import verify_eval_attempt
+from agentflow_core.evals.environments import EvalEnvironmentAttemptPhase
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.observability.usage_context import get_agent_id, get_agent_name
 
 
 async def verified_provider_attribution(context: Any | None) -> dict[str, str | None]:

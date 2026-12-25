@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.memory import embedding
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.memory import embedding
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 
 async def test_memory_vectors_use_tenant_model_and_preserve_cosine_in_existing_storage(monkeypatch):
-    from framework.tenant_models import tenant_llm_service
+    from agentflow_core.tenant_models import tenant_llm_service
 
     titan = "bedrock/amazon.titan-embed-text-v2:0"
     policy = TenantModelPolicy(
@@ -66,7 +66,7 @@ async def test_existing_openai_vectors_remain_unchanged(monkeypatch):
 async def test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch(
     monkeypatch, embedding_priced, recorded_admission
 ):
-    from framework.llm.billing.code_pricing import code_catalog_rate_card
+    from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
 
     card = (
         code_catalog_rate_card(model=DEFAULT_EMBEDDING_MODEL, provider="openai", operation="embedding")
@@ -85,10 +85,10 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
         AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL),
         raising=False,
     )
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", lookup)
-    monkeypatch.setattr("framework.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", dispatch)
+    monkeypatch.setattr("agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", lookup)
+    monkeypatch.setattr("agentflow_core.llm.billing.dispatch_admission.arm_provider_dispatch_accounting", dispatch)
     # A tenant RPM limit is on, so an admission would reserve a slot in the recorded counter Redis.
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1_000_000)
 
     if embedding_priced:
         await embedding.validate_memory_embedding_pricing("memory-tenant")

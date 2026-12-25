@@ -3,7 +3,7 @@
 import hashlib
 from typing import Any
 
-from framework.identity.scope_partition import canonical_payload_bytes, canonical_scope_partition
+from agentflow_core.identity.scope_partition import canonical_payload_bytes, canonical_scope_partition
 
 # The extension snapshot verifier imports the partition function here.
 __all__ = ["canonical_scope_partition", "policy_digest", "resource_keys_for_payload"]

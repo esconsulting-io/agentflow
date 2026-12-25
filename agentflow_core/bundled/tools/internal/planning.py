@@ -12,10 +12,10 @@ from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.plans import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.plans import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEPS,
     MAX_PLAN_TITLE_CHARS,
@@ -25,9 +25,9 @@ from framework.artifacts.plans import (
     build_plan_content,
     build_plan_steps,
 )
-from framework.artifacts.progress import artifact_result_delta_payload
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.artifacts.progress import artifact_result_delta_payload
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

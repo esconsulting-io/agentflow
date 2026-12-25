@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from framework.batch import provider_batches
-from framework.batch.models import CompletionRequest
-from framework.batch.provider_batches import ProviderBatchCompleted
+from agentflow_core.batch import provider_batches
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.provider_batches import ProviderBatchCompleted
 
 pytestmark = [pytest.mark.asyncio]
 

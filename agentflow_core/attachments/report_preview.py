@@ -2,8 +2,8 @@
 
 from bs4 import BeautifulSoup  # pyright: ignore[reportPrivateImportUsage]
 
-from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
-from framework.attachments.markdown_render import get_string_attr
+from agentflow_core.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
+from agentflow_core.attachments.markdown_render import get_string_attr
 
 
 def render_markdown_to_text(md_text: str) -> str:

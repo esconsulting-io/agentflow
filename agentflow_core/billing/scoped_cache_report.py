@@ -12,16 +12,16 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, NonNegativeInt
 import sqlalchemy as sa
 
-from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable, reporting_scope_predicate
-from framework.billing.usage_cache_metrics import RANGE_DAYS, UsageRange, cache_usage_fields, usage_since
-from framework.billing.usage_summary import reporting_windows_cte
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_current_tenant, get_database
-from framework.plugins.budget_context import BudgetSubject
-from framework.plugins.contracts import ScopeRef
-from framework.utils.db_session import session_scope
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.billing.scoped_usage_summary import ReportingCoverageUnavailable, reporting_scope_predicate
+from agentflow_core.billing.usage_cache_metrics import RANGE_DAYS, UsageRange, cache_usage_fields, usage_since
+from agentflow_core.billing.usage_summary import reporting_windows_cte
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

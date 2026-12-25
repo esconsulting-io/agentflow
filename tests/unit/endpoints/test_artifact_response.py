@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import artifact_response
-from framework.database.base import ArtifactData
+from agentflow_core.app.endpoints import artifact_response
+from agentflow_core.database.base import ArtifactData
 
 
 async def test_custom_instance_title_is_returned_without_changing_form_fields() -> None:

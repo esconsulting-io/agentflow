@@ -6,31 +6,31 @@ import json
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from app.auth_failures import auth_rejection
-from app.middleware.auth.claims import _extract_token_scopes
-from app.middleware.auth.headers import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.auth_failures import auth_rejection
+from agentflow_core.app.middleware.auth.claims import _extract_token_scopes
+from agentflow_core.app.middleware.auth.headers import (
     TENANT_HEADER,
     _optional_header_value,
     _optional_identity_header_value,
     _selected_scope_from_headers,
 )
-from config.settings import settings
-from framework.context.tool_context import set_tenant_context
-from framework.database.connection import set_current_tenant, validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.llm.service_tier import set_tenant_service_tier
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
-from framework.plugins.registry import (
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.database.connection import set_current_tenant, validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.llm.service_tier import set_tenant_service_tier
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
+from agentflow_core.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     PluginProviderNotFoundError,
     is_builtin_provider,
     plugin_registry,
 )
-from framework.security.redaction import exception_type_names, redact_text
-from framework.settings.tenant_config_service import get_tenant_service_tier
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.security.redaction import exception_type_names, redact_text
+from agentflow_core.settings.tenant_config_service import get_tenant_service_tier
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 

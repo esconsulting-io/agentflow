@@ -4,24 +4,24 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.attachments import search_attachment_files
-from framework.attachments.ingestion import get_attachment_metadata_by_ids
-from framework.conversation_access import get_accessible_conversation_ids
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal, current_auth_principal, current_is_tenant_admin
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
-from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
-from framework.mentions.models import (
+from agentflow_core.attachments import search_attachment_files
+from agentflow_core.attachments.ingestion import get_attachment_metadata_by_ids
+from agentflow_core.conversation_access import get_accessible_conversation_ids
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal, current_auth_principal, current_is_tenant_admin
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry, list_knowledge_bases
+from agentflow_core.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_owner
+from agentflow_core.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
     MentionSearchContext,
 )
-from framework.mentions.provider_contract import MentionSearchProvider
-from framework.utils.db_session import session_scope
-from framework.utils.validation import exact_str_or_none
+from agentflow_core.mentions.provider_contract import MentionSearchProvider
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.validation import exact_str_or_none
 
 
 def _text(value: Any) -> str:

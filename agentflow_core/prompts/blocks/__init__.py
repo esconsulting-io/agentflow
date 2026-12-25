@@ -13,8 +13,8 @@ package so their registration side-effects run before any prompt renders.
 
 from pathlib import Path
 
-from framework.content_paths import ContentSource, content_sources
-from framework.prompts.discovery import default_prompt_root, discover_prompts
+from agentflow_core.content_paths import ContentSource, content_sources
+from agentflow_core.prompts.discovery import default_prompt_root, discover_prompts
 
 
 def _discover_prompt_roots(sources: list[ContentSource]) -> None:
@@ -55,7 +55,7 @@ discover_extension_prompts()
 
 # Eagerly import the artifacts package so its registration side-effects run
 # before any prompt block renders.
-import framework.artifacts  # noqa: E402, F401
+import agentflow_core.artifacts  # noqa: E402, F401
 
 __all__ = [
     "discover_extension_prompts",

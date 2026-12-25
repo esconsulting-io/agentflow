@@ -7,8 +7,8 @@ on:
   push:
     branches: [ main ]
     paths: &paths
-      - "sandbox/pyodide/assets.json"
-      - "sandbox/pyodide/packages/**"
+      - "agentflow_core/sandbox/pyodide/assets.json"
+      - "agentflow_core/sandbox/pyodide/packages/**"
       - "scripts/build_pyodide_bytecode.py"
       - ".github/workflows/pyodide-bytecode.yml"
   pull_request:
@@ -39,5 +39,5 @@ jobs:
 
       - name: Rebuild the archives and compare
         run: |
-          python_version="$(jq -er .bytecode.cpython_version sandbox/pyodide/assets.json)"
+          python_version="$(jq -er .bytecode.cpython_version agentflow_core/sandbox/pyodide/assets.json)"
           uv run --no-project --python "$python_version" python -I scripts/build_pyodide_bytecode.py --check

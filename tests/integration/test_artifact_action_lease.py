@@ -5,16 +5,16 @@ import uuid
 
 import pytest
 
-from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.tool_action_execution import (
+from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
+from agentflow_core.artifacts.tool_action_execution import (
     ArtifactToolActionConflictError,
     ArtifactToolActionError,
     ArtifactToolActionOutcomeUnknownError,
     claim_artifact_tool_action,
 )
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

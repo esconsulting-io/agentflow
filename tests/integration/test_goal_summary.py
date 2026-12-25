@@ -7,13 +7,13 @@ from typing import AsyncIterator
 import pytest
 from sqlalchemy import text
 
-from framework.database.base import CONVERSATION_OWNER_GRANT_SOURCE
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, ConversationGrant
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.goal_runs import goal_service as goal_service_module
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCheckpoint, GoalCreate
+from agentflow_core.database.base import CONVERSATION_OWNER_GRANT_SOURCE
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation, ConversationGrant
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.goal_runs import goal_service as goal_service_module
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCheckpoint, GoalCreate
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

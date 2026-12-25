@@ -9,10 +9,10 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_chat_turn_admission import chat  # noqa: F401
@@ -122,38 +122,38 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     from fastapi import FastAPI
     import httpx
 
-    from app.endpoints import approval, conversations, execution, runs, shared
-    from app.job_runtimes import register_app_job_runtimes
-    from config import settings
-    from framework.approval_config import ApprovalConfig
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.batch.async_job_recovery import recover_stale_async_jobs
-    from framework.batch.job_store import (
+    from agentflow_core.app.endpoints import approval, conversations, execution, runs, shared
+    from agentflow_core.app.job_runtimes import register_app_job_runtimes
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.batch.async_job_recovery import recover_stale_async_jobs
+    from agentflow_core.batch.job_store import (
         BatchJobDeletionConflict,
         delete_job,
         get_status,
     )
-    from framework.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
-    from framework.budget.funder_runtime import (
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders, reconcile_funder
+    from agentflow_core.budget.funder_runtime import (
         close_funder_runtime,
         load_runtime_fence,
         runtime_authority,
         start_funder_runtime,
     )
-    from framework.budget.user_reconciliation import reconcile_users
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.connection import get_async_session
-    from framework.database.migration_models import ToolModel
-    from framework.llm import litellm_service
-    from framework.outbox_service import drain_outbox
-    from framework.tools.approval_manager import get_approval_manager
-    from framework.tools.foreground_approvals import reconcile_foreground_approval_lifecycle
-    from framework.tools.registry import tool_registry
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
-    from framework.utils.service_registry import ServiceRegistry
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.budget.user_reconciliation import reconcile_users
+    from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+    from agentflow_core.config import settings
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.connection import get_async_session
+    from agentflow_core.database.migration_models import ToolModel
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.outbox_service import drain_outbox
+    from agentflow_core.tools.approval_manager import get_approval_manager
+    from agentflow_core.tools.foreground_approvals import reconcile_foreground_approval_lifecycle
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool import Tool
+    from agentflow_core.utils.service_registry import ServiceRegistry
+    from agentflow_core.workers.batch_worker import BatchJobWorker
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.integration.test_chat_turn_admission import OWNER
 
@@ -171,7 +171,7 @@ async def test_second_root_wait_survives_worker_and_redis_loss_without_repeating
     ):
         monkeypatch.setattr(settings.settings, setting, True)
     monkeypatch.setenv("OPENROUTER_API_KEY", "local-chain-wire-key")
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", settings.settings.REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", settings.settings.REDIS_URL)
     sink = tmp_path / "chain-deliveries.jsonl"
     requests = []
     model = "openrouter/anthropic/claude-sonnet-4.6"

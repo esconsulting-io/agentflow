@@ -15,27 +15,27 @@ import pytest
 import sqlalchemy as sa
 from starlette.requests import Request
 
-from app.endpoints.conversations import get_conversation_timeline
-from framework.agents._models import RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.agents.tool_executor import ToolExecutor
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild
-from framework.database.base import ConversationPartData
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.llm_config import LLMGenerationConfig
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers import bedrock
-from framework.models.agent_models import AgentConfig
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
-from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents._models import RuntimeContextInvariants, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app.endpoints.conversations import get_conversation_timeline
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.llm_config import LLMGenerationConfig
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers import bedrock
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
@@ -243,7 +243,7 @@ async def _bedrock_converse_stream_stub(monkeypatch: pytest.MonkeyPatch, reply: 
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     # The payer identity comes from AWS STS, which is not the provider under test.
     monkeypatch.setattr(
-        "framework.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
+        "agentflow_core.tenant_models.tenant_llm_service.resolve_platform_bedrock_identity",
         lambda region: {
             "auth_mode": "aws_default_chain",
             "aws_region": region,
@@ -316,7 +316,7 @@ async def test_conversation_stored_on_a_retired_bedrock_model_loads_and_continue
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", _TEST_REDIS_URL)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", _TEST_REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", _TEST_REDIS_URL)
     principal = authenticated_principal_fixture(
         user_id=_STUB_USER_ID, tenant_name=processing_tenant, runtime_budget_context=funded_processing_tenant[0]
     )

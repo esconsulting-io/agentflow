@@ -18,22 +18,26 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, RESOURCE_ACCESS, TENANT_ADMIN, authorize
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router, allow_assignment_read
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.middleware.auth import get_current_user
-from framework.agent_catalog.access import visible_agent_associations
-from framework.agents.resource_drafts import ResourceDraftCreation
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
-from framework.database.base import AgentRef
-from framework.database.connection import get_database
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.guardrails.authoring import GuardrailCreateRequest
-from framework.guardrails.catalog import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.agents.resource_drafts import ResourceDraftCreation
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, RESOURCE_ACCESS, TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import (
+    AgentAssignmentSpec,
+    agent_assignment_router,
+    allow_assignment_read,
+)
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.guardrails.authoring import GuardrailCreateRequest
+from agentflow_core.guardrails.catalog import (
     GuardrailBuiltInError,
     GuardrailDeleteForbiddenError,
     GuardrailEditorSetting,
@@ -52,15 +56,15 @@ from framework.guardrails.catalog import (
     require_guardrail_catalog_row,
     set_guardrail_setting,
 )
-from framework.guardrails.definition import GuardrailCadence, GuardrailViolationAction
-from framework.guardrails.validation import (
+from agentflow_core.guardrails.definition import GuardrailCadence, GuardrailViolationAction
+from agentflow_core.guardrails.validation import (
     GuardrailCheckEveryNMessages,
     GuardrailInvalidError,
     GuardrailModelId,
     GuardrailPolicy,
     GuardrailReplacementMessage,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 router = APIRouter(tags=["guardrails"])
 

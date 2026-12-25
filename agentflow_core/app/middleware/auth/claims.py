@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from typing import TypedDict, TypeVar
 
-from app.api_errors import ApiError
-from config.auth_issuers import TENANT_CLAIM_SETTING, parse_tenant_claim
-from config.settings import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.config.auth_issuers import TENANT_CLAIM_SETTING, parse_tenant_claim
+from agentflow_core.config.settings import (
     AUTH_CLAIM_KEY,
     AUTH_CLAIM_NAMESPACE,
     AUTH_FALLBACK_CLAIM_KEY,
     AUTH_FALLBACK_CLAIM_NAMESPACES,
     settings,
 )
-from framework.database.connection import validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.utils.validation import is_exact_str
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.utils.validation import is_exact_str
 
 
 def _normalize_claim_namespace(namespace: str) -> str:

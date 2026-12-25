@@ -8,13 +8,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, overload
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.exceptions import ExtensionContributionError
-from framework.llm.model_registry import serialize_rate_table
-from framework.utils.validation import is_exact_str
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.llm.model_registry import serialize_rate_table
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.llm.model_registry import ModelSpec
 
 _EXTENSION_MODEL_PRICING_SCHEMA = "extension-model-pricing/v1"
 _PRICING_RATE_BUCKETS = frozenset({"input", "output", "cached", "cache_write"})

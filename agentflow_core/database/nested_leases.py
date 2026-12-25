@@ -32,9 +32,9 @@ import sys
 from types import CodeType
 from typing import Literal
 
-from framework.core_paths import REPO_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
 
 logger = get_logger()
 
@@ -63,10 +63,10 @@ class _NestedLeaseMonitor:
 _monitor = _NestedLeaseMonitor()
 _REPO_ROOT = REPO_ROOT.as_posix() + "/"
 _IGNORED_FRAME_FILES = (
-    "/framework/database/nested_leases.py",
-    "/framework/database/tenant_registry.py",
-    "/framework/database/connection.py",
-    "/framework/utils/db_session.py",
+    "/agentflow_core/database/nested_leases.py",
+    "/agentflow_core/database/tenant_registry.py",
+    "/agentflow_core/database/connection.py",
+    "/agentflow_core/utils/db_session.py",
     "/contextlib.py",
     "/sqlalchemy/",
 )

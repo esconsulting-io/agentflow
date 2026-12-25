@@ -19,14 +19,14 @@ from jwt.algorithms import RSAAlgorithm
 from pydantic import SecretStr
 import pytest
 
-from app.middleware.auth import trust as auth_trust
-import config.settings as config_settings
-from framework.execution.runtime_session_tokens import (
+from agentflow_core.app.middleware.auth import trust as auth_trust
+import agentflow_core.config.settings as config_settings
+from agentflow_core.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
     runtime_session_audiences,
     runtime_session_issuers,
 )
-from framework.security.jwks_clients import jwks_clients
+from agentflow_core.security.jwks_clients import jwks_clients
 
 LEGACY_AUTH0_ISSUER = "https://tenant.auth0.test/"
 LEGACY_AUTH0_AUDIENCE = "https://api.agentflow.test"

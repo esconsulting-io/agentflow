@@ -11,10 +11,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.execution.runtime_sessions import (
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.base import asyncpg_pgbouncer_connect_args, with_pgbouncer_dialect_args
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     issue_runtime_snapshot_in_session,
     load_runtime_snapshot_in_session,
@@ -340,33 +340,33 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     import jwt
     from starlette.requests import Request
 
-    from app.asgi import app as asgi_app
-    from app.endpoints import conversation_inspection
-    from app.endpoints.principal_guards import principal_has_scope
-    from app.middleware.auth import (
+    from agentflow_core.app.asgi import app as asgi_app
+    from agentflow_core.app.endpoints import conversation_inspection
+    from agentflow_core.app.endpoints.principal_guards import principal_has_scope
+    from agentflow_core.app.middleware.auth import (
         principals as auth_principals,
         runtime_session as auth_runtime_session,
         verifiers as auth_verifiers,
     )
-    from config import settings as config_settings
-    from framework.context.tool_context import set_auth_principal
-    from framework.database import connection
-    from framework.database.migration_models import Conversation, ConversationGrant
-    from framework.execution.request_preparation import build_request_context
-    from framework.execution.runtime_partition import current_runtime_scope_partition
-    from framework.execution.scoped_runtime import merge_runtime_effective_settings
-    from framework.extensions import (
+    from agentflow_core.config import settings as config_settings
+    from agentflow_core.context.tool_context import set_auth_principal
+    from agentflow_core.database import connection
+    from agentflow_core.database.migration_models import Conversation, ConversationGrant
+    from agentflow_core.execution.request_preparation import build_request_context
+    from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+    from agentflow_core.execution.scoped_runtime import merge_runtime_effective_settings
+    from agentflow_core.extensions import (
         MachineRuntimeSessionRequest,
         PrincipalRef,
         issue_machine_runtime_session,
         runtime_session_service,
     )
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-    from framework.plugins.registry import plugin_registry
-    from framework.scoping import _scoped_storage_common
-    from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-    from framework.settings import tenant_config_service
-    from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.plugins.registry import plugin_registry
+    from agentflow_core.scoping import _scoped_storage_common
+    from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+    from agentflow_core.settings import tenant_config_service
+    from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
     from tests.utils.postgresql_helpers import make_postgresql_db
 
     engine = create_async_engine(_database_url())

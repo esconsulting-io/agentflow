@@ -1,6 +1,6 @@
 """Eligibility for individual caps within the shared tenant funder."""
 
-from framework.utils.principal_ref import is_chat_bot_principal
+from agentflow_core.utils.principal_ref import is_chat_bot_principal
 
 BOT_PRINCIPAL_SQL_PATTERNS = ["afp:v1:service:c2xhY2stYm90:%", "afp:v1:service:dGVhbXMtYm90:%"]
 

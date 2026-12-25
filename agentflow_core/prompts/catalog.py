@@ -9,24 +9,27 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.agent_catalog.definitions import agent_definitions
-from framework.catalog_scope_policy import can_manage_catalog_owner
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import (
+from agentflow_core.agent_catalog.definitions import agent_definitions
+from agentflow_core.catalog_scope_policy import can_manage_catalog_owner
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import (
     PromptBlockRegistration,
     PromptBlockRegistry,
     prompt_block_registry,
     registration_placement,
 )
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
-from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from agentflow_core.prompts.metadata_overrides import (
+    UNORDERED_PROMPT_BLOCK_ORDER,
+    prompt_block_registrations_with_overrides,
+)
+from agentflow_core.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
-    from framework.database.prompt_store import PromptBlockSnapshot
+    from agentflow_core.database.base import PromptBlockDefinition
+    from agentflow_core.database.prompt_store import PromptBlockSnapshot
 
 logger = get_logger()
 

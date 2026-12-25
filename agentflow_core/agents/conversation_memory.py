@@ -21,8 +21,8 @@ from weakref import WeakValueDictionary
 
 from sqlalchemy import text
 
-from framework.agents import checkpoint_source
-from framework.agents.memory_checkpoint import (
+from agentflow_core.agents import checkpoint_source
+from agentflow_core.agents.memory_checkpoint import (
     MemoryCheckpoint,
     MemoryCheckpointFingerprint,
     NativeCompactionProvenance,
@@ -33,41 +33,41 @@ from framework.agents.memory_checkpoint import (
     compaction_request_digest,
     conversation_summary_message,
 )
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.batch.child_notice_receipts import pinned_receipt_seqs
-from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
-from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
-from framework.context.prompt_text import sanitize_assistant_artifacts
-from framework.context.system_context import escape_context_body, is_system_event_message
-from framework.context.usage import LLMUsageContext
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import write_system_event
-from framework.database import response_write_fences
-from framework.database.connection import tenant_session_scope
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.file_inputs.attachment_images import (
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.batch.child_notice_receipts import pinned_receipt_seqs
+from agentflow_core.citations.egress import expand_citation_arguments, expand_owned_citation_messages
+from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY, MessageRole, normalize_role
+from agentflow_core.context.prompt_text import sanitize_assistant_artifacts
+from agentflow_core.context.system_context import escape_context_body, is_system_event_message
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import write_system_event
+from agentflow_core.database import response_write_fences
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.file_inputs.attachment_images import (
     content_image_refs,
     image_placeholder_text,
 )
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import (
     ReasoningReplayScope,
     background_reasoning_for_model,
 )
-from framework.llm.usage_helpers import count_local_tokens
-from framework.message_tokens import (
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.message_tokens import (
     _count_message_tokens,
     _encrypted_reasoning_billed_tokens,
     _message_for_token_count,
 )
-from framework.model_requests.message_seq import message_seq, strip_seq_keys
-from framework.models.system_events import SystemEventKind
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.tool_results.result_bounding import fit_tool_messages_to_model
+from agentflow_core.model_requests.message_seq import message_seq, strip_seq_keys
+from agentflow_core.models.system_events import SystemEventKind
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tool_results.result_bounding import fit_tool_messages_to_model
 
 logger = get_logger()
 

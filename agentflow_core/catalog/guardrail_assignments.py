@@ -11,13 +11,13 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.catalog.assignment import AssignmentSource
-from framework.database.agent_assignment_store import _AGENT_GUARDRAIL_INSTANCE_COLUMNS, GuardrailInstanceRow
-from framework.utils.db_session import write_scope
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.catalog.assignment import AssignmentSource
+from agentflow_core.database.agent_assignment_store import _AGENT_GUARDRAIL_INSTANCE_COLUMNS, GuardrailInstanceRow
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

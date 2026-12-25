@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
-from framework.integration_subject import SharedIntegrationSubject
-from framework.provider_catalog.grant_requirements import SharedIntegrationGrantRequirement
-from framework.utils.single_provider import SingleProviderRegistry
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.provider_catalog.grant_requirements import SharedIntegrationGrantRequirement
+from agentflow_core.utils.single_provider import SingleProviderRegistry
 
 
 class SharedIntegrationProviderError(RuntimeError):

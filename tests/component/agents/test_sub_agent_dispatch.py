@@ -11,34 +11,34 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel, ConfigDict
 import pytest
 
-from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.approval_config import ApprovalConfig
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     require_active_sub_agent_relationships,
 )
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
 )
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.conversations.history_rebuilder import tool_call_from_request_part
-from framework.database.connection import tenant_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.approval_models import ApprovalStatus
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.observability.usage_context import get_agent_id
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.tool import Tool
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversations.history_rebuilder import tool_call_from_request_part
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
 
@@ -60,7 +60,7 @@ def _reserve_child_seq_block():
         return start
 
     with patch(
-        "framework.conversation_part_store.reserve_conversation_part_seq_block",
+        "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
         side_effect=_reserve,
     ):
         yield
@@ -376,7 +376,7 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper(mo
     sub = _ContextCapturingToolSubAgent(name="ContextDispatchSub")
     sub._tool_assignment_agent_id = "parent-agent-id"
     authority = AsyncMock()
-    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", authority)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.require_active_agent_tools", authority)
     master.register_sub_agent(sub)
 
     tool_calls = [
@@ -430,18 +430,18 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
     get_scoped_history = AsyncMock(return_value=([{"role": "user", "content": "old"}], [1]))
     start_part = AsyncMock(return_value=object())
     record_query = AsyncMock(return_value=SimpleNamespace(id="delegated_part"))
-    monkeypatch.setattr("framework.agents.tool_runners.get_sub_agent_scoped_history_cached", get_scoped_history)
+    monkeypatch.setattr("agentflow_core.agents.tool_runners.get_sub_agent_scoped_history_cached", get_scoped_history)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         start_part,
     )
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.record_delegated_query",
+        "agentflow_core.agents.tool_executor.ExecutionService.record_delegated_query",
         record_query,
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox_1"))
 
     tool_calls = [
         {
@@ -1045,12 +1045,12 @@ async def _noop_execution_guard(**_kwargs):
 def _active_tool_assignment_authority(monkeypatch):
     # The recheck opens one shared session before calling the (here stubbed)
     # require_* functions, so the fake DB must satisfy session acquisition.
-    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
-    monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
-    monkeypatch.setattr("framework.agents.tool_executor.execution_start_guard", _noop_execution_guard)
-    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.execution_start_guard", _noop_execution_guard)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        "agentflow_core.agents.tool_executor.require_active_sub_agent_relationships",
         AsyncMock(return_value=None),
     )
 
@@ -1077,20 +1077,20 @@ class _RecheckDb:
 
 def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapshot=None):
     """Restore the real require_* seam and patch only the DB row fetch beneath it."""
-    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
-    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", require_active_agent_tools)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.require_active_agent_tools", require_active_agent_tools)
     monkeypatch.setattr(
-        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        "agentflow_core.agents.tool_executor.require_active_sub_agent_relationships",
         require_active_sub_agent_relationships,
     )
     if tool_snapshot is not None:
         monkeypatch.setattr(
-            "framework.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            "agentflow_core.catalog.agent_tool_assignment_service.get_active_agent_tool_assignments",
             tool_snapshot,
         )
     if relationship_snapshot is not None:
         monkeypatch.setattr(
-            "framework.catalog.agent_relationship_authority_service.get_active_sub_agent_relationships",
+            "agentflow_core.catalog.agent_relationship_authority_service.get_active_sub_agent_relationships",
             relationship_snapshot,
         )
 
@@ -1213,14 +1213,14 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
         }
 
     _use_real_authority(monkeypatch, relationship_snapshot=only_slack_remains)
-    monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("agentflow_core.agents.agent.get_database", AsyncMock(return_value=_RecheckDb()))
     # The in-memory delegator carries a DB id but no catalog: it has no artifact assignments,
     # and its tool rows are completed through the outbox, which has no database here.
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", AsyncMock(return_value="outbox"))
 
     async def no_guardrails(**_kwargs):
         return GuardrailExecutionPlan()
@@ -1370,9 +1370,11 @@ async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
     )
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()) as start_part,
-        patch("framework.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")),
+        patch(
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()
+        ) as start_part,
+        patch("agentflow_core.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")),
     ):
         _events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
 

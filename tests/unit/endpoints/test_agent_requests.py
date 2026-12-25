@@ -5,8 +5,8 @@ import uuid
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
-from app.endpoints.shared import AgentPromptPreviewDefinition
+from agentflow_core.app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+from agentflow_core.app.endpoints.shared import AgentPromptPreviewDefinition
 
 _NAME = {"name": "Research helper", "description": "Researches an account"}
 _CREATED_BLOCK = {

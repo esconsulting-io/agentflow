@@ -8,8 +8,8 @@ import json
 import re
 from typing import Any, cast
 
-from framework.credential_binding import secret_associated_data
-from framework.mcp_contract import (
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.mcp_contract import (
     AUTH_TYPES,
     CREDENTIAL_SCOPES,
     MCP_CREDENTIAL_STATUSES,
@@ -20,7 +20,7 @@ from framework.mcp_contract import (
     validate_oauth_credential_payload,
     validate_uuid_string,
 )
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.utils.encryption import get_encryption_service
 
 _ENCRYPTED_MCP_CREDENTIALS_MARKER = "agentflow.encrypted_mcp_credentials.v1"
 _ENCRYPTED_MCP_SERVER_SECRET_MARKER = "agentflow.encrypted_mcp_server_secret.v1"

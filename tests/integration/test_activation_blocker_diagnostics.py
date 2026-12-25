@@ -6,18 +6,18 @@ from unittest.mock import MagicMock
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.deployment_activation import pending_usage_diagnostics
-from framework.database.migration_models import PersistenceOutbox, PersistenceOutboxLlmUsage
+from agentflow_core.budget.deployment_activation import pending_usage_diagnostics
+from agentflow_core.database.migration_models import PersistenceOutbox, PersistenceOutboxLlmUsage
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_blocked_enrollment_logs_counts_without_mutating_accounting(monkeypatch):
-    from config import settings as config
-    from framework.budget import deployment_activation
-    from framework.budget.funder_authority import AuthorityUnavailable
-    from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+    from agentflow_core.budget import deployment_activation
+    from agentflow_core.budget.funder_authority import AuthorityUnavailable
+    from agentflow_core.config import settings as config
+    from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
     from tests.integration.test_funder_enrollment import enrollment_stack
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")

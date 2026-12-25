@@ -10,12 +10,12 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.context.tool_context import current_auth_principal
-from framework.database.connection import get_database
-from framework.llm.providers.errors import ProviderAcceptedStreamError
-from framework.outbox_service import drain_outbox
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.llm.providers.errors import ProviderAcceptedStreamError
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_provider_cost_persistence import (
     _create_conversation,
@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize("mode", ["complete", "stream", "first-error", "after-error", "cancel"])
 async def test_native_xai_exact_receipt_or_unknown_hold(processing_tenant, funded_processing_tenant, monkeypatch, mode):
     # A cancelled stream that never ends is given up after this wait for its receipt.
-    monkeypatch.setattr("config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.2)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_TERMINAL_RECEIPT_TIMEOUT", 0.2)
     model, suffix = "xai/grok-4", uuid4().hex
     conversation_id, key = f"conv_xai_{suffix}", f"usage_xai_{suffix}"
     user = "auth0|native-xai-test"
@@ -82,7 +82,7 @@ async def test_native_xai_exact_receipt_or_unknown_hold(processing_tenant, funde
     token = current_auth_principal.set(principal)
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+            monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
 
             async def generate():
                 result = await _runtime_service().create_chat_completion(

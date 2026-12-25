@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.conversations.system_events import write_system_event
-from framework.llm.reasoning import (
+from agentflow_core.conversations.system_events import write_system_event
+from agentflow_core.llm.reasoning import (
     REASONING_BUDGET_LABEL_PREFIX,
     ReasoningConfig,
     reasoning_config_label,
 )
-from framework.models.system_events import SystemEventKind
+from agentflow_core.models.system_events import SystemEventKind
 
 # Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
 # apply, not just the effort selector. Budget-mode labels carry their token

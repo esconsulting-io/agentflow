@@ -6,15 +6,15 @@ import json
 import pytest
 from starlette.requests import Request
 
-import app.asgi as asgi
-from framework.budget.errors import BudgetLimitReached, RunBudgetReached, UserBudgetLimitReached
-from framework.llm.litellm_service import LLMRateLimitExceeded
-from framework.llm.reasoning import (
+import agentflow_core.app.asgi as asgi
+from agentflow_core.budget.errors import BudgetLimitReached, RunBudgetReached, UserBudgetLimitReached
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded
+from agentflow_core.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.mcp.errors import McpReauthRequiredError
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.mcp.errors import McpReauthRequiredError
 
 
 def _request(path: str = "/api/v1/agents/MainAgent/chat") -> Request:

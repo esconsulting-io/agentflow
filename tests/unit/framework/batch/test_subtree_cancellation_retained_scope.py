@@ -8,16 +8,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import subtree_cancellation
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch import subtree_cancellation
+from agentflow_core.batch.subtree_cancellation import (
     AdmissionCancellationSource,
     RootCancellationScope,
     _require_admitted_response_stop_intent,
     _retained_run_writer_revocation,
     _stop_retained_producers,
 )
-from framework.cancellation import OperationCancelled
-from framework.utils.principal_ref import canonical_principal_id
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.utils.principal_ref import canonical_principal_id
 
 PRINCIPAL = canonical_principal_id(provider="auth0", issuer="https://issuer.test", subject="user-1", kind="human")
 SCOPE = RootCancellationScope(root_call_id="root-1", agent_id="agent-1", scope_partition_key=None)

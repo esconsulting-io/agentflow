@@ -27,9 +27,10 @@ from pydantic import (
     model_validator,
 )
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, READ_ONLY, TENANT_ADMIN, authorize
-from app.endpoints.agent_assignment_routes import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, READ_ONLY, TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentIdPath,
     AgentIds,
@@ -37,24 +38,23 @@ from app.endpoints.agent_assignment_routes import (
     allow_assignment_read,
     load_assignment_agent,
 )
-from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_resource_runtime_cache
-from app.middleware.auth import get_current_user, security
-from framework.agent_catalog.access import visible_agent_associations
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.base import AgentRef
-from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.icons.contracts import IconSelection
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mentions.assignments import assigned_mention_type_keys, selection_with
-from framework.mentions.catalog import (
+from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.request_context import set_request_tool_context
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.endpoints.shared import REQUEST_ID_LIST_MAX_ITEMS, invalidate_agent_resource_runtime_cache
+from agentflow_core.app.middleware.auth import get_current_user, security
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import AgentsNotFoundError, ConstraintViolation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mentions.assignments import assigned_mention_type_keys, selection_with
+from agentflow_core.mentions.catalog import (
     find_mention_type_by_id,
     get_mention_type,
     get_mention_type_by_id,
@@ -62,8 +62,8 @@ from framework.mentions.catalog import (
     mention_types_from_rows,
     read_mention_type_rows,
 )
-from framework.mentions.defaults import get_builtin_mention_definitions
-from framework.mentions.models import (
+from agentflow_core.mentions.defaults import get_builtin_mention_definitions
+from agentflow_core.mentions.models import (
     DEFAULT_MENTION_TRIGGER,
     MENTION_KEY_PATTERN,
     MENTION_TRIGGER_OPTIONS,
@@ -77,7 +77,7 @@ from framework.mentions.models import (
     MentionTrigger,
     MentionTriggerOption,
 )
-from framework.mentions.providers import (
+from agentflow_core.mentions.providers import (
     MentionDataObjectCatalogProvider,
     MentionProviderError,
     MentionSourceUnavailableError,
@@ -90,11 +90,11 @@ from framework.mentions.providers import (
     require_mention_provider_available,
     search_mentions,
 )
-from framework.mentions.store import MentionTypeStore
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.mentions.store import MentionTypeStore
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather
 
 router = APIRouter(tags=["mention-types"])
 logger = get_logger()

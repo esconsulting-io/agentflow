@@ -11,13 +11,13 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.tool_context import get_tenant_id
-from framework.knowledge.base import Document
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import system_usage_attribution
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.knowledge.base import Document
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import system_usage_attribution
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 logger = get_logger()
 

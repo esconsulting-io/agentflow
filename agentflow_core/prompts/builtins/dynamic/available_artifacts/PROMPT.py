@@ -14,17 +14,17 @@ per-call ``get_artifacts()`` scope contextvar.
 
 from __future__ import annotations
 
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     get_artifacts,
     get_runtime_artifact_types,
     get_skills,
     get_tools,
     is_goal_mode_active,
 )
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import make_scope_key, render_catalog_block
-from framework.prompts.resource_catalogs import render_artifact_catalog
-from framework.runtime_resources.artifacts import list_runtime_artifacts
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.catalog_block import make_scope_key, render_catalog_block
+from agentflow_core.prompts.resource_catalogs import render_artifact_catalog
+from agentflow_core.runtime_resources.artifacts import list_runtime_artifacts
 
 _artifact_scope_key = make_scope_key(get_artifacts, get_tools)
 _skill_scope_key = make_scope_key(get_skills)

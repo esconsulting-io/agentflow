@@ -11,21 +11,21 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_cancellation, job_store
-from framework.cancellation import _cancel_key, cancelled_outcome, deregister_call
-from framework.context.call_registration import register_call
-from framework.database.connection import get_async_session
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
-from framework.job_admission import JobMetadata
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.batch import job_cancellation, job_store
+from agentflow_core.bundled.tools.internal import background_sub_agents
+from agentflow_core.cancellation import _cancel_key, cancelled_outcome, deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, build_execution_part_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.redis_pool import get_shared_redis
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_root_background_cancellation import ROOT, background_child, live_call, statuses
-from tools.internal import background_sub_agents
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

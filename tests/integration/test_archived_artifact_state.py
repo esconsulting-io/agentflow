@@ -10,12 +10,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from framework.artifacts import Artifact
-from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
+from agentflow_core.artifacts import Artifact
+from agentflow_core.artifacts.artifact_review_markers import artifact_review_marker_projection
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 import pytest
 
-from framework import context_usage
-from framework.agents.agent import Agent
-from framework.llm import context_snapshot
-from framework.models.executable import ExecutionContext
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core import context_usage
+from agentflow_core.agents.agent import Agent
+from agentflow_core.llm import context_snapshot
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.agent_chat import model_turn_inputs
 
 
@@ -68,7 +68,7 @@ async def test_context_usage_snapshot_counts_tokens_after_stream_open_off_loop(_
     monkeypatch.setattr(context_snapshot, "get_model_context_window", lambda _model: 128_000)
     agent = Agent(name="SnapshotAgent", llm_config={"model": "openai/gpt-5.4-mini"})
 
-    with patch("framework.llm.usage_helpers.count_local_tokens", side_effect=_token_counter):
+    with patch("agentflow_core.llm.usage_helpers.count_local_tokens", side_effect=_token_counter):
         payload = None
         async for _event, turn_payload in agent.chat(
             **model_turn_inputs(

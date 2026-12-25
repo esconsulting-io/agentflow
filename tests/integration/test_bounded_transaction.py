@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select, text, true
 
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile, lock_wait, statement_lock_wait
-from framework.database.connection import get_async_session
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile, lock_wait, statement_lock_wait
+from agentflow_core.database.connection import get_async_session
 
 pytestmark = pytest.mark.integration
 

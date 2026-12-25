@@ -10,28 +10,28 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
-import framework.agents as agent_types
-from framework.agents.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
-from framework.agents.implementations import AgentImplementations
-from framework.approval_config import ApprovalConfig
-from framework.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
-from framework.catalog.agent_tool_assignment_service import active_tool_authority
-from framework.context.tool_context import ensure_request_cache
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.proposed_assignments import assignment_text
-from framework.execution_contract import ExecutionType
-from framework.integrations import availability
-from framework.integrations.availability import _required_integration_dependencies_for_tool
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.tracing import start_span
-from framework.security.redaction import exception_log_data
-from framework.tool_catalog import AGENT_MESSAGE_TOOL_NAME
-from framework.tools import assigned_catalog
-from framework.tools.tool import Tool
-from framework.utils.async_tasks import bounded_gather, cancel_and_drain
-from framework.utils.db_session import session_scope
+import agentflow_core.agents as agent_types
+from agentflow_core.agents.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
+from agentflow_core.agents.implementations import AgentImplementations
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
+from agentflow_core.catalog.agent_tool_assignment_service import active_tool_authority
+from agentflow_core.config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from agentflow_core.context.tool_context import ensure_request_cache
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.integrations import availability
+from agentflow_core.integrations.availability import _required_integration_dependencies_for_tool
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.tracing import start_span
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.tool_catalog import AGENT_MESSAGE_TOOL_NAME
+from agentflow_core.tools import assigned_catalog
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.async_tasks import bounded_gather, cancel_and_drain
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

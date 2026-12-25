@@ -8,38 +8,38 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
-from app.endpoints.eval_question_sets import EvaluationSavedQuestionTurn
-from app.endpoints.eval_report_responses import (
+from agentflow_core.agents.conversation_system_prompts import get_system_prompt_uses
+from agentflow_core.app.endpoints.eval_question_sets import EvaluationSavedQuestionTurn
+from agentflow_core.app.endpoints.eval_report_responses import (
     EvaluationQuestionTrialResponse,
     EvaluationReportMetricResponse,
     evaluation_judge_response,
     evaluation_report_metric_response,
     question_trial,
 )
-from app.endpoints.eval_request_models import (
+from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationBudgetLimitResponse,
     EvaluationBulkActivityResponse,
     EvaluationJudgeResponse,
     EvaluationRunBudgetResponse,
 )
-from framework.agents.conversation_system_prompts import get_system_prompt_uses
-from framework.evals.evaluation_lab import EvaluationLabRunLink
-from framework.evals.judge_contract import (
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink
+from agentflow_core.evals.judge_contract import (
     EvaluationJudgeContract,
     EvaluationJudgeTurnVerdict,
     EvaluationScoredVerdict,
 )
-from framework.evals.regression import ProductRunReceipt, request_overrides_digest
-from framework.evals.repetitions import RepetitionSummary, repetition_summary
-from framework.evals.run_models import EvaluationAttemptMetrics, EvaluationBulkKind, EvaluationRunListItem
-from framework.evals.tool_behavior import EvaluationToolMock
-from framework.evals.trials import EvaluationTrialSummary, trial_summary
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.evaluation_runs.reports import run_judge
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
-from framework.models.system_prompt_provenance import SystemPromptUse
+from agentflow_core.evals.regression import ProductRunReceipt, request_overrides_digest
+from agentflow_core.evals.repetitions import RepetitionSummary, repetition_summary
+from agentflow_core.evals.run_models import EvaluationAttemptMetrics, EvaluationBulkKind, EvaluationRunListItem
+from agentflow_core.evals.tool_behavior import EvaluationToolMock
+from agentflow_core.evals.trials import EvaluationTrialSummary, trial_summary
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.evaluation_runs.reports import run_judge
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.candidate_config_overrides import RunOverrides, candidate_overrides_from_request
+from agentflow_core.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationSummary
+from agentflow_core.models.system_prompt_provenance import SystemPromptUse
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]

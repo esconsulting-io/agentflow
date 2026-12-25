@@ -8,35 +8,38 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.endpoints.agent_lab_models import AGENT_LAB_PROMPT_MAX_CHARS, AGENT_LAB_SESSION_MESSAGE_PART_LIMIT
-from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
-from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.citations.egress import expand_visible_citation_parts
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import drop_superseded_compare_variants
-from framework.database.admin_audit_store import record_audit_event
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_database
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.evals.evaluation_lab import EvaluationLabSource
-from framework.evals.tool_behavior import ToolBehavior
-from framework.identity.authorization import principal_can_author_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.llm_parameter_receipts import get_final_request_receipt
-from framework.model_requests.parameters import response_format_digest
-from framework.models.agent_models import AgentConfig
-from framework.models.recorded_tool_call import RecordedToolCall
-from framework.security.redaction import redact_text, redact_value
-from framework.stored_tool_results import complete_cached_result_value
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import require_exact_str
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.agent_lab_models import (
+    AGENT_LAB_PROMPT_MAX_CHARS,
+    AGENT_LAB_SESSION_MESSAGE_PART_LIMIT,
+)
+from agentflow_core.app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
+from agentflow_core.app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import drop_superseded_compare_variants
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.evaluation_lab import EvaluationLabSource
+from agentflow_core.evals.tool_behavior import ToolBehavior
+from agentflow_core.identity.authorization import principal_can_author_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.llm_parameter_receipts import get_final_request_receipt
+from agentflow_core.model_requests.parameters import response_format_digest
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.recorded_tool_call import RecordedToolCall
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.stored_tool_results import complete_cached_result_value
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import require_exact_str
 
 _OBSERVED_RESPONSE_MAX_CHARS = 100_000
 _SEED_HISTORY_PART_LIMIT = AGENT_LAB_SESSION_MESSAGE_PART_LIMIT

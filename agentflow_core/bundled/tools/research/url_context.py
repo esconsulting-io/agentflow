@@ -15,16 +15,16 @@ from urllib.parse import urlparse
 import aiohttp
 from pydantic import AfterValidator, Field
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts import ProgressPhrase
-from framework.citations.assignment import assign_page_citations
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_current_tenant
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.security.public_fetch_policy import PublicFetchPolicyError
-from framework.security.redaction import redact_text
-from framework.security.url_safety import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.citations.assignment import assign_page_citations
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.public_fetch_policy import PublicFetchPolicyError
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.security.url_safety import (
     PublicNetworkResolver,
     SafeUrlFetchResult,
     UnsafeUrlError,
@@ -33,12 +33,12 @@ from framework.security.url_safety import (
     UrlResponseTooLargeError,
     fetch_text_with_safe_redirects,
 )
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.result_summarizers import TTL_REALTIME
-from framework.utils import pdf_pages
-from framework.utils.client_registry import ClientRegistry, client_pool_closers
-from framework.utils.http_client import create_http_session
-from framework.utils.single_flight_cache import SingleFlightTtlCache
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.result_summarizers import TTL_REALTIME
+from agentflow_core.utils import pdf_pages
+from agentflow_core.utils.client_registry import ClientRegistry, client_pool_closers
+from agentflow_core.utils.http_client import create_http_session
+from agentflow_core.utils.single_flight_cache import SingleFlightTtlCache
 
 logger = get_logger()
 

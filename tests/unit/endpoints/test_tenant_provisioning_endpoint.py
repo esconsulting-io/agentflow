@@ -6,17 +6,17 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-import app.endpoints.tenant_provisioning as tenant_provisioning_endpoint
-from app.endpoints.tenant_provisioning import (
+import agentflow_core.app.endpoints.tenant_provisioning as tenant_provisioning_endpoint
+from agentflow_core.app.endpoints.tenant_provisioning import (
     TenantDeprovisionRequest,
     TenantProvisionRequest,
     deprovision_tenant,
     get_tenant_provisioning_status,
     provision_tenant,
 )
-from framework.database.tenant_provisioning import TenantDeprovisionResult
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.database.tenant_provisioning import TenantDeprovisionResult
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = None, kind="service"):
@@ -168,8 +168,8 @@ def _internal_client(principal: AuthenticatedPrincipal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.middleware.auth import get_current_principal
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.middleware.auth import get_current_principal
 
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
@@ -358,7 +358,7 @@ def test_tenant_admin_cannot_deprovision_tenant(monkeypatch, kind):
 def test_tenant_lifecycle_writes_are_mounted_only_on_the_internal_router():
     from fastapi.routing import APIRoute
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     assert {
         (route.path, method)

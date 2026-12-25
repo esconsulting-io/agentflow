@@ -15,12 +15,12 @@ import os
 import sys
 from uuid import uuid4
 
-from agents import register_agent_implementations
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.conversation_store import ConversationStore
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.conversation_store import ConversationStore
 
 register_agent_implementations()
 
@@ -28,8 +28,8 @@ register_agent_implementations()
 async def seed_database():
     """Seed the database with development data."""
     try:
-        from framework.database.base import ConversationData, ConversationPartData
-        from framework.database.connection import get_database
+        from agentflow_core.database.base import ConversationData, ConversationPartData
+        from agentflow_core.database.connection import get_database
 
         print("=" * 70)
         print("AgentFlow Development Data Seeder")
@@ -163,7 +163,7 @@ async def seed_database():
         print(f"  - {len(sample_conversations) * 4} conversation parts")
         print()
         print("You can now:")
-        print("  - Start the application: uv run python -m uvicorn main:app --reload")
+        print("  - Start the application: uv run python -m uvicorn agentflow_core.main:app --reload")
         print("  - View agents: curl http://localhost:8000/api/v1/agents")
         print("  - Access database: make db-shell-local")
         print()

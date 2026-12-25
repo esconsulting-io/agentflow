@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.llm.billing import dispatch_admission
-from framework.llm.billing.errors import LLMUsageAccountingError
-from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError
+from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from agentflow_core.llm.billing.provider_usage_recording import record_raw_embedding_usage
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 

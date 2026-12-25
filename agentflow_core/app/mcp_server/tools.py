@@ -22,14 +22,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import mcp_types as types
 
-from app.agent_chat_execution import execute_agent_chat
-from app.api_errors import ApiError
-from app.endpoints.prompts import preview_system_prompt_for_agent
-from app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id
-from app.mcp_server.context import AgentMcpRequestContext
-from app.mcp_server.delegation import delegated_user
-from app.mcp_server.oauth.upstream import UpstreamDelegationError
-from framework.agent_mcp.contract import (
+from agentflow_core.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     GET_AGENT_RUN_TOOL,
     MCP_SCOPE,
@@ -37,7 +30,7 @@ from framework.agent_mcp.contract import (
     RUN_SCOPE,
     AgentMcpToolName,
 )
-from framework.agent_mcp.run_service import (
+from agentflow_core.agent_mcp.run_service import (
     RUN_HEARTBEAT_SECONDS,
     UNCERTAIN_RUN_ERROR,
     AgentMcpRun,
@@ -47,23 +40,30 @@ from framework.agent_mcp.run_service import (
     run_request_key,
     start_or_reuse_run,
 )
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
-from framework.models.events import USER_INTERACTION_EVENT_TYPES
-from framework.models.executable import EventType
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.settings.run_preferences import load_user_settings
-from framework.skills import filter_skills_for_runtime, list_skills
-from framework.skills.skill import list_skill_file_entries
-from framework.tool_auth import require_tool_runtime_policy
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context, tool_runtime_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.app.agent_chat_execution import execute_agent_chat
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.prompts import preview_system_prompt_for_agent
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, SystemPromptPreviewRequest, get_agent_by_id
+from agentflow_core.app.mcp_server.context import AgentMcpRequestContext
+from agentflow_core.app.mcp_server.delegation import delegated_user
+from agentflow_core.app.mcp_server.oauth.upstream import UpstreamDelegationError
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_settings, runtime_resource_is_enabled
+from agentflow_core.models.events import USER_INTERACTION_EVENT_TYPES
+from agentflow_core.models.executable import EventType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.settings.run_preferences import load_user_settings
+from agentflow_core.skills import filter_skills_for_runtime, list_skills
+from agentflow_core.skills.skill import list_skill_file_entries
+from agentflow_core.tool_auth import require_tool_runtime_policy
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context, tool_runtime_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 
@@ -350,7 +350,7 @@ async def _get_skill(context: AgentMcpRequestContext, arguments: dict[str, Any])
 async def _list_knowledgebases(context: AgentMcpRequestContext, _arguments: dict[str, Any]) -> dict[str, Any]:
     if "retrieval" not in context.available_tool_names:
         return {"knowledge_bases": []}
-    from tools.internal.retrieval import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled tools package; app must compose without it (test_application_composition)
+    from agentflow_core.bundled.tools.internal.retrieval import (  # noqa: PLC0415  # LAYER-1[bundled-content]: bundled tools package; app must compose without it (test_application_composition)
         available_knowledge_bases_for_agent,
     )
 

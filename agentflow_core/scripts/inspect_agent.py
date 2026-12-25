@@ -47,9 +47,9 @@ async def _gather(agent_name: str) -> dict:
     the remaining sections still render. Tools / sub-agents / prompts are
     DB-independent and match the endpoint verbatim.
     """
-    from app.endpoints.manifests import artifacts, prompts, skills, sub_agents, tools
-    from app.endpoints.shared import get_agent_registry
-    from framework.database.connection import get_database
+    from agentflow_core.app.endpoints.manifests import artifacts, prompts, skills, sub_agents, tools
+    from agentflow_core.app.endpoints.shared import get_agent_registry
+    from agentflow_core.database.connection import get_database
 
     agent = None
     try:
@@ -59,7 +59,7 @@ async def _gather(agent_name: str) -> dict:
         pass
 
     if agent is None:
-        from framework.agents.agent_factory import AgentFactory
+        from agentflow_core.agents.agent_factory import AgentFactory
 
         AgentFactory.ensure_implementations_registered()
         agent_cls = AgentFactory.list_implementations().get(agent_name)
@@ -85,16 +85,16 @@ def main() -> int:
     args = parser.parse_args()
 
     # Compose configured extensions, then trigger content + tool discovery so local inspection matches startup.
-    from framework.extensions.loader import load_configured_extensions
+    from agentflow_core.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
 
-    import framework.prompts  # noqa: F401
-    from framework.prompts.blocks import discover_extension_prompts
-    import framework.skills  # noqa: F401
+    import agentflow_core.prompts  # noqa: F401
+    from agentflow_core.prompts.blocks import discover_extension_prompts
+    import agentflow_core.skills  # noqa: F401
 
     discover_extension_prompts()
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules()
 

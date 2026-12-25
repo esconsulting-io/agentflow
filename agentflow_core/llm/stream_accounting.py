@@ -13,44 +13,44 @@ import random
 from types import SimpleNamespace
 from typing import Any
 
-import config.settings as config
-from framework.budget import provider_dispatch_attempt as dispatch_attempts
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import get_tenant_id
-from framework.llm._prompt_cache import (
+from agentflow_core.budget import provider_dispatch_attempt as dispatch_attempts
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+import agentflow_core.config.settings as config
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.llm._prompt_cache import (
     _emit_anthropic_cache_metric,
     _supports_anthropic_prompt_cache,
 )
-from framework.llm.billing import (
+from agentflow_core.llm.billing import (
     provider_usage_pricing,
     usage_recording,
 )
-from framework.llm.billing.errors import StreamTokenCountingError
-from framework.llm.billing.pricing import get_pricing_version
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.errors import StreamTokenCountingError
+from agentflow_core.llm.billing.pricing import get_pricing_version
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_receipts import (
     ProviderCostReceipt,
     openrouter_generation_id,
     openrouter_request_id,
 )
-from framework.llm.billing.provider_usage_pricing import (
+from agentflow_core.llm.billing.provider_usage_pricing import (
     charge_rate_card_id,
     provider_cost_receipt_or_none,
     read_provider_service_tier,
     sum_costs,
 )
-from framework.llm.billing.provider_usage_recording import (
+from agentflow_core.llm.billing.provider_usage_recording import (
     provider_usage_metadata,
     response_identity_metadata,
 )
-from framework.llm.billing.usage_recording import (
+from agentflow_core.llm.billing.usage_recording import (
     CostAmount,
     _decimal_cost,
 )
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.llm_clock import llm_clock
-from framework.llm.model_dispatch import (
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.model_dispatch import (
     _OMITTED_REASONING_FIELDS,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
     _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
@@ -64,13 +64,13 @@ from framework.llm.model_dispatch import (
     _set_diagnostic_fields,
     _start_diagnostic_span,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
 )
-from framework.llm.provider_request_ledger import NonStreamUsage
-from framework.llm.provider_stream import (
+from agentflow_core.llm.provider_request_ledger import NonStreamUsage
+from agentflow_core.llm.provider_stream import (
     StreamIdleTimeout,
     _await_stream_chunk,
     _close_async_resource,
@@ -82,10 +82,10 @@ from framework.llm.provider_stream import (
     _stream_chunk_has_terminal_provider_evidence,
     _StreamSlotHandle,
 )
-from framework.llm.providers.errors import interactive_retryable_errors
-from framework.llm.responses_adapter import ResponsesAdapterMixin
-from framework.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
-from framework.llm.stream_protocol import (
+from agentflow_core.llm.providers.errors import interactive_retryable_errors
+from agentflow_core.llm.responses_adapter import ResponsesAdapterMixin
+from agentflow_core.llm.retry_manager import log_provider_retry_exhausted, provider_retry_after_seconds
+from agentflow_core.llm.stream_protocol import (
     _chunk_has_model_payload,
     _chunk_has_visible_content,
     _PublicTextProtocolGate,
@@ -93,16 +93,16 @@ from framework.llm.stream_protocol import (
     _should_split_thinking_tags_from_public_text,
     _ThinkingTagSplitter,
 )
-from framework.llm.usage_helpers import (
+from agentflow_core.llm.usage_helpers import (
     TokenUsage,
     usage_field,
 )
-from framework.observability import llmobs, runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import LLMObsSpanHandle
-from framework.observability.usage_context import llm_metrics_context
-from framework.usage_contracts.execution_charges import ExecutionCharge
-from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
+from agentflow_core.observability import llmobs, runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import LLMObsSpanHandle
+from agentflow_core.observability.usage_context import llm_metrics_context
+from agentflow_core.usage_contracts.execution_charges import ExecutionCharge
+from agentflow_core.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 logger = get_logger()
 

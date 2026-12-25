@@ -23,17 +23,21 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.models.executable import Event, EventType
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.youtube.client_singleton import (
+    YOUTUBE_INTEGRATION_ID,
+    YouTubeClient,
+    get_youtube_client,
+)
+from agentflow_core.bundled.tools.youtube.youtube_tools import list_youtube_videos, search_youtube_videos
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.workspace_keys import connection_encryption_key, delete_workspace_key, store_workspace_key
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.youtube.client_singleton import YOUTUBE_INTEGRATION_ID, YouTubeClient, get_youtube_client
-from tools.youtube.youtube_tools import list_youtube_videos, search_youtube_videos
 
 pytestmark = [
     pytest.mark.integration,

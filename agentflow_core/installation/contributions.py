@@ -17,15 +17,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter
 
-from framework import base_client
-from framework.base_client import BaseClientSingleton
-from framework.exceptions import ExtensionContributionError
-from framework.llm.model_pricing import (
+from agentflow_core import base_client
+from agentflow_core.base_client import BaseClientSingleton
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.llm.model_pricing import (
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     PROVIDER_ALIASES,
     ModelSpec,
     get_code_model_spec,
@@ -34,23 +34,23 @@ from framework.llm.model_registry import (
     is_provider_qualified_catalog_model_id,
     validate_model_specs,
 )
-from framework.llm.platform_models import (
+from agentflow_core.llm.platform_models import (
     ExtensionPlatformModelPolicyContribution,
     PlatformModelView,
     platform_models,
 )
-from framework.plugins.contributed_resources import (
+from agentflow_core.plugins.contributed_resources import (
     CatalogExposurePolicyContribution,
     ContributedResources,
     ExtensionStreamingTagsContribution,
     ResourcePolicyContribution,
     contributed_resources,
 )
-from framework.plugins.scoped_config import ScopedConfigSectionHandler
-from framework.scoped_config_sections import scoped_config_sections
-from framework.security.redaction import redact_text
-from framework.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
-from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
+from agentflow_core.plugins.scoped_config import ScopedConfigSectionHandler
+from agentflow_core.scoped_config_sections import scoped_config_sections
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
+from agentflow_core.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]

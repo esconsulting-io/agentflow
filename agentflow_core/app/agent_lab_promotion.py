@@ -4,70 +4,70 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.agent_lab.agent_lab_promotions import retain_promotion_evidence
-from app.api_errors import ApiError
-from app.candidate_config import resolve_candidate_overrides
-from app.candidate_setup import ResolvedSetup
-from app.endpoints.agent_lab_models import (
-    AgentLabPromotedAgent,
-)
-from app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
-from app.endpoints.shared import (
-    AgentRuntimeOverrides,
-)
-from framework.agent_configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
-from framework.agent_lab.agent_lab_resource_reads import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict, AgentConfigurationTargetMissing
+from agentflow_core.agent_lab.agent_lab_resource_reads import (
     get_agent_lab_resource_options,
 )
-from framework.agent_tool_requirements import RequiredToolError
-from framework.agents.agent_lab_source_changes import (
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.agents.agent_lab_source_changes import (
     PreparedChanges,
     SourceChangeConflict,
     apply_source_change,
     load_source_change_evidence,
 )
-from framework.agents.configuration_service import (
+from agentflow_core.agents.configuration_service import (
     CREATED_AGENT_PROMPT_ROLE,
     AgentConfigurationService,
     InvalidPromptCompositionError,
 )
-from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_resource_tool_requirements import InvalidToolAssignmentsError
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.app.agent_lab.agent_lab_promotions import retain_promotion_evidence
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_config import resolve_candidate_overrides
+from agentflow_core.app.candidate_setup import ResolvedSetup
+from agentflow_core.app.endpoints.agent_lab_models import (
+    AgentLabPromotedAgent,
+)
+from agentflow_core.app.endpoints.agent_lab_promotion_receipts import promotion_receipt_fields
+from agentflow_core.app.endpoints.shared import (
+    AgentRuntimeOverrides,
+)
+from agentflow_core.catalog.agent_catalog_access import AgentCatalogAccessDenied
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_resource_tool_requirements import InvalidToolAssignmentsError
+from agentflow_core.catalog.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
 )
-from framework.catalog.evaluation_config_integrity import (
+from agentflow_core.catalog.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_configuration_fingerprint,
 )
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import (
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import (
     AgentLabSourceApplyIntent,
     AgentLabSourceChangeReceipt,
     RetainedSourceSettings,
 )
-from framework.evals.evaluation_lab import (
+from agentflow_core.evals.evaluation_lab import (
     AgentLabPromotionEvidence,
     source_change_validation,
 )
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
-from framework.llm.llm_config import (
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.knowledge_base_scope_service import runtime_knowledge_base_assignment_authorizer
+from agentflow_core.llm.llm_config import (
     LLM_CONFIG_KEYS,
     merge_inherited_llm_config,
 )
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.prompts.catalog import append_prompt_block_ids, build_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 
 def require_persistable_agent_overrides(overrides: dict[str, Any]) -> None:

@@ -9,8 +9,8 @@ from __future__ import annotations
 import sys
 import time
 
-from framework.tools.sandbox.probe import probe_sandbox_runner
-from framework.tools.sandbox.worker_pool import SandboxWorkerPool
+from agentflow_core.tools.sandbox.probe import probe_sandbox_runner
+from agentflow_core.tools.sandbox.worker_pool import SandboxWorkerPool
 
 _PYTHON_PROBE = "import pandas as pd\nresult = int(pd.Series([1, 2, 3]).sum())"
 _PYTHON_PROBE_TIMEOUT_SECONDS = 60.0

@@ -31,35 +31,35 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
-from framework.agent_catalog.definitions import agent_definitions
-from framework.content_sources import ContentSource
-from framework.context.tool_context import (
+from agentflow_core.agent_catalog.definitions import agent_definitions
+from agentflow_core.content_sources import ContentSource
+from agentflow_core.context.tool_context import (
     get_conversation_metadata,
     get_personalization,
     get_tenant_id,
     get_tools,
     get_user_id,
 )
-from framework.database.connection import resolved_tenant_name
-from framework.database.proposed_assignments import proposed_setup_sha256
-from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.usage_context import get_agent_id
-from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_roles
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.prompts.metadata_overrides import (
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.proposed_assignments import proposed_setup_sha256
+from agentflow_core.evals.context import active_prompt_eval_environment, evaluation_prompt_active
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_roles
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.prompts.metadata_overrides import (
     prompt_block_available,
     prompt_block_order,
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
 )
-from framework.security.redaction import exception_log_data
-from framework.utils import redis_pool
-from framework.utils.async_tasks import bounded_gather, fire_and_forget
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_read_budget import prompt_database_reads
-from framework.utils.prompt_validation import (
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.async_tasks import bounded_gather, fire_and_forget
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_read_budget import prompt_database_reads
+from agentflow_core.utils.prompt_validation import (
     PromptMessage,
     PromptMode,
     PromptScope,
@@ -71,10 +71,10 @@ from framework.utils.prompt_validation import (
     validate_prompt_mode,
     validate_prompt_tags,
 )
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
+    from agentflow_core.database.base import PromptBlockDefinition
 
 logger = get_logger()
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from artifacts.python_execution_result.content import PythonExecutionResult
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
+from agentflow_core.bundled.artifacts.python_execution_result.content import PythonExecutionResult
 
 _PREVIEW_CHARS = 2_000
 

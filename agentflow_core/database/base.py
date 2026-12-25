@@ -13,12 +13,12 @@ from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
-from config.env_types import env_bool
-from framework.conversation_scope import ConversationCreationScope
-from framework.execution_contract import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
-from framework.utils.json_types import JsonObject, json_object_arg
-from framework.utils.prompt_validation import (
+from agentflow_core.config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT
+from agentflow_core.config.env_types import env_bool
+from agentflow_core.conversation_scope import ConversationCreationScope
+from agentflow_core.execution_contract import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.prompt_validation import (
     validate_prompt_block_agents,
     validate_prompt_block_name,
     validate_prompt_block_placement,

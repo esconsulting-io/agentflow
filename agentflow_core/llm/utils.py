@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, overload
 
-from framework.utils.serialization import cleanup_json_response
+from agentflow_core.utils.serialization import cleanup_json_response
 
 
 class RequiredProvider:

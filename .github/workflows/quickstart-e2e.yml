@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/sugarbun-builder
-          key: sugarbun-docker-wheel-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sandbox/sugarbun.ref', 'Dockerfile') }}
+          key: sugarbun-docker-wheel-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('agentflow_core/sandbox/sugarbun.ref', 'Dockerfile') }}
           lookup-only: ${{ github.event_name != 'pull_request' }}
 
       - name: Run the README quick start and first chat

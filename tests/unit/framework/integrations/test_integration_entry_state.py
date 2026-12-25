@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from framework.integrations import states
-from framework.provider_catalog.directory import DirectoryEntry
+from agentflow_core.integrations import states
+from agentflow_core.provider_catalog.directory import DirectoryEntry
 
 _SERVER = DirectoryEntry(
     entry_id="mcp:server-1",

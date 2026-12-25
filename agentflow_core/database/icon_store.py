@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.migration_models import IconAsset
+from agentflow_core.database.migration_models import IconAsset
 
 
 async def list_icons(session: AsyncSession) -> list[tuple[UUID, str]]:

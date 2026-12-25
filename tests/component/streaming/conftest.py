@@ -4,10 +4,10 @@ from copy import deepcopy
 
 import pytest
 
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.artifacts.specs import normalize_artifact_content
-from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import ArtifactWriter
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.artifacts.specs import normalize_artifact_content
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.streaming.artifact_middleware import ArtifactWriter
 
 
 @pytest.fixture

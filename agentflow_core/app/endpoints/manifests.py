@@ -28,24 +28,24 @@ from typing import Any, Literal, TypedDict
 from fastapi import APIRouter, Path, Security
 from pydantic import BaseModel, Field
 
-from app.api_errors import ApiError
-from app.endpoints.catalog_scope import get_catalog_inspection_principal
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.endpoints.shared import get_agent_by_id
-from framework.agents.agent import Agent
-from framework.approval_config import ApprovalConfig
-from framework.approvals.tool_pre_authorization import approval_contract
-from framework.artifacts import list_artifacts
-from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
-from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.execution_contract import ExecutionType
-from framework.prompts.block_registry import Category, prompt_block_registry
-from framework.skills import list_skills
-from framework.tool_auth import ToolAuth
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.catalog_scope import get_catalog_inspection_principal
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.approvals.tool_pre_authorization import approval_contract
+from agentflow_core.artifacts import list_artifacts
+from agentflow_core.artifacts.action_metadata import resolve_artifact_action_surface
+from agentflow_core.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.prompts.block_registry import Category, prompt_block_registry
+from agentflow_core.skills import list_skills
+from agentflow_core.tool_auth import ToolAuth
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
 
 router = APIRouter(tags=["manifests"])
 

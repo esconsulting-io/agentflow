@@ -1,6 +1,6 @@
 """Knowledge base creation and cleanup, with catalog imports for existing extensions."""
 
-from framework.knowledge.catalog import (
+from agentflow_core.knowledge.catalog import (
     KnowledgeBaseCatalogEntry as KnowledgeBase,
     get_knowledge_base as get_knowledge_base,
     list_knowledge_bases as list_knowledge_bases,

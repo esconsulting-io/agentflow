@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
-    from framework.plugins.contracts import ScopeRef
+    from agentflow_core.plugins.contracts import ScopeRef
 
 
 class ScopedConfigSectionHandler(ABC):

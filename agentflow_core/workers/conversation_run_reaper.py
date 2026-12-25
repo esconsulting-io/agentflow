@@ -20,10 +20,10 @@ See ``framework.conversation_management.conversation_service.STALE_CONVERSATION_
 
 from __future__ import annotations
 
-from framework.conversation_management.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
-from framework.database.connection import tenant_context
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.conversation_management.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

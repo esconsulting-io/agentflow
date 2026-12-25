@@ -5,12 +5,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict
 
-from app.api_errors import ApiError, api_error_responses
-from app.middleware.auth import get_current_user
-from framework.agents.mcp_user_connections import list_user_connections
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.agents.mcp_user_connections import list_user_connections
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 router = APIRouter(tags=["mcp-connections"])
 

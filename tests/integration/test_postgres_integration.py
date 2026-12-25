@@ -17,18 +17,18 @@ import uuid
 
 import pytest
 
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentConfig
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -273,7 +273,7 @@ class TestPostgreSQLIntegration:
             )
 
             # Create execution metrics
-            from framework.models.executable import ExecutionMetrics
+            from agentflow_core.models.executable import ExecutionMetrics
 
             metrics = ExecutionMetrics(
                 total_tokens=100,
@@ -321,7 +321,7 @@ class TestPostgreSQLIntegration:
                 seq=0,
             )
 
-            from framework.models.executable import ExecutionMetrics
+            from agentflow_core.models.executable import ExecutionMetrics
 
             await ExecutionService.log_execution_metrics(
                 call_id=call_id,
@@ -352,7 +352,7 @@ class TestPostgreSQLIntegration:
         self, writer_principal: AuthenticatedPrincipal
     ):
         """A call still finishing when its chat is deleted keeps its spend row, unlinked like pre-delete rows."""
-        from framework.models.executable import ExecutionMetrics
+        from agentflow_core.models.executable import ExecutionMetrics
 
         call_id = f"call-{uuid.uuid4().hex[:8]}"
         conversation = await ConversationService.create_conversation(owner_user_id=writer_principal.user_id)
@@ -417,7 +417,7 @@ class TestPostgreSQLIntegration:
 
     async def test_database_url_is_required_when_database_is_unconfigured(self, monkeypatch):
         """An entirely unconfigured endpoint must fail before opening a connection."""
-        from framework.database_endpoint import DatabaseEndpoint
+        from agentflow_core.database_endpoint import DatabaseEndpoint
 
         for key in (
             "DATABASE_URL",

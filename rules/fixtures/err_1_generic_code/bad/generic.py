@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 
-from app.api_errors import ApiError, default_error_code
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError, default_error_code
+from agentflow_core.error_codes import ErrorCode
 
 
 def missing(status: int) -> None:

@@ -10,15 +10,15 @@ from uuid import uuid4
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import get_sub_agent_scoped_history_cached
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.migration_models import ConversationPart
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.context.tool_context import clear_context, set_tenant_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import get_sub_agent_scoped_history_cached
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.usefixtures("requires_database", "fresh_database_instance"), pytest.mark.integration]

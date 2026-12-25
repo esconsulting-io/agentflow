@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import batches
+from agentflow_core.app.endpoints import batches
 
 pytestmark = [pytest.mark.asyncio]
 

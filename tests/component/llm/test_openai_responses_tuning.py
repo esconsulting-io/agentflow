@@ -22,26 +22,26 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_conversation_id
-from framework.llm import service_tier as service_tier_module
-from framework.llm._prompt_cache import (
+from agentflow_core.context.tool_context import clear_context, set_conversation_id
+from agentflow_core.llm import service_tier as service_tier_module
+from agentflow_core.llm._prompt_cache import (
     _openai_prompt_cache_key,
     _openai_prompt_cache_retention,
     _openrouter_prompt_cache_key,
     _xai_prompt_cache_key,
 )
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.service_tier import (
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.service_tier import (
     get_background_service_tier,
     get_chat_service_tier,
     service_tier_for_model,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.executable import ExecutionContext
-from framework.observability.usage_context import set_agent_name
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.observability.usage_context import set_agent_name
 from tests.fixtures.fake_llm import active_fake_tenant_llm
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
@@ -259,7 +259,7 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
         return _empty_stream()
 
     active_fake_tenant_llm().credentials = ResolvedLiteLLMCredentials()
-    with patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm_any:
+    with patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm_any:
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
         yield
 
@@ -292,19 +292,19 @@ def _patched_chat_completion(
             return _stream()
         return fake_response
 
-    from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
-    from framework.llm.providers.selection import chat_adapter_for_model
+    from agentflow_core.llm.providers.litellm_transport import LiteLLMChatAdapter
+    from agentflow_core.llm.providers.selection import chat_adapter_for_model
 
     active_fake_tenant_llm().credentials = ResolvedLiteLLMCredentials(params=credential_params or {})
     with (
         patch(
-            "framework.llm.providers.selection.chat_adapter_for_model",
+            "agentflow_core.llm.providers.selection.chat_adapter_for_model",
             side_effect=lambda model: (
                 LiteLLMChatAdapter() if model.startswith("xai/") else chat_adapter_for_model(model)
             ),
         ),
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
         yield
@@ -322,13 +322,13 @@ def _patched_service_dependencies(handler, *, model: str):
         }
     )
     with (
-        patch("framework.llm.providers.chat.get_shared_http_client", return_value=handler.client),
+        patch("agentflow_core.llm.providers.chat.get_shared_http_client", return_value=handler.client),
         patch(
-            "framework.llm.providers.litellm_transport.shared_request_client",
+            "agentflow_core.llm.providers.litellm_transport.shared_request_client",
             return_value=handler,
         ),
-        patch("framework.request_capture.record_llm_request_snapshot", new=AsyncMock()),
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
+        patch("agentflow_core.request_capture.record_llm_request_snapshot", new=AsyncMock()),
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()) as usage_recorder,
     ):
         yield usage_recorder
 
@@ -460,7 +460,7 @@ def _captured_request_snapshot(captured: dict) -> Iterator[None]:
         captured.update(kwargs.get("params") or {})
 
     with patch(
-        "framework.request_capture.record_llm_request_snapshot",
+        "agentflow_core.request_capture.record_llm_request_snapshot",
         new=AsyncMock(side_effect=_record),
     ):
         yield
@@ -957,7 +957,7 @@ async def test_create_chat_completion_omits_service_tier_for_unsupported_provide
 
     svc = _make_service()
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
         with _patched_chat_completion({}, credential_params={"api_key": "test-key"}):
             await svc.create_chat_completion(
                 messages=[{"role": "user", "content": "hi"}],

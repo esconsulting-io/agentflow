@@ -18,10 +18,10 @@ from jsonschema.protocols import Validator
 from jsonschema.validators import validator_for
 from referencing import Registry
 
-from framework.icons.contracts import is_icon_asset_id
-from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
-from framework.ui_icon_contract import UI_ICON_KEYS
-from framework.utils.validation import is_exact_str
+from agentflow_core.icons.contracts import is_icon_asset_id
+from agentflow_core.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from agentflow_core.ui_icon_contract import UI_ICON_KEYS
+from agentflow_core.utils.validation import is_exact_str
 
 MCP_CONFIG_KEY = "mcp"
 

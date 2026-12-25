@@ -17,32 +17,32 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import conversation_part_store
-from framework.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
-from framework.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.result_preview import get_full_tool_result
-from framework.batch import internal_wake_jobs
-from framework.batch.async_job_payloads import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.delegated_turn_checkpoint_service import prepare_delegated_turn_resume
+from agentflow_core.agents.delegation_events import prepare_delegation_event_resume, queue_drained_delegation_wait
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.result_preview import get_full_tool_result
+from agentflow_core.batch import internal_wake_jobs
+from agentflow_core.batch.async_job_payloads import (
     BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
 )
-from framework.batch.background_follow_up import (
+from agentflow_core.batch.background_follow_up import (
     build_background_completion_follow_up_payload,
     is_cancelled_background_result,
 )
-from framework.batch.background_follow_up_jobs import (
+from agentflow_core.batch.background_follow_up_jobs import (
     BackgroundCompletion,
     persist_background_completion_receipt_in_session,
 )
-from framework.batch.background_job_steps import (
+from agentflow_core.batch.background_job_steps import (
     _background_display_label,
     _close_runner_quietly,
     _enqueue_unfinished_manager_subtree_stop,
     _log_background_finalize_failure,
 )
-from framework.batch.checkpoint_results import _single_result
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch.checkpoint_results import _single_result
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     RetryProcessingOutcome,
     defer_processing_job,
     get_status,
@@ -53,41 +53,41 @@ from framework.batch.job_store import (
     retry_processing_job,
     save_results,
 )
-from framework.batch.processor import _start_processing_lease_heartbeat
-from framework.batch.subtree_cancellation import schedule_subtree_cancellation
-from framework.cancellation import OperationCancelled, cancelled_outcome, deregister_call
-from framework.catalog.execution_guard import execution_guard, execution_start_guard
-from framework.context.call_registration import register_call
-from framework.context.tool_context import (
+from agentflow_core.batch.processor import _start_processing_lease_heartbeat
+from agentflow_core.batch.subtree_cancellation import schedule_subtree_cancellation
+from agentflow_core.cancellation import OperationCancelled, cancelled_outcome, deregister_call
+from agentflow_core.catalog.execution_guard import execution_guard, execution_start_guard
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import (
     get_user_id,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.connection import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.connection import (
     get_database,
 )
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     job_claim_scope,
     lock_processing_claim_in_session,
 )
-from framework.database.migration_models import BatchJob
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.exceptions import ToolExecutionError
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.delegation_events import (
+from agentflow_core.database.migration_models import BatchJob
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.delegation_events import (
     DelegationParked,
     DelegationResumeUnavailable,
     delegation_resume_scope,
 )
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.sub_agent_model_choice import end_event_run_metadata
-from framework.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.execution_contract import (
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.sub_agent_model_choice import end_event_run_metadata
+from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.execution_contract import (
     TERMINAL_DETAIL_KEYS,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
@@ -95,32 +95,32 @@ from framework.execution_contract import (
     execution_status_for_terminal_outcome,
     terminal_outcome_from_metadata,
 )
-from framework.job_control.background_result import background_result_extra_metadata, background_result_output_data
-from framework.models.call_overrides import resolve_sub_agent_tool_overrides
-from framework.models.events import (
+from agentflow_core.job_control.background_result import background_result_extra_metadata, background_result_output_data
+from agentflow_core.models.call_overrides import resolve_sub_agent_tool_overrides
+from agentflow_core.models.events import (
     USER_INTERACTION_EVENT_TYPES,
     USER_INTERACTION_WAIT_START_EVENTS,
     USER_INTERACTION_WAIT_TERMINAL_EVENTS,
 )
-from framework.models.executable import Event, EventType, ExecutionContext, reserve_owned_seq_block
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
-from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
-from framework.tool_arguments import (
+from agentflow_core.models.executable import Event, EventType, ExecutionContext, reserve_owned_seq_block
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
+from agentflow_core.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeProjection
+from agentflow_core.security.redaction import error_payload_from_exception, redact_text, redact_value
+from agentflow_core.stored_tool_results import sub_agent_result_for_parent, tool_result_artifact_ids
+from agentflow_core.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
-from framework.tools.executable_approval import (
+from agentflow_core.tools.approval_dispatch_waits import approval_policy_for_dispatch, queue_drained_approval_wait
+from agentflow_core.tools.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.validation import require_trimmed_str
 
 logger = get_logger()
 BACKGROUND_JOB_DEFER_SECONDS = 2.0

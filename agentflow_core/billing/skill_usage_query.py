@@ -6,7 +6,7 @@ after the previous page's last row.
 
 import sqlalchemy as sa
 
-from framework.database.legacy_offset import legacy_offset_sql
+from agentflow_core.database.legacy_offset import legacy_offset_sql
 
 # Row-value comparison needs one direction, so calls are negated to ascend with the digest tie-breakers.
 _KEYSET = (

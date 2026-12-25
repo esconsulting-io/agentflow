@@ -146,8 +146,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 from pydantic import ValidationError
 from typing_extensions import NotRequired, ReadOnly, TypedDict
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.artifacts.action_specs import (
+from agentflow_core.artifacts.action_specs import (
     ActionSpec,
     ArtifactToolActionConfig,
     ContentEditAction,
@@ -155,7 +154,7 @@ from framework.artifacts.action_specs import (
     StateAction,
     ToolAction,
 )
-from framework.artifacts.defaults import (
+from agentflow_core.artifacts.defaults import (
     ArtifactAfterCreate,
     ArtifactAutoOpen,
     ArtifactBackendActionRoute,
@@ -171,8 +170,9 @@ from framework.artifacts.defaults import (
     normalize_progress_phrases,
     register_default,
 )
-from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
-from framework.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from agentflow_core.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summarizer
+from agentflow_core.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
 
 if TYPE_CHECKING:
     from pydantic import BaseModel

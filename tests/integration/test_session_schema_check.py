@@ -9,7 +9,7 @@ import uuid
 import psycopg
 import pytest
 
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.session_schema import SessionSchema
 

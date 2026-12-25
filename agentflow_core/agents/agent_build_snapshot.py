@@ -9,26 +9,26 @@ from sqlalchemy import String, func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import aliased
 
-from framework.catalog.agent_mapping import agent_model_to_config
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.catalog.agent_mapping import agent_model_to_config
+from agentflow_core.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     sub_agent_relationships_from_rows,
 )
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.catalog.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     ActiveAgentToolCatalog,
     _load_active_agent_tool_rows,
     agent_tool_catalog_from_rows,
 )
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_current_tenant
-from framework.database.migration_models import Agent as AgentRow, AgentSubagents
-from framework.database.proposed_assignments import proposed_setup_sha256
-from framework.models.agent_models import AgentConfig
-from framework.models.tool_data import ToolData
-from framework.utils.db_session import session_scope
-from framework.utils.loop_local import LoopLocal
-from framework.utils.shared_read import SharedRead
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.migration_models import Agent as AgentRow, AgentSubagents
+from agentflow_core.database.proposed_assignments import proposed_setup_sha256
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.loop_local import LoopLocal
+from agentflow_core.utils.shared_read import SharedRead
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

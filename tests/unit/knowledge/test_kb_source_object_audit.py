@@ -5,7 +5,7 @@ from __future__ import annotations
 from botocore.exceptions import ClientError
 import pytest
 
-import framework.knowledge.kb_source_object_audit as source_audit
+import agentflow_core.knowledge.kb_source_object_audit as source_audit
 
 
 class _SourceStore:

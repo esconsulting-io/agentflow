@@ -14,16 +14,16 @@ import pytest
 from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.endpoints import evals
-from framework.batch import job_store
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationRequestReceipt, EvaluationRun
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.app.endpoints import evals
+from agentflow_core.batch import job_store
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import EvaluationRequestReceipt, EvaluationRun
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

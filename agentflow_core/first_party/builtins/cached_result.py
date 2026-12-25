@@ -17,53 +17,53 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple
 from pydantic import Field
 import sqlalchemy as sa
 
-from framework import ToolRuntimeContext
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-from framework.artifacts.result_preview import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+from agentflow_core.artifacts.result_preview import (
     get_full_tool_result,
     is_private_artifact_read_result,
     private_artifact_read_result,
 )
-from framework.citations.authority import search_source_hint
-from framework.citations.handles import citation_handle_ordinal
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.citations.model_view import model_visible_tool_result
-from framework.citations.source_result import CitationSourceResult
-from framework.citations.source_slots import cached_page_citation_slots, citation_source_slots
-from framework.context.tool_context import get_tenant_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.eviction_stubs import is_active_eviction_stub
-from framework.conversations.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
-from framework.database.base import ConversationPartData
-from framework.database.connection import resolved_tenant_name, tenant_session_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.citations.authority import search_source_hint
+from agentflow_core.citations.handles import citation_handle_ordinal
+from agentflow_core.citations.keys import CITATION_SOURCE_HINT_KEY
+from agentflow_core.citations.model_view import model_visible_tool_result
+from agentflow_core.citations.source_result import CitationSourceResult
+from agentflow_core.citations.source_slots import cached_page_citation_slots, citation_source_slots
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.eviction_stubs import is_active_eviction_stub
+from agentflow_core.conversations.sub_agent_messaging_service import owned_background_jobs, require_runtime_scope
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import resolved_tenant_name, tenant_session_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )
-from framework.database.job_control.job_identity import (
+from agentflow_core.database.job_control.job_identity import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
     async_job_id,
 )
-from framework.database.migration_models import BatchJob, Conversation, ConversationPart
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.mcp_result_view import mcp_retrieval_view
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
-from framework.stored_tool_results import (
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationPart
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.mcp_result_view import mcp_retrieval_view
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.result_cache.sources import OUTBOX_READY_WAIT_SECONDS
+from agentflow_core.stored_tool_results import (
     complete_cached_result_value,
     historical_artifact_result_is_private,
     sub_agent_result_for_parent,
     tool_result_from_storage,
     unique_active_result_source,
 )
-from framework.tool_results.result_bounding import (
+from agentflow_core.tool_results.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     ResultPathIndex,
     ToolResultBudgetUnavailable,
@@ -72,7 +72,7 @@ from framework.tool_results.result_bounding import (
     result_page,
     result_search,
 )
-from framework.tools.result_cache import get_result_cache
+from agentflow_core.tools.result_cache import get_result_cache
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

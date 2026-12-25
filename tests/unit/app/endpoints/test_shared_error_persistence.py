@@ -1,11 +1,11 @@
-"""Unit tests for ``app/endpoints/shared.py`` error assistant-message persistence."""
+"""Unit tests for ``agentflow_core/app/endpoints/shared.py`` error assistant-message persistence."""
 
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-from app.endpoints import shared
-from framework import conversation_part_store
+from agentflow_core import conversation_part_store
+from agentflow_core.app.endpoints import shared
 
 
 async def test_persist_error_assistant_message_emits_each_diagnostic_once(monkeypatch):

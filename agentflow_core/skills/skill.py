@@ -23,14 +23,14 @@ from pydantic import JsonValue
 from sqlalchemy import RowMapping, text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog_ownership import catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
-from framework.database.proposed_assignments import assignment_text
-from framework.plugins.contracts import ScopeRef
-from framework.utils.db_session import session_scope
+from agentflow_core.catalog_ownership import catalog_owners
+from agentflow_core.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

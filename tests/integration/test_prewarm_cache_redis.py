@@ -12,12 +12,12 @@ import uuid
 
 import pytest
 
-from app.agent_prewarm import prewarm_agent_cache
-from config import settings as config_settings
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import set_tenant_context
-from framework.utils import redis_pool
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.app.agent_prewarm import prewarm_agent_cache
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config import settings as config_settings
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.prerequisites import require_session_redis_url
 from tests.fixtures.prewarm import FakePrewarmAgent, patch_prewarm_dependencies, prewarm_principal
 

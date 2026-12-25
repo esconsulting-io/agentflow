@@ -5,10 +5,10 @@ from datetime import datetime, timedelta
 from pydantic import ValidationError
 import pytest
 
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
-from framework.goals.metadata import validate_goal_metadata_update
-from framework.goals.models import (
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from agentflow_core.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
+from agentflow_core.goals.metadata import validate_goal_metadata_update
+from agentflow_core.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,

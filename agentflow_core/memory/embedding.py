@@ -10,16 +10,16 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_current_tenant
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.llm.embedding_dimensions import (
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from agentflow_core.llm.embedding_dimensions import (
     EMBEDDING_STORAGE_DIMENSION,
     pad_to_storage_dimension,
     require_storable_dimension,
 )
-from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
+from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials, resolve_tenant_model
 
 # Storage width of ``memories.content_embedding``; the embedding model itself is resolved per tenant.
 MEMORY_EMBEDDING_DIM = EMBEDDING_STORAGE_DIMENSION

@@ -3,7 +3,7 @@
 Two signals, both emitted from ``TenantDatabaseRegistry.session()``:
 
 - ``database.lease.acquired`` counts every lease, tagged with the subsystem that opened it (the package, or the
-  module for ``framework/services`` and ``app/endpoints``), so a checkout budget can say which subsystem spent it.
+  module for ``agentflow_core/services`` and ``agentflow_core/app/endpoints``).
 - ``database.request.peak_leases`` records, once per request, the most leases the request held at the same time.
   Child tasks share their request's counter (``create_task`` copies the context, and the counter is one object), so
   concurrent fan-out is what this measures.
@@ -18,13 +18,13 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from framework.core_paths import REPO_ROOT
-from framework.database.nested_leases import LeaseOrigin
-from framework.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.database.nested_leases import LeaseOrigin
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
 
 _REPO_ROOT = REPO_ROOT.as_posix() + "/"
 # Packages too broad to attribute to as a whole: attribute to their modules instead.
-_PER_MODULE = ("framework/services/", "app/endpoints/")
+_PER_MODULE = ("agentflow_core/services/", "agentflow_core/app/endpoints/")
 
 
 @dataclass(slots=True)
@@ -50,7 +50,7 @@ def subsystem_of(origin: LeaseOrigin) -> str:
             parts = relative.removeprefix(prefix).split("/")
             return f"{prefix.rstrip('/').rsplit('/', 1)[-1]}.{parts[0]}"
     parts = relative.split("/")
-    if parts[0] == "framework" and len(parts) > 2:
+    if parts[0] == "agentflow_core" and len(parts) > 2:
         return parts[1]
     return parts[0] if len(parts) > 1 else "root"
 

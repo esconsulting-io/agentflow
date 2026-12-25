@@ -1,4 +1,4 @@
-# path: framework/streaming/example_middleware.py
+# path: agentflow_core/streaming/example_middleware.py
 import asyncio
 
 

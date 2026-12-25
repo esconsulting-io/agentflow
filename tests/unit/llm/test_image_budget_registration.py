@@ -4,8 +4,8 @@ import copy
 
 import pytest
 
-from framework.image_formats import PROVIDER_IMAGE_BUDGETS
-from framework.llm.model_registry import (
+from agentflow_core.image_formats import PROVIDER_IMAGE_BUDGETS
+from agentflow_core.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,

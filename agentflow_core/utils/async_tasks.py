@@ -15,9 +15,9 @@ import itertools
 import time
 from typing import Any, Literal, TypeVar, overload
 
-from config.settings import settings
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.loop_local import LoopLocal
+from agentflow_core.config.settings import settings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.loop_local import LoopLocal
 
 logger = get_logger()
 

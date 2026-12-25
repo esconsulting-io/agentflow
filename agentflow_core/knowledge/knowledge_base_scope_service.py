@@ -7,22 +7,22 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
-from framework.database.connection import get_database
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.execution.scoped_runtime import (
+from agentflow_core.context.tool_context import get_auth_principal, get_knowledge_base_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.execution.scoped_runtime import (
     has_runtime_scope_context,
     runtime_effective_resources,
     runtime_resource_type_is_governed,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     KnowledgeBaseAssignmentAuthorizer,
 )
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import (
+from agentflow_core.plugins.catalog_scope import scope_refs_from_runtime_path
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import (
     KnowledgeBaseScopeAuthority,
     KnowledgeBaseScopeProjection,
     owner_scope_from_columns,

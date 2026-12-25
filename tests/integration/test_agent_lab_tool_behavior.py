@@ -8,21 +8,21 @@ from fastapi import Request
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import agent_lab, agent_lab_session_state
-from app.job_runtimes import register_app_job_runtimes
-from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import AgentSubagents
-from framework.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
-from framework.llm.providers import litellm_transport
-from framework.models.agent_models import AgentConfig
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
+from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+from agentflow_core.app.endpoints import agent_lab, agent_lab_session_state
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import AgentSubagents
+from agentflow_core.evals.tool_behavior import EvaluationToolMock, ToolBehavior, tool_contract_hash
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_durable_dispatch import drain_lane_worker, fake_lab_provider  # noqa: F401
@@ -186,7 +186,7 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
                 {"id": message.id},
             )
         await drain_lane_worker(tenant)
-        from framework.batch.job_store import get_status
+        from agentflow_core.batch.job_store import get_status
 
         candidate = saved.candidates[0]
         status = await get_status(agent_lab_lane_job_id(candidate.conversation_id, message.responses[0].message_id))
@@ -197,8 +197,8 @@ async def test_recorded_lab_policy_reaches_cold_root_and_subagent_and_replays_wi
             assert await session.scalar(sa.select(sa.func.count()).select_from(sink)) == 0
         return
     if kind == "queued_child":
-        from framework.batch.job_store import get_status
-        from framework.workers.batch_worker import BatchJobWorker
+        from agentflow_core.batch.job_store import get_status
+        from agentflow_core.workers.batch_worker import BatchJobWorker
 
         configure_test_internal_proxy(monkeypatch)
         register_app_job_runtimes()

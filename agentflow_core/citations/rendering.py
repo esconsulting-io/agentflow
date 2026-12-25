@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from defusedxml.ElementTree import ParseError, fromstring
 
-from framework.citations.handles import CITE_OPENER_PATTERN, MAX_CITE_OPENER_CHARS
+from agentflow_core.citations.handles import CITE_OPENER_PATTERN, MAX_CITE_OPENER_CHARS
 
 MAX_CITE_BODY_CHARS = 8192
 _SPECIAL = re.compile(r"[<`~\\]")

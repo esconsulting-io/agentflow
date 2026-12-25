@@ -9,11 +9,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.tenant_scope import CURRENT_TENANT
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.tenant_scope import CURRENT_TENANT
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 class PrincipalDisplay(BaseModel):

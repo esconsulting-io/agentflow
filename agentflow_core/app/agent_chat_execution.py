@@ -13,9 +13,13 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request as StarletteRequest
 
-from app import agent_start_service
-from app.agent_run_callbacks import _accepted_chat_response_builder
-from app.agent_start_service import (
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents.conversation_memory import (
+    HistoryBudgetExceeded,
+)
+from agentflow_core.app import agent_start_service
+from agentflow_core.app.agent_run_callbacks import _accepted_chat_response_builder
+from agentflow_core.app.agent_start_service import (
     _ROOT_TURN_WAIT_STATUS,
     _ROOT_TURN_WAIT_STATUS_PHASE,
     NON_STREAM_REQUEST_LOCK_TTL_SEC,
@@ -51,39 +55,39 @@ from app.agent_start_service import (
     guard_conversation_turn_serialization,
     init_authenticated_request,
 )
-from app.agent_tool_preflight import (
+from agentflow_core.app.agent_tool_preflight import (
     _bind_tool_pre_authorizations,
     _prepare_tool_preflight,
     _request_needs_tool_validation,
     _ToolPreflightState,
 )
-from app.api_errors import ApiError
-from app.chat_only_access import require_callback_allowed
-from app.compare_variant_turns import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.chat_only_access import require_callback_allowed
+from agentflow_core.app.compare_variant_turns import (
     allocate_compare_variant_slots,
     build_chat_variant_run,
     build_turn_event_generator,
     compare_variant_guardrail_targets,
 )
-from app.conversations.budget_warning_service import (
+from agentflow_core.app.conversations.budget_warning_service import (
     capture_preflight,
 )
-from app.conversations.failed_turn_retry import FailedTurnRetryRefused, check_failed_turn_retry
-from app.domain_errors import domain_http_exception
-from app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_configuration_events import (
+from agentflow_core.app.conversations.failed_turn_retry import FailedTurnRetryRefused, check_failed_turn_retry
+from agentflow_core.app.domain_errors import domain_http_exception
+from agentflow_core.app.endpoints.agent_lab_dispatch import require_agent_lab_credentials, require_agent_lab_dispatch
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.chat_configuration_events import (
     persist_applied_chat_configuration_changes_best_effort,
     validate_applied_chat_configuration_changes,
 )
-from app.endpoints.chat_preparation import (
+from agentflow_core.app.endpoints.chat_preparation import (
     AdmittedChatInput,
     ChatRunPreparation,
     _cancel_and_drain_tasks,
     prepare_agent_chat_run,
 )
-from app.endpoints.chat_replay import existing_chat_response_payload
-from app.endpoints.detached_stream import (
+from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
+from agentflow_core.app.endpoints.detached_stream import (
     _cancel_preflight_detached_stream,
     _DetachedSseRelay,
     _fail_preflight_detached_stream,
@@ -91,71 +95,71 @@ from app.endpoints.detached_stream import (
     consume_detached_chat_stream,
     start_detached_agent_events,
 )
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.failed_turn_retry import (
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.failed_turn_retry import (
     accepted_chat_request,
     accepted_execution_request,
     failed_turn_retry_http_error,
 )
-from app.endpoints.knowledge_base_scope import (
+from agentflow_core.app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
 )
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
 )
-from app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, BaseAgentRequest, logger
-from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
-from app.evaluation_tool_behavior import validate_saved_tool_mocks
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from app.runtime_call_ids import ensure_runtime_call_id_available
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents.conversation_memory import (
-    HistoryBudgetExceeded,
+from agentflow_core.app.endpoints.shared import ERROR_CODE_DUPLICATE_IN_FLIGHT, BaseAgentRequest, logger
+from agentflow_core.app.endpoints.sse_event_shapes import (
+    stream_accepted_event,
+    stream_progress_event,
+    stream_run_started_event,
 )
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-from framework.cancellation import (
+from agentflow_core.app.evaluation_tool_behavior import validate_saved_tool_mocks
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from agentflow_core.app.runtime_call_ids import ensure_runtime_call_id_available
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+from agentflow_core.cancellation import (
     OperationCancelled,
 )
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     set_knowledge_bases,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
 )
-from framework.database.proposed_assignments import runs_evaluated_setup
-from framework.domain_errors import DomainOperationError
-from framework.error_codes import ErrorCode
-from framework.evals.context import EvalChatContext, eval_environment_scope, eval_environment_tool_catalog_scope
-from framework.execution.request_lock import (
+from agentflow_core.database.proposed_assignments import runs_evaluated_setup
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.context import EvalChatContext, eval_environment_scope, eval_environment_tool_catalog_scope
+from agentflow_core.execution.request_lock import (
     RequestLockUnavailable,
 )
-from framework.execution.request_preparation import (
+from agentflow_core.execution.request_preparation import (
     _isolate_evaluation_settings,
 )
-from framework.execution.scoped_runtime import (
+from agentflow_core.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     has_runtime_scope_context,
     merge_runtime_effective_settings,
     runtime_model_policy_overlay,
 )
-from framework.guardrails.prompt_block import prepare_prompt_guardrails
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.reasoning import (
+from agentflow_core.guardrails.prompt_block import prepare_prompt_guardrails
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.reasoning import (
     ReasoningNotSupportedError,
 )
-from framework.observability import runtime_events
-from framework.observability.tracing import tag_span
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.prompt_config_service import PromptConfigReadTimeout
-from framework.streaming.agent_events import AgentDelivery
-from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.tracing import tag_span
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.prompt_config_service import PromptConfigReadTimeout
+from agentflow_core.streaming.agent_events import AgentDelivery
+from agentflow_core.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from agentflow_core.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 
 # Import execution utilities directly
-from framework.utils.kwargs_utils import (
+from agentflow_core.utils.kwargs_utils import (
     build_call_id,
     extract_client_continuation_ids,
 )

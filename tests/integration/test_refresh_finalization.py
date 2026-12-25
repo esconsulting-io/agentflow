@@ -4,9 +4,9 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from framework.batch import job_store, refresh
-from framework.database.connection import get_async_session
-from framework.job_admission import JobMetadata
+from agentflow_core.batch import job_store, refresh
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.job_admission import JobMetadata
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

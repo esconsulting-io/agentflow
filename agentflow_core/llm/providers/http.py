@@ -6,14 +6,14 @@ import json
 
 import httpx
 
-from framework.llm.providers.errors import (
+from agentflow_core.llm.providers.errors import (
     ProviderConnectionError,
     ProviderRequestError,
     ProviderRequestNotSent,
     ProviderTimeoutError,
     raise_for_provider_status,
 )
-from framework.model_requests.provider_request import NativeRequestObserver, NativeRequestSnapshot
+from agentflow_core.model_requests.provider_request import NativeRequestObserver, NativeRequestSnapshot
 
 
 def provider_auth_headers(extra_headers: Mapping[str, str], *, name: str, value: str) -> dict[str, str]:

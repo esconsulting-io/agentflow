@@ -7,7 +7,7 @@ there is no path-based allowlist. This module only decides whether
 
 from functools import cache
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 _DOCS_PUBLIC_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
 

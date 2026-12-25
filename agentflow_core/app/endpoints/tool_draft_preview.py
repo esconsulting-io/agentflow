@@ -13,21 +13,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, ValidationError, field_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_author
-from app.endpoints import tools
-from app.middleware.auth import get_current_principal
-from framework.catalog_authoring.catalog_draft_service import require_catalog_draft
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolValidationError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.tool_data import ToolData
-from framework.tools.draft import ToolDraftContent
-from framework.tools.draft_preview import ToolDraftPreviewReceipt
-from framework.tools.tool_draft_preview_service import execute_preview, latest_preview
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, resource_author
+from agentflow_core.app.endpoints import tools
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog_authoring.catalog_draft_service import require_catalog_draft
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolValidationError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools.draft import ToolDraftContent
+from agentflow_core.tools.draft_preview import ToolDraftPreviewReceipt
+from agentflow_core.tools.tool_draft_preview_service import execute_preview, latest_preview
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 router = APIRouter(tags=["tools"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

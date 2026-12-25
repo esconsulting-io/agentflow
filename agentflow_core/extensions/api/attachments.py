@@ -11,11 +11,11 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
-from framework.attachments import ingestion, parsers
-from framework.attachments.resolve import resolve_file_attachments
-from framework.context.tool_context import get_tenant_id
-from framework.models.enums import FileType
-from framework.observability.usage_context import get_agent_id
+from agentflow_core.attachments import ingestion, parsers
+from agentflow_core.attachments.resolve import resolve_file_attachments
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.models.enums import FileType
+from agentflow_core.observability.usage_context import get_agent_id
 
 __all__ = [
     "FileType",

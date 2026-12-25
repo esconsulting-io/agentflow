@@ -5,7 +5,7 @@ import importlib
 import re
 from typing import Protocol, cast
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 TENANT_DISCOVERY_PROVIDER_ENV = envvars.AGENTFLOW_TENANT_DISCOVERY_PROVIDER.name
 _PROVIDER_PATH = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", re.ASCII)

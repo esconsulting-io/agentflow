@@ -22,8 +22,8 @@ Example::
         pass
 """
 
-from framework.decorators.agent import agent
-from framework.decorators.sub_agent import sub_agent
-from framework.decorators.tool import tool
+from agentflow_core.decorators.agent import agent
+from agentflow_core.decorators.sub_agent import sub_agent
+from agentflow_core.decorators.tool import tool
 
 __all__ = ["tool", "agent", "sub_agent"]

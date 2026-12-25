@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app import agent_prewarm, agent_start_service as execution
-from app.endpoints import request_context
-from framework.budget import BudgetContext
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app import agent_prewarm, agent_start_service as execution
+from agentflow_core.app.endpoints import request_context
+from agentflow_core.budget import BudgetContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.principal_fakes import human_principal
 
@@ -85,7 +85,7 @@ def patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: FakePrewa
     monkeypatch.setattr(agent_prewarm, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(agent_prewarm, "resolve_tenant_model", _resolve)
     monkeypatch.setattr(
-        "framework.settings.run_preferences.load_user_settings",
+        "agentflow_core.settings.run_preferences.load_user_settings",
         AsyncMock(return_value=user_settings_fixture()),
     )
 

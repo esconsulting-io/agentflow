@@ -9,10 +9,11 @@ from fastapi import APIRouter, Path, Query, status
 from fastapi.responses import HTMLResponse
 from mcp.shared.auth import OAuthClientInformationFull
 
-from app.api_errors import ApiError, api_error_responses
-from app.auth_failures import is_infrastructure_failure
-from app.authorization import HUMAN_MEMBER, authorize
-from app.endpoints.mcp_server_contracts import (
+from agentflow_core.agents.mcp_user_connections import member_can_connect_server
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.auth_failures import is_infrastructure_failure
+from agentflow_core.app.authorization import HUMAN_MEMBER, authorize
+from agentflow_core.app.endpoints.mcp_server_contracts import (
     CurrentUser,
     McpOauthFlow,
     McpOauthFlowCompletion,
@@ -24,30 +25,29 @@ from app.endpoints.mcp_server_contracts import (
     _permission_denied,
     _require_user_principal,
 )
-from app.endpoints.mcp_server_provisioning import (
+from agentflow_core.app.endpoints.mcp_server_provisioning import (
     _import_mcp_discovery,
     _invalidate_mcp_catalog_caches,
     invalidate_tool_registry_after_committed_mcp_mutation,
 )
-from config.settings import local_development_features_enabled
-from framework.agents.mcp_user_connections import member_can_connect_server
-from framework.database.connection import get_database, tenant_context
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import (
+from agentflow_core.config.settings import local_development_features_enabled
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     bind_integration_action_flow,
 )
-from framework.integrations.mcp_projection_refresh import activate_projected_oauth_grant
-from framework.mcp.client import McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.errors import McpClientError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
-from framework.mcp.oauth_flow import (
+from agentflow_core.integrations.mcp_projection_refresh import activate_projected_oauth_grant
+from agentflow_core.mcp.client import McpDiscoveryResult
+from agentflow_core.mcp.credentials import McpCredentialRecord, headers_for_credential
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.oauth_config import oauth_callback_url, oauth_completion_origins
+from agentflow_core.mcp.oauth_flow import (
     McpOauthFlowError,
     McpOauthProviderUnavailableError,
     client_metadata_document,
@@ -61,15 +61,15 @@ from framework.mcp.oauth_flow import (
     validate_authorization_response_issuer,
     validate_redirect_uri,
 )
-from framework.mcp.service import McpService
-from framework.mcp_contract import (
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import (
     McpServerRecord,
     validate_https_url,
 )
-from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.db_session import write_scope
+from agentflow_core.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import write_scope
 
 router = APIRouter()
 oauth_callback_router = APIRouter(tags=["mcp-oauth"])

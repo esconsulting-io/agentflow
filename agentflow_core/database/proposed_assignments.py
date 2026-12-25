@@ -19,7 +19,7 @@ from typing import Any, Protocol
 from pydantic import JsonValue
 from sqlalchemy import TextClause, text
 
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 # Each assignment table and the column that names its resource.
 ASSIGNMENT_COLUMNS = {

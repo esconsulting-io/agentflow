@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.plugins.request_profiles import (
+from agentflow_core.plugins.request_profiles import (
     RequestUserProfile,
     RequestUserProfileProvider,
     RequestUserProfileProviderRegistry,

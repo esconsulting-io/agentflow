@@ -10,10 +10,10 @@ from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.artifact_review_markers import review_marker_id
-from framework.artifacts.assets import validate_a2mdx_assets
-from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts.artifact_review_markers import review_marker_id
+from agentflow_core.artifacts.assets import validate_a2mdx_assets
+from agentflow_core.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
+from agentflow_core.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
@@ -21,19 +21,19 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDraftState,
     a2mdx_asset_references,
 )
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_ownership import require_catalog_writes_available
-from framework.database.agent_assignment_store import lock_active_agents_in_session
-from framework.database.connection import get_current_tenant, get_database, tenant_write_scope
-from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.catalog_scope import catalog_owner_path
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_ownership import require_catalog_writes_available
+from agentflow_core.database.agent_assignment_store import lock_active_agents_in_session
+from agentflow_core.database.connection import get_current_tenant, get_database, tenant_write_scope
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.catalog_scope import catalog_owner_path
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 _AUTHORING_SURFACE = "artifacts_settings"
 

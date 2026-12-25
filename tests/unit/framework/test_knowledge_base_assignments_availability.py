@@ -6,8 +6,8 @@ import uuid
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.knowledge.knowledge_base_assignments import (
     KnowledgeBaseAssignmentAuthorization,
     runtime_visible_knowledge_base_ids,
     validate_knowledge_base_ids,
@@ -104,7 +104,7 @@ async def test_new_registration_requires_an_available_knowledge_base() -> None:
 
 @pytest.mark.parametrize("token_use", ["user_exchange", "runtime_session"])
 async def test_admin_configuration_is_not_limited_to_chat_retrieval_selection(token_use) -> None:
-    from framework.context.tool_context import set_knowledge_bases
+    from agentflow_core.context.tool_context import set_knowledge_bases
     from tests.fixtures.principals import authenticated_principal_fixture
 
     knowledge_base_id = str(uuid.uuid4())
@@ -409,7 +409,7 @@ async def test_inactive_hidden_registration_is_dropped_without_disclosing_its_id
 
 @pytest.mark.asyncio
 async def test_replacement_preserves_existing_registration_outside_request_selection() -> None:
-    from framework.context.tool_context import clear_context, set_knowledge_bases
+    from agentflow_core.context.tool_context import clear_context, set_knowledge_bases
 
     selected_id = uuid.uuid4()
     omitted_id = uuid.uuid4()
@@ -429,7 +429,7 @@ async def test_replacement_preserves_existing_registration_outside_request_selec
 
 @pytest.mark.asyncio
 async def test_selection_hidden_inherited_registration_does_not_block_edit() -> None:
-    from framework.context.tool_context import clear_context, set_knowledge_bases
+    from agentflow_core.context.tool_context import clear_context, set_knowledge_bases
 
     selected_id = uuid.uuid4()
     added_id = uuid.uuid4()

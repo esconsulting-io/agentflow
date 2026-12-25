@@ -8,10 +8,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.llm import litellm_service as llm
-from framework.llm.billing import dispatch_admission
-from framework.llm.providers import litellm_transport
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.providers import litellm_transport
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -20,9 +20,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.mark.parametrize("operation", ["chat_completion", "responses_api", "embedding"])
 async def test_missing_authority_never_dispatches(monkeypatch, operation):
-    from framework.budget import funder_admission, funder_runtime
-    from framework.context.usage import LLMUsageContext
-    from framework.llm.billing import dispatch_admission
+    from agentflow_core.budget import funder_admission, funder_runtime
+    from agentflow_core.context.usage import LLMUsageContext
+    from agentflow_core.llm.billing import dispatch_admission
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
@@ -33,7 +33,7 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
         monkeypatch.setattr(dispatch_admission, "logger", dispatch_logger)
         monkeypatch.setattr(funder_runtime.funder_runtime, "authority", authority)
         monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
-        from framework.budget import funder_first_use
+        from agentflow_core.budget import funder_first_use
 
         monkeypatch.setattr(
             funder_first_use,
@@ -72,9 +72,9 @@ async def test_missing_authority_never_dispatches(monkeypatch, operation):
 
 
 async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypatch):
-    from config import settings as config
-    from framework.budget import funder_runtime
-    from framework.context.usage import LLMUsageContext
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.config import settings as config
+    from agentflow_core.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
@@ -121,9 +121,9 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
 
 
 async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_authority_rebuild(monkeypatch):
-    from config import settings as config
-    from framework.budget import funder_runtime
-    from framework.context.usage import LLMUsageContext
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.config import settings as config
+    from agentflow_core.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
     model = "xai/grok-4-1-fast-non-reasoning"

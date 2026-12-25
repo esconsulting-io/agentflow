@@ -9,11 +9,11 @@ from typing import Any, LiteralString
 
 import sqlalchemy as sa
 
-from framework.billing.usage_summary import reporting_windows_cte
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.budget.identity import canonical_budget_subject_key, canonical_budget_subject_key_for
-from framework.budget.reporting import BudgetLineageRollup, BudgetRollupRow
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.billing.usage_summary import reporting_windows_cte
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.budget.identity import canonical_budget_subject_key, canonical_budget_subject_key_for
+from agentflow_core.budget.reporting import BudgetLineageRollup, BudgetRollupRow
+from agentflow_core.plugins.budget_context import BudgetContext
 
 
 class ReportingCoverageUnavailable(RuntimeError):

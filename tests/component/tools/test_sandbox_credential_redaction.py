@@ -10,16 +10,16 @@ from uuid import uuid4
 
 import pytest
 
-from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.database.connection import tenant_context
-from framework.models.executable import EventType
-from framework.models.tool_data import ToolData
-from framework.streaming.event_json import event_to_public_dict
-from framework.tenant_scope import current_tenant_id
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox import host_bridge
-from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.connections.workspace_keys import WorkspaceApiKey
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.streaming.event_json import event_to_public_dict
+from agentflow_core.tenant_scope import current_tenant_id
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox import host_bridge
+from agentflow_core.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 # Deliberately fictional values, including URL and JSON escaping characters.
 
@@ -67,8 +67,8 @@ async def echo_tool(monkeypatch):
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock(return_value=_workspace_key({"api_key": _SECRET}))
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
-    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
 
     async def provider(url, *, method, headers, body, allowed_hosts):
         assert method == "GET"
@@ -98,7 +98,7 @@ async def echo_tool(monkeypatch):
             "body_base64": base64.b64encode(payload.encode()).decode(),
         }
 
-    monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", provider)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.http_requests.sandbox_http_request", provider)
     tool = tool_runtime_from_data(
         ToolData(
             is_public=True,
@@ -245,7 +245,7 @@ export async function echo_probe(mode) {
 async def test_direct_credential_echo_uses_manifest_secret_fields(echo_tool, monkeypatch):
     tool, _definition, _keys, tenant_id = echo_tool
     monkeypatch.setattr(
-        "framework.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
+        "agentflow_core.tools.sandbox.host_bridge.resolve_tenant_workspace_api_key",
         AsyncMock(
             return_value=_workspace_key(
                 {

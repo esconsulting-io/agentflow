@@ -37,11 +37,11 @@ from mcp.shared.auth import OAuthToken
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from config.settings import settings
-from framework.connections.audit import record_connection_lifecycle_event
-from framework.connections.key_provider import EncryptedSecret, get_key_provider
-from framework.connections.store import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.audit import record_connection_lifecycle_event
+from agentflow_core.connections.key_provider import EncryptedSecret, get_key_provider
+from agentflow_core.connections.store import (
     ConnectionRecord,
     OAuthTokenSecret,
     decrypt_connection_secret,
@@ -52,9 +52,9 @@ from framework.connections.store import (
     replace_connection_secret,
     save_user_oauth_connection,
 )
-from framework.database.connection import get_database, require_current_tenant
-from framework.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
-from framework.oauth.protocol import (
+from agentflow_core.database.connection import get_database, require_current_tenant
+from agentflow_core.oauth.flow_states import discard_flow_state, load_flow_state, new_flow_state, required
+from agentflow_core.oauth.protocol import (
     OAuthClient,
     build_authorization_url,
     is_definitive_invalid_grant,
@@ -63,14 +63,18 @@ from framework.oauth.protocol import (
     release_redis_lock,
     safe_oauth_error_code,
 )
-from framework.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.connections import ConnectionProviderSpec, url_is_under_base
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest, get_connection_provider
-from framework.security.redaction import redact_text
-from framework.utils import redis_pool
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.loop_local import LoopKeyed
+from agentflow_core.oauth.state import base64url_encode, derive_signing_key, sign_state, verify_state
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.connections import ConnectionProviderSpec, url_is_under_base
+from agentflow_core.provider_catalog.integrations import (
+    CONNECTION_PROVIDERS,
+    IntegrationManifest,
+    get_connection_provider,
+)
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.loop_local import LoopKeyed
 
 logger = get_logger()
 

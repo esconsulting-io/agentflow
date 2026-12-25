@@ -7,15 +7,15 @@ durable visibility event that surfaces compaction in the timeline.
 from datetime import datetime, timezone
 import types
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
-from framework.context.system_context import system_event_block
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import ConversationPartData
-from framework.llm.memory_config import MemoryConfig
-from framework.model_requests.message_seq import SEQ_KEY
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.agents.memory_checkpoint import MemoryCheckpoint, SummaryRequest
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.context.system_context import system_event_block
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.model_requests.message_seq import SEQ_KEY
 
 
 class _FakeLLMService:
@@ -433,7 +433,7 @@ def test_timeline_builder_logs_when_compaction_marker_fields_malformed(monkeypat
     event, so a non-int (or bool) value signals a write-side defect the SPA
     would otherwise render as a contentless divider with no server-side trace.
     """
-    import app.conversations.timeline_service as timeline_service
+    import agentflow_core.app.conversations.timeline_service as timeline_service
 
     warnings: list[str] = []
     monkeypatch.setattr(
@@ -565,7 +565,7 @@ def test_strip_history_compaction_markers_drops_only_the_marker():
         "role": "user",
         "content": system_event_block("history_compacted", "use search_current_conversation"),
     }
-    from framework.conversations.history_rebuilder import stamp_user_message
+    from agentflow_core.conversations.history_rebuilder import stamp_user_message
 
     stamp_user_message(marker, datetime(2026, 4, 20, tzinfo=timezone.utc), is_event=True)
     # The visible timeline marker also replays to the LLM and must be excluded

@@ -12,15 +12,15 @@ import os
 from pathlib import Path
 import tempfile
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import tenant_asyncpg_connection
-from framework.knowledge import kb_registry
-from framework.knowledge.kb_config import KnowledgeBaseSettings
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.vectordb.reads import sample_chunk_metadata
-from framework.llm.litellm_service import LiteLLMService
-from framework.tenant_models.tenant_llm_service import install_model_resolution
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import tenant_asyncpg_connection
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.vectordb.reads import sample_chunk_metadata
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.tenant_models.tenant_llm_service import install_model_resolution
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 _CATEGORIES = ["Sales", "Support", "Billing", "Product"]
 _URGENCIES = ["Critical", "High", "Normal", "Low"]

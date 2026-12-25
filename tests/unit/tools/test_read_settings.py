@@ -7,17 +7,17 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 import pytest
 
-from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.context.tool_context import clear_context, set_auth_principal, set_knowledge_bases
-from framework.exceptions import ToolError, ToolValidationError
-from framework.models.agent_models import AgentConfig
-from framework.models.settings_patch import SETTINGS_SECTION_MODELS
-from framework.settings.reader import DEFAULT_SETTINGS
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from agentflow_core.bundled.tools.settings import read_settings as read_settings_module
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.context.tool_context import clear_context, set_auth_principal, set_knowledge_bases
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.settings_patch import SETTINGS_SECTION_MODELS
+from agentflow_core.settings.reader import DEFAULT_SETTINGS
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tools.settings import read_settings as read_settings_module
 
 pytestmark = [pytest.mark.asyncio]
 

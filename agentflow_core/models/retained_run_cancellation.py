@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 class RetainedRunCancellationReceipt(BaseModel):

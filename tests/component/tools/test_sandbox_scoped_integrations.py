@@ -7,16 +7,16 @@ from uuid import uuid4
 
 import pytest
 
-from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.context.tool_context import get_auth_principal, set_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.executable import EventType
-from framework.models.tool_data import ToolData
-from framework.tenant_scope import current_tenant_id
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
-from framework.tools.tool_service import tool_runtime_from_data
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.connections.workspace_keys import WorkspaceApiKey
+from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tenant_scope import current_tenant_id
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 def _workspace_key(fields: dict[str, str]) -> WorkspaceApiKey:
@@ -37,8 +37,8 @@ async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatc
     async def admitted(*args, **kwargs):
         yield
 
-    monkeypatch.setattr("framework.tools.sandbox.host_bridge.raw_credential_admission", admitted)
-    monkeypatch.setattr("framework.tools.sandbox.credential_policy.record_successful_workflow", AsyncMock())
+    monkeypatch.setattr("agentflow_core.tools.sandbox.host_bridge.raw_credential_admission", admitted)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.credential_policy.record_successful_workflow", AsyncMock())
     integration_id = str(uuid4())
     reference = "qa_custom_api" if use_slug else integration_id
     tenant_id = f"qa-sandbox-{uuid4()}"
@@ -52,8 +52,8 @@ async def test_secure_tool_keeps_selected_integration_scope_in_worker(monkeypatc
     )
     service = SimpleNamespace(get_runtime_definition=AsyncMock(return_value=definition))
     keys = AsyncMock(return_value=_workspace_key({"api_key": "synthetic-test-key"}))
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
-    monkeypatch.setattr("framework.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_connection.resolve_tenant_workspace_api_key", keys)
     source = f"""
 import {{ integration }} from '@agentflow/sandbox';
 export async function scoped_read() {{

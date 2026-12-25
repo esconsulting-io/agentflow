@@ -191,9 +191,9 @@ requires reviewing its registry entry too. This marker owns that gate and is not
   Fixing the stub and asserting no error event was emitted made 8 of the 13 fail.
   **Assert the flow reached its success path**, not only the side effect you came to check.
 - **An assertion the logging framework never delivers.** `EnhancedLogger` sets `propagate = False`
-  (`framework/logging/enhanced_logger.py`), so a bare `caplog.at_level("WARNING")` attaches only to the root logger
+  (`agentflow_core/logging/enhanced_logger.py`), so a bare `caplog.at_level("WARNING")` attaches only to the root logger
   and records nothing — and `assert any(... in caplog.records)` then passes whether or not the line is ever logged.
-  Name the logger: `caplog.at_level("WARNING", logger="framework.knowledge.base")`, which is what every existing
+  Name the logger: `caplog.at_level("WARNING", logger="agentflow_core.knowledge.base")`, which is what every existing
   caplog test here does. Either way, break the log call once and watch the assertion fail.
 
 ### Non-Functional Regressions Need Tests Too
@@ -323,7 +323,7 @@ alembic current                     # Show current revision
 ### Multi-Tenant Migrations
 ```bash
 # Run across all tenant databases.
-uv run python scripts/migrate_tenants.py
+uv run python agentflow_core/scripts/migrate_tenants.py
 ```
 
 ### Before Creating Migrations
@@ -355,7 +355,7 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   autocommit pattern for `uq_conversation_runs_open_message`, enforcing one active
   `queued` / `running` / `waiting_for_user` run per non-null `(conversation_id, message_id)`.
 - `0054_skill_tags.py` adds `skills.tags` JSONB plus a GIN index for skill filtering; keep skill tag shape aligned with
-  the kebab-case validation in `framework/skills/defaults.py` and `app/endpoints/skills.py`.
+  the kebab-case validation in `agentflow_core/skills/defaults.py` and `agentflow_core/app/endpoints/skills.py`.
 - `0055_add_brand_profile_and_tenant_assets.py` and `0056_simplify_brand_profile.py` create the singleton
   `brand_profile` table and tenant brand asset URL columns.
 - `0057_brand_profile_richer_schema.py` replaces flat `primary_colors` / `accent_colors` with richer JSONB profile
@@ -375,7 +375,7 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
 - `0062_rename_target_conversation_messages_to_keep_messages.py` renames
   `agents.target_conversation_messages` → `agents.keep_messages`, drops the legacy alias from
   `MemoryCheckpoint`, and aligns the column with the `HISTORY_KEEP_MESSAGES` default
-  (`config/settings.py`). `HistoryBudgetExceeded` surfaces from `app/endpoints/execution.py`
+  (`agentflow_core/config/settings.py`). `HistoryBudgetExceeded` surfaces from `agentflow_core/app/endpoints/execution.py`
   as HTTP `413` instead of `500`.
 - `0063_rename_streaming_status_column.py` renames `artifacts.streaming_status` →
   `artifacts.in_progress_status` (the outbound LLM-facing `<artifact-marker stream_status="..." />`
@@ -385,8 +385,8 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   `conversation_parts`. `memory_blocks.content` is non-null so the expression is
   `to_tsvector('english', content)`; `conversation_parts.content` is nullable so it wraps with
   `coalesce(content, '')`. Powers the unified PG FTS path used by both archival recall
-  (`framework/memory/recall.py::ARCHIVAL_RECALL_SQL`) and conversation recall in
-  `framework/database/postgresql.py`, replacing the previous BM25-lite Python scorer and ILIKE
+  (`agentflow_core/memory/recall.py::ARCHIVAL_RECALL_SQL`) and conversation recall in
+  `agentflow_core/database/postgresql.py`, replacing the previous BM25-lite Python scorer and ILIKE
   matching.
 
 ### Retrieval Surfaces
@@ -400,7 +400,7 @@ requeue work without leaving workers permanently blocked.
 
 `CompletionRequest.execution_mode` selects between local concurrent execution (`local`, the
 default) and discounted provider batches (`provider_batch`). Provider batches are owned by
-`framework/batch/provider_batches.py`: the worker submits to OpenAI/Azure/Vertex AI through
+`agentflow_core/batch/provider_batches.py`: the worker submits to OpenAI/Azure/Vertex AI through
 LiteLLM Files+Batches, or to Anthropic / xAI / Google native HTTP APIs, then polls (terminal
 states `completed`, `failed`, `cancelled`, `expired`) before fanning results back into
 `batch_job_items`. Submitted-but-not-yet-terminal jobs use the `submitted` status; cancellation
@@ -427,19 +427,19 @@ Rule `TEST-2/unconditional-skip` (`make rules`, CI lint job) rejects every uncon
 ## Debugging
 ```python
 # Logging
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger(__name__)
 
 # Tool inspection
-from framework.tools.registry import tool_registry
+from agentflow_core.tools.registry import tool_registry
 
 code_tools = tool_registry.get_code_tools_for_agent("AgentName")
 effective_tools = await tool_registry.get_effective_tools_for_agent("AgentName")
 
 # Agent factory
-from framework.agents.agent_factory import AgentFactory
-# Agents are discovered in agents/__init__.py and registered via AgentFactory.register_implementation()
+from agentflow_core.agents.agent_factory import AgentFactory
+# Agents are discovered in agentflow_core/bundled/agents/__init__.py and registered via AgentFactory.register_implementation()
 ```
 
 ## Eval Pipeline
@@ -476,7 +476,7 @@ automatically when using `scripts/eval/experiment.py`.
 If running eval components manually, upload after scoring:
 ```bash
 python -m scripts.eval.upload \
-    --scored eval_datasets/scored_results.tsv \
+    --scored agentflow_core/bundled/eval_datasets/scored_results.tsv \
     --dataset-id meta_benchmark \
     --tag my_experiment \
     --commit $(git rev-parse --short HEAD)
@@ -487,7 +487,7 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 
 ## Troubleshooting
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
-- **Tool not found**: Check tool discovery, `agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
+- **Tool not found**: Check tool discovery, `agentflow_core/bundled/agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
-- **Streaming**: Check CORS settings, use `framework/streaming/response.py` helper
+- **Streaming**: Check CORS settings, use `agentflow_core/streaming/response.py` helper
 - **Migration conflicts**: `python -m scripts.alembic_cli heads` then merge if multiple

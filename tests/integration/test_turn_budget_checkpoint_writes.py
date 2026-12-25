@@ -5,18 +5,18 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents._models import TurnState
-from framework.agents.delegated_turn_checkpoint_service import (
+from agentflow_core.agents._models import TurnState
+from agentflow_core.agents.delegated_turn_checkpoint_service import (
     prepare_delegated_turn_resume,
     save_delegated_turn_checkpoint,
 )
-from framework.agents.delegation_events import save_delegation_turn_budget_checkpoint
-from framework.batch.job_store import create_job, mark_processing
-from framework.database.connection import get_async_session
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.job_admission import JobMetadata
-from framework.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget
+from agentflow_core.agents.delegation_events import save_delegation_turn_budget_checkpoint
+from agentflow_core.batch.job_store import create_job, mark_processing
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

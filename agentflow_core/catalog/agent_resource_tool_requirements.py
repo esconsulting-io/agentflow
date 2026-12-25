@@ -7,10 +7,10 @@ import uuid
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.domain_errors import DomainOperationError
-from framework.runtime_resources.dependencies import ResourceRef, resource_closure, resource_dependencies
-from framework.skills.validation import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.runtime_resources.dependencies import ResourceRef, resource_closure, resource_dependencies
+from agentflow_core.skills.validation import (
     validate_skill_required_artifacts,
     validate_skill_required_skills,
     validate_skill_required_tools,

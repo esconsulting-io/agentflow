@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.database import migration_models
+from agentflow_core.database import migration_models
 from rules.data_5_raw_liveness_predicate import PAIRED_LIFECYCLE_COLUMNS, PAIRED_LIFECYCLE_TABLES
 
 

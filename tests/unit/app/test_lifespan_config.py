@@ -10,9 +10,9 @@ from unittest.mock import MagicMock
 from fastapi import FastAPI
 import pytest
 
-from app import lifespan as lifespan_module
-from framework.slack import http_dispatcher
-from framework.workers.supervision import is_supervised, supervise
+from agentflow_core.app import lifespan as lifespan_module
+from agentflow_core.slack import http_dispatcher
+from agentflow_core.workers.supervision import is_supervised, supervise
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 
@@ -84,10 +84,10 @@ def _configure_lifespan_test(
     monkeypatch.setattr(lifespan_module, "prewarm_provider_connections", no_async_work)
     # Infrastructure connections are tested by test_funder_runtime_lifecycle;
     # this fixture tests process-role scheduling and catalog initialization.
-    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_work)
-    monkeypatch.setattr("app.lifespan.start_funder_runtime", no_async_work)
-    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_work)
-    monkeypatch.setattr("app.lifespan.close_funder_runtime", no_async_work)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("agentflow_core.app.lifespan.start_funder_runtime", no_async_work)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.close_funder_runtime", no_async_work)
+    monkeypatch.setattr("agentflow_core.app.lifespan.close_funder_runtime", no_async_work)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: worker_mode)
     monkeypatch.setattr(lifespan_module, "database_configured", lambda: True)
     monkeypatch.setattr(lifespan_module, "resolve_business_tenants", resolve_business_tenants)
@@ -98,24 +98,26 @@ def _configure_lifespan_test(
     monkeypatch.setattr(lifespan_module, "close_mcp_sessions", no_async_work)
     monkeypatch.setattr(lifespan_module, "close_provider_metadata_client", no_async_work)
     monkeypatch.setattr(lifespan_module, "close_shared_http_client", no_async_work)
-    monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_work)
-    monkeypatch.setattr("app.lifespan.run_extension_shutdown_hooks", no_async_work)
-    monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
-    monkeypatch.setattr("app.lifespan.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
-    monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
-    monkeypatch.setattr("app.lifespan.get_application", get_application)
-    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", lambda: None)
-    monkeypatch.setattr("app.lifespan.load_configured_extensions", lambda: None)
-    monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app, **_kwargs: None)
-    monkeypatch.setattr("app.lifespan.mount_extension_api_routers", lambda _app, **_kwargs: None)
-    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
-    monkeypatch.setattr("app.lifespan.init_tool_pools", lambda: None)
-    monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
-    monkeypatch.setattr("app.lifespan.shutdown_tool_pools", no_async_work)
-    monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
-    monkeypatch.setattr("app.lifespan.mark_sse_shutting_down", lambda: None)
-    monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
-    monkeypatch.setattr("app.lifespan.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr("agentflow_core.extensions.shutdown.run_extension_shutdown_hooks", no_async_work)
+    monkeypatch.setattr("agentflow_core.app.lifespan.run_extension_shutdown_hooks", no_async_work)
+    monkeypatch.setattr("agentflow_core.config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.app.lifespan.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.get_application", get_application)
+    monkeypatch.setattr("agentflow_core.app.lifespan.get_application", get_application)
+    monkeypatch.setattr("agentflow_core.extensions.loader.load_configured_extensions", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.load_configured_extensions", lambda: None)
+    monkeypatch.setattr(
+        "agentflow_core.extensions.api_routes.mount_extension_api_routers", lambda _app, **_kwargs: None
+    )
+    monkeypatch.setattr("agentflow_core.app.lifespan.mount_extension_api_routers", lambda _app, **_kwargs: None)
+    monkeypatch.setattr("agentflow_core.tools.tool_pool.init_tool_pools", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.init_tool_pools", lambda: None)
+    monkeypatch.setattr("agentflow_core.tools.tool_pool.shutdown_tool_pools", no_async_work)
+    monkeypatch.setattr("agentflow_core.app.lifespan.shutdown_tool_pools", no_async_work)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.endpoints.shared.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.set_agent_registry", lambda _registry: None)
     return FastAPI(), resolve_business_tenants, start_worker
 
 
@@ -124,7 +126,7 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
     monkeypatch.setattr(http_dispatcher.slack_turn_handler_factory_slot, "value", None)
 
     def resolve_tenants() -> list[str]:
-        from framework.slack.turn_handler import SlackAgentTurnHandler
+        from agentflow_core.slack.turn_handler import SlackAgentTurnHandler
 
         factory = http_dispatcher.slack_turn_handler_factory_slot.value
         assert factory is not None
@@ -233,21 +235,21 @@ async def test_every_background_loop_is_supervised(monkeypatch, worker_mode):
 
 def test_the_server_module_collects_garbage_once_the_application_is_imported(monkeypatch):
     """``main.py`` switches the collector off for its imports; left off, the server's memory would only grow."""
-    monkeypatch.delitem(sys.modules, "main", raising=False)
+    monkeypatch.delitem(sys.modules, "agentflow_core.main", raising=False)
     collecting_while_importing = []
-    application = types.ModuleType("app.asgi")
+    application = types.ModuleType("agentflow_core.app.asgi")
     application.__getattr__ = lambda name: collecting_while_importing.append(gc.isenabled()) if name == "app" else None
-    monkeypatch.setitem(sys.modules, "app.asgi", application)
+    monkeypatch.setitem(sys.modules, "agentflow_core.app.asgi", application)
 
-    importlib.import_module("main")
+    importlib.import_module("agentflow_core.main")
 
     assert set(collecting_while_importing) == {False}
     assert gc.isenabled()
 
 
 async def test_shutdown_drains_loaded_client_pools_without_legacy_module_keys(monkeypatch):
-    from framework.integrations import web_search_client
-    from tools.research import url_context
+    from agentflow_core.bundled.tools.research import url_context
+    from agentflow_core.integrations import web_search_client
 
     for module in (web_search_client, url_context):
         monkeypatch.setitem(sys.modules, f"renamed.{module.__name__}", module)

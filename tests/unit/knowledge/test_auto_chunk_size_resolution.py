@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework.knowledge.chunking import ChunkingOverrides, ChunkingStrategy, resolve_chunking_config
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.sources import file as file_source
+from agentflow_core.knowledge.chunking import ChunkingOverrides, ChunkingStrategy, resolve_chunking_config
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.sources import file as file_source
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nInstall the tool and run it once.\n"
@@ -56,7 +56,7 @@ async def test_auto_chunk_size_resolves_per_file_type_yaml_sizes(
 
     resolved = await _resolved_sizes_by_document_type(_kb([str(md_path), str(pdf_path)], chunk_size=None), monkeypatch)
 
-    # config/chunking_defaults.yaml: markdown=1000, pdf=1400.
+    # agentflow_core/config/chunking_defaults.yaml: markdown=1000, pdf=1400.
     assert resolved == {"markdown": 1000, "pdf": 1400}
 
 
@@ -79,7 +79,7 @@ def test_explicit_mode_overlap_is_byte_identical_to_legacy_precomputation() -> N
     ``int(resolved_size * fraction)`` themselves. 999 * 0.15 = 149.85 pins
     truncation — any rounding drift here would silently rechunk every existing
     KB (all persisted KBs predate auto sizing, so all are in explicit mode)."""
-    from framework.knowledge.chunking import RecursiveChunker
+    from agentflow_core.knowledge.chunking import RecursiveChunker
 
     config = resolve_chunking_config("markdown", ChunkingOverrides(chunk_size=999, overlap=0.15))
 

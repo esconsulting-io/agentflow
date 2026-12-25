@@ -13,11 +13,11 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from framework.budget.funder_delivery import append_funder_adjustment_in_session
-from framework.database._sqlstate import constraint_name
-from framework.usage_contracts.canonical_json import canonical_json_digest, validate_canonical_json_keys
-from framework.usage_contracts.execution_charges import require_exact_string
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.budget.funder_delivery import append_funder_adjustment_in_session
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest, validate_canonical_json_keys
+from agentflow_core.usage_contracts.execution_charges import require_exact_string
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 USAGE_ADJUSTMENT_SCHEMA = "agentflow.llm_usage_adjustment.v1"
 

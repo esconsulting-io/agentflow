@@ -28,18 +28,18 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, create_model, model_validator
 from pydantic_core import PydanticCustomError
 
-from framework.agents.agent import Agent
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.defaults import ProgressPhrase
-from framework.context.tool_context import get_personalization, set_personalization
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import normalize_supported_model_id
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.executable import Event, ExecutionContext, ensure_owned_seq_capacity, progress_delta_event
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.defaults import ProgressPhrase
+from agentflow_core.context.tool_context import get_personalization, set_personalization
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.llm.model_registry import normalize_supported_model_id
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.executable import Event, ExecutionContext, ensure_owned_seq_capacity, progress_delta_event
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import (
     STYLE_OPTIONS,
     VERBOSITY_OPTIONS,
     VOICE_OPTIONS,
@@ -47,11 +47,11 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.tool_arguments import compact_tool_schema, get_parameter_schema_clean
-from framework.tools.progress import DeclarativeProgressEmitter
-from framework.utils.async_tasks import queue_items
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.serialization import safe_json_loads
+from agentflow_core.tool_arguments import compact_tool_schema, get_parameter_schema_clean
+from agentflow_core.tools.progress import DeclarativeProgressEmitter
+from agentflow_core.utils.async_tasks import queue_items
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.serialization import safe_json_loads
 
 logger = get_logger()
 

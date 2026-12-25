@@ -11,10 +11,10 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget.initialization_status import inspect_budget_initialization
-from framework.budget.providers import tenant_budget_context
-from framework.workers.funder_recovery_worker import reconcile_missing_tenant_budget
+from agentflow_core.budget.initialization_status import inspect_budget_initialization
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config import settings as config
+from agentflow_core.workers.funder_recovery_worker import reconcile_missing_tenant_budget
 from tests.integration.test_funder_enrollment import enrollment_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -55,7 +55,7 @@ async def test_ready_requires_compatible_durable_and_live_authority(monkeypatch,
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with enrollment_stack(monkeypatch) as (sessions, _, _, _, authority):
         assert await reconcile_missing_tenant_budget(sessions, authority) == "initialized"
-        from framework.budget.funder_delivery import fence_from_row
+        from agentflow_core.budget.funder_delivery import fence_from_row
 
         async with sessions() as session:
             row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
@@ -93,9 +93,9 @@ async def test_ready_requires_compatible_durable_and_live_authority(monkeypatch,
 
 
 async def test_completed_template_cap_edit_uses_transition_fence_not_document_digest(monkeypatch):
-    from framework.budget.active_policy import get_active_budget_policy_in_session
-    from framework.budget.funder_policy_changes import deliver_due_policy_changes
-    from framework.budget.policy_store import append_budget_policy_version_in_session
+    from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+    from agentflow_core.budget.funder_policy_changes import deliver_due_policy_changes
+    from agentflow_core.budget.policy_store import append_budget_policy_version_in_session
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with enrollment_stack(monkeypatch) as (sessions, database, _, _, authority):
@@ -128,7 +128,7 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
                 assert row["cap_usd"] == Decimal("75")
             assert (await inspect(sessions, authority)).ready
         finally:
-            from framework.budget.funder_delivery import fence_from_row
+            from agentflow_core.budget.funder_delivery import fence_from_row
 
             async with sessions() as session:
                 row = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().one()
@@ -140,17 +140,17 @@ async def test_completed_template_cap_edit_uses_transition_fence_not_document_di
 
 @pytest.mark.parametrize("scoped_enrollment", [False, True])
 async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enrollment(monkeypatch, scoped_enrollment):
-    from framework.budget.contributions import (
+    from agentflow_core.budget.contributions import (
         ScopedBudgetFundingDefinition,
         register_scoped_budget_funding_resolver,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from framework.budget.funder_enrollment import enroll_funder
-    from framework.budget.identity import canonical_budget_subject_key
-    from framework.database.migration_models import ScopedConfigOverrideModel
-    from framework.plugins.budget_context import BudgetContext, BudgetSubject
-    from framework.plugins.contracts import ScopeRef
+    from agentflow_core.budget.funder_enrollment import enroll_funder
+    from agentflow_core.budget.identity import canonical_budget_subject_key
+    from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+    from agentflow_core.plugins.contracts import ScopeRef
 
     owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="qa-product")
     subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="budget-disposable")
@@ -230,8 +230,8 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
 
 @pytest.mark.parametrize("corruption", ["digest", "document", "unsupported"])
 async def test_saved_policy_must_be_valid_and_supported(monkeypatch, corruption):
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import budget_policy_digest
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_store import budget_policy_digest
 
     async with enrollment_stack(monkeypatch) as (sessions, _, _, _, _):
         async with sessions() as session:

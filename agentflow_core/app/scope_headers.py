@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from starlette.requests import Request
 
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.plugins.contracts import ScopeRef
 
 AGENTFLOW_SCOPE_PROVIDER_HEADER = "x-agentflow-scope-provider"
 AGENTFLOW_SCOPE_TYPE_HEADER = "x-agentflow-scope-type"

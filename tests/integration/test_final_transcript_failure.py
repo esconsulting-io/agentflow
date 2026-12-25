@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.execution.recording import ExecutionService
-from framework.llm.providers import litellm_transport
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.llm.providers import litellm_transport
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import (
     _events,
@@ -81,11 +81,11 @@ async def test_pre_tool_transcript_failure_prevents_effects_after_one_accepted_m
     from types import SimpleNamespace
     from uuid import UUID
 
-    from app.endpoints import shared
-    from framework.database.connection import get_database
-    from framework.database.migration_models import ToolModel
-    from framework.tools.registry import tool_registry
-    from framework.tools.tool import Tool
+    from agentflow_core.app.endpoints import shared
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.migration_models import ToolModel
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.tool import Tool
     from tests.integration.test_manager_wait_runtime import _function_call
 
     client, agent_id, conversation_id = chat

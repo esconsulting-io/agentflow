@@ -4,11 +4,11 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import ConversationGrantAccessLevel, validate_conversation_grant_values
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.database.base import ConversationGrantAccessLevel, validate_conversation_grant_values
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 def _validate_conversation_id(conversation_id: str) -> str:

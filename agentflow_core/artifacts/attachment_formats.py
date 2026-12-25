@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.artifacts.defaults import ArtifactExportFormat, get_artifact_default, load_artifact_defaults
+from agentflow_core.artifacts.defaults import ArtifactExportFormat, get_artifact_default, load_artifact_defaults
 
 CACHE_FORMATS: frozenset[str] = frozenset({"csv", "xlsx"})
 WORKSPACE_FILE_SOURCE_TAG = "workspace_file"

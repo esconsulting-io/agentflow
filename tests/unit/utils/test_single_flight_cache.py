@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.utils.single_flight_cache import SingleFlightTtlCache
+from agentflow_core.utils.single_flight_cache import SingleFlightTtlCache
 
 
 @pytest.mark.parametrize("waiter_count", [1, 2])

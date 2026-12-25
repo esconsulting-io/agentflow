@@ -17,10 +17,10 @@ import sys
 
 from dotenv import load_dotenv
 
-from framework.core_paths import REPO_ROOT
-from framework.database.connection import close_database
-from framework.extensions.migrations import run_migration_plan
-from scripts import sync_system_catalog
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.database.connection import close_database
+from agentflow_core.extensions.migrations import run_migration_plan
+from agentflow_core.scripts import sync_system_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ def run_code_sync() -> bool:
             return True
 
         # Derive tenant from DATABASE_URL so sync targets the DB just migrated.
-        from framework.database_endpoint import make_database_url
+        from agentflow_core.database_endpoint import make_database_url
 
         tenant_name = os.getenv("TENANT")
         if not tenant_name:
@@ -121,7 +121,7 @@ async def verify_database():
 
         logger.info("Verifying database connection...")
 
-        from framework.database.connection import health_check_database
+        from agentflow_core.database.connection import health_check_database
 
         # Check database health
         is_healthy = await health_check_database()

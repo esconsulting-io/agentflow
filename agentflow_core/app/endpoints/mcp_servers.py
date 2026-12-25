@@ -14,9 +14,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Response, status
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize, resource_writer
-from app.endpoints.mcp_server_contracts import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize, resource_writer
+from agentflow_core.app.endpoints.mcp_server_contracts import (
     _MCP_ADMIN_MACHINE_SCOPES,
     _MCP_ADMIN_MESSAGE,
     CatalogIdPath,
@@ -42,8 +42,8 @@ from app.endpoints.mcp_server_contracts import (
     _server_invalid,
     _server_not_found,
 )
-from app.endpoints.mcp_server_oauth import oauth_callback_router, router as _oauth_router
-from app.endpoints.mcp_server_provisioning import (
+from agentflow_core.app.endpoints.mcp_server_oauth import oauth_callback_router, router as _oauth_router
+from agentflow_core.app.endpoints.mcp_server_provisioning import (
     _discover,
     _import_existing_mcp_catalog_after_server_save,
     _import_mcp_discovery,
@@ -51,38 +51,38 @@ from app.endpoints.mcp_server_provisioning import (
     _refresh_mcp_catalog_after_credential_change,
     invalidate_tool_registry_after_committed_mcp_mutation,
 )
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.database.catalog_locks import acquire_locks
-from framework.database.connection import get_database
-from framework.database.errors import ConstraintViolation
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp.client import McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
-from framework.mcp.errors import McpClientError, McpTokenRefreshError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.oauth_flow import (
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.database.catalog_locks import acquire_locks
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp.client import McpDiscoveryResult
+from agentflow_core.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
+from agentflow_core.mcp.errors import McpClientError, McpTokenRefreshError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.oauth_flow import (
     revoke_oauth_credentials,
 )
-from framework.mcp.service import McpService, McpToolAlreadyImportedError
-from framework.mcp.token_refresh import oauth_refresh_lock_key
-from framework.mcp_contract import (
+from agentflow_core.mcp.service import McpService, McpToolAlreadyImportedError
+from agentflow_core.mcp.token_refresh import oauth_refresh_lock_key
+from agentflow_core.mcp_contract import (
     McpServerRecord,
     McpServerSummaryRecord,
     build_agentflow_tool_name,
     credential_scope_for_auth_type,
     index_imported_mcp_tools,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.directory import record_catalog_install
-from framework.provider_catalog.mcp_catalog import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.directory import record_catalog_install
+from agentflow_core.provider_catalog.mcp_catalog import (
     McpCatalogManifest,
     get_mcp_catalog_manifest,
     list_mcp_catalog_manifests,
 )
-from framework.security.redaction import redact_text
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 router = APIRouter(tags=["mcp-servers"])
 logger = get_logger()

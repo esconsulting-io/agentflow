@@ -3,9 +3,9 @@
 from collections.abc import Sequence
 from typing import Any
 
-from framework.citations.handles import Citation, build_kb_citation, build_web_citation
-from framework.citations.kb_search_model_view import build_kb_chunk_model_view
-from framework.citations.store import assign_citation_handles, citation_source_key
+from agentflow_core.citations.handles import Citation, build_kb_citation, build_web_citation
+from agentflow_core.citations.kb_search_model_view import build_kb_chunk_model_view
+from agentflow_core.citations.store import assign_citation_handles, citation_source_key
 
 
 async def assign_kb_search_citations(result: dict[str, Any], *, conversation_id: str) -> None:

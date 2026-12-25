@@ -8,37 +8,37 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, StrictStr
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.conversation_cursor import keyset_page, scoped_keyset_cursor
-from app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth import get_current_user
-from framework.batch.job_store import get_batch_queue_depth
-from framework.batch.provider_batch_recovery import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.conversation_cursor import keyset_page, scoped_keyset_cursor
+from agentflow_core.app.endpoints.conversation_views import ConversationRunListResponse, conversation_run_to_response
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch.job_store import get_batch_queue_depth
+from agentflow_core.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
     ProviderBatchRecoveryNotFoundError,
     ProviderBatchRecoveryVerificationError,
     attach_provider_batch_submission,
     list_ambiguous_provider_batch_submissions,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.admin_audit_store import count_audit_events, list_audit_events
-from framework.database.base import ConversationRunStatus
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.admin_audit_store import count_audit_events, list_audit_events
+from agentflow_core.database.base import ConversationRunStatus
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamp_cursor,
     encode_keyset_cursor,
     encode_timestamp_cursor,
     listing_context,
 )
-from framework.models.legacy_paging import DeprecatedOffset
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import get_outbox_queue_depth
-from framework.security.redaction import redact_text
+from agentflow_core.models.legacy_paging import DeprecatedOffset
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import get_outbox_queue_depth
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 router = APIRouter(prefix="/admin", tags=["admin"])

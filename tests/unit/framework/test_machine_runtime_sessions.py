@@ -3,8 +3,8 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.extensions import MachineRuntimeSessionRequest, PrincipalRef
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 
 
 def machine_request(**changes):
@@ -53,13 +53,13 @@ async def test_machine_issuance_fails_closed_before_signing(monkeypatch, failure
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock, Mock
 
-    from framework.budget.providers import tenant_budget_context
-    from framework.extensions import (
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.extensions import (
         RuntimeSessionError,
         issue_machine_runtime_session,
         runtime_session_service as service,
     )
-    from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig
+    from agentflow_core.scoping.scoped_config_effective_service import EffectiveScopedConfig
 
     request = machine_request()
     monkeypatch.setattr(service.config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", failure != "partition")

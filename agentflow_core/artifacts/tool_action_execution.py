@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from framework.artifacts.action_metadata import (
+from agentflow_core.artifacts.action_metadata import (
     ARTIFACT_REVIEW_APPROVAL_SOURCE,
 )
-from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.artifacts.writer import ArtifactWriter
-from framework.database.base import ArtifactData, ConversationMarkerData
+from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
+from agentflow_core.artifacts.json_contract import canonical_json_hash, json_values_equal
+from agentflow_core.artifacts.writer import ArtifactWriter
+from agentflow_core.database.base import ArtifactData, ConversationMarkerData
 
 
 class ArtifactToolActionError(RuntimeError):

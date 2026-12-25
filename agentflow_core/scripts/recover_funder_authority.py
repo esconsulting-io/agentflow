@@ -14,18 +14,16 @@ import uuid
 
 import sqlalchemy as sa
 
-from config import settings as config
-from config.settings import REDIS_URL
-from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, FunderRedisAuthority
-from framework.budget.funder_delivery import (
+from agentflow_core.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import (
     deliver_funder_events,
     fence_from_row,
     recover_funder_reservations,
 )
-from framework.budget.funder_rebuild import RebuildPending, rebuild_funder
-from framework.budget.funder_retirement import retire_funder_generation
-from framework.budget.identity import require_sha256_digest
-from framework.budget.operator_repair import (
+from agentflow_core.budget.funder_rebuild import RebuildPending, rebuild_funder
+from agentflow_core.budget.funder_retirement import retire_funder_generation
+from agentflow_core.budget.identity import require_sha256_digest
+from agentflow_core.budget.operator_repair import (
     InventoryTarget,
     RepairRefused,
     decode_cursor,
@@ -34,14 +32,16 @@ from framework.budget.operator_repair import (
     repair_budget,
     verify_database_binding,
 )
-from framework.database.connection import get_database, tenant_context
-from framework.security.redaction import redact_text
+from agentflow_core.config import settings as config
+from agentflow_core.config.settings import REDIS_URL
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.security.redaction import redact_text
 
 
 async def run(args: argparse.Namespace) -> None:
     # Scoped cap ownership is an extension contribution, also on operator and
     # financial-only worker paths that do not start the ASGI application.
-    from framework.extensions.loader import load_configured_extensions
+    from agentflow_core.extensions.loader import load_configured_extensions
 
     if args.action in {"inventory", "repair"}:
         target = InventoryTarget(args.tenant, args.environment, args.period)
@@ -49,7 +49,7 @@ async def run(args: argparse.Namespace) -> None:
             raise RepairRefused("target_binding_mismatch")
     load_configured_extensions()
     if args.action == "worker":
-        from framework.workers.funder_recovery_worker import run_funder_recovery_worker
+        from agentflow_core.workers.funder_recovery_worker import run_funder_recovery_worker
 
         await run_funder_recovery_worker(REDIS_URL, lambda: (args.tenant,))
         return

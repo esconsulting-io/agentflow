@@ -16,8 +16,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from framework.evals.calibration import HumanJudgeLabels, calibrate_product_judges
-from framework.evals.regression import (
+from agentflow_core.evals.calibration import HumanJudgeLabels, calibrate_product_judges
+from agentflow_core.evals.regression import (
     IncomparableRuns,
     ProductRunReceipt,
     compare_product_runs,

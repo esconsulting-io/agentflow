@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
-from framework import ToolRuntimeContext
-from framework.artifacts import is_llm_authored_artifact_type
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
-from framework.artifacts.attachment_formats import artifact_export_formats
-from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.generation_errors import artifact_content_error_message
-from framework.artifacts.progress import terminal_artifact_state
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.domain_errors import ToolDraftGenerationError
-from framework.exceptions import ToolError
-from framework.runtime_resources.artifacts import tool_artifact_spec
-from framework.streaming.artifact_parsers import new_artifact_xml_type, parse_artifact_xml
-from framework.tools.draft import ToolDraftValidationUnavailableError
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.artifacts import is_llm_authored_artifact_type
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
+from agentflow_core.artifacts.attachment_formats import artifact_export_formats
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from agentflow_core.artifacts.generation_errors import artifact_content_error_message
+from agentflow_core.artifacts.progress import terminal_artifact_state
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.domain_errors import ToolDraftGenerationError
+from agentflow_core.exceptions import ToolError
+from agentflow_core.runtime_resources.artifacts import tool_artifact_spec
+from agentflow_core.streaming.artifact_parsers import new_artifact_xml_type, parse_artifact_xml
+from agentflow_core.tools.draft import ToolDraftValidationUnavailableError
 
 
 async def save_action_input(

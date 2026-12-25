@@ -7,18 +7,18 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.batch.job_items import _attach_request_payload
-from framework.database.connection import get_database
-from framework.database.dml_result import affected_rows
-from framework.database.job_control.job_identity import (
+from agentflow_core.batch.job_items import _attach_request_payload
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.dml_result import affected_rows
+from agentflow_core.database.job_control.job_identity import (
     _INTERNAL_WAKE_OPERATIONS,
     BACKGROUND_FOLLOW_UP_OPERATION,
     SUBTREE_CANCELLATION_OPERATION,
 )
-from framework.database.queue_claim import skip_locked_claim
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

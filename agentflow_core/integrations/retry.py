@@ -5,22 +5,26 @@ from __future__ import annotations
 import asyncio
 import uuid
 
-from framework.connections.requirements import Connection
-from framework.connections.store import default_user_connections
-from framework.database.connection import get_database
-from framework.execution.tool_runtime import build_tool_runtime_context
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import IntegrationActionConflict
-from framework.integrations.connection_binding import bind_tool_connections
-from framework.integrations.failure_ledger import record_integration_success
-from framework.integrations.mcp_projection_refresh import refresh_user_projection
-from framework.integrations.states import IntegrationEntryState, UnknownIntegrationEntry, resolve_integration_states
-from framework.mcp.credentials import headers_for_credential
-from framework.mcp.service import McpService
-from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
-from framework.mcp_contract import credential_scope_for_auth_type
-from framework.provider_catalog.integrations import get_connection_provider
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.connections.store import default_user_connections
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.tool_runtime import build_tool_runtime_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import IntegrationActionConflict
+from agentflow_core.integrations.connection_binding import bind_tool_connections
+from agentflow_core.integrations.failure_ledger import record_integration_success
+from agentflow_core.integrations.mcp_projection_refresh import refresh_user_projection
+from agentflow_core.integrations.states import (
+    IntegrationEntryState,
+    UnknownIntegrationEntry,
+    resolve_integration_states,
+)
+from agentflow_core.mcp.credentials import headers_for_credential
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from agentflow_core.mcp_contract import credential_scope_for_auth_type
+from agentflow_core.provider_catalog.integrations import get_connection_provider
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 
 async def retry_integration_entry(

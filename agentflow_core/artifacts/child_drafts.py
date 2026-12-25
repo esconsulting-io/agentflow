@@ -7,15 +7,15 @@ import json
 import re
 from typing import Any
 
-from framework.artifact_authoring import current_artifact_authoring_scope
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.markers import iter_artifact_markers
-from framework.artifacts.progress import (
+from agentflow_core.artifact_authoring import current_artifact_authoring_scope
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.markers import iter_artifact_markers
+from agentflow_core.artifacts.progress import (
     ARTIFACT_DRAFT_CONTENT_TYPE,
     ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
 )
-from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from agentflow_core.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
 
 _ARTIFACT_LIVE_CONTENT_TYPES = frozenset({ARTIFACT_PROGRESS_CONTENT_TYPE, ARTIFACT_RESULT_DELTA_CONTENT_TYPE})
 ARTIFACT_PRIVATE_RESULT_METADATA_KEY = "artifact_private_result"

@@ -8,14 +8,14 @@ import threading
 
 from reportlab.pdfgen import canvas
 
-from framework.attachments.ingestion import count_attachment_tokens
-from framework.attachments.parsers import PDFParser
-from framework.knowledge.sources.pdf import read_pdf
+from agentflow_core.attachments.ingestion import count_attachment_tokens
+from agentflow_core.attachments.parsers import PDFParser
+from agentflow_core.knowledge.sources.pdf import read_pdf
 
 
 async def test_html_source_parses_the_complete_document_off_loop(tmp_path, monkeypatch):
-    from framework.document_parsing import native_parser
-    from framework.knowledge.sources import html_text
+    from agentflow_core.document_parsing import native_parser
+    from agentflow_core.knowledge.sources import html_text
 
     processes = []
     spawn = native_parser.asyncio.create_subprocess_exec
@@ -92,7 +92,7 @@ async def test_concurrent_pdf_parses_each_return_their_own_text(tmp_path):
 
 
 async def test_count_attachment_tokens_runs_in_thread(monkeypatch):
-    from framework.attachments import ingestion as attachment_ingestion
+    from agentflow_core.attachments import ingestion as attachment_ingestion
 
     text = "revenue " * 100
     tokens = await _parse_while_loop_releases_worker(

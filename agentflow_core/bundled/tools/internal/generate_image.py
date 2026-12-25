@@ -4,15 +4,15 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts.artifact_service import ArtifactService
-from framework.attachments import ingest_bytes
-from framework.context.usage import LLMUsageContext
-from framework.exceptions import ToolError
-from framework.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
-from framework.llm.model_registry import ImageGenerationModelId
-from framework.tools.argument_locks import ModelArgumentUnavailableError
-from framework.tools.image_generation_service import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.attachments import ingest_bytes
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.exceptions import ToolError
+from agentflow_core.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
+from agentflow_core.llm.model_registry import ImageGenerationModelId
+from agentflow_core.tools.argument_locks import ModelArgumentUnavailableError
+from agentflow_core.tools.image_generation_service import (
     ImageGenerationOptions,
     generate_image as generate_image_bytes,
     resolve_image_generation_model,

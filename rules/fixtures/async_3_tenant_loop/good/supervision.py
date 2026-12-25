@@ -1,5 +1,5 @@
-# path: framework/workers/supervision.py
-from framework.database.connection import tenant_context
+# path: agentflow_core/workers/supervision.py
+from agentflow_core.database.connection import tenant_context
 
 
 async def lane(pending, poll) -> None:

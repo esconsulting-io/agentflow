@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-from config.settings import settings
-from framework.slack.block_kit import SlackRenderedResponse, markdown_text_block, render_slack_response
-from framework.slack.stream_sink import DEFAULT_SLACK_STREAM_BUFFER_CHARS, SlackStreamSink, post_slack_message
+from agentflow_core.config.settings import settings
+from agentflow_core.slack.block_kit import SlackRenderedResponse, markdown_text_block, render_slack_response
+from agentflow_core.slack.stream_sink import DEFAULT_SLACK_STREAM_BUFFER_CHARS, SlackStreamSink, post_slack_message
 
 pytestmark = [pytest.mark.asyncio]
 

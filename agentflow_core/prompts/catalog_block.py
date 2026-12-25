@@ -18,19 +18,19 @@ from collections.abc import Callable, Sequence
 import hashlib
 from typing import Any
 
-from framework.context.tool_context import get_auth_principal, get_tools
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import filter_runtime_resource_catalog
-from framework.identity.authorization import (
+from agentflow_core.context.tool_context import get_auth_principal, get_tools
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import filter_runtime_resource_catalog
+from agentflow_core.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_author_agent_resources,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import get_agent_id
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.security.redaction import exception_log_data
-from framework.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
 
 logger = get_logger()
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias, cast
 
-from framework.content_sources.registry import extension_registry
-from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
 
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
 TOOL_AUTH_VALUES: frozenset[str] = frozenset(("user", "service", "internal"))

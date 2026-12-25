@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.llm.model_registry import (
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.llm.model_registry import (
     get_default_enabled_model_ids,
     get_model_category,
     get_model_provider,

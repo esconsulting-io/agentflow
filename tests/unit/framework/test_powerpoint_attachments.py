@@ -5,10 +5,10 @@ import zipfile
 
 import pytest
 
-from framework.attachments.parsers import MAX_TEXT_LENGTH, get_parser
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.knowledge.sources import slide_package
-from framework.knowledge.sources.file import extract_file_document
+from agentflow_core.attachments.parsers import MAX_TEXT_LENGTH, get_parser
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.knowledge.sources import slide_package
+from agentflow_core.knowledge.sources.file import extract_file_document
 
 
 @pytest.fixture

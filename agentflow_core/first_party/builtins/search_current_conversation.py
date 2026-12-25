@@ -7,16 +7,16 @@ from typing import Annotated
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import ToolRuntimeContext
-from framework.conversation_access import verify_conversation_access
-from framework.conversations import recall
-from framework.conversations.conversation_records import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversations import recall
+from agentflow_core.conversations.conversation_records import (
     MAX_CURRENT_RECALL_CHARS,
     log_recall_failure,
     render_current_conversation_recall,
 )
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
 
 _MAX_QUERY_CHARS = 500
 _MAX_MATCHES = 5

@@ -17,24 +17,24 @@ sub-agent direct invocations
 without the turn loop.
 
 ```
-HTTP POST /api/v1/agents/{agent_id}/chat  (router in app/endpoints/execution.py)
+HTTP POST /api/v1/agents/{agent_id}/chat  (router in agentflow_core/app/endpoints/execution.py)
   |
   v
-TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
+TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in agentflow_core/app/asgi.py)
   |
   v
-Security(get_current_principal)        (app/middleware/auth/)
+Security(get_current_principal)        (agentflow_core/app/middleware/auth/)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
   |-- User and machine principals resolved from verified JWT claims
   |-- Service-delegated user exchange requires the route's signed scope
   |     (unscoped routes reject delegated tokens by default)
   |-- _apply_tenant_context()
   |     -> validate_tenant_name()
-  |     -> set_current_tenant()        (framework/database/connection.py)
+  |     -> set_current_tenant()        (agentflow_core/database/connection.py)
   v
-chat_with_agent()                      (app/endpoints/execution.py; HTTP adapter)
+chat_with_agent()                      (agentflow_core/app/endpoints/execution.py; HTTP adapter)
   v
-start_agent_chat() / execute_agent_chat() (app/agent_chat_execution.py; also Slack/Teams/MCP/evals)
+start_agent_chat() / execute_agent_chat() (agentflow_core/app/agent_chat_execution.py; also Slack/Teams/MCP/evals)
   |-- try_acquire_request_lock()       (dedup on (conversation_id, message_id))
   |-- _set_request_tool_context()      (bearer/tenant/user ContextVars)
   |-- get_agent_by_id()                (DatabaseBackedRegistry; lazy per tenant)
@@ -42,14 +42,14 @@ start_agent_chat() / execute_agent_chat() (app/agent_chat_execution.py; also Sla
   |-- acquire/adopt the conversation root-turn write authority
   |-- parallel preparation: canonical history rebuild, attachments, KB search,
   |                         entity resolution, context blocks, user profile/settings
-  |-- agent.run(...)                   (Executable.run in framework/models/executable.py)
+  |-- agent.run(...)                   (Executable.run in agentflow_core/models/executable.py)
   v
 Executable.run()
-  |-- register_call(call_id)           (framework/cancellation.py)
+  |-- register_call(call_id)           (agentflow_core/cancellation.py)
   |-- build ExecutionContext, emit START
   |-- delegate to self._do(...)
   v
-Agent._do()                            (framework/agents/agent.py)
+Agent._do()                            (agentflow_core/agents/agent.py)
   |-- build system prompts (cached base + per-request addendum)
   |-- turn loop:
   |     |-- check cancellation and remaining turns, prepare history and fit tool results
@@ -57,12 +57,12 @@ Agent._do()                            (framework/agents/agent.py)
   |     |    -> DELTA events; tool_calls collected
   |     |-- recover eligible pre-output failures within the stream retry deadline
   |     |-- if tool_calls -> ToolExecutor.execute(...)
-  |     |                    (framework/agents/tool_executor.py)
+  |     |                    (agentflow_core/agents/tool_executor.py)
   |     |-- append results, checkpoint delegated turn budget and continue
   |     +-- on final content -> response checks -> public run finalization
   v
-create_sse_response(gen, cancel_on_disconnect=...)   (framework/streaming/response.py)
-  |-- try_acquire_sse_slot()           (framework/streaming/capacity.py; bounded semaphore, 503 when full)
+create_sse_response(gen, cancel_on_disconnect=...)   (agentflow_core/streaming/response.py)
+  |-- try_acquire_sse_slot()           (agentflow_core/streaming/capacity.py; bounded semaphore, 503 when full)
   |-- encode Event -> "data: {...}\n\n"
   |-- direct stream: cancel on disconnect when requested; detached chat: close the subscriber
   |-- disconnect cleanup: shielded from the disconnect's cancellation, 5s bound per step
@@ -73,21 +73,21 @@ Persistence runs alongside the event stream: user message part at
 request start; assistant text / reasoning segments and tool-part
 completions enqueued via `enqueue_outbox` (see §6); execution metrics
 at END. Cancellation is cooperative — `POST /api/v1/cancel/{call_id}` (in
-`app/endpoints/cancellation.py`) calls `cancel_call(call_id)`, which
+`agentflow_core/app/endpoints/cancellation.py`) calls `cancel_call(call_id)`, which
 sets the `asyncio.Event` registered by `Executable.run`; polling tools
 check `context.cancellation_token`.
 
 ## 2. Module boundaries
 
-- `main.py` — uvicorn shim. Imports `app.asgi:app`.
-- `app/` — HTTP surface. `app/asgi.py` builds the FastAPI app, mounts
-  middleware (CORS, GZip, tracing), wires `app/lifespan.py`, and
+- `main.py` — uvicorn shim. Imports `agentflow_core.app.asgi:app`.
+- `app/` — HTTP surface. `agentflow_core/app/asgi.py` builds the FastAPI app, mounts
+  middleware (CORS, GZip, tracing), wires `agentflow_core/app/lifespan.py`, and
   mounts customer-facing routers under `/api/v1/*`. Fixed internal
   exceptions remain outside `/api/v1` (`/internal/*` and health probes).
-  `app/endpoints/*.py` parse inputs, check
-  authZ, then delegate to framework services. `app/endpoints/shared.py`
-  holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
-  middleware. `app/endpoints/principal_guards.py` applies endpoint-specific
+  `agentflow_core/app/endpoints/*.py` parse inputs, check
+  authZ, then delegate to framework services. `agentflow_core/app/endpoints/shared.py`
+  holds cross-endpoint helpers. `agentflow_core/app/middleware/` owns ASGI/auth
+  middleware. `agentflow_core/app/endpoints/principal_guards.py` applies endpoint-specific
   scopes to verified user and machine principals while preserving explicit
   tenant-admin fallback; scoped FastAPI dependencies also keep
   service-delegated user tokens confined to their signed runtime scopes.
@@ -103,14 +103,14 @@ check `context.cancellation_token`.
   `execution/` (request preparation and attachment assembly),
   `observability/`, `cancellation.py`, `streaming/` (SSE responses,
   capacity, event JSON, stream wakes). Framework code
-  must not import from `app/`; `framework/bootstrap/` is the composition-root
+  must not import from `app/`; `agentflow_core/bootstrap/` is the composition-root
   exception that imports concrete `agents/` and extension modules at startup.
-- `agents/` contains the bundled implementations. At startup `agents/__init__.py` discovers decorated classes and registers their configured names with `AgentFactory`. Installed extensions register their own implementations.
+- `agents/` contains the bundled implementations. At startup `agentflow_core/bundled/agents/__init__.py` discovers decorated classes and registers their configured names with `AgentFactory`. Installed extensions register their own implementations.
 - `tools/` — tool implementations grouped by domain. Auto-imported
-  by `framework.tools.discovery` at Phase 1 startup.
+  by `agentflow_core.tools.discovery` at Phase 1 startup.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**
   (folder-per-item). See §7 and `docs/extending.md`.
-- `config/` — `config/settings.py` centralises env reads; exports
+- `config/` — `agentflow_core/config/settings.py` centralises env reads; exports
   `settings`, `MAIN_AGENT_NAME`, retrieval defaults, content-pack path
   lists, Auth0 claim keys.
 - `migrations/` — Alembic, baseline at `0001_baseline_schema.py`.
@@ -122,10 +122,10 @@ See `.cursor/rules/00-project-overview.mdc` for the full directory map.
 AgentFlow is **database-per-tenant** PostgreSQL. The tenant *is* the
 database: the database name equals the tenant name (`validate_tenant_name`,
 `DatabaseEndpoint.url_for`), the database-owner catalog comment is accepted
-only when its `tenant` equals `datname` (`framework/database/tenant_catalog.py`),
+only when its `tenant` equals `datname` (`agentflow_core/database/tenant_catalog.py`),
 and code that must prove which tenant it is in compares against
-`current_database()` (for example `framework/budget/operator_repair.py`,
-`framework/tools/sandbox/credential_policy.py`). Nothing needs a tenant column
+`current_database()` (for example `agentflow_core/budget/operator_repair.py`,
+`agentflow_core/tools/sandbox/credential_policy.py`). Nothing needs a tenant column
 to find a row.
 
 ### Tenant identity stored as data
@@ -173,7 +173,7 @@ tenant, which requires:
 1. Enrolling the new database (catalog comment membership, migration heads)
    through tenant provisioning. The old comment names the old tenant and is
    rejected.
-2. Running `scripts/audit_tenant_labels.py --tenant <new>`. It is read-only and
+2. Running `agentflow_core/scripts/audit_tenant_labels.py --tenant <new>`. It is read-only and
    reports every `tenant`, `tenant_id` or `tenant_name` column whose values
    differ from the database name.
 3. Relabelling routing-by-data rows to the new name while they still exist. If
@@ -198,7 +198,7 @@ move those two facts together. An environment clone must receive a new control d
 new installation UUID; re-keying an existing control database is unsupported because it would
 change the owner encoded in existing accounting evidence.
 
-- **ContextVar propagation.** `framework/database/connection.py`
+- **ContextVar propagation.** `agentflow_core/database/connection.py`
   defines `_current_tenant: ContextVar[str | None]`.
   `set_current_tenant(name)` validates against `_VALID_TENANT_RE` and
   binds the contextvar. `get_database()` reads it, caches an async
@@ -215,27 +215,27 @@ change the owner encoded in existing accounting evidence.
   only remove entries with zero active leases and zero checked-out pool
   connections. Registry removal is serialized; engine disposal runs after the
   lock is released.
-- **Where it gets set.** `app/middleware/auth/` (`principals.py`, `tenant.py`)
+- **Where it gets set.** `agentflow_core/app/middleware/auth/` (`principals.py`, `tenant.py`)
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
   `x-agentflow-tenant` header (machine principals; `snc-tenant` is also
   accepted, and both names with different values are rejected), then calls
   `_apply_tenant_context(...)` before the endpoint handler runs.
-- **Request-scoped identity.** `framework/context/tool_context.py`
+- **Request-scoped identity.** `agentflow_core/context/tool_context.py`
   keeps parallel ContextVars for bearer token, tenant id, user id,
   agent id, and per-call allowlists (skills, artifacts, knowledge
   bases). Endpoints set them via `_set_request_tool_context(...)`.
-- **Run-scoped prompt/runtime context.** `framework/execution/runtime_context.py`
+- **Run-scoped prompt/runtime context.** `agentflow_core/execution/runtime_context.py`
   defines the typed `RuntimeContext` object passed from endpoint
   preparation into prompt assembly, sub-agent dispatch, and async job
   replay. Async workers serialize it with `to_payload()` and reconstruct it
   with strict `from_payload()` validation; unknown fields fail fast instead
   of being carried through as ad hoc dict keys.
 - **Workers and background tasks.** `fire_and_forget` in
-  `framework/utils/async_tasks.py` and `asyncio.create_task` both
+  `agentflow_core/utils/async_tasks.py` and `asyncio.create_task` both
   snapshot contextvars at task-creation time (Python 3.11+), so
   tenant continues to resolve inside outbox applies, batch jobs, and
-  sub-agent fan-out. The worker loops in `app/lifespan.py` re-enter
+  sub-agent fan-out. The worker loops in `agentflow_core/app/lifespan.py` re-enter
   via `tenant_context(name)` — an async context manager that
   sets and clears safely under exceptions.
 - **Not tenant-scoped (and safe).** Python-level registries are
@@ -245,17 +245,17 @@ change the owner encoded in existing accounting evidence.
   customised per tenant lives in the tenant DB: `agent_tools`,
   `agent_subagents`, user-created tools, knowledge bases,
   conversations, artifacts. `TenantToolState` in
-  `framework/tools/registry.py` lazy-loads those per tenant on first access.
+  `agentflow_core/tools/registry.py` lazy-loads those per tenant on first access.
 
 Bootstrapping a tenant DB (migrations + agent/tool/KB upsert) runs
-via `framework.bootstrap.tenant_bootstrap.bootstrap_tenant` during provisioning and
+via `agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant` during provisioning and
 on-demand at first use.
 
 ## 4. Prompt assembly
 
 System prompts are composed from named **blocks**, discovered at
 import time and registered into a single
-`framework.prompts.block_registry.prompt_block_registry`. Blocks come
+`agentflow_core.prompts.block_registry.prompt_block_registry`. Blocks come
 from layered sources, all auto-discovered:
 
 - **Static markdown blocks.** `prompts/<name>/PROMPT.md` with YAML
@@ -264,12 +264,12 @@ from layered sources, all auto-discovered:
   `prompts/` tree.
 - **Dynamic blocks.** `prompts/<name>/PROMPT.py` exporting an async
   function decorated with `@prompt_block(name, agent=...)` (defined
-  in `framework/prompts/block_registry.py`). Rendered per request
+  in `agentflow_core/prompts/block_registry.py`). Rendered per request
   with access to tenant context, personalization, and allowlists.
 - **Extension blocks.** Same folder shape under a configured
   `AgentFlowExtension.content_root` (see §7).
 
-`PromptBuilder` in `framework/prompts/builder/prompt_builder.py` assembles
+`PromptBuilder` in `agentflow_core/prompts/builder/prompt_builder.py` assembles
 the prompt:
 
 1. `_load_default_blocks()` pulls the agent's default block set via
@@ -303,7 +303,7 @@ one of those existing surfaces before considering a new abstraction.
 
 ## 5. Tool dispatch and approval
 
-`ToolExecutor` in `framework/agents/tool_executor.py` handles the
+`ToolExecutor` in `agentflow_core/agents/tool_executor.py` handles the
 set of tool calls the LLM emits each turn.
 
 - **Dispatch.** Each call is scheduled via `asyncio.create_task`; the
@@ -317,13 +317,13 @@ set of tool calls the LLM emits each turn.
   `ToolManager`, where tools and callable sub-agents are first-class
   entries distinguished by role. Arguments are
   parsed by `parse_tool_input_to_args` in
-  `framework/tool_arguments.py` against the tool's pydantic
+  `agentflow_core/tool_arguments.py` against the tool's pydantic
   `args_schema`.
 - **Non-blocking tools.** Only tools declared with
   `@tool(..., auth="service"|"internal", supports_async=True)` expose
   the framework-owned `blocking` control. A call with
   `blocking=False` is durably persisted via `create_job` in
-  `framework/batch/job_store.py`, records the tool's declared auth and
+  `agentflow_core/batch/job_store.py`, records the tool's declared auth and
   async capability for replay validation, emits a START with
   `non_blocking=True`, returns a `{status, task_id, mode:
   "non_blocking"}` stub to the LLM, and runs under
@@ -332,7 +332,7 @@ set of tool calls the LLM emits each turn.
   `background_tasks`.
 - **Approvals.** Tools declared with `@tool(require_approval=True)`
   (or overridden per-tenant) run through `ApprovalManager` in
-  `framework/tools/approval_manager.py`. The executor emits an
+  `agentflow_core/tools/approval_manager.py`. The executor emits an
   `APPROVAL_REQUIRED` event and awaits a future resolved by
   `POST /api/v1/approvals/{id}/respond`. Approval events always
   emit regardless of `verbose=False` — they are re-parented to the
@@ -349,10 +349,10 @@ DB on the same request. Hot-path writes are routed through a
 not leave the DB inconsistent with what the user saw.
 
 - **Outbox contract.** `enqueue_outbox(handler_name, payload)` in
-  `framework/outbox_service.py` INSERTs into
+  `agentflow_core/outbox_service.py` INSERTs into
   `persistence_outbox` and commits synchronously — once it returns,
   the intent to write is durable. Handlers are registered at import
-  time in `framework/workers/outbox_handlers.py`; unknown names fail
+  time in `agentflow_core/workers/outbox_handlers.py`; unknown names fail
   loudly at enqueue. A caller that already owns a transaction uses
   `enqueue_outbox_in_session` so the source write and its follow-up
   intent commit atomically.
@@ -363,17 +363,17 @@ not leave the DB inconsistent with what the user saw.
   that claim transaction and return an `OutboxPostCommit` callback.
   The callback is scheduled only after commit and is a latency
   optimization, never the durability mechanism.
-- **Worker fallback.** `_run_outbox_worker` in `app/lifespan.py`
+- **Worker fallback.** `_run_outbox_worker` in `agentflow_core/app/lifespan.py`
   polls each known tenant every 10s (`poll_tenant` in
-  `framework/workers/outbox_worker.py`), claims any unprocessed rows,
+  `agentflow_core/workers/outbox_worker.py`), claims any unprocessed rows,
   and retries with exponential backoff capped at one hour. Retries
   use each handler's durable idempotency key. Conversation-part writes
   collide on caller-supplied `part_id`; child-message wakes create a
   deterministic batch job from child job ID plus transcript sequence.
   The batch worker processes that job if the post-commit dispatch never
   ran or the process died.
-- **SSE lifecycle.** `create_sse_response` in `framework/streaming/response.py`
-  (slot admission in `framework/streaming/capacity.py`) enforces SSE connection caps, a 30-minute connection timeout, and graceful
+- **SSE lifecycle.** `create_sse_response` in `agentflow_core/streaming/response.py`
+  (slot admission in `agentflow_core/streaming/capacity.py`) enforces SSE connection caps, a 30-minute connection timeout, and graceful
   disconnect handling: on `CancelledError` or `GeneratorExit` the
   handler calls `cancel_call(root_call_id)` and releases the slot
   exactly once. Caps: `MAX_SSE_CONNECTIONS_PER_REPLICA` (default 200) caps concurrent SSE streams in one API process with a local semaphore. `MAX_SSE_CONNECTIONS_FLEET` (default 200) caps them across every replica through the Redis sorted set `agentflow:sse:active_connections`; `MAX_SSE_CONNECTIONS_PER_TENANT` (default 50) and `MAX_SSE_CONNECTIONS_PER_USER` (default 10) are also fleet-wide Redis caps. A stream needs a slot at every level, and a full level returns 503 with `Retry-After: 1`. Zero refuses every new stream. Without reachable Redis, production-like environments refuse new streams (fail closed) and local environments apply only the per-replica cap. `MAX_SSE_CONNECTIONS` is a deprecated alias that sets both the per-replica and the fleet cap; it is honoured for one release and logs a startup warning.
@@ -394,7 +394,7 @@ the client observed is eventually reflected in the tenant DB.
 
 Each customer-owned module named in `AGENTFLOW_EXTENSION_MODULES` exports one
 typed `AgentFlowExtension` descriptor. During Phase 1 startup
-(`framework/bootstrap/startup.py`), AgentFlow validates every descriptor, calls
+(`agentflow_core/bootstrap/startup.py`), AgentFlow validates every descriptor, calls
 its explicit code registration callback once, and then discovers its content
 root through the same registries used by core.
 
@@ -429,17 +429,17 @@ lineages and catalog bootstrap.
   content root that contains `context/resolvers/` fails at startup. Entity
   resolvers are imported for decorator side effects and duplicate resolver
   systems remain invalid. Resolution helpers are in
-  `framework/content_paths.py`.
+  `agentflow_core/content_paths.py`.
 - **Agents.** Classes decorated with `@agent(...)` or
   `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered by the descriptor
   callback via `AgentFactory.register_implementation`.
   Name must match the DB `agents.name` row upserted by
-  `framework/bootstrap/tenant_bootstrap.py`.
+  `agentflow_core/bootstrap/tenant_bootstrap.py`.
 - **Tools.** Functions decorated with `@tool(...)`; the descriptor callback
   imports their modules so registration is explicit.
   Tool definitions never name their consumers. Bundled initial assignments live
-  in `agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
-  loaded lazily by `TenantToolState` (`framework/tools/registry.py`).
+  in `agentflow_core/bundled/agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
+  loaded lazily by `TenantToolState` (`agentflow_core/tools/registry.py`).
 - **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
   `@artifact(name="...")` registers the artifact type, its
   summarizer, and its teaching prompt;
@@ -449,14 +449,14 @@ lineages and catalog bootstrap.
   Defaults bootstrap into every tenant's `artifacts` table.
 - **Prompt blocks and entity resolvers.** `@prompt_block(name)` in a
   `PROMPT.py`, or `@entity_resolver(system)` under
-  `framework/mention_resolvers/`. Both register at import time.
+  `agentflow_core/mention_resolvers/`. Both register at import time.
 - **Auth and tenant selection.** Admin/runtime authentication, scope directory,
   scope resolution, and tenant mapping implementations register through the
-  typed provider contracts in `framework.plugins`.
+  typed provider contracts in `agentflow_core.plugins`.
 - **Integrations and composition.** Integration manifests, probes, default
   agent-tool and agent-artifact assignments,
   native integration provisioners, scheduled-job specs/handlers, and readiness checks register through
-  `framework.extensions`; startup validates them against the composed agent,
+  `agentflow_core.extensions`; startup validates them against the composed agent,
   tool, and artifact catalogs. A native provisioner has one exact owner per
   integration id and exposes only state, install, and connection-test
   operations.
@@ -467,7 +467,7 @@ lineages and catalog bootstrap.
   rejects duplicate or parameter-equivalent method/path contracts before
   serving traffic.
 - **System knowledge bases.** `system_kb(id, name, agents=[...])` in
-  `framework/knowledge/system_kbs.py`; populated into every tenant
+  `agentflow_core/knowledge/system_kbs.py`; populated into every tenant
   during `bootstrap_tenant`.
 
 See `docs/extending.md` for worked examples and
@@ -499,11 +499,11 @@ Background workers, durable jobs and conversation goals are described in [Backgr
 - `.cursor/rules/05-testing-and-ops.mdc` — test runner, Makefile,
   migrations, Docker, debugging.
 - `docs/extending.md` — folder-per-item worked examples.
-- `scripts/inspect_agent.py` — dump an agent's full catalog
+- `agentflow_core/scripts/inspect_agent.py` — dump an agent's full catalog
   (prompt blocks, tools, skills, artifacts, sub-agents).
 
 Foreground chat and automated follow-ups select persisted root history through
-`framework/agents/root_history.py`. Both propagate rejected history instead of
+`agentflow_core/agents/root_history.py`. Both propagate rejected history instead of
 substituting an empty transcript. New conversations still start with empty history.
 Regeneration invalidates the affected checkpoint before rebuilding; follow-ups
 remove their own seed input from the same replayed history. Their orchestration

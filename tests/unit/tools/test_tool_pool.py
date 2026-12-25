@@ -5,9 +5,9 @@ import time
 
 import pytest
 
-from framework.tools import _execution, tool_pool
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.tools import _execution, tool_pool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 
 
 @pytest.fixture(autouse=True)

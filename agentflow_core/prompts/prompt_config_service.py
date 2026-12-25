@@ -11,27 +11,27 @@ from typing import Any, Literal, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_scope_policy import catalog_creation_owner, catalog_owner_reader
-from framework.database.admission_retry import retrying_admission_active
-from framework.database.base import (
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog_scope_policy import catalog_creation_owner, catalog_owner_reader
+from agentflow_core.database.admission_retry import retrying_admission_active
+from agentflow_core.database.base import (
     PromptBlockDefinition,
     PromptBlockShadowMutation,
     PromptConfigData,
     PromptRevisionConflict,
 )
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.prompt_store import PromptAudit, PromptStore
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.prompts.block_registry import (
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.prompt_store import PromptAudit, PromptStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.prompts.block_registry import (
     invalidate_prompt_block_cache,
     prompt_block_registry,
     resolve_prompt_block_placement,
 )
-from framework.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
-from framework.prompts.user_templates import validate_user_prompt_template
-from framework.utils.prompt_validation import (
+from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
+from agentflow_core.prompts.user_templates import validate_user_prompt_template
+from agentflow_core.utils.prompt_validation import (
     default_prompt_block_message,
     default_prompt_block_mode,
     validate_prompt_block_ids,

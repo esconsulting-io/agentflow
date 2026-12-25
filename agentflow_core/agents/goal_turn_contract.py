@@ -6,23 +6,26 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from config.settings import GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS, GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS
-from framework.batch.goal_timer_jobs import enqueue_goal_timer
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.database.connection import get_database
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import goal_attention_marker_id
-from framework.goals.errors import GoalNotFoundError
-from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
-from framework.goals.wake_types import WakeReason
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import write_scope
+from agentflow_core.batch.goal_timer_jobs import enqueue_goal_timer
+from agentflow_core.config.settings import (
+    GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS,
+    GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS,
+)
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.connection import get_database
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import goal_attention_marker_id
+from agentflow_core.goals.errors import GoalNotFoundError
+from agentflow_core.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalSnapshot
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.goals.service_support import (
+    from agentflow_core.goals.service_support import (
         GoalCheckpointMutation as _GoalCheckpointMutation,
         GoalContinuationMutation as _GoalContinuationMutation,
     )

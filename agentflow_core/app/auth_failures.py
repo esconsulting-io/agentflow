@@ -13,9 +13,9 @@ import jwt
 import redis.exceptions
 from sqlalchemy import exc as sqlalchemy_exc
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 
 _INFRASTRUCTURE_FAILURES: tuple[type[BaseException], ...] = (
     PluginProviderUnavailableError,

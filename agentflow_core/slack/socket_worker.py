@@ -5,9 +5,9 @@ from collections.abc import Awaitable, Callable, Mapping
 import inspect
 from typing import Any, Protocol, cast
 
-from framework.slack.actions import normalize_registered_action, registered_slack_action_ids
-from framework.slack.events import SlackTurn, normalize_slack_event
-from framework.slack.interactive import REGENERATE_ACTION_ID, normalize_regenerate_action
+from agentflow_core.slack.actions import normalize_registered_action, registered_slack_action_ids
+from agentflow_core.slack.events import SlackTurn, normalize_slack_event
+from agentflow_core.slack.interactive import REGENERATE_ACTION_ID, normalize_regenerate_action
 
 RegenerateActionCallable = Callable[[Mapping[str, Any]], Awaitable[None] | None]
 

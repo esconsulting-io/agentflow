@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases import processors
+from agentflow_core.app.endpoints.knowledge_bases import processors
 
 
 @pytest.mark.parametrize("name", ["../escape", "folder/name", "folder\\name", ".", "..", "bad\x00name"])

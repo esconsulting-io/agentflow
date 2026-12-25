@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 def validate_context_ref_filter_value(

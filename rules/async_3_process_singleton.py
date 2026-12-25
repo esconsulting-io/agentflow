@@ -156,7 +156,7 @@ RULE = Rule(
         "`await`. If the object belongs to one event loop or carries per-request state, it is not a process "
         "singleton: give it a lifespan owner instead of a waiver."
     ),
-    example="framework/tools/tool_pool.py:69",
+    example="agentflow_core/tools/tool_pool.py:69",
     rationale=(
         "A process-singleton waiver is only safe when tests and shutdown can put the module back to its initial "
         "state and two coroutines cannot both create the object; the waiver text alone proves neither."

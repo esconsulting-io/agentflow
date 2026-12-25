@@ -9,32 +9,39 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import select
 
-from app import agent_chat_execution
-from app.conversation_access import require_conversation_access
-from app.endpoints import chat_replay, shared
-from app.endpoints.shared import BaseAgentRequest
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import clear_context, set_runtime_resources, set_tools
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
-from framework.database.migration_models import Agent, AgentSkills, AgentTools, ConversationGrant, SkillModel, ToolModel
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.evals.context import EvalChatContext
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.llm.providers import litellm_transport
-from framework.models.executable import EventType
-from framework.models.proposed_setup import unsaved_skill_id
-from framework.models.skill_preview import SkillPreviewDefinition, skill_definition_sha256
-from framework.observability.usage_context import set_agent_id
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
-from framework.runtime_resources.composition import ResourceCompositionError, runtime_resource_catalog
-from framework.skills.draft import SkillDraftContent
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints import chat_replay, shared
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bundled.tools.internal.load_skill import load_skill
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import clear_context, set_runtime_resources, set_tools
+from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant
+from agentflow_core.database.migration_models import (
+    Agent,
+    AgentSkills,
+    AgentTools,
+    ConversationGrant,
+    SkillModel,
+    ToolModel,
+)
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.proposed_setup import unsaved_skill_id
+from agentflow_core.models.skill_preview import SkillPreviewDefinition, skill_definition_sha256
+from agentflow_core.observability.usage_context import set_agent_id
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.builtins.dynamic.available_skills import PROMPT  # noqa: F401 - production registration
+from agentflow_core.runtime_resources.composition import ResourceCompositionError, runtime_resource_catalog
+from agentflow_core.skills.draft import SkillDraftContent
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_manager_wait_runtime import _function_call
-from tools.internal.load_skill import load_skill
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
@@ -172,10 +179,10 @@ async def test_trusted_preview_chat_loads_changed_draft_in_private_isolated_conv
     funded_agent_runtime,
     monkeypatch,
 ):
-    from framework.artifacts.artifact_service import ArtifactService
-    from framework.bootstrap.tenant_tools import create_tenant_tool_state
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.artifacts.artifact_service import ArtifactService
+    from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     state = funded_agent_runtime
     agent_id = state.agent_id

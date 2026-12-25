@@ -27,9 +27,9 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [CFG-1/config-reference](#cfg_1_config_reference) | configuration reference is out of date | block | script |
 | [CFG-1/env-access](#cfg_1_env_access) | process environment read outside config/ | block | visitor |
 | [CFG-1/settings-module-import](#cfg_1_settings_module_import) | `from config import settings` imports the settings module | block | visitor |
-| [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside config/env_types.py | block | visitor |
+| [CFG-2/env-bool-parse](#cfg_2_env_bool_parse) | environment value parsed as a boolean outside agentflow_core/config/env_types.py | block | visitor |
 | [CFG-2/env-numeric-parse](#cfg_2_env_numeric_parse) | environment value converted with bare int()/float(), without bounds | block | visitor |
-| [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside config/master_key.py | block | visitor |
+| [CFG-3/master-key-read](#cfg_3_master_key_read) | ENCRYPTION_KEY read outside agentflow_core/config/master_key.py | block | visitor |
 | [CONN-2/redis-client](#conn_2_redis_client) | Redis client or pool built outside the factory | block | visitor |
 | [CONN-2/redis-eval](#conn_2_redis_eval) | inline Redis EVAL | block | visitor |
 | [CONN-2/redis-incr](#conn_2_redis_incr) | Redis INCR outside a pipeline | block | visitor |
@@ -92,7 +92,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | block | visitor |
-| [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside framework/logging | block | visitor |
+| [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside agentflow_core/logging | block | visitor |
 | [OBS-2/warning-event](#obs_2_warning_event) | warning-or-above log call without event= | block | visitor |
 | [ORG-1/C901](#org_1_c901) | function cyclomatic complexity over 25 | block | ruff |
 | [ORG-1/function-length](#org_1_function_length) | function body longer than 150 lines | block | visitor |
@@ -100,7 +100,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [ORG-2/local-string-validator](#org_2_local_string_validator) | local exact-string validator | block | visitor |
 | [ORG-2/re-export-shim](#org_2_re_export_shim) | re-export shim outside the public API | block | visitor |
 | [ORG-2/retry-after-parser](#org_2_retry_after_parser) | Retry-After header parsed outside the shared parser | block | visitor |
-| [ORG-2/services-files](#org_2_services_files) | new module under framework/services | block | script |
+| [ORG-2/services-files](#org_2_services_files) | new module under agentflow_core/services | block | script |
 | [QRY-1/mixed-session-styles](#qry_1_mixed_session_styles) | module mixes session styles | block | visitor |
 | [QRY-1/session-open](#qry_1_session_open) | function opens its own session | block | visitor |
 | [QRY-3/db-timeout-literal](#qry_3_db_timeout_literal) | hand-set database timeout | block | visitor |
@@ -119,11 +119,11 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [SEC-6/sandbox-stdio](#sec_6_sandbox_stdio) | sandbox worker output read outside SugarBun | block | visitor |
 | [SEC-6/unbounded-pipe-read](#sec_6_unbounded_pipe_read) | subprocess output read without a bound | block | visitor |
 | [SEC-6/unsanitised-path-join](#sec_6_unsanitised_path_join) | caller-supplied file name joined into a path | block | visitor |
-| [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside framework/streaming/response.py | block | visitor |
+| [STRM-1/streaming-response](#strm_1_streaming_response) | StreamingResponse built outside agentflow_core/streaming/response.py | block | visitor |
 | [TEST-1/test-docs](#test_1_test_docs) | test docs name a marker, directory, script or make target that does not exist | block | script |
 | [TEST-2/env-skipif](#test_2_env_skipif) | skipif conditioned on the environment or settings | block | visitor |
 | [TEST-2/unconditional-skip](#test_2_unconditional_skip) | unconditional pytest skip | block | visitor |
-| [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside framework.llm.litellm_service | block | visitor |
+| [TEST-3/litellm-internals](#test_3_litellm_internals) | test patch target inside agentflow_core.llm.litellm_service | block | visitor |
 | [TEST-3/private-patch](#test_3_private_patch) | test patches a leading-underscore production member | block | visitor |
 | [TEST-3/shared-fixture](#test_3_shared_fixture) | fixture name defined in 3+ test modules | block | script |
 | [TEST-3/slow-sleep](#test_3_slow_sleep) | unit/component test sleeps over 50 ms or asserts on elapsed time | block | visitor |
@@ -136,13 +136,13 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 
 - Mode: block
 - Detector: visitor in `rules/af_2_runtime_ddl.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A database-per-tenant schema has one owner, the migration chain. DDL issued by the application drifts tenants apart and takes locks on hot tables during requests.
 - Fix: Move schema DDL to migrations/versions/ and use the migrated schema at runtime; build indexes on hot tables with Alembic autocommit and CONCURRENTLY.
 - Good example in the tree: `agentflow_core/migrations/versions/0001_baseline_schema.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -154,7 +154,7 @@ async def ensure_schema(session, metadata, engine):
     metadata.create_all(engine)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Reads only. A docstring may say CREATE TABLE when it documents the migration that owns it."""
@@ -174,11 +174,11 @@ async def recent_runs(session):
 
 - Mode: block
 - Detector: script in `rules/af_3_icon_contract.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, examples/**, framework/**, toolkits/**, tools/**; excluding **/__pycache__/**
+- Scope: agentflow_core/**, agentflow_core/bundled/agents/**, agentflow_core/app/**, agentflow_core/bundled/artifacts/**, agentflow_core/config/**, agentflow_core/bundled/connection_providers/**, agentflow_core/bundled/content_packs/**, examples/**, agentflow_core/**, toolkits/**, agentflow_core/bundled/tools/**; excluding **/__pycache__/**, agentflow_core/scripts/**, agentflow_core/migrations/**
 - Waiver: none
 - Why: Clients map each icon key to a glyph; a key outside the contract renders as nothing or the wrong glyph.
-- Fix: Emit an exact `UI_ICON_KEYS` key from framework/ui_icon_contract.py; never normalize or alias it. A new key is a contract change every client must render.
-- Good example in the tree: `framework/ui_icon_contract.py`
+- Fix: Emit an exact `UI_ICON_KEYS` key from agentflow_core/ui_icon_contract.py; never normalize or alias it. A new key is a contract change every client must render.
+- Good example in the tree: `agentflow_core/ui_icon_contract.py`
 
 <a id="af_4_database_test_double"></a>
 
@@ -189,7 +189,7 @@ async def recent_runs(session):
 - Scope: tests/**; excluding **/__pycache__/**
 - Waiver: none
 - Why: Replacing the canonical binding leaks the double into every module imported while it is installed, so tests pass or fail depending on import order.
-- Fix: Patch the name where the module under test looks it up (`patch('framework.services.x.get_async_session', ...)`), not `framework.database.connection`.
+- Fix: Patch the name where the module under test looks it up (`patch('agentflow_core.services.x.get_async_session', ...)`), not `agentflow_core.database.connection`.
 - Good example in the tree: `tests/fixtures/root_memory_checkpoint.py:69`
 
 Violation (`tests/unit/test_example.py`):
@@ -197,12 +197,12 @@ Violation (`tests/unit/test_example.py`):
 ```python
 from unittest.mock import patch
 
-from framework.database import connection
+from agentflow_core.database import connection
 
 
 def test_reads(monkeypatch, session):
     monkeypatch.setattr(connection, "get_async_session", session)
-    with patch("framework.database.connection.resolved_tenant_name", return_value="t1"):
+    with patch("agentflow_core.database.connection.resolved_tenant_name", return_value="t1"):
         pass
 ```
 
@@ -213,8 +213,8 @@ from unittest.mock import patch
 
 
 def test_reads(monkeypatch, session):
-    monkeypatch.setattr("framework.agents.conversation_memory.get_async_session", session)
-    with patch("framework.settings.tenant_config_service.resolved_tenant_name", return_value="t1"):
+    monkeypatch.setattr("agentflow_core.agents.conversation_memory.get_async_session", session)
+    with patch("agentflow_core.settings.tenant_config_service.resolved_tenant_name", return_value="t1"):
         pass
 ```
 
@@ -248,12 +248,12 @@ Violation (`tests/unit/test_example.py`):
 import os
 from unittest.mock import patch
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 
 def test_admin_route(monkeypatch):
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
-    monkeypatch.setattr("config.settings.settings.DEV_AUTH_BYPASS", True)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.DEV_AUTH_BYPASS", True)
     monkeypatch.setenv("DEV_AUTH_BYPASS", "true")
     os.environ.setdefault("DEV_AUTH_BYPASS", "true")
     os.environ["DEV_AUTH_BYPASS"] = "true"
@@ -276,7 +276,7 @@ import pytest
 
 @pytest.fixture
 def dev_auth_bypass(monkeypatch):
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
 ```
@@ -286,7 +286,7 @@ Compliant (`tests/unit/test_example.py`):
 ```python
 import os
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 
 async def test_admin_route(api_client, admin_principal):
@@ -319,9 +319,9 @@ async def test_dev_user_is_admin(dev_auth_bypass, api_client):
 Violation (`tests/api/test_example.py`):
 
 ```python
-from app import asgi
-from app.asgi import app
-from app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app import asgi
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 
 
 def test_route(monkeypatch, principal):
@@ -338,8 +338,8 @@ def test_global_app_rebound_elsewhere(principal):
 Compliant (`tests/api/conftest.py`):
 
 ```python
-from app.asgi import app
-from app.middleware.auth import get_current_user
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
 
 
 def install(principal):
@@ -351,7 +351,7 @@ Compliant (`tests/api/test_example.py`):
 ```python
 from fastapi import FastAPI
 
-from app.middleware.auth import get_current_user
+from agentflow_core.app.middleware.auth import get_current_user
 
 
 async def test_route(api_client, admin_principal, app_dependency_overrides):
@@ -370,7 +370,7 @@ def _viewer_app():
 
 
 def test_built_app(principal):
-    from app.asgi import app as _unused  # noqa: F401
+    from agentflow_core.app.asgi import app as _unused  # noqa: F401
 
     app = _viewer_app()
     app.dependency_overrides[get_current_user] = lambda: principal
@@ -390,12 +390,12 @@ def test_harness_client_app(harness, principal):
 
 - Mode: block
 - Detector: ruff `ASYNC`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: ASYNC  # ASYNC-1[<case>]: <reason>`; allowed cases: `admission-poll`: capacity admission must be re-evaluated with fairness or shared Redis state on each poll; `cancellation-cleanup`: local temporary-file cleanup runs synchronously during unwinding so re-cancellation cannot skip it; `owned-deadline`: the function implements its own bounded wait, drain, or per-chunk idle deadline; `path-absolutization`: Path.absolute only reads the process working directory and builds a path; it does not access the file; `transport-timeout`: the timeout parameter is required by an async transport protocol or passed to its client. A waiver without an allowed case is debt (a violation).
 - Fix: Keep the event loop free: `await asyncio.to_thread(...)` for blocking file/SDK work, async clients for network I/O, `asyncio.sleep` instead of `time.sleep`.
-- Good example in the tree: `framework/knowledge/upload_staging.py:440`
+- Good example in the tree: `agentflow_core/knowledge/upload_staging.py:440`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import time
@@ -405,7 +405,7 @@ async def wait() -> None:
     time.sleep(1)
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -415,7 +415,7 @@ async def wait(timeout):  # noqa: ASYNC109  # ASYNC-1: enforces a deadline
     await asyncio.wait_for(asyncio.sleep(1), timeout)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -431,13 +431,13 @@ async def wait() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_1_asyncio_run.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/tenant_provisioning*, framework/workers/tenant_provisioning_worker.py, framework/knowledge/parser_worker.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/tenant_provisioning*, agentflow_core/workers/tenant_provisioning_worker.py, agentflow_core/knowledge/parser_worker.py
 - Waiver: `# allow[ASYNC-1/asyncio-run:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A second event loop in a worker thread blocks that thread for the whole coroutine and cannot use any loop-bound resource (DB pools, Redis, httpx clients) of the application loop.
 - Fix: Library code is called from a running loop: make the function async and await it; a worker thread hands work back with `asyncio.run_coroutine_threadsafe(coro, app_loop)`. Only process entrypoints start a loop: an `if __name__ == "__main__":` block, the tenant provisioning and parser child processes (excluded above), or a sync teardown that first checked `asyncio.get_running_loop()` raised RuntimeError (no loop is running).
-- Good example in the tree: `framework/tools/sandbox/host_bridge.py`
+- Good example in the tree: `agentflow_core/tools/sandbox/host_bridge.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -447,7 +447,7 @@ def sync_wrapper(coro):
     return asyncio.run(coro)
 ```
 
-Violation (`framework/teams/example_client.py`):
+Violation (`agentflow_core/teams/example_client.py`):
 
 ```python
 import asyncio
@@ -464,7 +464,7 @@ def close_sync(client, close) -> None:
         asyncio.run(close(client))
 ```
 
-Compliant (`framework/knowledge/parser_worker.py`):
+Compliant (`agentflow_core/knowledge/parser_worker.py`):
 
 ```python
 import asyncio
@@ -477,7 +477,7 @@ def main() -> None:
 async def serve() -> None: ...
 ```
 
-Compliant (`framework/database/example_cli.py`):
+Compliant (`agentflow_core/database/example_cli.py`):
 
 ```python
 import asyncio
@@ -490,7 +490,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-Compliant (`framework/utils/example_pool.py`):
+Compliant (`agentflow_core/utils/example_pool.py`):
 
 ```python
 import asyncio
@@ -514,18 +514,18 @@ def close_sync(client, schedule) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_1_default_executor.py`
-- Scope: app/middleware/**, app/auth_*.py, framework/security/jwks.py, framework/slack/user_links.py, framework/teams/**, framework/storage/bucket_lifecycle.py, framework/storage/s3_service.py
+- Scope: agentflow_core/app/middleware/**, agentflow_core/app/auth_*.py, agentflow_core/security/jwks.py, agentflow_core/slack/user_links.py, agentflow_core/teams/**, agentflow_core/storage/bucket_lifecycle.py, agentflow_core/storage/s3_service.py
 - Waiver: `# allow[ASYNC-1/default-executor:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The default executor is one small pool shared by the whole process. A burst of long S3 transfers queued there used to stall JWKS lookups, so every authenticated request waited behind uploads.
-- Fix: Token verification needs no thread: get signing keys from `AsyncJwksCache` (framework.security.jwks). Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., _executor=get_s3_executor())` (framework.utils.executors).
-- Good example in the tree: `framework/storage/s3_service.py`
+- Fix: Token verification needs no thread: get signing keys from `AsyncJwksCache` (agentflow_core.security.jwks). Blocking S3 SDK calls run on the S3 pool: `_in_s3_pool(fn)` or `run_with_timeout(fn, ..., _executor=get_s3_executor())` (agentflow_core.utils.executors).
+- Good example in the tree: `agentflow_core/storage/s3_service.py`
 
-Violation (`framework/storage/bucket_lifecycle.py`):
+Violation (`agentflow_core/storage/bucket_lifecycle.py`):
 
 ```python
 import asyncio
 
-from framework.utils.timeout_utils import run_with_timeout
+from agentflow_core.utils.timeout_utils import run_with_timeout
 
 
 async def upload(client, body) -> None:
@@ -540,7 +540,7 @@ async def delete(client) -> None:
     await asyncio.get_running_loop().run_in_executor(None, client.delete_object)
 ```
 
-Violation (`framework/storage/s3_service.py`):
+Violation (`agentflow_core/storage/s3_service.py`):
 
 ```python
 import asyncio
@@ -550,11 +550,11 @@ async def upload(client, body) -> None:
     await asyncio.to_thread(client.put_object, body)
 ```
 
-Compliant (`framework/storage/bucket_lifecycle.py`):
+Compliant (`agentflow_core/storage/bucket_lifecycle.py`):
 
 ```python
-from framework.utils.executors import get_s3_executor, run_in_executor_with_context
-from framework.utils.timeout_utils import run_with_timeout
+from agentflow_core.utils.executors import get_s3_executor, run_in_executor_with_context
+from agentflow_core.utils.timeout_utils import run_with_timeout
 
 
 async def upload(client, body) -> None:
@@ -571,13 +571,13 @@ async def head(client) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_2_cancel_swallow.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-2/cancel-swallow:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the last step of a detached shutdown-drained task, where cancellation means shutdown and the handler records what it has and returns. A waiver without an allowed case is debt (a violation).
 - Why: A swallowed CancelledError turns a user stop, a client disconnect or a shutdown into a silent no-op: the task keeps running, TaskGroup and timeout() lose track of it, and the caller never learns it was cancelled.
-- Fix: Let cancellation propagate: catch `asyncio.CancelledError` in its own clause, do the cleanup, then `raise`. A write that must finish even when cancelled goes through `await_cancellation_safe(...)`; owned child tasks are stopped with `cancel_and_drain(...)` (framework.utils.async_tasks). To carry the exception across a task or generator boundary, bind it (`as exc`) and hand it to the owner that re-raises it.
-- Good example in the tree: `framework/agents/agent.py:4831`
+- Fix: Let cancellation propagate: catch `asyncio.CancelledError` in its own clause, do the cleanup, then `raise`. A write that must finish even when cancelled goes through `await_cancellation_safe(...)`; owned child tasks are stopped with `cancel_and_drain(...)` (agentflow_core.utils.async_tasks). To carry the exception across a task or generator boundary, bind it (`as exc`) and hand it to the owner that re-raises it.
+- Good example in the tree: `agentflow_core/agents/agent.py:4831`
 
-Violation (`framework/streaming/example_middleware.py`):
+Violation (`agentflow_core/streaming/example_middleware.py`):
 
 ```python
 import asyncio
@@ -605,7 +605,7 @@ async def flag_only(step) -> bool:
     return True
 ```
 
-Compliant (`framework/streaming/example_middleware.py`):
+Compliant (`agentflow_core/streaming/example_middleware.py`):
 
 ```python
 import asyncio
@@ -672,13 +672,13 @@ def sync_callback(future) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_2_cancelled_error.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-2/cancelled-with-others:<case>]: <reason>` on the line or the comment line above; allowed cases: `process-boundary`: the outermost loop of a process or supervised worker, where cancellation means shutdown and the handler logs and returns. A waiver without an allowed case is debt (a violation).
 - Why: Swallowing CancelledError turns a user's Stop or a client disconnect into a silent no-op: the request keeps running and the task can never be cancelled.
-- Fix: Catch `asyncio.CancelledError` in its own `except` clause and end it with `raise` (run cleanup that must finish through `await_cancellation_safe(...)` from framework.utils.async_tasks first). Catch ordinary errors in a separate clause. A `raise OtherError(...) from e` does not count as re-raising.
-- Good example in the tree: `framework/utils/async_tasks.py:21`
+- Fix: Catch `asyncio.CancelledError` in its own `except` clause and end it with `raise` (run cleanup that must finish through `await_cancellation_safe(...)` from agentflow_core.utils.async_tasks first). Catch ordinary errors in a separate clause. A `raise OtherError(...) from e` does not count as re-raising.
+- Good example in the tree: `agentflow_core/utils/async_tasks.py:21`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -704,7 +704,7 @@ async def cleanup_without_reraise(work, release) -> None:
             pass
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -731,7 +731,7 @@ async def anything(payload):
         return None
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -771,7 +771,7 @@ async def cleanup_while_unwinding(work, release) -> None:
         raise
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -810,13 +810,13 @@ async def mixed_but_reraised(payload):
 
 - Mode: block
 - Detector: visitor in `rules/async_2_suppressed_cancellation.py`
-- Scope: framework/streaming/**
+- Scope: agentflow_core/streaming/**
 - Waiver: `# allow[ASYNC-2/suppressed-cancellation:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A disconnect cancels the response task; `suppress(BaseException)` around the await hides that cancellation and an unshielded await is itself cancelled, so cleanup can be skipped or the request task left unwound.
-- Fix: Drain owned tasks with `await cancel_and_drain([task])` and run durable cleanup through `await_cancellation_safe(...)` (framework.utils.async_tasks); SSE disconnect cleanup goes through `_shielded_bounded_cleanup` in framework/streaming/response.py.
-- Good example in the tree: `framework/streaming/response.py`
+- Fix: Drain owned tasks with `await cancel_and_drain([task])` and run durable cleanup through `await_cancellation_safe(...)` (agentflow_core.utils.async_tasks); SSE disconnect cleanup goes through `_shielded_bounded_cleanup` in agentflow_core/streaming/response.py.
+- Good example in the tree: `agentflow_core/streaming/response.py`
 
-Violation (`framework/streaming/rules_fixture.py`):
+Violation (`agentflow_core/streaming/rules_fixture.py`):
 
 ```python
 import contextlib
@@ -828,12 +828,12 @@ async def close(pump_task):
         await pump_task
 ```
 
-Compliant (`framework/streaming/rules_fixture.py`):
+Compliant (`agentflow_core/streaming/rules_fixture.py`):
 
 ```python
 import contextlib
 
-from framework.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.async_tasks import cancel_and_drain
 
 
 async def close(pump_task, source):
@@ -848,12 +848,12 @@ async def close(pump_task, source):
 
 - Mode: block
 - Detector: visitor in `rules/async_3_create_task.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-3/create-task:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Detached work goes through `fire_and_forget(coro, description=...)` (framework.utils.async_tasks); sibling lifetimes use `asyncio.TaskGroup`; otherwise keep and await the task.
-- Good example in the tree: `framework/llm/litellm_service.py:1616`
+- Fix: Detached work goes through `fire_and_forget(coro, description=...)` (agentflow_core.utils.async_tasks); sibling lifetimes use `asyncio.TaskGroup`; otherwise keep and await the task.
+- Good example in the tree: `agentflow_core/llm/litellm_service.py:1616`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
@@ -864,12 +864,12 @@ async def start(work) -> None:
     asyncio.get_running_loop().create_task(work())
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import asyncio
 
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.async_tasks import fire_and_forget
 
 
 async def start(work) -> None:
@@ -886,13 +886,13 @@ async def start(work) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_module_global_state.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ASYNC-3/module-global-state:<case>]: <reason>` on the line or the comment line above; allowed cases: `import-time-registry`: filled only while modules import (decorators or registration calls at import time) and read-only after startup; `locked-bounded-cache`: a process-wide cache whose every mutation holds an explicit lock and whose size is bounded or pruned; `process-singleton`: a `global` holding one process-wide object (a thread pool, a backend) that is not bound to an event loop and carries no per-request state; the waiver names its reset hook (`reset=<function>`) and ASYNC-3/process-singleton-contract checks the hook resets it and that creation cannot race. A waiver without an allowed case is debt (a violation).
 - Why: Module state outlives requests and tenants: it leaks data across tenants, grows without bound (the OAuth refresh-lock map), races between coroutines and threads, and makes tests order-dependent because nothing resets it.
 - Fix: Give the state an owner with a lifetime: an instance created in the app lifespan and passed in (or held on `app.state`), a `ContextVar` for per-request/per-task values, or a bounded cache object (`cachetools.TTLCache`/`LRUCache`) owned by a class, with a lock when coroutines or threads share it. A registry filled by decorators at import time should freeze after import. Never `global` from a function.
-- Good example in the tree: `framework/llm/capacity.py:21`
+- Good example in the tree: `agentflow_core/llm/capacity.py:21`
 
-Violation (`framework/services/example_state.py`):
+Violation (`agentflow_core/services/example_state.py`):
 
 ```python
 from collections import OrderedDict, defaultdict
@@ -931,7 +931,7 @@ def hit() -> None:
     _counts["hits"] += 1
 ```
 
-Compliant (`framework/services/example_state.py`):
+Compliant (`agentflow_core/services/example_state.py`):
 
 ```python
 from contextvars import ContextVar
@@ -976,13 +976,13 @@ def lookup(name: str) -> str:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_process_singleton.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A process-singleton waiver is only safe when tests and shutdown can put the module back to its initial state and two coroutines cannot both create the object; the waiver text alone proves neither.
 - Fix: Name the hook that tears the singleton down (`reset=close_thing`) and make it assign every waived name back to `None` (or close it). In an `async def`, create the object under a lock or at startup, before any `await`. If the object belongs to one event loop or carries per-request state, it is not a process singleton: give it a lifespan owner instead of a waiver.
-- Good example in the tree: `framework/tools/tool_pool.py:69`
+- Good example in the tree: `agentflow_core/tools/tool_pool.py:69`
 
-Violation (`framework/services/example_singletons.py`):
+Violation (`agentflow_core/services/example_singletons.py`):
 
 ```python
 import asyncio
@@ -1043,7 +1043,7 @@ async def dispose_engine():
 SESSIONS = {}
 ```
 
-Compliant (`framework/services/example_singletons.py`):
+Compliant (`agentflow_core/services/example_singletons.py`):
 
 ```python
 import asyncio
@@ -1089,18 +1089,18 @@ async def shutdown():
 
 - Mode: block
 - Detector: visitor in `rules/async_3_tenant_loop.py`
-- Scope: app/lifespan.py, framework/workers/**; excluding framework/workers/supervision.py
+- Scope: agentflow_core/app/lifespan.py, agentflow_core/workers/**; excluding agentflow_core/workers/supervision.py
 - Waiver: `# allow[ASYNC-3/tenant-loop:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A worker that loops over tenants itself has no per-tenant deadline: one tenant whose database hangs stalls every tenant behind it (CQ-026). The poller is the one place that loop lives, with a timeout it requires.
-- Fix: Write the work for ONE tenant as `async def poll(tenant)` and run it through `run_per_tenant_poller(PerTenantPoller(..., tenant_timeout_seconds=...), names)`: the poller binds `tenant_context`, bounds the fan-out and gives every tenant its own required timeout and failure backoff (framework.workers.supervision; docs/supervised-workers.md).
-- Good example in the tree: `framework/workers/outbox_worker.py`
+- Fix: Write the work for ONE tenant as `async def poll(tenant)` and run it through `run_per_tenant_poller(PerTenantPoller(..., tenant_timeout_seconds=...), names)`: the poller binds `tenant_context`, bounds the fan-out and gives every tenant its own required timeout and failure backoff (agentflow_core.workers.supervision; docs/supervised-workers.md).
+- Good example in the tree: `agentflow_core/workers/outbox_worker.py`
 
-Violation (`framework/workers/example_worker.py`):
+Violation (`agentflow_core/workers/example_worker.py`):
 
 ```python
 import asyncio
 
-from framework.database.connection import tenant_context
+from agentflow_core.database.connection import tenant_context
 
 
 async def sweep_all(tenant_names, sweep) -> None:
@@ -1113,11 +1113,11 @@ async def sweep_inline(tenant_names, sweep) -> None:
     await asyncio.gather(*(sweep(tenant_context(tenant)) for tenant in tenant_names()))
 ```
 
-Compliant (`framework/workers/example_worker.py`):
+Compliant (`agentflow_core/workers/example_worker.py`):
 
 ```python
-from framework.database.connection import tenant_context
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 
 async def poll_tenant(tenant: str) -> int:
@@ -1137,10 +1137,10 @@ async def run_example_worker(tenant_names) -> None:
     await run_per_tenant_poller(spec, tenant_names)
 ```
 
-Compliant (`framework/workers/supervision.py`):
+Compliant (`agentflow_core/workers/supervision.py`):
 
 ```python
-from framework.database.connection import tenant_context
+from agentflow_core.database.connection import tenant_context
 
 
 async def lane(pending, poll) -> None:
@@ -1155,13 +1155,13 @@ async def lane(pending, poll) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/async_3_unbounded_gather.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/async_tasks.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/utils/async_tasks.py
 - Waiver: `# allow[ASYNC-3/unbounded-gather:<case>]: <reason>` on the line or the comment line above; allowed cases: `capped-upstream`: the input is already capped by an admission limit the gather cannot see (claimed job capacity, a validated maximum list length); the waiver names the limit. A waiver without an allowed case is debt (a violation).
 - Why: A gather over data-sized input starts one coroutine per row at once: one database connection, provider call or socket each, so a large tenant exhausts the connection pool or trips provider rate limits for everyone.
-- Fix: Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` (framework.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
-- Good example in the tree: `framework/knowledge/multi_kb_search.py:189`
+- Fix: Bound the fan-out: `await bounded_gather(*(load(r) for r in rows), max_concurrent=N)` (agentflow_core.utils.async_tasks; N defaults to settings.SEMAPHORE_LIMIT), or wrap each call in `async with semaphore:` with a named `asyncio.Semaphore(<CONSTANT>)`. If the input is fixed by code, iterate a literal tuple or an UPPER_CASE constant. If the work is a per-row query, batch it into one query instead (QRY-4): a gather does not fix an N+1.
+- Good example in the tree: `agentflow_core/knowledge/multi_kb_search.py:189`
 
-Violation (`framework/services/example_fan_out.py`):
+Violation (`agentflow_core/services/example_fan_out.py`):
 
 ```python
 import asyncio
@@ -1199,12 +1199,12 @@ async def re_yielded(rows, load):
     return await asyncio.gather(*(coro for coro in pending))
 ```
 
-Compliant (`framework/services/example_fan_out.py`):
+Compliant (`agentflow_core/services/example_fan_out.py`):
 
 ```python
 import asyncio
 
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.utils.async_tasks import bounded_gather
 
 LOAD_CONCURRENCY = 8
 KINDS = ("agents", "tools")
@@ -1263,7 +1263,7 @@ async def drain(owned_tasks):
     await asyncio.gather(*owned_tasks, return_exceptions=True)  # a parameter: tasks someone else owns
 ```
 
-Compliant (`framework/services/example_bounded_helper.py`):
+Compliant (`agentflow_core/services/example_bounded_helper.py`):
 
 ```python
 import asyncio
@@ -1280,7 +1280,7 @@ async def resolve_all(refs, resolve):
     return await asyncio.gather(*(_resolve_bounded(ref, resolve) for ref in refs))
 ```
 
-Compliant (`framework/utils/async_tasks.py`):
+Compliant (`agentflow_core/utils/async_tasks.py`):
 
 ```python
 import asyncio
@@ -1297,13 +1297,13 @@ async def bounded_gather(*coroutines, max_concurrent=None):
 
 - Mode: block
 - Detector: visitor in `rules/async_3_while_true.py`
-- Scope: app/**, framework/**; excluding framework/workers/supervision.py
+- Scope: agentflow_core/app/**, agentflow_core/**; excluding agentflow_core/workers/supervision.py, agentflow_core/scripts/**, agentflow_core/bundled/**, agentflow_core/migrations/**
 - Waiver: `# allow[ASYNC-3/while-true:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A bare loop that raises is gone for good, and one slow tenant stalls the rest; the supervisor restarts loops and gives each tenant its own timeout and backoff. Outside workers, a loop that can only end by cancellation must be an explicit owned ticker, consumer or watcher. Loops that break or return, and async generators (their consumer closes them), are fine.
-- Fix: Worker loops: write one bounded pass and let the framework loop it: `run_per_tenant_poller(...)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (framework.workers.supervision; docs/supervised-workers.md). An owned task elsewhere iterates a helper from framework.utils.async_tasks instead: `async for _tick in every(seconds)`, `async for item in queue_items(queue)` or `async for _ in event_signals(event)`.
-- Good example in the tree: `framework/workers/outbox_worker.py`
+- Fix: Worker loops: write one bounded pass and let the framework loop it: `run_per_tenant_poller(...)` for per-tenant work or `run_periodic(...)` otherwise, started with `supervise('workers.<name>', ...)` (agentflow_core.workers.supervision; docs/supervised-workers.md). An owned task elsewhere iterates a helper from agentflow_core.utils.async_tasks instead: `async for _tick in every(seconds)`, `async for item in queue_items(queue)` or `async for _ in event_signals(event)`.
+- Good example in the tree: `agentflow_core/workers/outbox_worker.py`
 
-Violation (`framework/workers/example_worker.py`):
+Violation (`agentflow_core/workers/example_worker.py`):
 
 ```python
 import asyncio
@@ -1315,7 +1315,7 @@ async def run_example_worker(poll) -> None:
         await asyncio.sleep(30)
 ```
 
-Violation (`framework/tools/example_ticker.py`):
+Violation (`agentflow_core/tools/example_ticker.py`):
 
 ```python
 import asyncio
@@ -1327,10 +1327,10 @@ async def tick(emit) -> None:
         emit()
 ```
 
-Compliant (`framework/tools/example_ticker.py`):
+Compliant (`agentflow_core/tools/example_ticker.py`):
 
 ```python
-from framework.utils.async_tasks import every
+from agentflow_core.utils.async_tasks import every
 
 
 async def tick(emit) -> None:
@@ -1350,7 +1350,7 @@ async def stream(next_event):
         yield await next_event()
 ```
 
-Compliant (`framework/workers/supervision.py`):
+Compliant (`agentflow_core/workers/supervision.py`):
 
 ```python
 async def run_periodic(step) -> None:
@@ -1358,10 +1358,10 @@ async def run_periodic(step) -> None:
         await step()
 ```
 
-Compliant (`framework/workers/example_worker.py`):
+Compliant (`agentflow_core/workers/example_worker.py`):
 
 ```python
-from framework.workers.supervision import PerTenantPoller, run_per_tenant_poller
+from agentflow_core.workers.supervision import PerTenantPoller, run_per_tenant_poller
 
 
 async def run_example_worker(poll, tenant_names) -> None:
@@ -1382,7 +1382,7 @@ async def drain(queue) -> None:
 
 - Mode: block
 - Detector: script in `rules/cfg_1_config_reference.py`
-- Scope: config/**, docs/configuration-reference.md
+- Scope: agentflow_core/config/**, docs/configuration-reference.md
 - Waiver: none
 - Why: Operators configure deployments from the reference. Generating it from the code that reads each variable keeps names, types and defaults true; a hand-edited or stale reference documents settings that do not exist.
 - Fix: Run `python scripts/gen_settings_docs.py` and commit docs/configuration-reference.md.
@@ -1394,12 +1394,12 @@ async def drain(queue) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/cfg_1_env_access.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/**, framework/tenant_discovery.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/config/**, agentflow_core/tenant_discovery.py
 - Waiver: `# allow[CFG-1/env-access:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Read the environment only through config/: a typed `settings` field for startup configuration, or an `EnvVar` declared with a description in config/environment.py (`envvars.NAME.get()`, read at call time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses `envvars.process_environment()`. Tenant scope goes through framework.tenant_discovery.resolve_tenants().
-- Good example in the tree: `config/environment.py:25`
+- Fix: Read the environment only through config/: a typed `settings` field for startup configuration, or an `EnvVar` declared with a description in agentflow_core/config/environment.py (`envvars.NAME.get()`, read at call time). Data-chosen names use `envvars.read_env(name)`; whole-environment forwarding uses `envvars.process_environment()`. Tenant scope goes through agentflow_core.tenant_discovery.resolve_tenants().
+- Good example in the tree: `agentflow_core/config/environment.py:25`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
@@ -1410,7 +1410,7 @@ B = os.environ["B"]
 D = read_env("D")
 ```
 
-Compliant (`config/environment.py`):
+Compliant (`agentflow_core/config/environment.py`):
 
 ```python
 import os
@@ -1418,11 +1418,11 @@ import os
 A = os.getenv("A")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config import environment as envvars
-from config.settings import settings
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
 
 TIMEOUT = settings.REQUEST_TIMEOUT_SECONDS
 TOKEN = envvars.GITHUB_TOKEN.get()
@@ -1434,24 +1434,24 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 - Mode: block
 - Detector: visitor in `rules/cfg_1_settings_module_import.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CFG-1/settings-module-import:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Import the validated object: `from config.settings import settings`, then read `settings.NAME`. The module also holds import-time constants that bypass validation and test overrides. `from config import environment as envvars` stays the accessor for EnvVar reads.
-- Good example in the tree: `framework/cancellation.py:29`
+- Fix: Import the validated object: `from agentflow_core.config.settings import settings`, then read `settings.NAME`. The module also holds import-time constants that bypass validation and test overrides. `from config import environment as envvars` stays the accessor for EnvVar reads.
+- Good example in the tree: `agentflow_core/cancellation.py:29`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config import settings
+from agentflow_core.config import settings
 
 TIMEOUT = settings.settings.REQUEST_TIMEOUT_SECONDS
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config import environment as envvars
-from config.settings import settings
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
 
 TIMEOUT = settings.REQUEST_TIMEOUT_SECONDS
 TOKEN = envvars.GITHUB_TOKEN.get()
@@ -1459,22 +1459,22 @@ TOKEN = envvars.GITHUB_TOKEN.get()
 
 <a id="cfg_2_env_bool_parse"></a>
 
-## CFG-2/env-bool-parse: environment value parsed as a boolean outside config/env_types.py
+## CFG-2/env-bool-parse: environment value parsed as a boolean outside agentflow_core/config/env_types.py
 
 - Mode: block
 - Detector: visitor in `rules/cfg_2_env_bool_parse.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/env_types.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/config/env_types.py
 - Waiver: none
 - Why: Each hand-written truthy set accepts a different spelling, and the ones that compare with `== 'true'` turn every typo into false, so a deployment can believe a switch is on while it is off.
-- Fix: Declare the flag once and use the one dialect: a `StrictEnvBool` field on `Settings` (`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` from config/env_types.py for a value read at call time. Unknown values raise instead of silently meaning false.
-- Good example in the tree: `config/env_types.py:35`
+- Fix: Declare the flag once and use the one dialect: a `StrictEnvBool` field on `Settings` (`from config.env_types import StrictEnvBool`), or `env_bool(NAME, default=...)` from agentflow_core/config/env_types.py for a value read at call time. Unknown values raise instead of silently meaning false.
+- Good example in the tree: `agentflow_core/config/env_types.py:35`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 TRACING = envvars.DD_TRACE_ENABLED.get("").lower() == "true"
 LLMOBS = envvars.DD_LLMOBS_ENABLED.get("").strip().lower() in {"1", "true", "yes", "on"}
@@ -1483,11 +1483,11 @@ ECHO = os.environ.get("DB_ECHO", "false") in ("1", "t")
 VERBOSE = os.environ["VERBOSE"] == "yes"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config import environment as envvars
-from config.env_types import env_bool
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.env_types import env_bool
 
 TRACING = env_bool("DD_TRACE_ENABLED", default=False)
 MODE = envvars.ENVIRONMENT.get("") == "production"
@@ -1504,18 +1504,18 @@ def has_endpoint() -> bool:
 
 - Mode: block
 - Detector: visitor in `rules/cfg_2_env_numeric_parse.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A bare int(os.getenv(...)) accepts negatives, zero and (for float) inf/nan, so a typo becomes a disabled limit or an instant timeout instead of a startup error.
-- Fix: Give the setting bounds: a `Settings` field with `Field(ge=..., le=...)` (and `allow_inf_nan=False` for floats), or in config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a limit where 0 means off as `int | None` (`_optional_positive_int_env`).
-- Good example in the tree: `config/settings.py:37`
+- Fix: Give the setting bounds: a `Settings` field with `Field(ge=..., le=...)` (and `allow_inf_nan=False` for floats), or in agentflow_core/config/settings.py `_int_env(NAME, default, ge=..., le=...)` / `_float_env(...)`. Model a limit where 0 means off as `int | None` (`_optional_positive_int_env`).
+- Good example in the tree: `agentflow_core/config/settings.py:37`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 LIMIT = int(os.getenv("LIMIT", "10"))
 RATIO = float(os.environ.get("RATIO", "0.5"))
@@ -1523,10 +1523,10 @@ PORT = int(envvars.DD_DOGSTATSD_PORT.get("8125"))
 DEADLINE = float(os.getenv("DEADLINE") or "0")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config.settings import _int_env
+from agentflow_core.config.settings import _int_env
 
 LIMIT = _int_env("LIMIT", 10, ge=1)
 COUNT = int("3")
@@ -1534,32 +1534,32 @@ COUNT = int("3")
 
 <a id="cfg_3_master_key_read"></a>
 
-## CFG-3/master-key-read: ENCRYPTION_KEY read outside config/master_key.py
+## CFG-3/master-key-read: ENCRYPTION_KEY read outside agentflow_core/config/master_key.py
 
 - Mode: block
 - Detector: visitor in `rules/cfg_3_master_key_read.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, config/master_key.py, config/settings.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/config/master_key.py, agentflow_core/config/settings.py
 - Waiver: none
 - Why: Each reader re-implemented the hex and length checks with its own error, and one signed OAuth state with the unvalidated string. One reader keeps the key's format and its error messages in one place.
 - Fix: Call `config.master_key.master_key_bytes()`: it reads ENCRYPTION_KEY at call time, validates it (64 hex characters) and returns the 32-byte key. Derive purpose keys from those bytes; never read or re-parse the variable yourself.
-- Good example in the tree: `framework/utils/encryption.py:28`
+- Good example in the tree: `agentflow_core/utils/encryption.py:28`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 KEY = envvars.ENCRYPTION_KEY.get()
 RAW = os.getenv("ENCRYPTION_KEY")
 DIRECT = os.environ["ENCRYPTION_KEY"]
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from config.master_key import master_key_bytes
+from agentflow_core.config.master_key import master_key_bytes
 
 KEY = master_key_bytes()
 MESSAGE = "ENCRYPTION_KEY environment variable must be set to store Slack installation tokens."
@@ -1571,13 +1571,13 @@ MESSAGE = "ENCRYPTION_KEY environment variable must be set to store Slack instal
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_client.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/redis_pool.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/utils/redis_pool.py
 - Waiver: none
 - Why: redis.asyncio defaults to an unbounded pool with no socket timeout: one stalled Redis hangs every request that touches it and a burst opens connections without limit.
 - Fix: Use get_shared_redis() for ordinary commands and get_blocking_redis() for BLPOP / XREAD BLOCK / pub-sub waits. A dedicated pool (the budget clients) calls build_redis_client(url, RedisClientLimits(...)), which always sets a bounded BlockingConnectionPool and socket, connect and health-check timeouts.
-- Good example in the tree: `framework/budget/escrow.py:22`
+- Good example in the tree: `agentflow_core/budget/escrow.py:22`
 
-Violation (`framework/budget/escrow.py`):
+Violation (`agentflow_core/budget/escrow.py`):
 
 ```python
 import redis.asyncio as aioredis
@@ -1585,7 +1585,7 @@ import redis.asyncio as aioredis
 pool = aioredis.BlockingConnectionPool.from_url("redis://localhost", max_connections=8)
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import redis.asyncio as redis
@@ -1596,10 +1596,10 @@ pool = redis.BlockingConnectionPool.from_url("redis://localhost")
 wrapped = redis.Redis.from_pool(pool)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.utils.redis_pool import RedisClientLimits, build_redis_client, get_blocking_redis, get_shared_redis
+from agentflow_core.utils.redis_pool import RedisClientLimits, build_redis_client, get_blocking_redis, get_shared_redis
 
 
 async def shared():
@@ -1617,7 +1617,7 @@ def dedicated(url: str):
     return build_redis_client(url, limits)
 ```
 
-Compliant (`framework/utils/redis_pool.py`):
+Compliant (`agentflow_core/utils/redis_pool.py`):
 
 ```python
 import redis.asyncio as redis
@@ -1632,12 +1632,12 @@ CLIENT = redis.Redis.from_pool(POOL)
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_eval.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CONN-2/redis-eval:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; it uses EVALSHA and reloads on NOSCRIPT.
-- Good example in the tree: `framework/utils/rate_limit.py:16`
+- Good example in the tree: `agentflow_core/utils/rate_limit.py:16`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 SCRIPT = "return redis.call('GET', KEYS[1])"
@@ -1647,7 +1647,7 @@ async def read(redis, key: str):
     return await redis.eval(SCRIPT, 1, key)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 SCRIPT = "return redis.call('GET', KEYS[1])"
@@ -1667,19 +1667,19 @@ def evaluate(model, batch):
 
 - Mode: block
 - Detector: visitor in `rules/conn_2_redis_incr.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[CONN-2/redis-incr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a registered Lua script). A bare INCR leaves a key without TTL if the process dies.
-- Good example in the tree: `framework/memory/sleep_time.py:469`
+- Good example in the tree: `agentflow_core/memory/sleep_time.py:469`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def hit(redis, key: str) -> int:
     return await redis.incr(key)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def hit(redis, key: str, ttl: int) -> int:
@@ -1694,12 +1694,12 @@ async def hit(redis, key: str, ttl: int) -> int:
 
 - Mode: block
 - Detector: visitor in `rules/conn_3_http_client.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/http_client.py, framework/llm/http_client.py, framework/llm/providers/bedrock_identity.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/utils/http_client.py, agentflow_core/llm/http_client.py, agentflow_core/llm/providers/bedrock_identity.py
 - Waiver: `# allow[CONN-3/http-client:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Get the client from a factory that sets timeouts, limits and lifetime: framework.utils.http_client for caller-owned HTTP clients, framework.llm.http_client for the shared LLM pool, framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
-- Good example in the tree: `framework/llm/http_client.py:164`
+- Fix: Get the client from a factory that sets timeouts, limits and lifetime: agentflow_core.utils.http_client for caller-owned HTTP clients, agentflow_core.llm.http_client for the shared LLM pool, agentflow_core.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, aiohttp.ClientSession or boto3.client/resource per call.
+- Good example in the tree: `agentflow_core/llm/http_client.py:164`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import boto3
@@ -1721,12 +1721,12 @@ def s3():
     return boto3.client("s3")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import httpx
 
-from framework.llm.http_client import get_async_http_client
+from agentflow_core.llm.http_client import get_async_http_client
 
 
 async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
@@ -1740,18 +1740,18 @@ async def fetch(url: str, client: httpx.AsyncClient | None = None) -> bytes:
 
 - Mode: block
 - Detector: visitor in `rules/conn_3_per_call_validator.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: TypeAdapter construction builds a pydantic-core schema, and mcp_schema_validator re-runs the JSON-Schema metaschema check: both cost far more than the validation itself and repeated on every request or tool call.
 - Fix: Build a TypeAdapter over a static type once at module level (`_X_ADAPTER = TypeAdapter(X)`), or behind @functools.cache when the type must be imported lazily. Compile an MCP tool's JSON-Schema validators once where the tool is loaded (McpTool.__init__), not per call.
-- Good example in the tree: `framework/tools/mcp_runtime.py:507`
+- Good example in the tree: `agentflow_core/tools/mcp_runtime.py:507`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from pydantic import TypeAdapter
 
-from framework.mcp_contract import mcp_schema_validator
+from agentflow_core.mcp_contract import mcp_schema_validator
 
 
 class Answer:
@@ -1770,7 +1770,7 @@ class Tool:
         mcp_schema_validator(self.schema).validate(args)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import functools
@@ -1778,7 +1778,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from framework.mcp_contract import mcp_schema_validator
+from agentflow_core.mcp_contract import mcp_schema_validator
 
 
 class Answer:
@@ -1815,17 +1815,17 @@ class Tool:
 
 - Mode: block
 - Detector: visitor in `rules/data_2_naive_clock.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/clock.py, framework/utils/datetime_utils.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/clock.py, agentflow_core/utils/datetime_utils.py
 - Waiver: `# allow[DATA-2/naive-clock:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Naive and aware datetimes raise TypeError when compared, and asyncpg encodes a naive value bound to timestamptz in the client's local zone, so mixing the two stores the wrong instant on a non-UTC host.
-- Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from framework.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
-- Good example in the tree: `framework/workers/outbox_handlers.py:216`
+- Fix: Store timestamptz (sa.DateTime(timezone=True)) and bind aware UTC values: `utc_now_aware()` / `as_utc_aware()` from agentflow_core.utils.datetime_utils. The naive helpers exist only for the columns still listed under DATA-2/naive-timestamp in verification/rules_baseline.json; never define another.
+- Good example in the tree: `agentflow_core/workers/outbox_handlers.py:216`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.database import clock as database_clock
-from framework.utils.datetime_utils import as_utc_naive, utc_now_naive
+from agentflow_core.database import clock as database_clock
+from agentflow_core.utils.datetime_utils import as_utc_naive, utc_now_naive
 
 
 async def stamp(row, session, value):
@@ -1834,7 +1834,7 @@ async def stamp(row, session, value):
     row.fire_at = await database_clock.now_naive(session)
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from datetime import datetime, timezone
@@ -1844,10 +1844,10 @@ def utc_now_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.utils.datetime_utils import as_utc_aware, utc_now_aware
+from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
 
 
 def stamp(row, value):
@@ -1855,7 +1855,7 @@ def stamp(row, value):
     row.seen_at = as_utc_aware(value)
 ```
 
-Compliant (`framework/utils/datetime_utils.py`):
+Compliant (`agentflow_core/utils/datetime_utils.py`):
 
 ```python
 from datetime import datetime, timezone
@@ -1871,13 +1871,13 @@ def utc_now_naive() -> datetime:
 
 - Mode: block
 - Detector: visitor in `rules/data_3_jsonb_gin_index.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/jsonb-gin-index:<case>]: <reason>` on the line or the comment line above; allowed cases: `containment-query`: a query filters the column with @> and names it in the waiver. A waiver without an allowed case is debt (a violation).
 - Why: A jsonb_ops GIN index stores every key and value of every row, so each insert pays for it, but the planner only uses it for @>, ?, ?| and ?& predicates. kb_documents.chunk_metadata carried one that no query used.
 - Fix: Filter on a typed, indexed column instead. If a containment query (`col @> $1::jsonb`) really needs the index, build it with `postgresql_ops={col: 'jsonb_path_ops'}` and name that query in the waiver: `# allow[DATA-3/jsonb-gin-index:containment-query]: <file:line of the @> query>`.
-- Good example in the tree: `framework/database/migration_models.py:2898`
+- Good example in the tree: `agentflow_core/database/migration_models.py:2898`
 
-Violation (`framework/database/migration_models.py`):
+Violation (`agentflow_core/database/migration_models.py`):
 
 ```python
 from sqlalchemy import Column, Index, Text
@@ -1891,7 +1891,7 @@ class ChunkModel(Base):
     __table_args__ = (Index("m", "chunk_metadata", postgresql_using="gin"),)
 ```
 
-Compliant (`framework/database/migration_models.py`):
+Compliant (`agentflow_core/database/migration_models.py`):
 
 ```python
 from sqlalchemy import Column, Index, Text
@@ -1916,19 +1916,19 @@ class ChunkModel(Base):
 
 - Mode: block
 - Detector: visitor in `rules/data_3_kb_chunk_embedding_model.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/kb-chunk-embedding-model:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Cosine scores of vectors from different embedding models are meaningless. A row that does not record its model cannot be kept out of another model's probe, and no per-model partial HNSW index is possible.
 - Fix: Write chunks through `PGVectorDB(kb_id=..., embedding_model=...)`, which records the model (and the build's `kb_cache_fingerprint`) on every row; a hand-written insert lists `embedding_model` too.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:303`
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py:303`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 INSERT = "INSERT INTO kb_documents (id, kb_id, content, embedding) VALUES ($1, $2, $3, $4)"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 INSERT = "INSERT INTO kb_documents (id, kb_id, content, embedding, embedding_model) VALUES ($1, $2, $3, $4, $5)"
@@ -1942,13 +1942,13 @@ SELECT = "SELECT id FROM kb_documents WHERE kb_id = $1"
 
 - Mode: block
 - Detector: visitor in `rules/data_3_kb_probe_embedding_space.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-3/kb-probe-embedding-space:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A distance between vectors of different embedding models is meaningless. A probe that does not filter on the chunk's recorded model can rank another model's rows by that distance.
-- Fix: Add `AND embedding_model = <bound space>` to the probe's WHERE, binding the target's `embedding_space` (see `_semantic_chunk_cte` in framework/knowledge/vectordb/pgvector_db.py).
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:1055`
+- Fix: Add `AND embedding_model = <bound space>` to the probe's WHERE, binding the target's `embedding_space` (see `_semantic_chunk_cte` in agentflow_core/knowledge/vectordb/pgvector_db.py).
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py:1055`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def probe(column, ph):
@@ -1958,7 +1958,7 @@ def probe(column, ph):
 PLAIN = "SELECT id FROM kb_documents ORDER BY embedding <=> $1 LIMIT 5"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 def probe(column, ph, space):
@@ -1975,18 +1975,18 @@ KEYWORD = "SELECT id FROM kb_documents WHERE content_tsvector @@ $1"
 
 - Mode: block
 - Detector: visitor in `rules/data_3_promoted_jsonb_key.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py
 - Waiver: `# allow[DATA-3/promoted-jsonb-key:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Filters, uniqueness and optimistic locks on JSONB keys bypass the typed columns' CHECKs and indexes (CQ-034). Migration 0476 made each key a generated column; reading the key again reintroduces the drift.
 - Fix: Read the generated column: batch_jobs.operation / batch_jobs.idempotency_key (BatchJob.operation), tools.revision, conversation_runs.agent_id and conversation_runs.retained_stop_* (job_id, tenant_id, authority, requested_by, scope_partition_key, has_scope_partition_key, started_at).
-- Good example in the tree: `framework/batch/job_store.py`
+- Good example in the tree: `agentflow_core/batch/job_store.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import BatchJob, ConversationRun
+from agentflow_core.database.migration_models import BatchJob, ConversationRun
 
 PENDING = sa.text("SELECT id FROM batch_jobs WHERE metadata->>'operation' = 'x'")
 BY_KEY = sa.text("SELECT id FROM batch_jobs j WHERE j.metadata ->> 'idempotency_key' = :k")
@@ -2002,12 +2002,12 @@ def by_agent(agent_id: str, table: str):
     ), query
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import Attachment, BatchJob, ConversationRun
+from agentflow_core.database.migration_models import Attachment, BatchJob, ConversationRun
 
 PENDING = sa.text("SELECT id FROM batch_jobs WHERE operation = 'kb_ingest' AND metadata->>'tenant_id' = :t")
 LOCKED = "UPDATE tools SET name=:name WHERE revision = :v"
@@ -2031,11 +2031,11 @@ def by_agent(agent_id: str, config: dict):
 
 - Mode: block
 - Detector: script in `rules/data_4_tenant_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-4/tenant-column:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Drop the column: the tenant database is the tenant. If the row really is provenance (ledger, evidence, audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of its cases, and never filter on it.
-- Good example in the tree: `framework/database/migration_models.py:5492`
+- Good example in the tree: `agentflow_core/database/migration_models.py:5492`
 
 <a id="data_4_tenant_filter"></a>
 
@@ -2043,18 +2043,18 @@ def by_agent(agent_id: str, config: dict):
 
 - Mode: block
 - Detector: visitor in `rules/data_4_tenant_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py, agentflow_core/database/sql_managed_schema.py
 - Waiver: `# allow[DATA-4/tenant-filter:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: The database name is the tenant (docs/architecture.md section 3). A tenant column that selects rows duplicates that routing. After a restore or clone under a new name, every row keeps the old label and stops matching, so scheduled jobs, batch jobs and fences silently disappear.
 - Fix: Delete the predicate: the session is already bound to the tenant's database. Keep a tenant check only where a value from outside the database (a token, a job payload) must match, and compare it with current_database() or get_current_tenant(), not with a stored column.
-- Good example in the tree: `framework/tools/sandbox/credential_policy.py:174`
+- Good example in the tree: `agentflow_core/tools/sandbox/credential_policy.py:174`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import BatchJob, ScheduledJob
+from agentflow_core.database.migration_models import BatchJob, ScheduledJob
 
 JOBS = "SELECT id FROM scheduled_jobs WHERE tenant_id = :tenant_id AND active"
 
@@ -2087,12 +2087,12 @@ def by_alias(until: str):
     )
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import SlackOAuthState
+from agentflow_core.database.migration_models import SlackOAuthState
 
 INSERT = "INSERT INTO llm_usage_events (id, tenant_name) VALUES (:id, :tenant_name)"
 CURRENT = "SELECT 1 FROM budget_operations WHERE current_database() = :tenant"
@@ -2115,12 +2115,12 @@ def job_matches(job, tenant: str) -> bool:
     return job.job_metadata["tenant_id"] == tenant
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMUsageEvent
+from agentflow_core.database.migration_models import LLMUsageEvent
 
 # Provenance columns (PROVENANCE in rules/data_4_tenant_identity.py) may be read and filtered.
 LEDGER = "SELECT SUM(cost_usd) FROM llm_usage_events WHERE tenant_name = :tenant AND created_at >= :since"
@@ -2148,18 +2148,18 @@ def summary(bounded: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_5_raw_liveness_predicate.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py
 - Waiver: `# allow[DATA-5/raw-liveness-predicate:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Two columns spell one state; readers that test one of them, or both differently, disagree about which rows are live (CQ-093).
 - Fix: Filter with `<Model>.live()`, or `archived_at IS NULL` in raw SQL; `archived_at` is the one lifecycle column (the legacy flag and timestamp are derived from it by a trigger until they are dropped).
-- Good example in the tree: `framework/tools/custom_api_service.py:170`
+- Good example in the tree: `agentflow_core/tools/custom_api_service.py:170`
 
-Violation (`framework/services/example.py`):
+Violation (`agentflow_core/services/example.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
+from agentflow_core.database.migration_models import Agent, LLMConfigurationModel, SlackInstallation
 
 
 def live_configs():
@@ -2177,7 +2177,7 @@ def live_agents():
     return sa.select(Agent).where(Agent.is_active)
 ```
 
-Violation (`framework/database/example_store.py`):
+Violation (`agentflow_core/database/example_store.py`):
 
 ```python
 from sqlalchemy import text
@@ -2212,12 +2212,12 @@ _LIVE_GUARDRAILS = text(
 )
 ```
 
-Compliant (`framework/services/example.py`):
+Compliant (`agentflow_core/services/example.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import LLMConfigurationModel, SlackBot
+from agentflow_core.database.migration_models import LLMConfigurationModel, SlackBot
 
 
 def live_configs():
@@ -2233,7 +2233,7 @@ def active_bots():
     return sa.select(SlackBot).where(SlackBot.is_active)  # not a paired-flag entity
 ```
 
-Compliant (`framework/database/example_store.py`):
+Compliant (`agentflow_core/database/example_store.py`):
 
 ```python
 from sqlalchemy import text
@@ -2270,12 +2270,12 @@ MESSAGE = "a guardrail removed from guardrails is no longer is_active"  # prose,
 
 - Mode: block
 - Detector: visitor in `rules/data_6_table.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py, agentflow_core/database/sql_managed_schema.py
 - Waiver: `# allow[DATA-6/table:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Declare the table once, as a mapped class in framework/database/migration_models.py (or in sql_managed_schema.py for SQL-managed tables), and import it from there.
-- Good example in the tree: `framework/database/sql_managed_schema.py:11`
+- Fix: Declare the table once, as a mapped class in agentflow_core/database/migration_models.py (or in sql_managed_schema.py for SQL-managed tables), and import it from there.
+- Good example in the tree: `agentflow_core/database/sql_managed_schema.py:11`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
@@ -2286,10 +2286,10 @@ jobs = sa.Table("jobs", metadata, sa.Column("id", sa.Integer, primary_key=True))
 runs = T("runs", metadata)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.database.migration_models import Job
+from agentflow_core.database.migration_models import Job
 
 QUERY_TABLE = Job.__table__
 ```
@@ -2300,11 +2300,11 @@ QUERY_TABLE = Job.__table__
 
 - Mode: block
 - Detector: script in `rules/data_6_unreferenced_table.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py, framework/database/sql_managed_schema.py, framework/database/table_lifecycle.py, framework/database/closed_vocabularies.py
+- Scope: agentflow_core/**, scripts/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py, agentflow_core/database/sql_managed_schema.py, agentflow_core/database/table_lifecycle.py, agentflow_core/database/closed_vocabularies.py
 - Waiver: none
 - Why: Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a dead table silently returns nothing (CQ-011).
-- Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in framework/database/sql_managed_schema.py and need a reason.
-- Good example in the tree: `framework/database/sql_managed_schema.py`
+- Fix: Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in agentflow_core/database/sql_managed_schema.py and need a reason.
+- Good example in the tree: `agentflow_core/database/sql_managed_schema.py`
 
 <a id="data_7_oauth_flow_state_store"></a>
 
@@ -2312,19 +2312,19 @@ QUERY_TABLE = Job.__table__
 
 - Mode: block
 - Detector: visitor in `rules/data_7_oauth_flow_state_store.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/oauth-flow-state-store:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Four OAuth flow-state tables had four expiry conventions, clock types and delete-expired paths (CQ-094). One table, one consume helper and one sweeper keep single-use and expiry semantics identical everywhere.
-- Fix: Use framework/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, and the oauth_flow_state_reaper job for expiry. Add a flow_kind there rather than a new table.
-- Good example in the tree: `framework/slack/user_links.py`
+- Fix: Use agentflow_core/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, and the oauth_flow_state_reaper job for expiry. Add a flow_kind there rather than a new table.
+- Good example in the tree: `agentflow_core/slack/user_links.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.base import Base
-from framework.database.migration_models import OAuthFlowState
+from agentflow_core.database.base import Base
+from agentflow_core.database.migration_models import OAuthFlowState
 
 
 class GithubOAuthState(Base):
@@ -2338,10 +2338,10 @@ def pending(session):
     return session.get(OAuthFlowState, "x")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.oauth.flow_states import consume_flow_state, new_flow_state
+from agentflow_core.oauth.flow_states import consume_flow_state, new_flow_state
 
 NOTE = "oauth_flow_states is described here, but no query runs"
 
@@ -2351,12 +2351,12 @@ async def finish(session, state, now):
     return await consume_flow_state(session, kind="connection", state=state, now=now)
 ```
 
-Compliant (`framework/oauth/flow_states.py`):
+Compliant (`agentflow_core/oauth/flow_states.py`):
 
 ```python
 import sqlalchemy as sa
 
-from framework.database.migration_models import OAuthFlowState
+from agentflow_core.database.migration_models import OAuthFlowState
 
 SWEEP = sa.text("DELETE FROM oauth_flow_states WHERE expires_at < statement_timestamp()")
 
@@ -2371,13 +2371,13 @@ def key(state_hash: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_7_outbox_overload.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/outbox-overload:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: One text column that is at once a diagnostic, a lease token and an operator flag cannot be constrained, and a LIKE over it is a protocol nobody can see in the schema (CQ-033).
 - Fix: Read and write persistence_outbox.state ('pending'|'claimed'|'retry_exhausted'|'terminal'), claim_token/claimed_at for the LLM-usage lease and operator_retried_at for an operator retry; keep last_error as the redacted diagnostic. Put handler-specific typed columns on persistence_outbox_llm_usage (or a sibling table).
-- Good example in the tree: `framework/workers/outbox_recovery.py`
+- Good example in the tree: `agentflow_core/workers/outbox_recovery.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
@@ -2394,7 +2394,7 @@ class PersistenceOutbox:
     usage_event_key: str | None = None
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
@@ -2414,13 +2414,13 @@ class PersistenceOutboxLlmUsage:
 
 - Mode: block
 - Detector: visitor in `rules/data_7_raw_skip_locked.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/queue_claim.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/queue_claim.py
 - Waiver: `# allow[DATA-7/raw-skip-locked:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog in one transaction, and one over a join without OF locks rows it does not own (CQ-033).
-- Fix: Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py.
-- Good example in the tree: `framework/outbox_service.py`
+- Fix: Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in agentflow_core/database/queue_claim.py.
+- Good example in the tree: `agentflow_core/outbox_service.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
@@ -2434,14 +2434,14 @@ def claim(model, table: str):
     return query, stmt
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 """A docstring may mention FOR UPDATE SKIP LOCKED."""
 
 import sqlalchemy as sa
 
-from framework.database.queue_claim import skip_locked_claim, skip_locked_select
+from agentflow_core.database.queue_claim import skip_locked_claim, skip_locked_select
 
 CLAIM = skip_locked_claim("SELECT id FROM jobs ORDER BY due LIMIT :limit FOR UPDATE SKIP LOCKED")
 ONE = skip_locked_claim("SELECT id FROM jobs WHERE id = :id FOR UPDATE SKIP LOCKED", by_key=True)
@@ -2460,13 +2460,13 @@ def claim(model, table: str):
 
 - Mode: block
 - Detector: visitor in `rules/data_7_reaper_batch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[DATA-7/reaper-batch:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A retention delete runs over a backlog that, after an outage or on first deploy, is the whole table. One unbounded statement holds row locks and builds WAL in proportion to it, and two replicas running the same reaper block each other instead of splitting the work.
-- Fix: Select at most `:limit` keys `FOR UPDATE SKIP LOCKED` in a CTE and delete those, then run the statement through `framework.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, `backlog_may_remain`).
-- Good example in the tree: `framework/workers/scheduled_job_handlers.py:162`
+- Fix: Select at most `:limit` keys `FOR UPDATE SKIP LOCKED` in a CTE and delete those, then run the statement through `agentflow_core.database.batched_reaper.reap_in_batches` (one transaction per batch, a run limit, `backlog_may_remain`).
+- Good example in the tree: `agentflow_core/workers/scheduled_job_handlers.py:162`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -2480,7 +2480,7 @@ def built(table: str) -> str:
     return f"DELETE FROM {table} WHERE expires_at <= statement_timestamp()"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -2500,11 +2500,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: A free-text state column accepts typos and values no code handles; the database should reject them.
 - Fix: add a CHECK (<column> IN (...)) generated from one Python tuple (_sql_string_values), or info={"open_vocabulary": True} if extensions may add values
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="data_2_naive_timestamp"></a>
 
@@ -2512,11 +2512,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Naive timestamps are read in whatever zone the session happens to use; timestamptz is unambiguous.
 - Fix: use sa.DateTime(timezone=True) and timezone-aware UTC values
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="data_3_plain_json"></a>
 
@@ -2524,11 +2524,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Plain JSON cannot be indexed or compared and is re-parsed on every read.
 - Fix: use postgresql.JSONB
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="data_5_fk_or_exempt"></a>
 
@@ -2536,11 +2536,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: A reference without a foreign key dangles silently when its row is deleted.
 - Fix: add sa.ForeignKey(..., ondelete=...) (CASCADE for owned rows, SET NULL for provenance) or info={"fk_exempt": "<case>: <why>"} with a case from FK_EXEMPT_CASES (evidence, runtime-identity, backfill-state)
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="data_5_lifecycle_flag"></a>
 
@@ -2548,11 +2548,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Several overlapping lifecycle flags drift apart; one archived_at timestamp is the single soft-delete state.
 - Fix: soft delete is archived_at timestamptz; one flag per state (a flag that is not lifecycle state declares info={"lifecycle_exempt": "<case>: <why>"} with a case from LIFECYCLE_EXEMPT_CASES (operational-toggle))
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="data_6_float_money"></a>
 
@@ -2560,11 +2560,11 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: script in `rules/data_schema_conventions.py`
-- Scope: framework/**, agentflow_core/migrations/schema_contract.py
+- Scope: agentflow_core/**, agentflow_core/migrations/schema_contract.py
 - Waiver: none
 - Why: Binary floating point cannot represent cents exactly, so sums of costs drift.
 - Fix: money is exact sa.Numeric(precision, scale), never Float
-- Good example in the tree: `framework/database/migration_models.py`
+- Good example in the tree: `agentflow_core/database/migration_models.py`
 
 <a id="err_1_detail_code_dict"></a>
 
@@ -2572,13 +2572,13 @@ ONE_ROW = text("DELETE FROM journal WHERE id = :id")
 
 - Mode: block
 - Detector: visitor in `rules/err_1_detail_code_dict.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Clients parse one envelope; a second shape inside `detail` breaks them and splits the code space.
 - Fix: Raise `ApiError(status_code, code, message, details)` from app.api_errors instead of a coded `detail=`.
-- Good example in the tree: `app/api_errors.py`
+- Good example in the tree: `agentflow_core/app/api_errors.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from fastapi import HTTPException
@@ -2592,10 +2592,10 @@ def busy():
     raise HTTPException(409, detail={"error_code": "busy"})
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from app.api_errors import ApiError
+from agentflow_core.app.api_errors import ApiError
 from fastapi import HTTPException
 
 
@@ -2617,13 +2617,13 @@ def plain(name: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_1_detail_code_dict.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/app/asgi.py
 - Waiver: none
 - Why: Treating an output header as input lets any upstream response forge the error code.
-- Fix: Read the envelope `code` instead; the header is an output copy that only app/asgi.py builds from.
-- Good example in the tree: `app/asgi.py`
+- Fix: Read the envelope `code` instead; the header is an output copy that only agentflow_core/app/asgi.py builds from.
+- Good example in the tree: `agentflow_core/app/asgi.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
@@ -2634,14 +2634,14 @@ def code_of(response):
     return first or response.headers[AGENTFLOW_ERROR_CODE_HEADER]
 ```
 
-Compliant (`app/asgi.py`):
+Compliant (`agentflow_core/app/asgi.py`):
 
 ```python
 def envelope_code(response):
     return response.headers.get("x-agentflow-error-code")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 AGENTFLOW_ERROR_CODE_HEADER = "X-AgentFlow-Error-Code"
@@ -2665,19 +2665,19 @@ def build(code: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_1_generic_code.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/generic-code:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A generic code says no more than the HTTP status, so clients branch on the message text instead. Each site gets a stable, documented code (x-error-codes in OpenAPI).
-- Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to framework/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md.
-- Good example in the tree: `app/endpoints/document_viewer.py:118`
+- Fix: Give the raise site its own registered code (`ErrorCode.AGENT_NOT_FOUND`, not `ErrorCode.NOT_FOUND`): add a member to agentflow_core/error_codes.py with its owner and description. The per-status codes in TRANSITIONAL_GENERIC_CODES are reserved for fallback handlers. See docs/api-errors.md.
+- Good example in the tree: `agentflow_core/app/endpoints/document_viewer.py:118`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from fastapi import HTTPException
 
-from app.api_errors import ApiError, default_error_code
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError, default_error_code
+from agentflow_core.error_codes import ErrorCode
 
 
 def missing(status: int) -> None:
@@ -2687,11 +2687,11 @@ def missing(status: int) -> None:
     raise ApiError(status_code=409, code=ErrorCode.CONFLICT, message="taken")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 def missing(agent_id: str) -> None:
@@ -2704,12 +2704,12 @@ def missing(agent_id: str) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/err_1_http_exception.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-1/HTTPException:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a specific code registered in framework/error_codes.py, e.g. ErrorCode.AGENT_NOT_FOUND. Extensions use `define_error_code` from app.extension_api. See docs/api-errors.md.
-- Good example in the tree: `app/endpoints/document_viewer.py:102`
+- Fix: Do not add HTTPException. Raise `ApiError(status_code, ErrorCode.<CODE>, message, details)` from app.api_errors with a specific code registered in agentflow_core/error_codes.py, e.g. ErrorCode.AGENT_NOT_FOUND. Extensions use `define_error_code` from agentflow_core.app.extension_api. See docs/api-errors.md.
+- Good example in the tree: `agentflow_core/app/endpoints/document_viewer.py:102`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from fastapi import HTTPException
@@ -2721,10 +2721,10 @@ def get(agent_id: str, agents: dict):
     return agents[agent_id]
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from app.api_errors import ApiError
+from agentflow_core.app.api_errors import ApiError
 
 
 def get(agent_id: str, agents: dict):
@@ -2739,22 +2739,22 @@ def get(agent_id: str, agents: dict):
 
 - Mode: block
 - Detector: visitor in `rules/err_2_error_frame.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/event_json.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/streaming/event_json.py
 - Waiver: `# allow[ERR-2/error-frame:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed and saved frames share one redacted, public shape.
-- Good example in the tree: `framework/streaming/event_json.py:230`
+- Fix: Build error frames with `create_error_event(...)` in agentflow_core/streaming/event_json.py so live, replayed and saved frames share one redacted, public shape.
+- Good example in the tree: `agentflow_core/streaming/event_json.py:230`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def on_failure(exc: Exception) -> dict:
     return {"type": "error", "message": str(exc)}
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.streaming.event_json import create_error_event
+from agentflow_core.streaming.event_json import create_error_event
 
 
 def on_failure(exc: Exception) -> dict:
@@ -2767,19 +2767,19 @@ def on_failure(exc: Exception) -> dict:
 
 - Mode: block
 - Detector: visitor in `rules/err_3_http_error_below_app.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/**, main.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/app/**, main.py
 - Waiver: `# allow[ERR-3/http-error-below-app:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Services and framework code are reused by workers, CLIs and other transports that have no HTTP status.
-- Fix: Raise a domain error (framework/domain_errors.py or the module's own error type) and map it to ApiError in an app/ endpoint or exception handler.
-- Good example in the tree: `framework/domain_errors.py:17`
+- Fix: Raise a domain error (agentflow_core/domain_errors.py or the module's own error type) and map it to ApiError in an app/ endpoint or exception handler.
+- Good example in the tree: `agentflow_core/domain_errors.py:17`
 
-Violation (`framework/services/thing_service.py`):
+Violation (`agentflow_core/services/thing_service.py`):
 
 ```python
 from fastapi import HTTPException
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 def load(thing_id: str) -> None:
@@ -2790,21 +2790,21 @@ def find(thing_id: str) -> None:
     raise ApiError(404, ErrorCode.NOT_FOUND, "missing")
 ```
 
-Compliant (`framework/services/thing_service.py`):
+Compliant (`agentflow_core/services/thing_service.py`):
 
 ```python
-from framework.domain_errors import DomainOperationError
+from agentflow_core.domain_errors import DomainOperationError
 
 
 def load(thing_id: str) -> None:
     raise DomainOperationError("not_found", "missing")
 ```
 
-Compliant (`app/endpoints/things.py`):
+Compliant (`agentflow_core/app/endpoints/things.py`):
 
 ```python
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 def get_thing(thing_id: str) -> None:
@@ -2817,13 +2817,13 @@ def get_thing(thing_id: str) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/err_4_engine_hide_parameters.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/migrations/versions/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/migrations/versions/**
 - Waiver: none
 - Why: Exception text from a database error is logged and sometimes returned. With parameters hidden it names the statement and the failure, never the values.
 - Fix: Pass `hide_parameters=True` to `create_async_engine(...)` / `create_engine(...)`. SQLAlchemy otherwise copies every bound parameter (row content, prompts, tokens) into DBAPIError text, which reaches logs and error reports.
-- Good example in the tree: `framework/database/postgresql.py:242`
+- Good example in the tree: `agentflow_core/database/postgresql.py:242`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import create_engine
@@ -2835,7 +2835,7 @@ def build(url: str):
     return create_engine(url, hide_parameters=False)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -2851,20 +2851,20 @@ def build(url: str):
 
 - Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-4/exception-text-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Exception text (pydantic dumps, provider and driver errors, SQL) leaks internals, row values and secrets to clients, and is not a stable message they can show.
 - Fix: Send an authored message: `ApiError(status, ErrorCode.X, "The upload could not be parsed.")`. Put diagnostic context in details through `redact_text(...)` / `redact_value(...)`, and log the exception server-side.
-- Good example in the tree: `app/endpoints/tools.py:1005`
+- Good example in the tree: `agentflow_core/app/endpoints/tools.py:1005`
 
-Violation (`app/endpoints/example.py`):
+Violation (`agentflow_core/app/endpoints/example.py`):
 
 ```python
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 async def sandbox(runner):
@@ -2955,18 +2955,18 @@ class DomainOperationError(Exception):
     pass
 ```
 
-Compliant (`app/endpoints/example.py`):
+Compliant (`agentflow_core/app/endpoints/example.py`):
 
 ```python
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from app.api_errors import ApiError
-from framework.domain_errors import DomainOperationError
-from framework.error_codes import ErrorCode
-from framework.logging import get_logger
-from framework.security.redaction import redact_text, redact_value
-from framework.streaming.event_json import create_error_event
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.logging import get_logger
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.streaming.event_json import create_error_event
 
 logger = get_logger(__name__)
 
@@ -3047,16 +3047,16 @@ class ProviderError(Exception):
 
 - Mode: block
 - Detector: visitor in `rules/err_4_exception_text.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-4/exception-text-log:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raw exception text can carry row values, prompts and tokens into log storage, and a message that varies per failure cannot be grouped or alerted on.
 - Fix: Log an authored message with `event=` and put the exception in `data=`: `data={"error_type": type(exc).__name__, "error": redact_text(str(exc), max_chars=500)}`, or pass `exc_info=True`. Or wrap the interpolation in `redact_text(...)`.
-- Good example in the tree: `framework/streaming/response.py:304`
+- Good example in the tree: `agentflow_core/streaming/response.py:304`
 
-Violation (`framework/workers/example.py`):
+Violation (`agentflow_core/workers/example.py`):
 
 ```python
-from framework.logging import get_logger
+from agentflow_core.logging import get_logger
 
 logger = get_logger(__name__)
 
@@ -3114,12 +3114,12 @@ class ValidationError(Exception):
         return []
 ```
 
-Compliant (`framework/workers/example.py`):
+Compliant (`agentflow_core/workers/example.py`):
 
 ```python
-from framework.domain_errors import DomainOperationError
-from framework.logging import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.logging import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger(__name__)
 
@@ -3198,12 +3198,12 @@ class ProviderError(Exception):
 
 - Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-5/broad-catch-4xx:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Catch the specific exceptions that mean the client is wrong and map only those to 4xx. An outage or bug behind a broad catch is a 503 (or re-raised), never 401/403/404: a 401 makes clients re-authenticate in a loop.
-- Good example in the tree: `app/middleware/auth/routing.py:125`
+- Good example in the tree: `agentflow_core/app/middleware/auth/routing.py:125`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from fastapi import HTTPException
@@ -3216,10 +3216,10 @@ def verify(token: str, verifier) -> dict:
         raise HTTPException(401, "invalid token") from exc
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from app.api_errors import ApiError
+from agentflow_core.app.api_errors import ApiError
 
 
 class InvalidToken(Exception):
@@ -3241,15 +3241,15 @@ def verify(token: str, verifier) -> dict:
 
 - Mode: block
 - Detector: visitor in `rules/err_5_broad_catch.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ERR-5/broad-catch-no-traceback:<case>]: <reason>` on the line or the comment line above; allowed cases: `sandbox-envelope`: a resource-limited worker process that loads no framework logging and reports every failure to its parent as a fixed error envelope; `sensitive-message`: the exception text may carry user or secret data that must stay out of logs (a test asserts it); the handler logs the exception type and the failure event without the traceback. A waiver without an allowed case is debt (a violation).
 - Fix: A broad handler re-raises (`raise ... from exc`) or logs with the traceback: `logger.exception(...)` or `exc_info=True`. Keep the `# noqa: BLE001  — <reason>` on the except line.
-- Good example in the tree: `framework/observability/metrics.py:78`
+- Good example in the tree: `agentflow_core/observability/metrics.py:78`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3261,10 +3261,10 @@ def emit(metric) -> None:
         logger.warning("metric failed", event="metrics.emit.failed")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3282,11 +3282,11 @@ def emit(metric) -> None:
 
 - Mode: external
 - Detector: CI job `cold imports 1/4..4/4`: `uv run python scripts/check_cold_imports.py` (state: `verification/import_cycles.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when `a` is only partly initialised, depending on which module of the cycle is imported first.
 - Fix: Break the cycle: move the shared name to a leaf module, or import the module rather than the name. For a broken layer contract, import the content lazily where it is used or register it through an extension. `python scripts/check_cold_imports.py --update` drops modules that left a cycle.
-- Good example in the tree: `config/agent_identity.py`
+- Good example in the tree: `agentflow_core/config/agent_identity.py`
 
 <a id="layer_1_framework_layers"></a>
 
@@ -3294,11 +3294,11 @@ def emit(metric) -> None:
 
 - Mode: block
 - Detector: script in `rules/layer_1_framework_layers.py`
-- Scope: framework/**; excluding **/__pycache__/**
+- Scope: agentflow_core/**; excluding **/__pycache__/**
 - Waiver: none
 - Why: Upward imports, usually hidden inside functions, make every framework package depend on every other: nothing can be tested, loaded or reasoned about alone, and import cycles surface at run time.
-- Fix: Depend downward only. Move the shared type, constant or error the lower unit needs into the lower unit (or a foundation module), or have the higher unit pass in a callable or register a hook at startup. Tiers, lowest first: foundation: agent_configuration_errors, agent_request_options, base_client, cancellation, channels, content_frontmatter, content_layout, content_paths, content_sources, context_usage, conversation_scope, conversation_visibility, core_paths, database_endpoint, domain_errors, exceptions, execution_contract, icons, listing_cursor, logging, observability, personalization, security, spreadsheets, tenant_scope, ui_icon_contract, utils, workflow_output; primitives: identity, plugins; database: database; domain: every other unit; services: services; orchestration: agent_mcp, agents, bootstrap, chat_runs, cli, decorators, extensions, first_party, integrations, knowledge_bases, mcp, slack, teams, tenant_discovery, tools, workers.
-- Good example in the tree: `framework/security/__init__.py:1`
+- Fix: Depend downward only. Move the shared type, constant or error the lower unit needs into the lower unit (or a foundation module), or have the higher unit pass in a callable or register a hook at startup. Tiers, lowest first: foundation: _legacy_names, _migration_imports, agent_configuration_errors, agent_request_options, base_client, cancellation, channels, content_frontmatter, content_layout, content_paths, content_sources, context_usage, conversation_scope, conversation_visibility, core_paths, database_endpoint, domain_errors, exceptions, execution_contract, icons, listing_cursor, logging, observability, personalization, security, spreadsheets, tenant_scope, ui_icon_contract, utils, workflow_output; primitives: identity, plugins; database: database; domain: every other unit; services: services; orchestration: _exports, agent_mcp, agents, bootstrap, chat_runs, cli, decorators, extensions, first_party, integrations, knowledge_bases, mcp, slack, teams, tenant_discovery, tools, workers.
+- Good example in the tree: `agentflow_core/security/__init__.py:1`
 
 <a id="layer_1_framework_mutual_pairs"></a>
 
@@ -3306,11 +3306,11 @@ def emit(metric) -> None:
 
 - Mode: block
 - Detector: script in `rules/layer_1_framework_layers.py`
-- Scope: framework/**; excluding **/__pycache__/**
+- Scope: agentflow_core/**; excluding **/__pycache__/**
 - Waiver: none
 - Why: A mutual dependency makes two packages one package with two names; neither can change alone.
 - Fix: Break the cycle on its thinner side: move what the lower unit borrows (a type, constant, error or pure helper) down into it, or invert the call (the caller passes a callable, or registers a hook at startup).
-- Good example in the tree: `framework/security/__init__.py:1`
+- Good example in the tree: `agentflow_core/security/__init__.py:1`
 
 <a id="layer_1_app_dependency"></a>
 
@@ -3321,8 +3321,8 @@ def emit(metric) -> None:
 - Scope: */**; excluding tests/**, **/__pycache__/**
 - Waiver: none
 - Why: Dependencies point down. app/ is the composition root; a lower layer that reaches it, even through a function-level import, drags the HTTP layer into workers, tools and extensions and closes cycles.
-- Fix: Move the shared logic below app/ (framework/ or a leaf module), and register app-owned worker entry points in app/job_runtimes.py instead of importing them from below.
-- Good example in the tree: `app/job_runtimes.py`
+- Fix: Move the shared logic below app/ (framework/ or a leaf module), and register app-owned worker entry points in agentflow_core/app/job_runtimes.py instead of importing them from below.
+- Good example in the tree: `agentflow_core/app/job_runtimes.py`
 
 <a id="layer_1_bundled_content"></a>
 
@@ -3334,7 +3334,7 @@ def emit(metric) -> None:
 - Waiver: none
 - Why: framework/ is the reusable engine; bundled content is one deployment's choice. An engine that imports content by name cannot run without it, and an extension cannot replace it.
 - Fix: Compose content through the declared registries and package sources (decorators, content roots, extensions) so framework/ never imports agents/, tools/, artifacts/, prompts/ or migrations/ by name.
-- Good example in the tree: `framework/tools/registry.py`
+- Good example in the tree: `agentflow_core/tools/registry.py`
 
 <a id="layer_1_module_identity"></a>
 
@@ -3342,25 +3342,25 @@ def emit(metric) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/layer_1_module_identity.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py, scripts/**, agentflow_core/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**, scripts/**, agentflow_core/scripts/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, scripts/move_to_agentflow_core.py, scripts/check_cold_imports.py
 - Waiver: `# allow[LAYER-1/module-identity:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Compare module objects or derive names from the imported module's `__name__`.
-- Good example in the tree: `framework/agents/discovery.py`
+- Good example in the tree: `agentflow_core/agents/discovery.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sys
 
-if getattr(fn, "__module__", "") != "framework.observability.llmobs":
-    sys.modules.get("tools.research.url_context")
+if getattr(fn, "__module__", "") != "agentflow_core.observability.llmobs":
+    sys.modules.get("agentflow_core.bundled.tools.research.url_context")
 if fn.__module__.startswith(("tools.", "external.")):
     pass
 if name == "framework" or name.startswith("framework."):
     pass
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sys
@@ -3377,13 +3377,13 @@ if fn.__module__.startswith(f"{package.__name__}.") or path == "prompts.blockIds
 
 - Mode: block
 - Detector: ruff `PLC0415`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: PLC0415  # LAYER-1[<case>]: <reason>`; allowed cases: `bundled-content`: an installation can omit the bundled tools or migration history; `optional-sdk`: a feature loads its optional or heavyweight SDK only when used; `optional-telemetry`: reporting dropped log batches must not initialize request context at startup; `parser-worker`: the parser process must apply resource limits first and load only the selected reader; `provider-runtime`: native providers and extension discovery must work without the fallback LLM runtime; `public-export`: package exports must not start the execution or database runtime; `registration`: an explicitly selected extension or discovery step owns registration side effects; `worker-dispatch`: post-commit cancellation dispatch optionally starts the full agent worker in this process. A waiver without an allowed case is debt (a violation).
 - Why: A function-level import hides a dependency (often a cycle) and moves import failures to run time.
 - Fix: Move imports to module scope and put type-only dependencies under TYPE_CHECKING. Break cycles by moving shared definitions into a lower module. For intentional lazy loading, name an allowed case and explain why the dependency must stay deferred at this site.
-- Good example in the tree: `config/agent_identity.py:1`
+- Good example in the tree: `agentflow_core/config/agent_identity.py:1`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def render(rows):
@@ -3410,14 +3410,14 @@ def cycle():
     return other
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import json
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from framework.models.events import Event
+    from agentflow_core.models.events import Event
 
 
 def render(rows: list["Event"]) -> str:
@@ -3430,11 +3430,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: external
 - Detector: CI job `schema drift`: `uv run python scripts/check_startup_imports.py` (state: `verification/startup_imports.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Every process pays for what startup imports at module scope: the app, each worker and every pytest run (the mutation gate starts one per suite). A feature's SDK imported eagerly costs seconds per process.
 - Fix: Import the package where the feature uses it, with a `LAYER-1[optional-sdk]` waiver, or move the code that needs it out of the modules startup imports (an exception class or data type into a leaf module). `python scripts/check_startup_imports.py --update` drops allowed packages that left startup.
-- Good example in the tree: `framework/attachments/artifact_export.py`
+- Good example in the tree: `agentflow_core/attachments/artifact_export.py`
 
 <a id="layer_2_postgresql_database_methods"></a>
 
@@ -3442,11 +3442,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block (metric, limit 0)
 - Detector: script in `rules/layer_2_postgresql_database_methods.py`
-- Scope: framework/database/**
+- Scope: agentflow_core/database/**
 - Waiver: `# allow[LAYER-2/postgresql-database-methods:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Every caller of every aggregate depends on one 3,700-line class, so a change to any query reloads, re-tests and risks all of them, and transaction rules hide in whichever method happens to run first.
-- Fix: Do not add a public method to PostgreSQLDatabase or its `_*Mixin` bases. Put the query in the store module of its aggregate under framework/database/ (a module of functions that take an `AsyncSession`), call it from the service, and when you move an existing method out, delete it here and run `make rules-update`.
-- Good example in the tree: `framework/database/tenant_catalog.py:91`
+- Fix: Do not add a public method to PostgreSQLDatabase or its `_*Mixin` bases. Put the query in the store module of its aggregate under agentflow_core/database/ (a module of functions that take an `AsyncSession`), call it from the service, and when you move an existing method out, delete it here and run `make rules-update`.
+- Good example in the tree: `agentflow_core/database/tenant_catalog.py:91`
 
 <a id="layer_3_api_snapshot"></a>
 
@@ -3454,10 +3454,10 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: script in `rules/layer_3_extension_api.py`
-- Scope: framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Scope: agentflow_core/extensions/**, agentflow_core/app/extension_api.py, agentflow_core/app/extension_artifacts.py
 - Waiver: none
 - Why: Extensions pin a Core version and call its public roots. An unreviewed change to that surface breaks installed extensions on upgrade; the snapshot makes every change a reviewed diff (CODEOWNERS).
-- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in framework/extensions/contracts.py and a consumer migration in docs/extending.md.
+- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/extensions/contracts.py and a consumer migration in docs/extending.md.
 - Good example in the tree: `verification/extension_api_v1.json`
 
 <a id="layer_3_public_imports"></a>
@@ -3478,11 +3478,11 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: block
 - Detector: script in `rules/layer_3_extension_api.py`
-- Scope: framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Scope: agentflow_core/extensions/**, agentflow_core/app/extension_api.py, agentflow_core/app/extension_artifacts.py
 - Waiver: none
 - Why: Whatever a public root exports is a contract. A name defined in a `_`-prefixed module looks free to change, so a later rename there silently breaks installed extensions.
 - Fix: A public extension root imports only from modules and names that do not start with `_`; rename the defining module or symbol.
-- Good example in the tree: `framework/extensions/__init__.py`
+- Good example in the tree: `agentflow_core/extensions/__init__.py`
 
 <a id="mig_1_schema_drift"></a>
 
@@ -3490,7 +3490,7 @@ def render(rows: list["Event"]) -> str:
 
 - Mode: external
 - Detector: CI job `schema drift`: `uv run python scripts/check_alembic_autogenerate.py` (state: `agentflow_core/migrations/schema_contract.py`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: The model metadata is the schema people read and the tests build. If it drifts from the migrations, production runs a schema nobody reviewed.
 - Fix: Add the missing revision with `make db-new-migration` (or change the model to match the migrations), so autogenerate against a database migrated to head reports nothing.
@@ -3738,7 +3738,7 @@ def downgrade() -> None:
 - Scope: agentflow_core/migrations/versions/*.py, agentflow_core/migrations/*.py; excluding agentflow_core/migrations/env.py, agentflow_core/migrations/connection_envelope.py, agentflow_core/migrations/schema_contract.py
 - Waiver: `# allow[MIG-5/imports:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A revision must replay identically forever; importing live code changes what an old revision does whenever that code changes. The same holds for every helper under migrations/ that revisions import, at any revision number (the Alembic runner modules env.py, connection_envelope.py and schema_contract.py are out of scope: no revision imports them). No case to waive. Revisions numbered at or below 0453 are frozen, hash-locked history (migrations/versions.lock): their bytes never change, so they are out of scope rather than waived.
-- Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live framework/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new _v2 module, or change it under the migration-history-change label with an upgrade proof.
+- Fix: Copy the logic into a versioned, frozen migrations/<name>_v1.py module instead of importing live agentflow_core/app/config/tools code. A helper revisions already import is hash-locked: freeze it in a new _v2 module, or change it under the migration-history-change label with an upgrade proof.
 - Good example in the tree: `agentflow_core/migrations/frozen_0366_kb_vectors_v1.py`
 
 Violation (`agentflow_core/migrations/leaky_helper_v1.py`):
@@ -3748,7 +3748,7 @@ Violation (`agentflow_core/migrations/leaky_helper_v1.py`):
 
 
 def chunker_identity() -> dict[str, str]:
-    from framework.knowledge import chunking
+    from agentflow_core.knowledge import chunking
 
     return {"semantic_chunking": chunking.semantic_chunking_fingerprint()}
 ```
@@ -3758,14 +3758,14 @@ Violation (`agentflow_core/migrations/versions/0900_widget_flags.py`):
 ```python
 from alembic import op
 
-from framework.database import models
+from agentflow_core.database import models
 
 revision = "0900_widget_flags"
 down_revision = "0899_previous"
 
 
 def upgrade() -> None:
-    from config import settings
+    from agentflow_core.config import settings
 
     op.add_column(models.Widget.__tablename__, settings.FLAG)
 
@@ -3800,7 +3800,7 @@ Compliant (`agentflow_core/migrations/env.py`):
 ```python
 """The Alembic runner reads operator settings; no revision imports it, so it is out of MIG-5/imports scope."""
 
-from config.settings import settings
+from agentflow_core.config.settings import settings
 
 LOCK_TIMEOUT = settings.AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS
 ```
@@ -3951,16 +3951,16 @@ def downgrade() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/obs_1_expected_error_level.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-1/expected-error-level:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Model retries and tolerated missing rows at ERROR dilute error-rate alerting, so real outages hide.
 - Fix: ERROR means a request failed because of us or an operator must act. Log tolerated missing rows and bad model or client input at WARNING, and count recurring ones: `safe_increment("tool.parameter_validation_failed")`.
-- Good example in the tree: `framework/tools/tool.py (validate_parameters)`
+- Good example in the tree: `agentflow_core/tools/tool.py (validate_parameters)`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3974,10 +3974,10 @@ def validate() -> None:
     logger.critical("bad args", event="tool.parameter_validation_failed")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -3998,15 +3998,15 @@ def invalidate() -> None:
 
 - Mode: block
 - Detector: visitor in `rules/obs_1_log_and_reraise.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-1/log-and-reraise:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Log an exception once, where it is handled. Code that re-raises adds context to the exception (`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that finally catches it logs it with the traceback.
-- Good example in the tree: `framework/database/postgresql.py:724`
+- Good example in the tree: `agentflow_core/database/postgresql.py:724`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -4019,7 +4019,7 @@ def save(row) -> None:
         raise
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 class SaveFailed(Exception):
@@ -4035,16 +4035,16 @@ def save(row) -> None:
 
 <a id="obs_2_stdlib_logger"></a>
 
-## OBS-2/stdlib-logger: stdlib logging.getLogger outside framework/logging
+## OBS-2/stdlib-logger: stdlib logging.getLogger outside agentflow_core/logging
 
 - Mode: block
 - Detector: visitor in `rules/obs_2_stdlib_logger.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/logging/**, app/asgi.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/logging/**, agentflow_core/app/asgi.py
 - Waiver: `# allow[OBS-2/stdlib-logger:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Use `get_logger()` from framework.observability.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only framework/logging (and the uvicorn access filter in app/asgi.py) configures stdlib loggers.
-- Good example in the tree: `framework/bootstrap/database_registry.py:50`
+- Fix: Use `get_logger()` from agentflow_core.observability.enhanced_logger: a stdlib logger skips the JSON and redaction formatter. Only agentflow_core/logging (and the uvicorn access filter in agentflow_core/app/asgi.py) configures stdlib loggers.
+- Good example in the tree: `agentflow_core/bootstrap/database_registry.py:50`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import logging
@@ -4052,10 +4052,10 @@ import logging
 logger = logging.getLogger(__name__)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 ```
@@ -4066,15 +4066,15 @@ logger = get_logger()
 
 - Mode: block
 - Detector: visitor in `rules/obs_2_warning_event.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[OBS-2/warning-event:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Give the call a stable dotted event name and put identifiers in data=: `logger.warning("Tenant poll timed out", event="scheduler.poll.timeout", data={"tenant": name})`.
-- Good example in the tree: `app/endpoints/llm.py:400`
+- Good example in the tree: `agentflow_core/app/endpoints/llm.py:400`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -4083,10 +4083,10 @@ def poll(tenant: str) -> None:
     logger.warning(f"Tenant {tenant} poll timed out")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -4102,12 +4102,12 @@ def poll(tenant: str) -> None:
 
 - Mode: block
 - Detector: ruff `C901` (lint.mccabe.max-complexity=25)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: C901  # ORG-1[<case>]: <reason>`; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Split the function into named helpers (one decision per helper) until complexity is at most 25. Behaviour-preserving; add a characterization test first if none covers it.
-- Good example in the tree: `framework/tenant_discovery.py:130`
+- Good example in the tree: `agentflow_core/tenant_discovery.py:130`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def classify(x):
@@ -4166,7 +4166,7 @@ def classify(x):
     return -1
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 _CLASSES = {i: i for i in range(26)}
@@ -4182,12 +4182,12 @@ def classify(x):
 
 - Mode: block
 - Detector: visitor in `rules/org_1_function_length.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[ORG-1/function-length:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Extract cohesive steps into named helpers until the body is at most 150 lines. The signature, decorators and docstring do not count.
-- Good example in the tree: `framework/tenant_discovery.py:130`
+- Good example in the tree: `agentflow_core/tenant_discovery.py:130`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def build():
@@ -4345,7 +4345,7 @@ def build():
     return total
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 def build():
@@ -4507,12 +4507,12 @@ def build():
 
 - Mode: block (metric, limit 2000)
 - Detector: visitor in `rules/org_1_module_size.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/migration_models.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/migration_models.py
 - Waiver: `# allow[ORG-1/module-size:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Fix: Keep modules at or below 2000 lines. Move a cohesive group of functions or classes into a sibling module.
-- Good example in the tree: `framework/utils/async_tasks.py:1`
+- Good example in the tree: `agentflow_core/utils/async_tasks.py:1`
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Any module of at most 2,000 lines passes; one over the limit may only shrink (a 2,000-line example would not fit
@@ -4525,13 +4525,13 @@ here, so tests/unit/rules/test_engine.py covers the metric with a generated file
 
 - Mode: block
 - Detector: visitor in `rules/org_2_local_string_validator.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/utils/validation.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/utils/validation.py
 - Waiver: `# allow[ORG-2/local-string-validator:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Forty-odd copies of one check drifted apart: some strip, some reject padding, some allow empty strings, so the same identity is valid in one module and invalid in the next.
-- Fix: Use the shared family in framework/utils/validation.py: `require_exact_str(value, field)` (ValueError), `is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site raises its own error type, and `require_trimmed_str(value, field)` only where repairing padding is the contract. Keep the site's error type and message; do not re-write `value != value.strip()`.
-- Good example in the tree: `framework/goals/models.py`
+- Fix: Use the shared family in agentflow_core/utils/validation.py: `require_exact_str(value, field)` (ValueError), `is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site raises its own error type, and `require_trimmed_str(value, field)` only where repairing padding is the contract. Keep the site's error type and message; do not re-write `value != value.strip()`.
+- Good example in the tree: `agentflow_core/goals/models.py`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def require_agent_id(value: object) -> str:
@@ -4550,10 +4550,10 @@ def tenant_label(validation, value: object) -> str:
     return validation.require_non_empty_str(value)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.utils.validation import is_exact_str, require_exact_str
+from agentflow_core.utils.validation import is_exact_str, require_exact_str
 
 
 def require_agent_id(value: object) -> str:
@@ -4581,59 +4581,59 @@ def summarize(rows: list[str]) -> str:
 
 - Mode: block
 - Detector: visitor in `rules/org_2_re_export_shim.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, framework/extensions/**, app/extension_api.py, app/extension_artifacts.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, **/__init__.py, agentflow_core/extensions/**, agentflow_core/app/extension_api.py, agentflow_core/app/extension_artifacts.py
 - Waiver: `# allow[ORG-2/re-export-shim:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A shim gives one name two import paths. Patches aimed at the shim miss the code that runs, moving the definition silently keeps dead paths alive, and readers cannot tell which module owns the name.
-- Fix: Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch targets included) at that module, then delete the re-export. A name an extension needs belongs in the public API: `framework/extensions/**`, `app/extension_api.py` or `app/extension_artifacts.py`.
-- Good example in the tree: `framework/knowledge/sources/slide_deck.py:21`
+- Fix: Import each name from the module that defines it, and repoint every importer (tests and their monkeypatch targets included) at that module, then delete the re-export. A name an extension needs belongs in the public API: `agentflow_core/extensions/**`, `agentflow_core/app/extension_api.py` or `agentflow_core/app/extension_artifacts.py`.
+- Good example in the tree: `agentflow_core/knowledge/sources/slide_deck.py:21`
 
-Violation (`framework/vision/shim.py`):
+Violation (`agentflow_core/vision/shim.py`):
 
 ```python
-from framework.document_parsing.image_reader import ImageMetadata as ImageMetadata
-import framework.image_formats as types
+from agentflow_core.document_parsing.image_reader import ImageMetadata as ImageMetadata
+import agentflow_core.image_formats as types
 
 
 def describe(image: ImageMetadata) -> str:
     return f"{image} up to {types.MAX_IMAGE_DIMENSION}"
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Legacy import path kept for old callers."""
 
-from framework.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
+from agentflow_core.slack.workspace_access import SlackWorkspaceAccessError, SlackWorkspaceAccessService
 
 __all__ = ["SlackWorkspaceAccessError", "SlackWorkspaceAccessService"]
 ```
 
-Compliant (`framework/vision/analyzer.py`):
+Compliant (`agentflow_core/vision/analyzer.py`):
 
 ```python
-from framework.document_parsing.image_reader import ImageMetadata, get_image_mime_type
+from agentflow_core.document_parsing.image_reader import ImageMetadata, get_image_mime_type
 
 
 def mime_type(image: ImageMetadata, path: str) -> str:
     return get_image_mime_type(path) or image.format
 ```
 
-Compliant (`framework/extensions/api/llm.py`):
+Compliant (`agentflow_core/extensions/api/llm.py`):
 
 ```python
 """The public extension API re-exports what extensions may import."""
 
-from framework.llm.tenant_resolution import resolve_task_model as resolve_task_model
+from agentflow_core.llm.tenant_resolution import resolve_task_model as resolve_task_model
 
 __all__ = ["resolve_task_model"]
 ```
 
-Compliant (`framework/knowledge_bases/__init__.py`):
+Compliant (`agentflow_core/knowledge_bases/__init__.py`):
 
 ```python
 """The package facade is the package's API."""
 
-from framework.knowledge_bases.catalog import KnowledgeBase as KnowledgeBase, get_knowledge_base
+from agentflow_core.knowledge_bases.catalog import KnowledgeBase as KnowledgeBase, get_knowledge_base
 
 __all__ = ["KnowledgeBase", "get_knowledge_base"]
 ```
@@ -4644,13 +4644,13 @@ __all__ = ["KnowledgeBase", "get_knowledge_base"]
 
 - Mode: block
 - Detector: visitor in `rules/org_2_retry_after_parser.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, app/asgi.py, framework/utils/http_headers.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/app/asgi.py, agentflow_core/utils/http_headers.py
 - Waiver: `# allow[ORG-2/retry-after-parser:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Local parsers drifted: one accepted negative and exponent values, one rejected fractions, one ignored HTTP-dates. One parser gives every client the same wait for the same header.
-- Fix: Pass the header value straight to framework.utils.http_headers.parse_retry_after(...), which handles delay-seconds and HTTP-dates (RFC 9110 section 10.2.3) and returns None for anything else; apply your own default or bound to its result.
-- Good example in the tree: `framework/connections/runtime.py:271`
+- Fix: Pass the header value straight to agentflow_core.utils.http_headers.parse_retry_after(...), which handles delay-seconds and HTTP-dates (RFC 9110 section 10.2.3) and returns None for anything else; apply your own default or bound to its result.
+- Good example in the tree: `agentflow_core/connections/runtime.py:271`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from email.utils import parsedate_to_datetime
@@ -4676,10 +4676,10 @@ def parse_retry_after(value: str | None) -> float | None:
     return float(value) if value else None
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.utils.http_headers import parse_retry_after
+from agentflow_core.utils.http_headers import parse_retry_after
 
 
 def wait_seconds(response) -> float:
@@ -4707,14 +4707,14 @@ def by_keyword(response) -> float | None:
 
 <a id="org_2_services_files"></a>
 
-## ORG-2/services-files: new module under framework/services
+## ORG-2/services-files: new module under agentflow_core/services
 
 - Mode: block
 - Detector: script in `rules/org_2_services_files.py`
-- Scope: framework/services/**; excluding **/__pycache__/**
+- Scope: agentflow_core/services/**; excluding **/__pycache__/**
 - Waiver: none
-- Fix: Put the module in its domain package, such as framework/execution, framework/evals or framework/goals.
-- Good example in the tree: `framework/job_control/job_metadata.py:1`
+- Fix: Put the module in its domain package, such as agentflow_core/execution, agentflow_core/evals or agentflow_core/goals.
+- Good example in the tree: `agentflow_core/job_control/job_metadata.py:1`
 
 <a id="qry_1_mixed_session_styles"></a>
 
@@ -4722,13 +4722,13 @@ def by_keyword(response) -> float | None:
 
 - Mode: block
 - Detector: visitor in `rules/qry_1_mixed_session_styles.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/connection.py, agentflow_core/database/tenant_registry.py, agentflow_core/utils/db_session.py, agentflow_core/database/bounded_transaction.py
 - Waiver: `# allow[QRY-1/mixed-session-styles:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A half-converted module reads as converted while some of its functions still take their own checkout.
 - Fix: Finish the module: once it calls any of `session_scope`, `write_scope`, `tenant_session_scope` or `tenant_write_scope`, every data-access function takes `session` and opens through those helpers (reads through `session_scope`, writes through `write_scope`); raw opens stay only in boundary functions.
-- Good example in the tree: `framework/utils/db_session.py:1`
+- Good example in the tree: `agentflow_core/utils/db_session.py:1`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 """A module half converted to session_scope."""
@@ -4744,7 +4744,7 @@ async def raw(db, session_id):
         return s, session_id
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Writes through tenant_write_scope, still opens a raw session."""
@@ -4760,7 +4760,7 @@ async def load(row_id):
         return await s.get(row_id)
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 """A module that converted only its writes, through write_scope."""
@@ -4776,7 +4776,7 @@ async def load(db, row_id):
         return await s.get(row_id)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def boundary(db):
@@ -4784,7 +4784,7 @@ async def boundary(db):
         return s
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def scoped(db, session=None):
@@ -4797,7 +4797,7 @@ async def also_scoped(db, agent_id, *, session=None):
         return await s.get(agent_id)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def load(db, row_id, *, session=None):
@@ -4820,7 +4820,7 @@ async def save_tenant(row, *, session=None):
         s.add(row)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Not converted yet: raw opens and no scope helper. QRY-1/session-open covers this, not mixed-session-styles."""
@@ -4842,13 +4842,13 @@ async def load_tenant(row_id):
 
 - Mode: block
 - Detector: visitor in `rules/qry_1_session_open.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/connection.py, framework/database/tenant_registry.py, framework/utils/db_session.py, framework/database/bounded_transaction.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/connection.py, agentflow_core/database/tenant_registry.py, agentflow_core/utils/db_session.py, agentflow_core/database/bounded_transaction.py
 - Waiver: `# allow[QRY-1/session-open:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A helper that opens its own session cannot join its caller's transaction: composing N of them costs N pool checkouts and N admission permits, and nesting them deadlocks tenant admission under load.
 - Fix: Take `session: AsyncSession | None = None` and open through `session_scope(db, session)` for reads or `write_scope(db, session)` for writes (`tenant_session_scope` / `tenant_write_scope` where the code uses `get_async_session`), so callers can pass the session they already hold. A joined write never commits: the caller owns the transaction. Only boundary code (endpoints, workers, the turn orchestrator) opens a session for others.
-- Good example in the tree: `framework/utils/db_session.py:1`
+- Good example in the tree: `agentflow_core/utils/db_session.py:1`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def load_agent(db, agent_id):
@@ -4869,7 +4869,7 @@ async def outer(session):
     return inner
 ```
 
-Compliant (`framework/database/tenant_registry.py`):
+Compliant (`agentflow_core/database/tenant_registry.py`):
 
 ```python
 async def session(entry):
@@ -4877,7 +4877,7 @@ async def session(entry):
         yield s
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def load_agent(db, agent_id, *, session=None):
@@ -4902,13 +4902,13 @@ async def get_agent_route(agent_id: str):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_db_timeout_literal.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/database/bounded_transaction.py, config/settings.py, config/tenant_database.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/database/bounded_transaction.py, agentflow_core/config/settings.py, agentflow_core/config/tenant_database.py
 - Waiver: `# allow[QRY-3/db-timeout-literal:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Hand-set timeouts drift: each site picks its own numbers, and some forget lock_timeout entirely.
-- Fix: Use `apply_profile(session, TimeoutProfile.X)` (framework/database/bounded_transaction.py); add a profile there if none fits.
-- Good example in the tree: `framework/budget/funder_delivery.py:34`
+- Fix: Use `apply_profile(session, TimeoutProfile.X)` (agentflow_core/database/bounded_transaction.py); add a profile there if none fits.
+- Good example in the tree: `agentflow_core/budget/funder_delivery.py:34`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def f(session):
@@ -4916,13 +4916,13 @@ async def f(session):
     await session.execute(text("SELECT set_config('lock_timeout', '2s', true)"))
 ```
 
-Compliant (`framework/database/bounded_transaction.py`):
+Compliant (`agentflow_core/database/bounded_transaction.py`):
 
 ```python
 _APPLY = "SELECT set_config('statement_timeout', :statement, true)"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 """Mentions statement_timeout in a docstring, which is fine."""
@@ -4941,13 +4941,13 @@ async def f(session):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_hnsw_without_timeout.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/hnsw-without-timeout:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Raising ef_search makes one vector query arbitrarily slow; without a bound it holds a connection indefinitely.
 - Fix: Call `apply_profile(session, TimeoutProfile.X)` in the search's transaction or set statement_timeout next to the hnsw setting.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py search_chunks: TimeoutProfile.VECTOR_SEARCH`
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py search_chunks: TimeoutProfile.VECTOR_SEARCH`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def search(session):
@@ -4958,7 +4958,7 @@ async def search_bound_values(conn, ef: int):
     await conn.execute("SELECT set_config('hnsw.ef_search', $1, true)", str(ef))
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def search(session):
@@ -4977,18 +4977,18 @@ async def search_inline(session):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_slow_work_under_lock.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: A FOR UPDATE lock held across a secrets-store call, provider discovery or a summary regroup blocks every other writer of that row for the whole call, and a slow remote turns into a lock pile-up.
 - Fix: Do the slow work first, against an unlocked snapshot, then take the lock only to compare a version (append_seq, structural_version, a fingerprint of what was read) and write; retry when it moved. Or split the function so the lock-holding transaction is its own function.
-- Good example in the tree: `framework/llm/tenant_default_models.py:173`
+- Good example in the tree: `agentflow_core/llm/tenant_default_models.py:173`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
 
-from framework.citations.egress import expand_owned_citation_messages
+from agentflow_core.citations.egress import expand_owned_citation_messages
 
 
 async def set_default(self, session, tenant_id, model):
@@ -5007,12 +5007,12 @@ async def refresh(session, query, provider):
         await provider.discover_models()
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
 
-from framework.citations.egress import expand_owned_citation_messages
+from agentflow_core.citations.egress import expand_owned_citation_messages
 
 
 async def set_default(self, session, tenant_id, model):
@@ -5042,13 +5042,13 @@ async def outer(session, query):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_vector_text_bind.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/vector-text-bind:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A text literal turns every float into ~20 characters that Python formats and Postgres parses: a 2000-dimension chunk costs ~40 KB of text per vector column instead of 8 KB of binary float4, on every row of a KB build.
 - Fix: Bind the vector as a Python list of floats and cast through float4[]: `$1::float4[]::vector` (asyncpg) or `CAST(CAST(:embedding AS real[]) AS vector)` (SQLAlchemy text). Never format `'[0.1, 0.2, ...]'` yourself.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:288`
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py:288`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def to_literal(vector):
@@ -5068,7 +5068,7 @@ def probe(binds, vector):
     return f"embedding <=> {binds.bind(vector)}::vector"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 INSERT = "INSERT INTO kb_documents (id, embedding) VALUES ($1, $2::float4[]::vector)"
@@ -5096,18 +5096,18 @@ def label(values):
 
 - Mode: block
 - Detector: visitor in `rules/qry_3_whole_run_embedding_retry.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-3/whole-run-embedding-retry:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: `embed_documents` fans one request out to many provider batches. A retry around the whole call re-embeds (and re-bills) every batch that already succeeded, and re-takes the request's admission slot, when one batch hits a rate limit.
 - Fix: Call `embed_documents` once and let the embedder retry each provider batch: construct it with `LiteLLMEmbedder(..., batch_retries=N)`. Only the failed batch is re-sent.
-- Good example in the tree: `framework/knowledge/embedders/litellm_embedder.py:368`
+- Good example in the tree: `agentflow_core/knowledge/embedders/litellm_embedder.py:368`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from tenacity import AsyncRetrying, retry
 
-from framework.llm.retry_manager import RetryManager
+from agentflow_core.llm.retry_manager import RetryManager
 
 
 async def build(e, texts, config):
@@ -5129,12 +5129,12 @@ async def build_loop(embedder, texts):
             return await embedder.embed_documents(texts)
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from tenacity import retry
 
-from framework.llm.retry_manager import RetryManager
+from agentflow_core.llm.retry_manager import RetryManager
 
 
 async def build(embedder, texts):
@@ -5158,13 +5158,13 @@ async def enrich(processor, chunk):
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_list_route_limit.py`
-- Scope: app/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/app/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/list-route-limit:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: An unbounded list grows with the tenant's history until the response, the query and the client all time out.
 - Fix: Take a capped `limit` and a `cursor`, and return a page with the next cursor. Changing an existing route's response is a behaviour change: its own PR, labelled `behaviour-change`.
-- Good example in the tree: `app/endpoints/conversations.py:1`
+- Good example in the tree: `agentflow_core/app/endpoints/conversations.py:1`
 
-Violation (`app/endpoints/things.py`):
+Violation (`agentflow_core/app/endpoints/things.py`):
 
 ```python
 @router.get("/things", response_model=list[Thing])
@@ -5177,7 +5177,7 @@ async def annotated() -> list[Thing]:
     return []
 ```
 
-Compliant (`framework/things.py`):
+Compliant (`agentflow_core/things.py`):
 
 ```python
 @router.get("/things", response_model=list[Thing])
@@ -5185,7 +5185,7 @@ async def list_things():
     return []
 ```
 
-Compliant (`app/endpoints/things.py`):
+Compliant (`agentflow_core/app/endpoints/things.py`):
 
 ```python
 @router.get("/paged", response_model=list[Thing])
@@ -5204,13 +5204,13 @@ async def one():
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_offset.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/offset:<case>]: <reason>` on the line or the comment line above; allowed cases: `deprecated-offset`: the one-release compatibility path of a route that now pages by cursor: it runs only when an old client still sends `offset > 0` (or `page > 1`) without a cursor, and is removed after that release (ES-1039). A waiver without an allowed case is debt (a violation).
 - Why: OFFSET makes the database read and discard every earlier row, so page N costs O(N) and grows forever.
 - Fix: Page by a keyset: filter on the last row's sort key (`WHERE (created_at, id) < (:after_ts, :after_id)`), order by the same key and `LIMIT :page_size`; return the last key as the next cursor.
-- Good example in the tree: `framework/agent_mcp/run_service.py:201`
+- Good example in the tree: `agentflow_core/agent_mcp/run_service.py:201`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def page(query, offset: int, size: int):
@@ -5227,7 +5227,7 @@ def built(n: int) -> str:
 LITERAL = "SELECT * FROM a ORDER BY id LIMIT 10 OFFSET 10"
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 def first(query):
@@ -5245,13 +5245,13 @@ FENCE = "SELECT * FROM (SELECT id FROM a ORDER BY id OFFSET 0) fenced"
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_per_item_await.py`
-- Scope: app/**, framework/streaming/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/app/**, agentflow_core/streaming/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/per-item-await:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: N awaits are N round trips and often N checkouts; asyncio.gather does not fix an N+1.
 - Fix: Read all items with one bulk call on one session (`get_many(ids, session=...)`), then map the results.
-- Good example in the tree: `framework/utils/db_session.py:1`
+- Good example in the tree: `agentflow_core/utils/db_session.py:1`
 
-Violation (`app/endpoints/stream.py`):
+Violation (`agentflow_core/app/endpoints/stream.py`):
 
 ```python
 async def stream(ids, artifact_service):
@@ -5261,7 +5261,7 @@ async def stream(ids, artifact_service):
     return items
 ```
 
-Compliant (`app/endpoints/stream.py`):
+Compliant (`agentflow_core/app/endpoints/stream.py`):
 
 ```python
 async def stream(ids, artifact_service):
@@ -5270,7 +5270,7 @@ async def stream(ids, artifact_service):
         await emit(item)
 ```
 
-Compliant (`app/endpoints/stop.py`):
+Compliant (`agentflow_core/app/endpoints/stop.py`):
 
 ```python
 import asyncio
@@ -5291,13 +5291,13 @@ async def wait_for_terminal(run_id, ConversationService):
 
 - Mode: block
 - Detector: visitor in `rules/qry_4_python_pagination.py`
-- Scope: app/endpoints/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/app/endpoints/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-4/python-pagination:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Slicing after loading reads every row on every page.
 - Fix: Push the page into SQL with a keyset cursor and `LIMIT`; load only the rows you return.
-- Good example in the tree: `framework/agent_mcp/run_service.py:201`
+- Good example in the tree: `agentflow_core/agent_mcp/run_service.py:201`
 
-Violation (`app/endpoints/items.py`):
+Violation (`agentflow_core/app/endpoints/items.py`):
 
 ```python
 def page(items, available, start_idx, end_idx, offset, limit):
@@ -5306,7 +5306,7 @@ def page(items, available, start_idx, end_idx, offset, limit):
     return page_items, window
 ```
 
-Compliant (`app/endpoints/items.py`):
+Compliant (`agentflow_core/app/endpoints/items.py`):
 
 ```python
 def head(parts, prefix_end):
@@ -5319,13 +5319,13 @@ def head(parts, prefix_end):
 
 - Mode: block
 - Detector: visitor in `rules/qry_5_formatted_sql.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[QRY-5/formatted-sql:<case>]: <reason>` on the line or the comment line above; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (a violation).
 - Why: S608 only recognises SELECT..FROM / INSERT..VALUES / UPDATE..SET / DELETE FROM text; DDL, SET statements and fragments formatted into a variable reach the database unchecked.
 - Fix: Bind every runtime value as a parameter (`text('... = :value')`, `$N` for asyncpg); interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# allow[QRY-5/formatted-sql:<case>]: <reason>`.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py:135`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import sqlalchemy as sa
@@ -5363,7 +5363,7 @@ async def database_size(conn, name: str):
     return await conn.fetchval("SELECT pg_database_size('{}')".format(name))
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -5374,7 +5374,7 @@ async def analyze(session, table: str):
     await session.execute(text(f"ANALYZE {table}"))
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -5404,13 +5404,13 @@ async def passed_through(session, statement):
 
 - Mode: block
 - Detector: ruff `S608`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# noqa: S608  # QRY-5[<case>]: <reason>`; allowed cases: `bind-placeholder`: only generated bind-parameter names or positions ($N, :key_N), generated CTE names or int indexes are interpolated; the values themselves bind; `fixed-identifier`: table or column identifiers come from a closed in-code allowlist (literal tuples, a fixed map, ORM column or model field names) or are checked against one (or by require_sql_identifiers / quote_identifier) before interpolation; `literal-fragment`: the interpolated text is a SQL literal chosen or joined in the same function (by a bool or None check, a fixed local list of clauses or a fixed local map); every runtime value binds as a parameter; `module-constant`: only module- or class-level constants are interpolated, and each is built from literals or a fixed in-code set of values (status lists, column lists, SQL fragments); no argument or row value reaches the text; `not-sql`: the formatted string is not SQL (prompt or schema text that happens to contain SQL keywords); `sql-builder`: the interpolated text comes from an in-code SQL builder: a helper that returns fixed SQL for literal arguments (a table alias, a flag), or a private builder whose every caller passes literal SQL; runtime values bind as parameters. A waiver without an allowed case is debt (a violation).
 - Why: String-built SQL is an injection risk and defeats plan caching; bind parameters are neither.
 - Fix: Make every runtime value a bind parameter (text(...) with :name params). Interpolate identifiers only from a closed allowlist checked at the site. A site that is safe names its case: `# noqa: S608  # QRY-5[<case>]: <reason>`.
-- Good example in the tree: `framework/knowledge/vectordb/pgvector_db.py:135`
+- Good example in the tree: `agentflow_core/knowledge/vectordb/pgvector_db.py:135`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 def load(cursor, table: str, user_id: str):
@@ -5418,7 +5418,7 @@ def load(cursor, table: str, user_id: str):
     cursor.execute("SELECT * FROM t WHERE id = %s" % user_id)  # noqa: S608
 ```
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 _COLUMNS = {"name": "name", "created": "created_at"}
@@ -5429,7 +5429,7 @@ def order(cursor, key: str):
     cursor.execute(f"SELECT id FROM agents ORDER BY {column}")  # noqa: S608  # QRY-5: column comes from the fixed _COLUMNS map
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 from sqlalchemy import text
@@ -5445,13 +5445,13 @@ async def load(session, user_id: str):
 
 - Mode: block
 - Detector: visitor in `rules/sec_5_principal_typing.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-5/principal-getattr:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
-- Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
-- Good example in the tree: `framework/execution/scoped_runtime.py:69`
+- Fix: Type it as agentflow_core.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
+- Good example in the tree: `agentflow_core/execution/scoped_runtime.py:69`
 
-Violation (`framework/execution/example.py`):
+Violation (`agentflow_core/execution/example.py`):
 
 ```python
 def is_runtime(principal) -> bool:
@@ -5466,10 +5466,10 @@ def scope_of(ctx) -> object:
     return getattr(ctx.auth, "runtime_scope_path", ())
 ```
 
-Compliant (`framework/execution/example.py`):
+Compliant (`agentflow_core/execution/example.py`):
 
 ```python
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 def is_runtime(principal: AuthenticatedPrincipal | None) -> bool:
@@ -5491,13 +5491,13 @@ def role_of(executable: object) -> object:
 
 - Mode: block
 - Detector: visitor in `rules/sec_5_principal_typing.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-5/principal-any:<case>]: <reason>` on the line or the comment line above; allowed cases: `extension-api`: a field of the public extension API (docs/extending.md), retyped only with an API change. A waiver without an allowed case is debt (a violation).
 - Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
-- Fix: Type it as framework.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
-- Good example in the tree: `framework/execution/scoped_runtime.py:69`
+- Fix: Type it as agentflow_core.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
+- Good example in the tree: `agentflow_core/execution/scoped_runtime.py:69`
 
-Violation (`framework/services/example.py`):
+Violation (`agentflow_core/services/example.py`):
 
 ```python
 from typing import Any, Optional
@@ -5519,12 +5519,12 @@ class Context:
     current_user: "Any | None" = None
 ```
 
-Compliant (`framework/services/example.py`):
+Compliant (`agentflow_core/services/example.py`):
 
 ```python
 from typing import Any
 
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 def merge(settings: dict[str, Any], principal: AuthenticatedPrincipal | None) -> dict[str, Any]:
@@ -5545,13 +5545,13 @@ class Context:
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_sandbox_stdio.py`
-- Scope: framework/tools/sandbox/**, tools/data/**
+- Scope: agentflow_core/tools/sandbox/**, agentflow_core/bundled/tools/data/**
 - Waiver: `# allow[SEC-6/sandbox-stdio:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A worker runs untrusted code. Reading its stdout as the RPC channel lets console output break or forge calls, an unbounded read lets one tool exhaust host memory, and an undrained pipe blocks a valid result. tests/component/tools/test_sandbox_channel_contract.py pins the behaviour on SugarBun.
-- Fix: Start sandbox workers with the sugarbun binding (framework.tools.sandbox.sugarbun_pool for tools, framework.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns the worker's pipes, caps the result (max_stdout_bytes) and the captured console output (max_stderr_bytes), and kills the worker at its limits.
-- Good example in the tree: `framework/tools/sandbox/sugarbun_pool.py`
+- Fix: Start sandbox workers with the sugarbun binding (agentflow_core.tools.sandbox.sugarbun_pool for tools, agentflow_core.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns the worker's pipes, caps the result (max_stdout_bytes) and the captured console output (max_stderr_bytes), and kills the worker at its limits.
+- Good example in the tree: `agentflow_core/tools/sandbox/sugarbun_pool.py`
 
-Violation (`framework/tools/sandbox/example_worker.py`):
+Violation (`agentflow_core/tools/sandbox/example_worker.py`):
 
 ```python
 import json
@@ -5576,10 +5576,10 @@ def chunk(fd):
     return os.read(fd, 65536)
 ```
 
-Compliant (`framework/tools/sandbox/example_worker.py`):
+Compliant (`agentflow_core/tools/sandbox/example_worker.py`):
 
 ```python
-from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
+from agentflow_core.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
 async def call(bundle, export_name, args):
@@ -5594,13 +5594,13 @@ async def call(bundle, export_name, args):
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-6/unbounded-pipe-read:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: A tool that prints without newlines, or a child that streams forever, fills an unbounded buffer and runs the replica out of memory.
 - Fix: Read the pipe in bounded chunks (`await proc.stdout.read(MAX_BYTES)` or a loop that stops at a byte cap) and drain the other pipe concurrently so the child cannot block. Read `cap + 1` bytes so you can tell an over-size stream from one that fits, and fail or truncate when the cap is hit.
-- Good example in the tree: `framework/knowledge/parser_worker.py:374`
+- Good example in the tree: `agentflow_core/knowledge/parser_worker.py:374`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 async def run(proc):
@@ -5609,7 +5609,7 @@ async def run(proc):
     return out, stdout, stderr
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 MAX_BYTES = 1_000_000
@@ -5627,13 +5627,13 @@ async def run(proc, response):
 
 - Mode: block
 - Detector: visitor in `rules/sec_6_untrusted_data.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[SEC-6/unsanitised-path-join:<case>]: <reason>` on the line or the comment line above; allowed cases: `code-owned-name`: the file name is a literal or constant chosen in this repo, never a request, upload, tool argument or remote listing. A waiver without an allowed case is debt (a violation).
 - Why: A file name such as `../../etc/cron.d/x` joined into a temp or storage path writes outside the intended directory. The check belongs where the path is built, not in every caller.
-- Fix: Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` (framework/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. Never rely on callers to have cleaned the name.
-- Good example in the tree: `framework/knowledge/upload_staging.py:100`
+- Fix: Build the path inside the function that writes it with `resolve_path_under_root(root, ...)` (agentflow_core/knowledge/upload_staging.py), which resolves the path and rejects anything that escapes the root. Never rely on callers to have cleaned the name.
+- Good example in the tree: `agentflow_core/knowledge/upload_staging.py:100`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
@@ -5646,7 +5646,7 @@ def stage(temp_dir, file_id, cleaned_filename, upload):
     return a, b
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
 import os
@@ -5663,16 +5663,16 @@ def stage(temp_dir, file_id, filename, upload):
 
 <a id="strm_1_streaming_response"></a>
 
-## STRM-1/streaming-response: StreamingResponse built outside framework/streaming/response.py
+## STRM-1/streaming-response: StreamingResponse built outside agentflow_core/streaming/response.py
 
 - Mode: block
 - Detector: visitor in `rules/strm_1_streaming_response.py`
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, framework/streaming/response.py
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**, agentflow_core/streaming/response.py
 - Waiver: `# allow[STRM-1/streaming-response:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
-- Fix: Return `create_sse_response(...)` from framework.streaming.response: it holds the SSE slot lease, sets the headers and picks an explicit disconnect mode.
-- Good example in the tree: `framework/streaming/response.py:92`
+- Fix: Return `create_sse_response(...)` from agentflow_core.streaming.response: it holds the SSE slot lease, sets the headers and picks an explicit disconnect mode.
+- Good example in the tree: `agentflow_core/streaming/response.py:92`
 
-Violation (`framework/rules_fixture.py`):
+Violation (`agentflow_core/rules_fixture.py`):
 
 ```python
 from fastapi.responses import StreamingResponse
@@ -5682,10 +5682,10 @@ def stream(events):
     return StreamingResponse(events, media_type="text/event-stream")
 ```
 
-Compliant (`framework/rules_fixture.py`):
+Compliant (`agentflow_core/rules_fixture.py`):
 
 ```python
-from framework.streaming.response import create_sse_response
+from agentflow_core.streaming.response import create_sse_response
 
 
 def stream(events, lease):
@@ -5722,7 +5722,7 @@ import os
 
 import pytest
 
-from config import settings
+from agentflow_core.config import settings
 
 
 @pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="needs a key")
@@ -5806,7 +5806,7 @@ def test_known_failure() -> None:
 
 <a id="test_3_litellm_internals"></a>
 
-## TEST-3/litellm-internals: test patch target inside framework.llm.litellm_service
+## TEST-3/litellm-internals: test patch target inside agentflow_core.llm.litellm_service
 
 - Mode: block
 - Detector: visitor in `rules/test_3_litellm_internals.py`
@@ -5820,11 +5820,11 @@ Violation (`tests/unit/framework/llm/test_example.py`):
 ```python
 from unittest.mock import patch
 
-from framework.llm import litellm_service
+from agentflow_core.llm import litellm_service
 
 
 def test_reaches_into_litellm_service(monkeypatch):
-    with patch("framework.llm.litellm_service.acompletion"):
+    with patch("agentflow_core.llm.litellm_service.acompletion"):
         pass
     monkeypatch.setattr(litellm_service, "acompletion", None)
 ```
@@ -5836,7 +5836,7 @@ from unittest.mock import patch
 
 
 def test_fakes_the_transport():
-    with patch("framework.llm.http_client.build_client"):
+    with patch("agentflow_core.llm.http_client.build_client"):
         pass
 ```
 
@@ -5857,13 +5857,13 @@ Violation (`tests/unit/framework/test_example.py`):
 ```python
 from unittest.mock import patch
 
-from framework.agents import executable
+from agentflow_core.agents import executable
 
 
 def test_private_string_target(monkeypatch):
-    with patch("framework.agents.executable._persist"):
+    with patch("agentflow_core.agents.executable._persist"):
         pass
-    monkeypatch.setattr("framework.agents.executable._persist", None)
+    monkeypatch.setattr("agentflow_core.agents.executable._persist", None)
 
 
 def test_private_object_target(monkeypatch):
@@ -5877,7 +5877,7 @@ Compliant (`tests/unit/framework/test_example.py`):
 ```python
 from unittest.mock import patch
 
-from framework.agents import executable
+from agentflow_core.agents import executable
 
 
 class _LocalFake:
@@ -5885,7 +5885,7 @@ class _LocalFake:
 
 
 def test_public_and_non_production_targets(monkeypatch):
-    with patch("framework.agents.executable.persist"):
+    with patch("agentflow_core.agents.executable.persist"):
         pass
     with patch("tests.helpers._fake_clock"):
         pass
@@ -5996,11 +5996,11 @@ async def test_out_of_scope():
 
 - Mode: external
 - Detector: CI job `typecheck`: `bash -c 'uv run pyright --outputjson > "${TMPDIR:-/tmp}/agentflow-pyright.json"; uv run python scripts/check_pyright_baseline.py "${TMPDIR:-/tmp}/agentflow-pyright.json" && uv run pyright --project pyright-contracts.json'` (state: `verification/pyright_warning_baseline.json`)
-- Scope: agentflow_core/**, agents/**, app/**, artifacts/**, config/**, connection_providers/**, content_packs/**, framework/**, tools/**, main.py; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: none
 - Why: Types are the cheapest contract the code has. New warnings in old files and errors anywhere are how None-handling and shape bugs reach production.
 - Fix: Fix the diagnostic: annotate, narrow or cast at the boundary. A `type: ignore` names its rule (`# pyright: ignore[reportX]`). The warning baseline only shrinks; never add to it by hand.
-- Good example in the tree: `framework/attachments/markdown_render.py`
+- Good example in the tree: `agentflow_core/attachments/markdown_render.py`
 
 <a id="type_2_dict_any"></a>
 
@@ -6008,13 +6008,13 @@ async def test_out_of_scope():
 
 - Mode: block
 - Detector: visitor in `rules/type_2_dict_any.py`
-- Scope: framework/database/**, framework/services/**, app/endpoints/**; excluding agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
+- Scope: agentflow_core/database/**, agentflow_core/services/**, agentflow_core/app/endpoints/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
 - Waiver: `# allow[TYPE-2/dict-any:<case>]: <reason>` on the line or the comment line above; no allowed cases: every waiver is debt. A waiver without an allowed case is debt (a violation).
 - Why: With `dict[str, Any]` a renamed or misspelt key still type-checks and turns into a `None` (or a dropped field) at runtime, on exactly the data paths where that loses data.
-- Fix: Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as framework/goals/models.py:19 declares) for genuinely open JSON such as a stored payload or provider metadata. Private helpers (`_name`) are not counted, but prefer the same types there.
-- Good example in the tree: `framework/database/tenant_catalog.py:91`
+- Fix: Give the shape a name: a Pydantic model or `TypedDict` for a known shape, a domain dataclass for a row, or a `JsonObject` alias (`Annotated[dict[str, Any], Field(strict=True)]`, as agentflow_core/goals/models.py:19 declares) for genuinely open JSON such as a stored payload or provider metadata. Private helpers (`_name`) are not counted, but prefer the same types there.
+- Good example in the tree: `agentflow_core/database/tenant_catalog.py:91`
 
-Violation (`framework/services/example_service.py`):
+Violation (`agentflow_core/services/example_service.py`):
 
 ```python
 from collections.abc import Callable
@@ -6056,7 +6056,7 @@ class ExampleService:
         return None
 ```
 
-Compliant (`framework/services/example_service.py`):
+Compliant (`agentflow_core/services/example_service.py`):
 
 ```python
 from typing import Annotated, Any, TypeAlias
@@ -6103,7 +6103,7 @@ def local_variable() -> None:
     del values
 ```
 
-Compliant (`framework/utils/example.py`):
+Compliant (`agentflow_core/utils/example.py`):
 
 ```python
 from typing import Any

@@ -7,18 +7,18 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
-from framework.connections.workspace_keys import IntegrationStatus, integration_statuses, list_integration_statuses
-from framework.context.tool_context import ensure_request_cache, get_auth_principal, get_effective_user_subject
-from framework.database.connection import get_current_tenant, get_database, tenant_context
-from framework.evals import dispatcher
-from framework.evals.context import active_eval_tool_catalog
-from framework.exceptions import ToolError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations import custom_api_catalog
-from framework.integrations.availability_cache import resolve_request_cached_integration_availability
-from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.dependency_metadata import (
+from agentflow_core.config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from agentflow_core.connections.workspace_keys import IntegrationStatus, integration_statuses, list_integration_statuses
+from agentflow_core.context.tool_context import ensure_request_cache, get_auth_principal, get_effective_user_subject
+from agentflow_core.database.connection import get_current_tenant, get_database, tenant_context
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.context import active_eval_tool_catalog
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations import custom_api_catalog
+from agentflow_core.integrations.availability_cache import resolve_request_cached_integration_availability
+from agentflow_core.integrations.custom_api_identity import is_custom_api_reference
+from agentflow_core.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     IntegrationDependencySource,
     ToolIntegrationAvailability,
@@ -27,17 +27,17 @@ from framework.integrations.dependency_metadata import (
     catalog_visible_integration_dependencies,
     normalize_tool_integration_dependencies,
 )
-from framework.integrations.slack_availability import resolve_slack_availability_snapshot
-from framework.integrations.tool_dependencies import (
+from agentflow_core.integrations.slack_availability import resolve_slack_availability_snapshot
+from agentflow_core.integrations.tool_dependencies import (
     IntegrationDependencyMode,
     IntegrationToolDependency,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
-from framework.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.db_session import session_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS, integration_providers_for_capability
+from agentflow_core.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.db_session import session_scope
 
 
 async def resolve_slack_dependency_availability(
@@ -54,8 +54,8 @@ async def resolve_slack_dependency_availability(
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
-    from framework.integrations.slack_availability import SlackIntegrationAvailabilitySnapshot
+    from agentflow_core.integrations.custom_api_catalog import CustomApiIntegrationRecord
+    from agentflow_core.integrations.slack_availability import SlackIntegrationAvailabilitySnapshot
 
 
 class _NamedTool(Protocol):

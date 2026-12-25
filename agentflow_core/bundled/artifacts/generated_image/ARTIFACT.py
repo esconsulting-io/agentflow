@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 class GeneratedImageContent(BaseModel):

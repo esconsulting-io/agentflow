@@ -29,92 +29,95 @@ from pydantic import (
     model_validator,
 )
 
-from app.api_errors import ApiError, api_error_responses
-from app.artifacts.custom_artifact_service import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
+from agentflow_core.agents.new_agent_template import new_agent_default_artifact_type_ids
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.artifacts.custom_artifact_service import (
     CustomArtifactDraftAuthoringDetailsError,
     CustomArtifactDraftInvalidError,
     CustomArtifactDraftNotFoundError,
     finalize_custom_artifact_draft,
 )
-from app.authorization import authorize, resource_author, resource_writer
-from app.conversation_access import require_conversation_access
-from app.endpoints.agent_assignment_routes import (
+from agentflow_core.app.authorization import authorize, resource_author, resource_writer
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentIds,
     agent_assignment_router,
     allow_assignment_read,
 )
-from app.endpoints.catalog_scope import (
+from agentflow_core.app.endpoints.catalog_scope import (
     cached_catalog_scope_selection,
     catalog_write_error_boundary,
     get_catalog_principal,
 )
-from app.endpoints.control_plane_permissions import has_artifact_scope_for_machine
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.control_plane_permissions import has_artifact_scope_for_machine
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
+from agentflow_core.app.endpoints.shared import (
     REQUEST_ID_LIST_MAX_ITEMS,
     invalidate_agent_resource_runtime_cache,
     invalidate_tenant_runtime_caches,
 )
-from app.middleware.auth import get_current_user
-from app.scope_headers import selected_scope_headers_present
-from framework.agent_catalog.access import visible_agent_associations
-from framework.agent_tool_requirements import RequiredResourceError, read_skill_dependency_graph
-from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
-from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
-from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
-from framework.artifacts.custom_renderer import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.scope_headers import selected_scope_headers_present
+from agentflow_core.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
+from agentflow_core.artifacts.action_metadata import resolve_artifact_action_surface
+from agentflow_core.artifacts.artifact_review_markers import artifact_review_marker_projection
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from agentflow_core.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
+from agentflow_core.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
 )
-from framework.artifacts.defaults import (
+from agentflow_core.artifacts.defaults import (
     get_artifact_runtime_config,
     is_llm_authored_artifact_type,
 )
-from framework.artifacts.history import ArtifactTypeRevisionConflict
-from framework.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
-from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.catalog_exposure import is_artifact_exposed_in_catalog
-from framework.catalog_scope_policy import (
+from agentflow_core.artifacts.history import ArtifactTypeRevisionConflict
+from agentflow_core.artifacts.specs import MAX_ARTIFACT_SPEC_BODY_CHARS, artifact_spec_body_problem
+from agentflow_core.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog
+from agentflow_core.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
     selected_catalog_scope,
 )
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import AgentRef, ArtifactReviewMarkerProjection
-from framework.database.catalog_assignment_reads import lock_artifact_type_row
-from framework.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import (
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import AgentRef, ArtifactReviewMarkerProjection
+from agentflow_core.database.catalog_assignment_reads import lock_artifact_type_row
+from agentflow_core.database.catalog_locks import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_streams_changed
+from agentflow_core.database.errors import AgentsNotFoundError, ConstraintViolation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import (
     bound_scope_partition,
     current_runtime_scope_partition,
     selected_scope_partition,
 )
-from framework.icons.contracts import IconSelection
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.catalog_scope import catalog_owner_path
-from framework.plugins.contracts import ScopeRef
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.runtime_resources.dependencies import ResourceGraph, required_resource_names
-from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
-from framework.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.catalog_scope import catalog_owner_path
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.runtime_resources.dependencies import ResourceGraph, required_resource_names
+from agentflow_core.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
+from agentflow_core.tool_catalog import ARTIFACT_LOADER_TOOL_NAME
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 router = APIRouter(
     tags=["artifact-types"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]

@@ -12,15 +12,15 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import artifact_type_versions as versions, artifact_types as types, artifacts
-from app.middleware.auth import get_current_principal
-from framework.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
-from framework.artifacts.history import artifact_definition_document
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import current_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import artifact_type_versions as versions, artifact_types as types, artifacts
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition, validate_custom_artifact_runtime_data
+from agentflow_core.artifacts.history import artifact_definition_document
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

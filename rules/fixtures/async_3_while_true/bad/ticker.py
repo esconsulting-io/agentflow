@@ -1,4 +1,4 @@
-# path: framework/tools/example_ticker.py
+# path: agentflow_core/tools/example_ticker.py
 import asyncio
 
 

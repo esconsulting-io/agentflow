@@ -10,14 +10,14 @@ from enum import IntEnum
 import time
 from typing import Any, Protocol
 
-from config.settings import settings
-from framework.context.tool_context import service_principal_context
-from framework.database.connection import require_resolved_tenant_name, tenant_context
-from framework.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.json_types import JsonObject
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import service_principal_context
+from agentflow_core.database.connection import require_resolved_tenant_name, tenant_context
+from agentflow_core.models.approval_models import ApprovalRequest, ApprovalResponse, ApprovalStatus
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 

@@ -14,33 +14,33 @@ import sqlalchemy as sa
 from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from config.settings import DEFAULT_EMBEDDING_MODEL, local_development_features_enabled
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.database.connection import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL, local_development_features_enabled
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     tenant_context,
 )
-from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
-from framework.llm.billing.bedrock_billing_dimensions import (
+from agentflow_core.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
+from agentflow_core.llm.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
 )
-from framework.llm.billing.code_pricing import code_catalog_rate_card
-from framework.llm.billing.model_spec_pricing import published_catalog_rate_card
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+from agentflow_core.llm.billing.model_spec_pricing import published_catalog_rate_card
+from agentflow_core.llm.billing.provider_rate_cards import (
     ProviderPricingAuthorization,
     ProviderRateCard,
     ProviderRateCardPricingError,
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
 )
-from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
-from framework.llm.council_models import validate_council_models
-from framework.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import (
+from agentflow_core.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
+from agentflow_core.llm.council_models import validate_council_models
+from agentflow_core.llm.embedding_dimensions import EmbeddingDimensionError, storage_dimension_for_model
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import (
     get_decision_model_ids,
     get_image_generation_model_ids,
     get_known_model_ids,
@@ -57,32 +57,32 @@ from framework.llm.model_registry import (
     supports_tools,
     supports_vision,
 )
-from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.provider_model_access import (
+from agentflow_core.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from agentflow_core.llm.provider_model_access import (
     ProviderModelAccess,
     is_provider_model_access_probe_supported,
     provider_entitlement_reason,
 )
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_PROVIDER_ID,
     BedrockModelDiscovery,
 )
-from framework.llm.providers.bedrock_identity import (
+from agentflow_core.llm.providers.bedrock_identity import (
     platform_aws_credentials_available,
 )
-from framework.llm.providers.secrets_manager import (
+from agentflow_core.llm.providers.secrets_manager import (
     SecretsManagerService,
     resolve_platform_provider_api_key,
 )
-from framework.llm.tenant_credential_encryption import TenantCredentialEncryptionMixin
-from framework.llm.tenant_default_models import (
+from agentflow_core.llm.tenant_credential_encryption import TenantCredentialEncryptionMixin
+from agentflow_core.llm.tenant_default_models import (
     _TENANT_CONFIG_SINGLETON_ID,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.security.fingerprints import credential_fingerprint
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy, TenantModelPolicyError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-import framework.batch.goal_continuation_jobs as continuation_jobs
-from framework.context.tool_context import current_auth_principal
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
+import agentflow_core.batch.goal_continuation_jobs as continuation_jobs
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.asyncio]

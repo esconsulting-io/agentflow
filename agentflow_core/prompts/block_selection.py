@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TypeVar
 
-from framework.catalog_scope_policy import catalog_owner_reader
-from framework.database.base import PromptBlockDefinition
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import prompt_block_registry
+from agentflow_core.catalog_scope_policy import catalog_owner_reader
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import prompt_block_registry
 
 logger = get_logger()
 

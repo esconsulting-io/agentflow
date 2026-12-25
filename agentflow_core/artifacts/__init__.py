@@ -4,30 +4,30 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from framework.artifacts.action_specs import (
+    from agentflow_core.artifacts.action_specs import (
         ContentEditAction as ContentEditAction,
         EventAction as EventAction,
         StateAction as StateAction,
         ToolAction as ToolAction,
     )
-    from framework.artifacts.catalog import (
+    from agentflow_core.artifacts.catalog import (
         Artifact as Artifact,
         derive_status as derive_status,
         get_artifact as get_artifact,
         list_artifacts as list_artifacts,
     )
-    from framework.artifacts.defaults import (
+    from agentflow_core.artifacts.defaults import (
         ArtifactBackendActionRoute as ArtifactBackendActionRoute,
         ArtifactViewDefinition as ArtifactViewDefinition,
         EditableContentView as EditableContentView,
         ProgressPhrase as ProgressPhrase,
         is_llm_authored_artifact_type as is_llm_authored_artifact_type,
     )
-    from framework.artifacts.preview import (
+    from agentflow_core.artifacts.preview import (
         compute_artifact_preview as compute_artifact_preview,
         validate_preview as validate_preview,
     )
-    from framework.artifacts.specs import (
+    from agentflow_core.artifacts.specs import (
         ArtifactStateValidationError as ArtifactStateValidationError,
         artifact as artifact,
         get_artifact_tool_action_config as get_artifact_tool_action_config,
@@ -50,7 +50,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "StateAction",
             "ToolAction",
         ],
-        "framework.artifacts.action_specs",
+        "agentflow_core.artifacts.action_specs",
     ),
     **dict.fromkeys(
         [
@@ -59,7 +59,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "get_artifact",
             "list_artifacts",
         ],
-        "framework.artifacts.catalog",
+        "agentflow_core.artifacts.catalog",
     ),
     **dict.fromkeys(
         [
@@ -69,14 +69,14 @@ _EXPORT_MODULES: dict[str, str] = {
             "ProgressPhrase",
             "is_llm_authored_artifact_type",
         ],
-        "framework.artifacts.defaults",
+        "agentflow_core.artifacts.defaults",
     ),
     **dict.fromkeys(
         [
             "compute_artifact_preview",
             "validate_preview",
         ],
-        "framework.artifacts.preview",
+        "agentflow_core.artifacts.preview",
     ),
     **dict.fromkeys(
         [
@@ -91,7 +91,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "normalize_artifact_content",
             "normalize_artifact_state",
         ],
-        "framework.artifacts.specs",
+        "agentflow_core.artifacts.specs",
     ),
 }
 

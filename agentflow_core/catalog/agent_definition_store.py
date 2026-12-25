@@ -11,29 +11,29 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.agent_execution import DEFAULT_MAX_TURNS
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.catalog.agent_mapping import agent_model_to_config
-from framework.database import row_mapping
-from framework.database._postgresql_helpers import _validate_agent_name
-from framework.database.agent_definition_history import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.catalog.agent_mapping import agent_model_to_config
+from agentflow_core.config.agent_execution import DEFAULT_MAX_TURNS
+from agentflow_core.database import row_mapping
+from agentflow_core.database._postgresql_helpers import _validate_agent_name
+from agentflow_core.database.agent_definition_history import (
     agent_definition_document,
     retain_agent_definition_change,
 )
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.migration_models import Agent
-from framework.llm.tenant_resolver import tenant_model_resolver
-from framework.models.agent_models import (
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver
+from agentflow_core.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,
     AgentConfig,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import is_reserved_usage_agent_name
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import is_reserved_usage_agent_name
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

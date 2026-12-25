@@ -23,72 +23,72 @@ import uuid
 
 from sqlalchemy import CursorResult, Row, text
 
-from config.agent_identity import is_main_agent_name
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent as SubAgentBase
-from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
-from framework.bootstrap.agent_control_defaults import converge_agent_control_approvals
-from framework.bootstrap.composition import composed_agent_relationships, validate_composition
-from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.budget.contributed_context import snapshot_budget_policy_defaults
-from framework.budget.policy_initialization import initialize_budget_policies_in_session
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_mapping import tenant_configurable_llm_from_metadata
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.connections.workspace_keys import converge_platform_api_keys
-from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_current_tenant
-from framework.database.prompt_store import PromptStore
-from framework.execution_contract import ExecutionType
-from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.loader import load_configured_extensions
-from framework.first_party.brand import brand_profile_service
-from framework.first_party.brand.brand_profile_service import validate_brand_rendering
-from framework.first_party.brand.rendering import render_brand_skill
-from framework.guardrails.catalog import default_guardrail_model
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.definition import GuardrailDefinition
-from framework.guardrails.definitions import load_guardrail_definitions
-from framework.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog
-from framework.llm.llm_config import (
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent as SubAgentBase
+from agentflow_core.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
+from agentflow_core.bootstrap.agent_control_defaults import converge_agent_control_approvals
+from agentflow_core.bootstrap.composition import composed_agent_relationships, validate_composition
+from agentflow_core.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.budget.contributed_context import snapshot_budget_policy_defaults
+from agentflow_core.budget.policy_initialization import initialize_budget_policies_in_session
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_mapping import tenant_configurable_llm_from_metadata
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config.agent_identity import is_main_agent_name
+from agentflow_core.connections.workspace_keys import converge_platform_api_keys
+from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.first_party.brand import brand_profile_service
+from agentflow_core.first_party.brand.brand_profile_service import validate_brand_rendering
+from agentflow_core.first_party.brand.rendering import render_brand_skill
+from agentflow_core.guardrails.catalog import default_guardrail_model
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.definition import GuardrailDefinition
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog
+from agentflow_core.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
     build_llm_config,
 )
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import (
     configured_llm_reasoning,
     resolve_reasoning,
 )
-from framework.memory.reembed_job import queue_memory_reembed_if_needed
-from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
-from framework.prompts.prompt_config_service import invalidate_prompt_block_caches
-from framework.security.redaction import exception_log_data
-from framework.settings.tenant_config_store import get_persisted_brand_assets
-from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service, install_model_resolution
-from framework.tools.discovery import import_tool_modules
-from framework.utils.db_session import session_scope
-from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.utils.scheduled_job_time import calculate_next_run
-from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
+from agentflow_core.memory.reembed_job import queue_memory_reembed_if_needed
+from agentflow_core.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
+from agentflow_core.prompts.prompt_config_service import invalidate_prompt_block_caches
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings.tenant_config_store import get_persisted_brand_assets
+from agentflow_core.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service, install_model_resolution
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.utils.scheduled_job_time import calculate_next_run
+from agentflow_core.workers.scheduled_job_catalog import get_scheduled_job_specs
 
 install_model_resolution()
 
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockData, PromptBlockDefinition
-    from framework.database.postgresql import PostgreSQLSessionPool
-    from framework.database.prompt_store import PromptSnapshotSeed
+    from agentflow_core.database.base import PromptBlockData, PromptBlockDefinition
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.prompt_store import PromptSnapshotSeed
 
 
 @dataclass

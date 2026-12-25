@@ -21,14 +21,14 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.database.connection import get_database
-from framework.database.prompt_store import PromptStore
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.prompts.db_blocks import load_db_prompt_blocks
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.prompts.db_blocks import load_db_prompt_blocks
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]
 

@@ -3,8 +3,8 @@
 from datetime import datetime, timezone
 import math
 
-from framework.knowledge.document import Document
-from framework.knowledge.utils import parse_chunk_timestamp
+from agentflow_core.knowledge.document import Document
+from agentflow_core.knowledge.utils import parse_chunk_timestamp
 
 
 def apply_freshness_boost(

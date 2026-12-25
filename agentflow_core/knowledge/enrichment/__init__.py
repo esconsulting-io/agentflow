@@ -30,13 +30,13 @@ Quick Start:
     >>> print(result["metadata"])  # {"category": "Sales", "sentiment": "positive"}
 """
 
-from framework.knowledge.enrichment.models import (
+from agentflow_core.knowledge.enrichment.models import (
     CategoryMode,
     EnrichmentField,
     EnrichmentSchema,
     EnrichmentType,
 )
-from framework.knowledge.enrichment.processor import EnrichmentProcessor
+from agentflow_core.knowledge.enrichment.processor import EnrichmentProcessor
 
 __all__ = [
     "EnrichmentType",

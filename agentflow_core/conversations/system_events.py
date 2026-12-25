@@ -17,19 +17,19 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError
 
-from framework import conversation_part_store
-from framework.database import conversation_part_queries
-from framework.database._sqlstate import is_conversation_part_seq_collision
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_database
-from framework.models.system_events import (
+from agentflow_core import conversation_part_store
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database._sqlstate import is_conversation_part_seq_collision
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.system_events import (
     BuiltSystemEvent,
     SystemEventInternalAction,
     SystemEventKind,
     build_system_event,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

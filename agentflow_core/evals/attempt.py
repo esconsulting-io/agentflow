@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 import sys
 
-from framework.evals.context import (
+from agentflow_core.evals.context import (
     EvalEnvironmentAttemptBinding,
     active_eval_attempt,
     active_eval_environment,
@@ -15,8 +15,8 @@ from framework.evals.context import (
     evaluation_prompt_active,
     verified_metadata_egress_binding,
 )
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import (
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,

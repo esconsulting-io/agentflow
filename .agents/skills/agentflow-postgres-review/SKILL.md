@@ -28,7 +28,7 @@ uv run python -m scripts.alembic_cli heads
 
 ## Async SQLAlchemy Review
 
-- Use `framework/database/connection.py` session acquisition and tenant context helpers. Do not create ad-hoc engines or sessions.
+- Use `agentflow_core/database/connection.py` session acquisition and tenant context helpers. Do not create ad-hoc engines or sessions.
 - Do not share one `AsyncSession` across concurrent tasks. Give concurrent work separate sessions or serialize access.
 - Avoid implicit lazy loads under asyncio. Load relationships explicitly with query options such as `selectinload()` or explicit refreshes.
 - Keep transaction boundaries clear. Avoid nested transaction helpers that can trigger "transaction already begun" failures.

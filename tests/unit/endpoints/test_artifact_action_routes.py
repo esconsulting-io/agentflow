@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from app.endpoints import artifacts
-from app.endpoints.artifact_action_routes import ARTIFACT_ACTION_ROUTES
-from framework.artifacts.action_metadata import backend_action_route_metadata_for
+from agentflow_core.app.endpoints import artifacts
+from agentflow_core.app.endpoints.artifact_action_routes import ARTIFACT_ACTION_ROUTES
+from agentflow_core.artifacts.action_metadata import backend_action_route_metadata_for
 
 
 def test_artifact_action_route_registry_declares_specialized_action_families():

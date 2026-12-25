@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.budget import funder_runtime as runtime
-from framework.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget import funder_runtime as runtime
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
 
 
 @pytest.fixture

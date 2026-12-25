@@ -9,11 +9,11 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
-from framework.budget.funder_reconciliation import reconcile_due_funders
-from framework.budget.user_reconciliation import read_user_exposure_rows
-from framework.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_delivery import deliver_funder_events, fence_from_row
+from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
+from agentflow_core.budget.user_reconciliation import read_user_exposure_rows
+from agentflow_core.plugins.budget_principals import BOT_PRINCIPAL_SQL_PATTERNS
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import recovery_stack

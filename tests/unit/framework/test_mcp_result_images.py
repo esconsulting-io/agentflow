@@ -6,10 +6,10 @@ import json
 
 from PIL import Image
 
-from framework.file_views import MAX_TURN_IMAGES, ViewedFile, append_view_images
-from framework.mcp_result_view import mcp_result_images
-from framework.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.file_views import MAX_TURN_IMAGES, ViewedFile, append_view_images
+from agentflow_core.mcp_result_view import mcp_result_images
+from agentflow_core.model_requests.message_metadata import TOOL_IMAGE_BLOCKS_KEY
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 
 
 def _result(count=1):
@@ -86,7 +86,7 @@ async def test_native_mcp_and_explicit_file_view_share_sixteen_image_budget(monk
         assert selection.source == source
         return ViewedFile(kind="image", checksum=sha, page_count=1, image_url=f"data:image/png;base64,{data}")
 
-    monkeypatch.setattr("framework.file_views.require_selected_view", load_image)
+    monkeypatch.setattr("agentflow_core.file_views.require_selected_view", load_image)
     messages = [view_request, view_response, _message(result)]
     projected = await append_view_images(messages, model="openai/gpt-5.4-mini", conversation_id=None)
     parts = projected[-1]["content"]

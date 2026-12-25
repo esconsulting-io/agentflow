@@ -2,22 +2,22 @@ import asyncio
 
 import pytest
 
-from framework.chat_runs.question_manager import QuestionManager
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.models.approval_models import (
+from agentflow_core.chat_runs.question_manager import QuestionManager
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
 )
-from framework.models.question_models import (
+from agentflow_core.models.question_models import (
     QuestionItem,
     QuestionOption,
     QuestionPermissionError,
     QuestionRequest,
     QuestionResponse,
 )
-from framework.tools.approval_manager import ApprovalManager
+from agentflow_core.tools.approval_manager import ApprovalManager
 
 
 @pytest.fixture(autouse=True)

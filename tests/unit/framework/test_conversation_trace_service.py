@@ -5,10 +5,10 @@ from uuid import UUID
 
 import pytest
 
-from app.conversations import conversation_trace_service
-from framework.database.base import ConversationPartData
-from framework.request_snapshots.llm_request_snapshot_service import RequestSnapshotMetadata
-from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
+from agentflow_core.app.conversations import conversation_trace_service
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.request_snapshots.llm_request_snapshot_service import RequestSnapshotMetadata
+from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
 
 pytestmark = pytest.mark.asyncio
 

@@ -1,11 +1,11 @@
 """Export authored HTML through the bounded native-document worker."""
 
-from framework.document_parsing.native_parser import (
+from agentflow_core.document_parsing.native_parser import (
     MAX_HTML_PDF_INPUT_BYTES,
     NativeDocumentParseError,
     run_native_binary_job,
 )
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 
 async def html_to_pdf(html: str) -> bytes:

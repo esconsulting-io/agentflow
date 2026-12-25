@@ -12,17 +12,17 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from framework.llm._prompt_cache import (
+from agentflow_core.llm._prompt_cache import (
     _apply_anthropic_tool_cache,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import (
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.litellm_service import (
     LiteLLMService,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.usage_helpers import extract_cache_tokens
-from framework.models.executable import ExecutionContext
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.usage_helpers import extract_cache_tokens
+from agentflow_core.models.executable import ExecutionContext
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 
@@ -448,15 +448,15 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic(monkeypatch, 
     tools = [_openai_tool("alpha"), _openai_tool("beta"), _openai_tool("gamma")]
     context = ExecutionContext(call_id="call_int_test", conversation_id="conv_int_test")
     model = "anthropic/claude-sonnet-4-5-20250929"
-    monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", AsyncMock())
+    monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", AsyncMock())
     fake_tenant_llm.model = model
     fake_tenant_llm.credentials = ResolvedLiteLLMCredentials(params={"api_key": "test-key"})
     usage_recorder = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.llm.billing.usage_recording.record_llm_usage_event", usage_recorder)
+    monkeypatch.setattr("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", usage_recorder)
     legacy = AsyncMock(side_effect=AssertionError("Anthropic cache request reached LiteLLM"))
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", legacy)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", legacy)
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
         service = LiteLLMService()
         output = await service.create_chat_completion(
             messages=[{"role": "system", "content": "You are helpful."}, {"role": "user", "content": "ping"}],
@@ -513,8 +513,8 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit(fake_t
     )
 
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await svc.create_chat_completion(

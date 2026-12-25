@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from framework.artifacts.json_contract import canonical_json_bytes
+from agentflow_core.artifacts.json_contract import canonical_json_bytes
 
 
 class ViewTarget(BaseModel):

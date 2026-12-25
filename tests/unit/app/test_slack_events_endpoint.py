@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 import pytest
 
-from app.endpoints import slack_events
-from app.endpoints.slack_events import router
-from config.settings import settings
+from agentflow_core.app.endpoints import slack_events
+from agentflow_core.app.endpoints.slack_events import router
+from agentflow_core.config.settings import settings
 
 
 def _client() -> TestClient:

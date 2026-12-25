@@ -2,8 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from framework.approval_config import ApprovalTimeoutSeconds
-from framework.catalog.assignment import AssignmentSource, ToolAssignmentSource
+from agentflow_core.approval_config import ApprovalTimeoutSeconds
+from agentflow_core.catalog.assignment import AssignmentSource, ToolAssignmentSource
 
 
 class ToolAssignmentOverrides(BaseModel):

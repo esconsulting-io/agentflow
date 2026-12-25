@@ -9,8 +9,8 @@ from pydantic import ValidationError
 import pytest
 import tiktoken
 
-from framework.knowledge.base import Document
-from framework.knowledge.chunking import (
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.chunking import (
     ChunkingConfig,
     ChunkingOverrides,
     ChunkingStrategy,
@@ -19,7 +19,7 @@ from framework.knowledge.chunking import (
     RecursiveChunker,
     TokenAwareChunker,
 )
-from framework.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
 
 # Mark all tests in this module
 

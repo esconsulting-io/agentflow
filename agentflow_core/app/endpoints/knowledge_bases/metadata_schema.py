@@ -7,8 +7,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
-from app.schemas.knowledge_bases import SelectedKnowledgeBaseIds
-from framework.knowledge.metadata_filters import is_metadata_filter_field
+from agentflow_core.app.schemas.knowledge_bases import SelectedKnowledgeBaseIds
+from agentflow_core.knowledge.metadata_filters import is_metadata_filter_field
 
 MetadataScalar = str | StrictBool | StrictInt | StrictFloat
 

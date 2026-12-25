@@ -11,24 +11,24 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, authorize
-from app.endpoints import agents
-from framework.database.agent_definition_history import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize
+from agentflow_core.app.endpoints import agents
+from agentflow_core.database.agent_definition_history import (
     AGENT_DEFINITION_FIELDS,
     AGENT_NULLABLE_DEFINITION_FIELDS,
     AGENT_PRESENTATION_FIELDS,
 )
-from framework.database.connection import get_database
-from framework.database.definition_versions import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.definition_versions import (
     AuthoredAgent,
     get_authored_agent,
     list_definition_versions,
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]

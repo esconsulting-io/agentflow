@@ -25,21 +25,21 @@ import json
 import re
 from typing import Any
 
-from framework.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
-from framework.citations.source_slots import without_source_handles
-from framework.content_provenance import content_trust_label
-from framework.context.message_roles import normalize_role
-from framework.context.prompt_text import sanitize_assistant_artifacts
-from framework.conversations import history_rebuilder, recall
-from framework.database.base import (
+from agentflow_core.citations.egress import expand_owned_citation_messages, expand_visible_citation_parts
+from agentflow_core.citations.source_slots import without_source_handles
+from agentflow_core.content_provenance import content_trust_label
+from agentflow_core.context.message_roles import normalize_role
+from agentflow_core.context.prompt_text import sanitize_assistant_artifacts
+from agentflow_core.conversations import history_rebuilder, recall
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
     ConversationRecallMatch,
 )
-from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
-from framework.model_requests.message_seq import message_seq
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
+from agentflow_core.model_requests.message_seq import message_seq
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

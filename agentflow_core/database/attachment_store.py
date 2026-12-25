@@ -25,24 +25,24 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._postgresql_helpers import (
+from agentflow_core.database._postgresql_helpers import (
     _attachment_link_conflicts,
     _escape_like_pattern,
     _utc_position,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     AttachmentData,
 )
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import (
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.legacy_offset import with_legacy_offset
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     Attachment,
     Conversation,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 
@@ -58,7 +58,7 @@ def _attachment_not_held_by_draft() -> Any:
 
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,12 +9,12 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import TEAMS_THREAD_ORIGIN_TYPE, ConversationData
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation
-from framework.teams.events import TeamsChannelMessage
-from framework.utils.db_session import session_scope
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import TEAMS_THREAD_ORIGIN_TYPE, ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.teams.events import TeamsChannelMessage
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

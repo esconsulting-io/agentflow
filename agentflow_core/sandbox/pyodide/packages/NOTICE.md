@@ -1,7 +1,7 @@
 # Pyodide standard library and package wheels
 
 The Python standard library of Pyodide 314.0.7 and its builds of the packages that the Python analysis sandbox loads.
-`scripts/fetch_pyodide_assets.py` copies them into the Pyodide asset directory after checking each against its sha256
+`agentflow_core/scripts/fetch_pyodide_assets.py` copies them into the Pyodide asset directory after checking each against its sha256
 in `../assets.json`.
 
 **These archives are modified.** Each holds every file of the upstream original, unchanged, plus the compiled bytecode

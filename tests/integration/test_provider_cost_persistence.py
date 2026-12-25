@@ -19,17 +19,17 @@ from openai import AsyncOpenAI
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.provider_dispatch_attempt import (
     arm_provider_dispatch_attempt,
     cancel_provider_dispatch_attempt,
 )
-from framework.budget.providers import tenant_budget_context
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import get_database
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.exceptions import ToolError
-from framework.first_party.xai_tts_service import (
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.xai_tts_service import (
     XAI_TTS_METER,
     XAI_TTS_MODEL,
     XAI_TTS_OPERATION,
@@ -37,20 +37,20 @@ from framework.first_party.xai_tts_service import (
     XAITTSExecutionPlan,
     synthesize_xai_tts_segment,
 )
-from framework.llm import litellm_service as litellm_service_module
-from framework.llm.billing import dispatch_admission, usage_recording
-from framework.llm.billing.pricing import apply_provider_reported_total_cost
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
-from framework.llm.billing.provider_usage_recording import record_raw_chat_completion_usage
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.providers import litellm_transport
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.outbox_handlers import _record_llm_usage
+from agentflow_core.llm import litellm_service as litellm_service_module
+from agentflow_core.llm.billing import dispatch_admission, usage_recording
+from agentflow_core.llm.billing.pricing import apply_provider_reported_total_cost
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+from agentflow_core.llm.billing.provider_usage_recording import record_raw_chat_completion_usage
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.api.canonical_usage_columns import seed_settled_reporting_attempt
@@ -164,7 +164,7 @@ async def _prepare_real_runtime_governance(
     )
     await close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
 
 
 async def _assert_runtime_cost_persisted(
@@ -270,9 +270,9 @@ async def _assert_runtime_cost_persisted(
 
     # The retained exact receipt and bounded budget counter have distinct
     # precision. Delivery must settle once and release the entire hold.
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.policy import exact_usd
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.policy import exact_usd
+    from agentflow_core.database.connection import get_current_tenant
 
     _, fence, authority = funded_processing_tenant
     await deliver_funder_events(database.async_session_factory, authority, tenant_id=get_current_tenant())
@@ -445,7 +445,7 @@ async def test_provider_reported_cost_roundtrips_exactly_and_is_idempotent(proce
 async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(
     processing_tenant: str, funded_processing_tenant
 ) -> None:
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     context, fence, authority = funded_processing_tenant
@@ -506,7 +506,7 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(
 
 
 async def _record_funded_response(tenant, funding, context, user_id, model, response, plan, key):
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     token = current_auth_principal.set(
         authenticated_principal_fixture(user_id=user_id, tenant_name=tenant, runtime_budget_context=funding)
@@ -731,7 +731,7 @@ async def _replay_provider_http(
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     if provider == "openrouter":
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
     else:
         sdk_client = AsyncOpenAI(api_key="test-openai-key", http_client=client)
         monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: sdk_client)
@@ -750,7 +750,7 @@ async def _run_recorded_openrouter_turn(
     close_after_first_chunk: bool = False,
 ) -> tuple[str, str, list[dict]]:
     """Drive one tool-calling turn through the real runtime against a recorded response."""
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     conversation_id = f"conv_openrouter_recorded_{suffix}"
     usage_event_key = f"usage_openrouter_recorded_{suffix}"
@@ -857,10 +857,10 @@ async def test_query_embedding_charges_only_for_new_provider_sends(
     import litellm
     from litellm.caching.caching import Cache
 
-    from config.settings import settings
-    from framework.context.tool_context import current_auth_principal
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.tenant_scope import current_tenant_id
+    from agentflow_core.config.settings import settings
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.tenant_scope import current_tenant_id
 
     model = "openai/text-embedding-3-small"
     user_id = "auth0|embedding-receipt-test"
@@ -891,7 +891,7 @@ async def test_query_embedding_charges_only_for_new_provider_sends(
     tenant = current_tenant_id.set(processing_tenant)
     try:
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            monkeypatch.setattr("framework.llm.http_client.get_shared_http_client", lambda: client)
+            monkeypatch.setattr("agentflow_core.llm.http_client.get_shared_http_client", lambda: client)
             # A host application may independently install an SDK response cache.
             monkeypatch.setattr(litellm, "cache", Cache(type="local", supported_call_types=["aembedding"]))
             first = LiteLLMEmbedder(model=model)
@@ -933,9 +933,9 @@ async def test_query_embedding_charges_only_for_new_provider_sends(
 async def test_concurrent_batch_returns_and_settles_each_items_own_receipt(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.policy import exact_usd
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.policy import exact_usd
+    from agentflow_core.context.tool_context import current_auth_principal
 
     suffix = uuid4().hex
     conversation_id = f"conv_batch_{suffix}"
@@ -967,7 +967,7 @@ async def test_concurrent_batch_returns_and_settles_each_items_own_receipt(
     )
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
         token = current_auth_principal.set(principal)
         try:
             results = await _runtime_service().create_batch_completion(
@@ -1007,9 +1007,9 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Incomplete counters survive interruption without inventing a cost ceiling from unobserved work."""
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.policy import exact_usd
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.policy import exact_usd
+    from agentflow_core.context.tool_context import current_auth_principal
 
     model = "openai/gpt-5.4-mini"
     suffix = uuid4().hex
@@ -1070,7 +1070,7 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         )
     )
     try:
-        from framework.llm.providers.errors import ProviderAcceptedStreamError
+        from agentflow_core.llm.providers.errors import ProviderAcceptedStreamError
 
         with pytest.raises(ProviderAcceptedStreamError):
             stream = await service.create_chat_completion(
@@ -1171,9 +1171,9 @@ async def test_recorded_openrouter_turn_without_its_receipt_is_an_unknown_charge
     an estimate being settled into the ledger as though it were the charge, and
     the hold being released while the charge is unknown.
     """
-    from framework.agent_chat_error_classifier import classify_agent_chat_error
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.policy import exact_usd
+    from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.policy import exact_usd
 
     recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
     _, usage = _recorded_terminal_usage(recorded)
@@ -1227,10 +1227,10 @@ async def test_recorded_openrouter_stream_that_stalls_before_its_receipt_stays_u
     with no attempt outcome, which the ledger rejects on every outbox retry, and
     the uncertain exposure staying ``dispatchable`` instead of ``unknown``.
     """
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.budget.policy import exact_usd
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.budget.policy import exact_usd
 
-    monkeypatch.setattr("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.2)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.2)
     recorded = _recorded_response("openrouter_deepseek_v4_flash_stream_tool_call.sse")
     before_receipt, marker, receipt_and_done = recorded.rpartition("data: {")
     provider_stalled = asyncio.Event()
@@ -1358,7 +1358,7 @@ async def test_xai_tts_charge_lands_in_llm_usage_events(
     AgentFlow submitted. 1000 characters at $15 per 1,000,000 is exactly
     $0.015, and it has to survive the outbox as that exact Decimal.
     """
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
 
@@ -1417,7 +1417,7 @@ async def test_xai_tts_holds_unmetered_response_for_estimated_settlement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Unreadable provider usage preserves the full hold for the 24-hour estimator."""
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     monkeypatch.setattr(usage_recording, "schedule_outbox_apply", lambda *_args: None)
 

@@ -4,10 +4,10 @@ from uuid import uuid4
 
 import pytest
 
-from framework.content_sources.registry import extension_registry
-from framework.database.connection import tenant_context
-from framework.execution import scoped_runtime
-from framework.execution.scoped_runtime import (
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution import scoped_runtime
+from agentflow_core.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_effective_resources_to_request,
     apply_runtime_model_policy_overlay,
@@ -24,15 +24,15 @@ from framework.execution.scoped_runtime import (
     runtime_resource_is_enabled,
     validate_runtime_effective_config,
 )
-from framework.integrations.dependency_metadata import ToolIntegrationDependency
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.memory_policy import MemoryPolicy
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
-from framework.tools.registry import GlobalToolRegistry
-from framework.tools.tool import Tool
+from agentflow_core.integrations.dependency_metadata import ToolIntegrationDependency
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_effective_service import compute_effective_resource_decisions
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.tools.registry import GlobalToolRegistry
+from agentflow_core.tools.tool import Tool
 from tests.utils.principal_fakes import principal_namespace
 
 _UNSET = object()
@@ -458,8 +458,8 @@ def test_configuration_decisions_project_effective_documents_into_runtime_consum
         resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in decisions],
     )
 
-    from framework.first_party.brand.overview import apply_runtime_brand_profile
-    from framework.settings.tenant_config_store import apply_runtime_brand_assets
+    from agentflow_core.first_party.brand.overview import apply_runtime_brand_profile
+    from agentflow_core.settings.tenant_config_store import apply_runtime_brand_assets
 
     assert apply_runtime_brand_profile({"company_name": "Tenant", "overview": "Tenant overview"}, principal) == {
         "company_name": "Athens Cycle",
@@ -530,7 +530,7 @@ def test_removed_configuration_decision_resets_to_canonical_tenant_config() -> N
         resource_decisions=[asdict(decision) | {"registered": decision.registered} for decision in removed],
     )
 
-    from framework.first_party.brand.overview import apply_runtime_brand_profile
+    from agentflow_core.first_party.brand.overview import apply_runtime_brand_profile
 
     assert apply_runtime_brand_profile({"company_name": "Database tenant"}, principal) == {
         "company_name": "Database tenant"
@@ -566,7 +566,7 @@ def test_empty_branding_configuration_resets_assets_without_legacy_config_fallba
         resource_decisions=[asdict(empty_branding) | {"registered": empty_branding.registered}],
     )
 
-    from framework.settings.tenant_config_store import apply_runtime_brand_assets
+    from agentflow_core.settings.tenant_config_store import apply_runtime_brand_assets
 
     assert apply_runtime_brand_assets({"logo_url": "https://cdn.example/tenant.svg"}, principal) == {
         "logo_url": "https://cdn.example/tenant.svg"

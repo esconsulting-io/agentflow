@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.content_layout import split_order_prefix, validate_agent_names
+from agentflow_core.content_layout import split_order_prefix, validate_agent_names
 
 
 class TestSplitOrderPrefix:

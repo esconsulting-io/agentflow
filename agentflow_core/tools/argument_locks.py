@@ -28,37 +28,40 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Union, get_
 
 from pydantic import AfterValidator, BaseModel
 
-from framework.context import tool_context
-from framework.context.tool_context import get_tenant_id
-from framework.exceptions import ToolError, ToolValidationError
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm import model_registry, tenant_resolution
-from framework.llm.council_models import WorkspaceDefaultCouncilModels
-from framework.llm.image_generation import ImageGenerationError
-from framework.llm.model_registry import (
+from agentflow_core.context import tool_context
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_model_policy
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm import model_registry, tenant_resolution
+from agentflow_core.llm.council_models import WorkspaceDefaultCouncilModels
+from agentflow_core.llm.image_generation import ImageGenerationError
+from agentflow_core.llm.model_registry import (
     ReasoningEffortValue,
     get_model_category,
     validate_image_generation_model_id,
     validate_json_schema_model_id,
 )
-from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
-from framework.tenant_models import tenant_llm_service
-from framework.tenant_models.model_settings import resolve_model_access_availability
-from framework.tool_catalog import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
-from framework.tools.image_generation_service import enabled_image_generation_models, resolve_image_generation_model
-from framework.tools.system_values import SystemValue, get_system_value, resolve_system_value
+from agentflow_core.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall, resolve_tenant_model
+from agentflow_core.tenant_models import tenant_llm_service
+from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
+from agentflow_core.tool_catalog import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
+from agentflow_core.tools.image_generation_service import (
+    enabled_image_generation_models,
+    resolve_image_generation_model,
+)
+from agentflow_core.tools.system_values import SystemValue, get_system_value, resolve_system_value
 
 if TYPE_CHECKING:
     from pydantic.fields import FieldInfo
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.llm.tenant_model_policy import TenantModelPolicy
-    from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool import Tool
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool import Tool
 
 
 class ArgumentOwner(Protocol):

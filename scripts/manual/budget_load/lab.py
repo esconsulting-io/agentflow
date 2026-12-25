@@ -36,16 +36,16 @@ import asyncpg
 import httpx
 import redis.asyncio as aioredis
 
-from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.identity.principal import local_dev_principal_ref
-from framework.llm.model_dispatch import attach_provider_request_correlation
-from framework.security.redaction import redact_text
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.usage_contracts.execution_charges import BillableLineItem
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.usd import SCALE
+from agentflow_core.budget.funder_authority import FunderFence, FunderRedisAuthority
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.identity.principal import local_dev_principal_ref
+from agentflow_core.llm.model_dispatch import attach_provider_request_correlation
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.usd import SCALE
 
 _ENCRYPTION_KEY = secrets.token_hex(32)
 _SESSION_SECRET = secrets.token_urlsafe(48)
@@ -856,8 +856,8 @@ async def wait_ready(child: OwnedProcess, port: int) -> None:
 
 
 async def prepare_tenants() -> None:
-    from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.extensions.loader import load_extensions
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.extensions.loader import load_extensions
 
     if (
         os.environ.get("BUDGET_ACCOUNTING_INTERNAL_NETWORK") != "true"
@@ -1061,7 +1061,16 @@ async def run_owned(scenario: str) -> dict[str, Any]:
                 ("worker", 18623 if auth == "dev" else 18624),
             ):
                 child = OwnedProcess(
-                    (sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)),
+                    (
+                        sys.executable,
+                        "-m",
+                        "uvicorn",
+                        "agentflow_core.main:app",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        str(port),
+                    ),
                     {**environment, "WORKER_MODE": role},
                     evidence / f"{auth}-{role}.log",
                 )

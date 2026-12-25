@@ -5,12 +5,12 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING
 
-from framework.citations.handles import Citation, citation_handle_ordinal
-from framework.citations.source_result import CitationSourceText
-from framework.citations.store import assign_citation_handles, citation_source_key
+from agentflow_core.citations.handles import Citation, citation_handle_ordinal
+from agentflow_core.citations.source_result import CitationSourceText
+from agentflow_core.citations.store import assign_citation_handles, citation_source_key
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import ToolRuntimeContext
+    from agentflow_core.execution.runtime_context import ToolRuntimeContext
 
 
 async def cited_read_page(page: str, citation: Citation, *, runtime: ToolRuntimeContext | None) -> str:

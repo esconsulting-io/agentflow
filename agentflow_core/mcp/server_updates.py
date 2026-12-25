@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.oauth.flow_states import fail_pending_server_flows
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.oauth.flow_states import fail_pending_server_flows
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 if TYPE_CHECKING:
     # Type-only: importing framework.mcp at runtime would run the package __init__ and join its import cycle.
-    from framework.mcp_contract import McpServerRecord
+    from agentflow_core.mcp_contract import McpServerRecord
 
 
 async def write_server_update(

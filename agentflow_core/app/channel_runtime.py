@@ -6,19 +6,19 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any
 
-from app.agent_chat_execution import start_agent_chat
-from app.endpoints.shared import BaseAgentRequest
-from framework.budget.contributed_context import attach_budget_actor, resolve_budget_context
-from framework.budget.providers import tenant_budget_context
-from framework.channels.runtime import ChannelRuntimeRequest
-from framework.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
-from framework.database.connection import set_current_tenant
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.budget_context import BudgetGuardrailIdentity
-from framework.streaming.agent_events import AgentEventStream
-from framework.utils.json_types import JsonObject
-from framework.utils.principal_ref import is_chat_bot_principal, parse_canonical_principal_id
+from agentflow_core.app.agent_chat_execution import start_agent_chat
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.budget.contributed_context import attach_budget_actor, resolve_budget_context
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.channels.runtime import ChannelRuntimeRequest
+from agentflow_core.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.budget_context import BudgetGuardrailIdentity
+from agentflow_core.streaming.agent_events import AgentEventStream
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.principal_ref import is_chat_bot_principal, parse_canonical_principal_id
 
 AgentChatFunc = Callable[..., Awaitable[JsonObject | AgentEventStream]]
 

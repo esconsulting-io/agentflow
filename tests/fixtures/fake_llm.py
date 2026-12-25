@@ -30,11 +30,11 @@ from unittest.mock import patch
 
 import pytest
 
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.observability.metrics import MetricsClient
-from framework.tenant_models import tenant_llm_service
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.tenant_models import tenant_llm_service
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 FAKE_BILLING_SCOPE_ID = "billing-scope-test"
@@ -204,5 +204,5 @@ class RecordedAdmission(RegisteredScriptRedis):
 def recorded_admission(monkeypatch: pytest.MonkeyPatch) -> Iterator[RecordedAdmission]:
     """Install an in-memory rate-limit counter Redis that records every RPM reservation."""
     recorder = RecordedAdmission()
-    monkeypatch.setattr("framework.llm.counter_redis.get_llm_counter_redis", lambda: recorder)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.get_llm_counter_redis", lambda: recorder)
     yield recorder

@@ -5,8 +5,11 @@ from __future__ import annotations
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints.admin_scopes import _canonical_resource_binding_identity
-from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
+from agentflow_core.app.endpoints.admin_scopes import _canonical_resource_binding_identity
+from agentflow_core.knowledge.kb_lookup import (
+    load_knowledge_base_for_runtime,
+    load_knowledge_base_without_initialization,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

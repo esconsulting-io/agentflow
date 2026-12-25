@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.agents._models import (
+from agentflow_core.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
     RuntimeContextInvariants,
@@ -14,20 +14,20 @@ from framework.agents._models import (
     TurnState,
     _RunState,
 )
-from framework.agents.agent import DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS, Agent
-from framework.agents.turn_diagnostics import _finish_reason_value
-from framework.agents.turn_response import _segment_part_id
-from framework.artifacts.generation_errors import ArtifactFinalizationError
-from framework.artifacts.writer import ArtifactPresentationContractError
-from framework.cancellation import OperationCancelled
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
-from framework.memory_policy import MemoryPolicy
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.streaming.event_collection import collect_events_to_json
+from agentflow_core.agents.agent import DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS, Agent
+from agentflow_core.agents.turn_diagnostics import _finish_reason_value
+from agentflow_core.agents.turn_response import _segment_part_id
+from agentflow_core.artifacts.generation_errors import ArtifactFinalizationError
+from agentflow_core.artifacts.writer import ArtifactPresentationContractError
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_TEXT_SEGMENT
+from agentflow_core.llm.litellm_service import LiteLLMService, StreamIdleTimeout
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.streaming.event_collection import collect_events_to_json
 from tests.fixtures.agent_chat import model_turn_inputs
 from tests.fixtures.nonpersistent_agent import no_prompt_block_sources  # noqa: F401
 from tests.utils.mock_services import MockLLMService
@@ -38,7 +38,7 @@ pytestmark = [pytest.mark.usefixtures("no_prompt_block_sources")]
 @pytest.fixture(autouse=True)
 def _stub_trace_phase_persistence(monkeypatch):
     mock = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", mock)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", mock)
     return mock
 
 
@@ -216,9 +216,9 @@ async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_pha
 
     monkeypatch.setattr(agent, "_record_agent_reasoning_segment", AsyncMock())
     monkeypatch.setattr(agent, "_complete_or_record_turn_text", _fake_complete_or_record_turn_text)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
     monkeypatch.setattr(
-        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        "agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state",
         AsyncMock(return_value=True),
     )
 
@@ -279,11 +279,11 @@ async def test_completion_phase_handoff_does_not_record_expected_generator_exit(
     """Closing ``Agent.chat`` after its payload is a normal turn handoff."""
     persisted_events: list[Event] = []
     monkeypatch.setattr(
-        "framework.agents.model_stream.queue_trace_phase_persistence",
+        "agentflow_core.agents.model_stream.queue_trace_phase_persistence",
         lambda _context, event: persisted_events.append(event),
     )
     monkeypatch.setattr(
-        "framework.agents.turn_loop.queue_trace_phase_persistence",
+        "agentflow_core.agents.turn_loop.queue_trace_phase_persistence",
         lambda _context, event: persisted_events.append(event),
     )
 
@@ -405,7 +405,7 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
 @pytest.mark.asyncio
 @pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
 async def test_truncated_chat_tool_input_never_becomes_an_executable_payload(finish_reason):
-    from framework.llm.providers.errors import LLMProtocolError
+    from agentflow_core.llm.providers.errors import LLMProtocolError
 
     agent = Agent(
         name="TruncatedToolAgent",
@@ -765,8 +765,8 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
     enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     events = []
     result = None
@@ -834,7 +834,7 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
         monotonic=lambda: clock["now"],
         perf_counter=lambda: clock["now"],
     )
-    monkeypatch.setattr("framework.agents.agent.time", fake_time)
+    monkeypatch.setattr("agentflow_core.agents.agent.time", fake_time)
 
     delta_count = 9
     delta_spacing = 0.3
@@ -856,8 +856,8 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
         return None
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", _checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", _checkpoint)
 
     async for _event, _maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
         pass
@@ -903,8 +903,8 @@ async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishe
 
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     stream = agent._process_chat_turn(**model_turn_inputs(agent, context=context))
     try:
@@ -970,9 +970,9 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
     begin = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     events = []
     result = None
@@ -1024,8 +1024,8 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
         yield None, _terminal_payload(final_response="answer", reasoning_summary="thinking")
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events = []
     async for event, _maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1076,9 +1076,9 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
         )
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events = []
     result = None
@@ -1118,7 +1118,7 @@ async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch)
     blocks = [{"type": "thinking", "thinking": "answer", "signature": "sig"}]
     provenance = {"model": "anthropic/claude-sonnet-4-6", "account": "scope-1", "tools_digest": "d"}
     record_text = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -1188,9 +1188,9 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
         yield None, _terminal_payload(final_response="Visible answer.", tool_calls=tool_calls)
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     consumer_events: list[Event] = []
     result = None
@@ -1296,7 +1296,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
         root_call_id="root_1",
         conversation_id="conv_1",
     )
-    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _PassthroughArtifactMiddleware)
+    monkeypatch.setattr("agentflow_core.agents.model_stream.ArtifactMiddleware", _PassthroughArtifactMiddleware)
 
     yielded = [
         pair
@@ -1342,7 +1342,7 @@ async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch
         root_call_id="call_artifact_contract",
         conversation_id="conv_artifact_contract",
     )
-    monkeypatch.setattr("framework.agents.model_stream.ArtifactMiddleware", _RejectingArtifactMiddleware)
+    monkeypatch.setattr("agentflow_core.agents.model_stream.ArtifactMiddleware", _RejectingArtifactMiddleware)
 
     emitted_text: list[str] = []
     with pytest.raises(ArtifactPresentationContractError, match="not reusable"):
@@ -1372,8 +1372,8 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
     enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(TimeoutError):
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1407,9 +1407,9 @@ async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(mo
     begin = AsyncMock()
     checkpoint = AsyncMock(side_effect=[terminal_error, None])
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="durable checkpoint failed"):
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1456,9 +1456,9 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
     begin = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(RuntimeError, match="RateLimitError: rate limit hit"):
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1492,8 +1492,8 @@ async def test_process_chat_turn_does_not_create_empty_partial_for_error_before_
     begin = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(TimeoutError):
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1545,8 +1545,8 @@ async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
     enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     with pytest.raises(type(raise_exc)):
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1588,8 +1588,8 @@ async def test_stop_during_final_flush_drains_the_insert_then_records_cancellati
         writes.append((kwargs["part_id"], kwargs["stream_state"]))
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", insert)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", insert)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     async def consume():
         async for _event, _result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -1635,9 +1635,9 @@ async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(mon
     begin = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     gen = agent._process_chat_turn(**model_turn_inputs(agent, context=context))
     # Pull the first visible delta (creates the durable streaming row), then
@@ -1673,8 +1673,8 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
     enqueue = AsyncMock()
     checkpoint = AsyncMock()
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     results = []
     for _ in range(2):
@@ -1706,7 +1706,7 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
     async def _enqueue(_handler: str, payload: dict):
         enqueued.append(payload)
 
-    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", _enqueue)
+    monkeypatch.setattr("agentflow_core.agents.turn_response.enqueue_outbox", _enqueue)
 
     outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
 
@@ -1778,9 +1778,9 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     checkpoint = AsyncMock(return_value=None)
     record_text = AsyncMock()
     enqueue = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
-    monkeypatch.setattr("framework.agents.turn_response.enqueue_outbox", enqueue)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+    monkeypatch.setattr("agentflow_core.agents.turn_response.enqueue_outbox", enqueue)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -1833,8 +1833,8 @@ async def test_complete_or_record_turn_text_marks_failed_partial_on_checkpoint_e
     completed_error = RuntimeError("DB lock timeout on completion checkpoint")
     checkpoint = AsyncMock(side_effect=[completed_error, None])
     record_text = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -1881,8 +1881,8 @@ async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_
         ]
     )
     record_text = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.record_agent_text_segment", record_text)
 
     await agent._complete_or_record_turn_text(
         context=context,
@@ -1922,7 +1922,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
             closed["count"] += 1
 
     monkeypatch.setattr(
-        "framework.agents.agent_run.start_llmobs_span",
+        "agentflow_core.agents.agent_run.start_llmobs_span",
         lambda *args, **kwargs: _RecordingHandle(),  # noqa: ARG005 — patched signature
     )
 
@@ -1932,7 +1932,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
     def _raising_turn_state(*args, **kwargs):  # noqa: ARG001
         raise RuntimeError("simulated _RunState build failure")
 
-    monkeypatch.setattr("framework.agents.agent_run.TurnState", _raising_turn_state)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.TurnState", _raising_turn_state)
 
     with pytest.raises(RuntimeError, match="simulated _RunState build failure"):
         async for _event in agent._do(input="hi", context=context):
@@ -1971,9 +1971,9 @@ async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary
         yield None, _terminal_payload(final_response="Answer.")
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
     async for _event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -2008,9 +2008,9 @@ async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeyp
         yield None, _terminal_payload(final_response="Answer.", reasoning_summary="Polished summary.")
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     result: ChatTurnResult | None = None
     async for _event, maybe_result in agent._process_chat_turn(**model_turn_inputs(agent, context=context)):
@@ -2095,15 +2095,15 @@ def _install_agent_artifact_fakes(monkeypatch, *, artifact_id: str) -> dict:
 
     captured["artifact_id"] = artifact_id
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact",
         fake_create_artifact,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_state",
         fake_update_artifact_state,
     )
     return captured
@@ -2132,11 +2132,11 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
     create_artifact_with_context = AsyncMock()
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
         create_artifact_with_context,
     )
 
@@ -2188,11 +2188,11 @@ async def test_streaming_artifact_missing_active_row_does_not_fall_back_to_creat
     update_artifact_content_state_with_context = AsyncMock(return_value=None)
     create_artifact = AsyncMock()
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         update_artifact_content_state_with_context,
     )
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.create_artifact_with_context",
         create_artifact,
     )
 
@@ -2210,7 +2210,7 @@ async def test_streaming_progress_skips_full_partial_parse_between_byte_interval
         return SimpleNamespace(id="art_partial_parse", content={"subject": "Hi"}, state={})
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content",
         fake_update_artifact_content,
     )
 
@@ -2323,9 +2323,9 @@ async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_inte
     )
     begin = AsyncMock()
     checkpoint = AsyncMock()
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.begin_assistant_message_state", begin)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.begin_assistant_message_state", begin)
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
 
     emitted_text_parts = []
     with pytest.raises(StreamIdleTimeout):
@@ -2370,7 +2370,7 @@ async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch
         raise AssertionError("rescue bug")
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        "agentflow_core.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
         broken_rescue,
     )
 
@@ -2409,7 +2409,7 @@ async def test_c4_rescue_cancellation_preserves_original_stream_exception(monkey
         raise rescue_exc
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        "agentflow_core.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
         base_exc_rescue,
     )
 
@@ -2445,7 +2445,7 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
         raise GeneratorExit()
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
+        "agentflow_core.streaming.artifact_middleware.ArtifactMiddleware.rescue_on_exception",
         closing_rescue,
     )
 
@@ -2522,7 +2522,7 @@ def test_a_current_checkpoint_with_a_changed_base_cap_is_refused(field):
 
 @pytest.mark.asyncio
 async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_only_the_violation(monkeypatch):
-    from framework.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
+    from agentflow_core.artifacts.specs import ArtifactContentValidationError, normalize_artifact_content
 
     with pytest.raises(ArtifactContentValidationError) as invalid:
         normalize_artifact_content("report", {"content": None})
@@ -2533,7 +2533,7 @@ async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_on
             yield chunk
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.update_artifact_content_state_with_context",
         AsyncMock(side_effect=invalid.value),
     )
     agent = Agent(
@@ -2570,7 +2570,7 @@ async def test_streaming_validation_failure_ends_partial_state_and_feeds_back_on
 
 
 async def test_resumed_nondefault_guardrail_budget_stops_at_its_persisted_limit(monkeypatch):
-    from framework.guardrails.execution import GuardrailEvaluation
+    from agentflow_core.guardrails.execution import GuardrailEvaluation
 
     previous = _run_state_for_finish_reason(max_response_guardrail_retries=1)
     previous.turn_state.turn = 1

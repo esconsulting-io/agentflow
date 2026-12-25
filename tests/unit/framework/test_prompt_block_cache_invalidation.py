@@ -21,17 +21,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_current_tenant, set_current_tenant, tenant_context
-from framework.prompts.block_registry import (
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant, tenant_context
+from agentflow_core.prompts.block_registry import (
     PromptBlockCacheKey,
     PromptBlockRegistration,
     PromptBlockRegistry,
     invalidate_user_prompt_block_cache,
     prompt_block_registry,
 )
-from framework.prompts.errors import SkipPromptBlockCache
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.prompts.errors import SkipPromptBlockCache
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
 
@@ -76,12 +76,12 @@ def _disable_distributed_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _get_shared_redis() -> None:
         return None
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _get_shared_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", _get_shared_redis)
 
 
 async def test_prompt_cache_uses_database_tenant_without_tool_context_and_checks_warm_identity(monkeypatch):
-    from config.settings import settings
-    from framework.database.connection import require_resolved_tenant_name
+    from agentflow_core.config.settings import settings
+    from agentflow_core.database.connection import require_resolved_tenant_name
 
     _disable_distributed_cache(monkeypatch)
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "configured")
@@ -115,7 +115,7 @@ async def test_prompt_cache_uses_database_tenant_without_tool_context_and_checks
 
 
 async def test_unbound_prompt_builds_never_share_an_implicit_cache_namespace(monkeypatch):
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     _disable_distributed_cache(monkeypatch)
     set_current_tenant(None)
@@ -223,8 +223,8 @@ def test_invalidate_user_cache_prefix_is_exact():
 
 
 async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidation(monkeypatch: pytest.MonkeyPatch):
-    from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
-    from framework.database.connection import tenant_context
+    from agentflow_core.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
+    from agentflow_core.database.connection import tenant_context
 
     started = asyncio.Event()
     release = asyncio.Event()
@@ -267,7 +267,7 @@ async def test_committed_resource_edit_waits_for_cross_worker_prompt_invalidatio
     async def get_redis():
         return RedisBoundary()
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", get_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", get_redis)
     key = _cache_key("probe-tenant:probe-user:Agent:available_skills")
     prompt_block_registry._cache[key] = ("old disclosure", 0.0, 0.0)
     registry = SimpleNamespace(invalidate_cache=AsyncMock())
@@ -306,7 +306,7 @@ def test_module_level_user_wrapper_threads_explicit_ids_through():
 
 
 async def test_build_blocks_without_redis_serves_local_cache_and_warns(monkeypatch: pytest.MonkeyPatch):
-    import framework.prompts.block_registry as block_registry_module
+    import agentflow_core.prompts.block_registry as block_registry_module
 
     _disable_distributed_cache(monkeypatch)
     warnings: list[dict[str, object]] = []
@@ -563,7 +563,7 @@ def _record_generation_bumps(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str]
     async def get_redis() -> RedisBoundary:
         return RedisBoundary()
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", get_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", get_redis)
     return bumped, committed
 
 
@@ -601,7 +601,7 @@ async def test_distributed_cache_keys_preserve_structured_fields(monkeypatch):
     async def _get_shared_redis() -> _Redis:
         return _Redis()
 
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _get_shared_redis)
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", _get_shared_redis)
 
     key = PromptBlockCacheKey(
         tenant_id="tenant:a",
@@ -863,7 +863,7 @@ async def test_prompt_block_cannot_serve_stale_beyond_one_additional_ttl(monkeyp
 
 
 async def test_background_prompt_refresh_has_deadline_and_releases_its_task(monkeypatch):
-    import framework.prompts.block_registry as module
+    import agentflow_core.prompts.block_registry as module
 
     reg = _fresh_registry()
     monkeypatch.setattr(module, "PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS", 0)

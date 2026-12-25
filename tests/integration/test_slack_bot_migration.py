@@ -8,7 +8,7 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
+from agentflow_core.database.connection import get_database
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

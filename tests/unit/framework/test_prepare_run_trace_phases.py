@@ -15,13 +15,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._models import RuntimeContextInvariants
-from framework.agents.agent import Agent
-from framework.agents.agent_run import _PromptGuardrailError
-from framework.execution.runtime_context import RuntimeContext
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.models.executable import EventType, ExecutionContext
+from agentflow_core.agents._models import RuntimeContextInvariants
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_run import _PromptGuardrailError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.models.executable import EventType, ExecutionContext
 
 _EXPECTED_PHASES = {
     "prepare_request_context",
@@ -55,8 +55,8 @@ def prepared_agent(monkeypatch) -> Agent:
         "_resolve_runtime_context_invariants",
         lambda _request_context: RuntimeContextInvariants(),
     )
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr("framework.agents.agent_run.start_llmobs_span", lambda *_a, **_k: None)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", _resolve_tenant_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.start_llmobs_span", lambda *_a, **_k: None)
     return agent
 
 
@@ -113,8 +113,8 @@ async def test_prepare_run_rejects_model_incompatible_with_saved_format(
 ):
     """A model-only chat override must honor the persisted agent format too."""
     prepared_agent.config.llm_config.update(model=configured_model, response_format=response_format)
-    monkeypatch.setattr("framework.agents.agent_run.get_tenant_id", lambda: None)
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_tenant_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.get_tenant_id", lambda: None)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", resolve_tenant_model)
 
     with pytest.raises(TenantModelPolicyError, match=error):
         await _prepare_run_trace_events(prepared_agent, model=override_model)

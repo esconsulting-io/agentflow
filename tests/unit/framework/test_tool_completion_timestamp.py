@@ -14,12 +14,12 @@ from datetime import datetime, timedelta
 import json
 from typing import Any
 
-from framework.agents.tool_executor import ToolExecutor
-from framework.execution_contract import ExecutionType
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 
 class _EchoTool:
@@ -68,7 +68,7 @@ class _EchoToolManager:
 
 class _PassthroughMemoryManager:
     def __init__(self) -> None:
-        from framework.llm.memory_config import MemoryConfig
+        from agentflow_core.llm.memory_config import MemoryConfig
 
         self.config = MemoryConfig()
 
@@ -90,7 +90,7 @@ async def _capture_outbox_payloads(monkeypatch) -> list[dict[str, Any]]:
     async def _fake_enqueue(handler_name: str, payload: dict[str, Any], **_kwargs):
         payloads.append({"handler": handler_name, **payload})
 
-    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", _fake_enqueue)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.enqueue_outbox", _fake_enqueue)
 
     # The completion is only outboxed once the request row exists, so the start
     # write has to succeed for the path under test to run at all.
@@ -98,7 +98,7 @@ async def _capture_outbox_payloads(monkeypatch) -> list[dict[str, Any]]:
         return None
 
     monkeypatch.setattr(
-        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        "agentflow_core.agents.tool_executor.ExecutionService.start_execution_part",
         _fake_start_execution_part,
     )
 

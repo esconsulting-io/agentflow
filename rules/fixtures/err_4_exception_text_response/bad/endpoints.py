@@ -1,9 +1,9 @@
-# path: app/endpoints/example.py
+# path: agentflow_core/app/endpoints/example.py
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 async def sandbox(runner):

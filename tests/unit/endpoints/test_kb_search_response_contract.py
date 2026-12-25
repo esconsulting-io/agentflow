@@ -1,7 +1,7 @@
-from app.asgi import app
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
-from app.endpoints.knowledge_bases.serialization import document_to_chunk
-from framework.knowledge.base import Document
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseSearchResponse
+from agentflow_core.app.endpoints.knowledge_bases.serialization import document_to_chunk
+from agentflow_core.knowledge.base import Document
 
 
 def _schema_for(path: str) -> dict:

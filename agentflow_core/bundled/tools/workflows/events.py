@@ -17,13 +17,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework.artifacts import ProgressPhrase
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_id, get_user_id
-from framework.decorators.tool import tool
-from framework.evals.context import active_eval_environment
-from framework.exceptions import ToolError
-from framework.plugins.workflow_events import require_workflow_event_provider
-from framework.utils.validation import validate_exact_string
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.context.tool_context import get_auth_principal, get_is_tenant_admin, get_tenant_id, get_user_id
+from agentflow_core.decorators.tool import tool
+from agentflow_core.evals.context import active_eval_environment
+from agentflow_core.exceptions import ToolError
+from agentflow_core.plugins.workflow_events import require_workflow_event_provider
+from agentflow_core.utils.validation import validate_exact_string
 
 WorkflowEventSurface = Literal["automation", "goal_wait"]
 

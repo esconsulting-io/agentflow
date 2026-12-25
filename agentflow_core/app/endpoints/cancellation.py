@@ -19,65 +19,68 @@ from fastapi import APIRouter, Depends, Path, Security
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from app.api_errors import ApiError, api_error_content
-from app.authorization import authorize, user_or_machine_scope
-from app.conversation_access import require_conversation_access
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.endpoints.principal_guards import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app.api_errors import ApiError, api_error_content
+from agentflow_core.app.authorization import authorize, user_or_machine_scope
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_CANCELLATIONS_SCOPE,
     is_tenant_admin_user_principal,
     require_user_or_scoped_machine_principal,
 )
-from app.middleware.auth import get_current_principal
-from framework import conversation_part_store
-from framework.batch.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
-from framework.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
-from framework.batch.job_store import get_status, validate_async_job_access
-from framework.cancellation import (
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.batch.client_request_cancellation import cancel_client_request_scope, prepare_client_request_scope
+from agentflow_core.batch.job_cancellation import cancel_processing_sub_agent, mark_cancelled
+from agentflow_core.batch.job_store import get_status, validate_async_job_access
+from agentflow_core.cancellation import (
     cancel_all_calls,
     cancel_call,
     get_active_calls,
     queue_call_cancellation,
     wait_for_call_inactive,
 )
-from framework.chat_runs.agent_chat_runtime import conversation_interaction_marker_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.retained_run_cancellation import stop_retained_run
-from framework.conversations.system_events import write_system_event
-from framework.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
-from framework.database.connection import get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_part_statuses import read_part_statuses
-from framework.database.conversation_store import ConversationStore
-from framework.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
-from framework.database.job_control.job_identity import (
+from agentflow_core.chat_runs.agent_chat_runtime import conversation_interaction_marker_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.retained_run_cancellation import stop_retained_run
+from agentflow_core.conversations.system_events import write_system_event
+from agentflow_core.database.base import CONVERSATION_RUN_OPEN_STATUSES, ConversationPartData, ConversationRunData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_part_statuses import read_part_statuses
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.errors import DATABASE_UNREACHABLE_ERRORS, DatabaseError
+from agentflow_core.database.job_control.job_identity import (
     SUB_AGENT_ASYNC_JOB_ID_PREFIX,
     TOOL_ASYNC_JOB_ID_PREFIX,
     async_job_id,
 )
-from framework.error_codes import ErrorCode
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution_contract import (
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     is_execution_request_part_type,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.logging.enhanced_logger import request_id_var
-from framework.models.approval_models import ApprovalRequest
-from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
-from framework.models.executable import EventType
-from framework.models.retained_run_cancellation import RetainedRunCancellationReceipt
-from framework.models.system_events import SystemEventKind
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_value
-from framework.tools.approval_manager import get_approval_manager
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.logging.enhanced_logger import request_id_var
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.models.client_request_cancellation import (
+    ClientRequestCancellationReceipt,
+    PreparedClientRequestScope,
+)
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.retained_run_cancellation import RetainedRunCancellationReceipt
+from agentflow_core.models.system_events import SystemEventKind
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 

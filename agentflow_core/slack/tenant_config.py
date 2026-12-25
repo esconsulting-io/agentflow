@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 
-from config import environment as envvars
-from framework.database.connection import get_initialized_tenants, validate_tenant_name
-from framework.database_endpoint import make_database_url
+from agentflow_core.config import environment as envvars
+from agentflow_core.database.connection import get_initialized_tenants, validate_tenant_name
+from agentflow_core.database_endpoint import make_database_url
 
 
 def configured_slack_tenants(

@@ -6,7 +6,7 @@ from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings
 import pytest
 
-from config.env_types import StrictEnvBool, env_bool, parse_bool
+from agentflow_core.config.env_types import StrictEnvBool, env_bool, parse_bool
 
 
 class _Flags(BaseSettings):

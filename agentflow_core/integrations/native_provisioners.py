@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import threading
 from typing import Literal, Protocol, runtime_checkable
 
-from framework.provider_catalog.integrations import IntegrationManifest, get_integration_manifest
+from agentflow_core.provider_catalog.integrations import IntegrationManifest, get_integration_manifest
 
 NativeAvailabilitySource = Literal["managed_secret", "none"]
 NativeAvailabilityState = Literal["available", "not_configured"]

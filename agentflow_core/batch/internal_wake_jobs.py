@@ -11,10 +11,10 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from framework.batch import async_job_payloads
-from framework.batch.async_job_payloads import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core.batch import async_job_payloads
+from agentflow_core.batch.async_job_payloads import BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     RetryProcessingOutcome,
     defer_processing_job,
     mark_completed,
@@ -24,13 +24,13 @@ from framework.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from framework.cancellation import OperationCancelled, await_with_cancellation, deregister_call
-from framework.context.call_registration import register_call
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, job_claim_scope
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation, deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership, job_claim_scope
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, execution_status_for_terminal_outcome
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

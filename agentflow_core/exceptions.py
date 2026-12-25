@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.security.redaction import redact_text, redact_value
+from agentflow_core.security.redaction import redact_text, redact_value
 
 # --- Helpers ---
 

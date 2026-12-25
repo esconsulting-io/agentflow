@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.response_formats import ResponseFormat, validate_response_format
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.response_formats import ResponseFormat, validate_response_format
 
 
 class AgentRuntimeSettings(BaseModel):

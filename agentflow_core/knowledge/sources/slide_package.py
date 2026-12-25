@@ -18,12 +18,12 @@ import resvg_py
 import tinycss2
 from tinycss2 import ast as css_ast
 
-from framework.document_parsing.office_package import (
+from agentflow_core.document_parsing.office_package import (
     MAX_EXPANDED_PACKAGE_BYTES,
     OfficePackageError,
     validate_package_directory as validate_office_package_directory,
 )
-from framework.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
 
 CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 MAX_PACKAGE_BYTES = MAX_EXPANDED_PACKAGE_BYTES

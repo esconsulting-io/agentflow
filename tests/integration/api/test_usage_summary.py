@@ -34,17 +34,17 @@ from httpx import ASGITransport, AsyncClient, MockTransport, Response
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.endpoints import usage as usage_endpoints
-from app.middleware.auth import get_current_user
-from config.settings import LLM_BUDGET_PER_TENANT
-from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
-from framework.database.connection import get_database, tenant_context
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm import counter_redis
-from framework.llm.billing.pricing import compute_cost
-from framework.workers.outbox_handlers import _record_llm_usage
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import usage as usage_endpoints
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
+from agentflow_core.config.settings import LLM_BUDGET_PER_TENANT
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.llm import counter_redis
+from agentflow_core.llm.billing.pricing import compute_cost
+from agentflow_core.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.budget_contributions import restored_budget_contributions  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.process_settings import configure_process_settings
@@ -169,9 +169,9 @@ async def test_summary_uses_one_read_snapshot_at_any_event_count(authed_client, 
 
 @pytest.mark.asyncio
 async def test_scoped_breakdown_limit_keeps_total_and_most_expensive_groups(authed_client):
-    from framework.billing.scoped_usage_summary import load_scoped_usage_summary
-    from framework.budget.contributions import BudgetReportingEntitlement
-    from framework.plugins.budget_context import BudgetContext, BudgetSubject
+    from agentflow_core.billing.scoped_usage_summary import load_scoped_usage_summary
+    from agentflow_core.budget.contributions import BudgetReportingEntitlement
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
 
     now = datetime.now(timezone.utc)
     subject = BudgetSubject(provider="test-extension", subject_type="account", subject_id="a")
@@ -207,12 +207,12 @@ _CACHE_URL = "/api/v1/admin/usage/cache-reports?range=7d"
 
 @pytest.fixture
 def cache_directory(monkeypatch, app_dependency_overrides):
-    from app.endpoints import cache_reports
-    from app.middleware.auth import get_current_principal
-    from framework.budget.providers import tenant_budget_context
-    from framework.plugins.budget_context import BudgetLineageRef
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-    from framework.plugins.registry import plugin_registry
+    from agentflow_core.app.endpoints import cache_reports
+    from agentflow_core.app.middleware.auth import get_current_principal
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.plugins.budget_context import BudgetLineageRef
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.plugins.registry import plugin_registry
 
     class Directory:
         def select(self, provider, *levels):
@@ -257,9 +257,9 @@ def cache_directory(monkeypatch, app_dependency_overrides):
 
 @pytest.mark.usefixtures("restored_budget_contributions")
 async def test_scoped_cache_recording_and_access_before_reads(cache_directory, authed_client, app_dependency_overrides):
-    from app.middleware.auth import get_current_principal
-    from framework.budget.providers import tenant_budget_context
-    from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
+    from agentflow_core.app.middleware.auth import get_current_principal
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
     from tests.fixtures.query_budget import measure_queries
 
     db = await get_database()
@@ -315,8 +315,8 @@ async def test_scoped_cache_recording_and_access_before_reads(cache_directory, a
 
 @pytest.mark.usefixtures("restored_budget_contributions")
 async def test_scoped_cache_coverage_and_zero(cache_directory, authed_client):
-    from framework.billing.usage_summary import refresh_usage_summary_hour
-    from framework.extensions import AgentFlowAPI
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_hour
+    from agentflow_core.extensions import AgentFlowAPI
     from tests.fixtures.query_budget import measure_queries
 
     now = usage_endpoints.datetime.now(timezone.utc)
@@ -359,13 +359,13 @@ async def test_scoped_cache_coverage_and_zero(cache_directory, authed_client):
 async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope(
     authed_client, monkeypatch, cache_directory
 ):
-    from framework.billing.scoped_cache_report import load_scoped_cache_report
-    from framework.billing.scoped_usage_summary import ReportingCoverageUnavailable
-    from framework.billing.usage_summary import refresh_usage_summary_hour
-    from framework.budget.providers import tenant_budget_context
-    from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
-    from framework.plugins.budget_context import BudgetLineageRef
-    from framework.plugins.contracts import ScopeRef
+    from agentflow_core.billing.scoped_cache_report import load_scoped_cache_report
+    from agentflow_core.billing.scoped_usage_summary import ReportingCoverageUnavailable
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_hour
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
+    from agentflow_core.plugins.budget_context import BudgetLineageRef
+    from agentflow_core.plugins.contracts import ScopeRef
     from tests.fixtures.query_budget import measure_queries
 
     now = datetime(2026, 9, 20, 12, 30, tzinfo=timezone.utc)
@@ -481,10 +481,10 @@ async def test_cache_report_filters_each_bucket_and_comparison_by_recorded_scope
 async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attribution(
     app_dependency_overrides, authed_client, monkeypatch
 ):
-    from framework.billing.scoped_usage_summary import load_scoped_usage_summary
-    from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
-    from framework.budget.contributions import BudgetReportingEntitlement
-    from framework.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
+    from agentflow_core.billing.scoped_usage_summary import load_scoped_usage_summary
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+    from agentflow_core.budget.contributions import BudgetReportingEntitlement
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetLineageRef, BudgetSubject
 
     now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
     _freeze_usage_summary_clock(monkeypatch, now)
@@ -541,7 +541,7 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
     async def entitlement_provider(**_kwargs):
         return selected
 
-    import app.endpoints.budget as budget_endpoints
+    import agentflow_core.app.endpoints.budget as budget_endpoints
 
     monkeypatch.setattr(budget_endpoints, "resolve_budget_reporting_entitlement", entitlement_provider)
     monkeypatch.setattr(budget_endpoints, "datetime", usage_endpoints.datetime)
@@ -566,7 +566,7 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
 
 @pytest.mark.asyncio
 async def test_hourly_worker_lag_race_and_rolling_version_fail_closed(authed_client, monkeypatch):
-    from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
 
     now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
     _freeze_usage_summary_clock(monkeypatch, now)
@@ -605,7 +605,7 @@ async def test_hourly_worker_lag_race_and_rolling_version_fail_closed(authed_cli
 
 @pytest.mark.asyncio
 async def test_hourly_rollup_boundary_retry_and_late_adjustment(authed_client, monkeypatch):
-    from framework.billing.usage_summary import refresh_usage_summary_hour
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_hour
 
     now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
     _freeze_usage_summary_clock(monkeypatch, now)
@@ -631,7 +631,7 @@ async def test_hourly_rollup_boundary_retry_and_late_adjustment(authed_client, m
 
 @pytest.mark.asyncio
 async def test_closed_day_rollup_matches_live_and_refreshes_late_usage(authed_client):
-    from framework.billing.usage_summary import refresh_usage_summary_day
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day
 
     yesterday = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
     await _insert_event(created_at=yesterday, total_cost_usd=Decimal("1.25"))
@@ -654,7 +654,7 @@ async def test_closed_day_rollup_matches_live_and_refreshes_late_usage(authed_cl
 
 @pytest.mark.asyncio
 async def test_daily_rollup_retries_and_racing_commit_preserve_exact_coverage(authed_client):
-    from framework.billing.usage_summary import refresh_usage_summary_day
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day
 
     yesterday = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
     event_id = await _insert_event(created_at=yesterday, total_cost_usd=Decimal("2"))
@@ -688,7 +688,7 @@ async def test_daily_rollup_retries_and_racing_commit_preserve_exact_coverage(au
 
 @pytest.mark.asyncio
 async def test_daily_rollup_utc_month_cutover_and_duplicate_worker(authed_client, monkeypatch):
-    from framework.billing.usage_summary import refresh_usage_summary_day
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day
 
     midnight = datetime(2026, 9, 1, tzinfo=timezone.utc)
     previous = midnight - timedelta(microseconds=1)
@@ -864,7 +864,7 @@ async def test_customer_spend_ignores_legacy_money_but_preserves_operational_usa
 
 
 def _freeze_usage_summary_clock(monkeypatch: pytest.MonkeyPatch, frozen_now: datetime) -> datetime:
-    import app.endpoints.usage as usage_endpoint
+    import agentflow_core.app.endpoints.usage as usage_endpoint
 
     class FixedDateTime(datetime):
         @classmethod
@@ -897,7 +897,7 @@ async def test_usage_summary_rejects_non_admin_users(non_admin_client):
 
 
 async def _prepare_closed_days():
-    from framework.billing.usage_summary import refresh_usage_summary_day
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day
 
     db = await get_database()
     for _ in range(366):
@@ -980,7 +980,7 @@ async def _insert_event(
         total_cost_usd=exact_total,
     )
     constraint_definition: str | None = None
-    from framework.budget.identity import canonical_budget_subject_key, canonical_budget_subject_key_for
+    from agentflow_core.budget.identity import canonical_budget_subject_key, canonical_budget_subject_key_for
 
     attribution = budget_context.attribution_subject if budget_context is not None else None
     scope_params = {
@@ -1112,11 +1112,11 @@ async def _insert_adjustment(*, usage_event_id: str, amount_usd: Decimal) -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "bedrock"])
 async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, monkeypatch, tmp_path):
-    from framework.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
-    from framework.workers import provider_cost_reconciliation as billing_job
-    from framework.workers.scheduled_job_catalog import get_scheduled_job_specs
-    from framework.workers.scheduled_job_handlers import register_all_handlers
-    from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
+    from agentflow_core.bootstrap.tenant_bootstrap import _seed_scheduled_jobs
+    from agentflow_core.workers import provider_cost_reconciliation as billing_job
+    from agentflow_core.workers.scheduled_job_catalog import get_scheduled_job_specs
+    from agentflow_core.workers.scheduled_job_handlers import register_all_handlers
+    from agentflow_core.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
     event_id = await _insert_event(provider=provider, total_cost_usd=2, created_at=yesterday)
@@ -1198,7 +1198,7 @@ async def test_daily_reconciliation_reports_adjusted_provider_drift(provider, mo
             assert (service, region_name) == ("ce", "us-east-1")
             return ce
 
-        monkeypatch.setattr("framework.billing.provider_reconciliation.create_aws_client", cost_client)
+        monkeypatch.setattr("agentflow_core.billing.provider_reconciliation.create_aws_client", cost_client)
 
     scope = {
         "tenant": TENANT,
@@ -1306,7 +1306,7 @@ async def _record_known_priced_query(
             total_cost_usd=breakdown["total_cost_usd"],
         ),
     }
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
     event = LlmUsageOutboxPayload.decode(payload)
     db = await get_database()
@@ -1841,7 +1841,7 @@ async def test_usage_summary_keeps_missing_recorded_agent_unattributed(authed_cl
 
 @pytest.mark.asyncio
 async def test_reporting_bucket_cardinality_does_not_grow_with_conversations(authed_client):
-    from framework.billing.usage_summary import DAILY_COLUMNS, refresh_usage_summary_day, reporting_windows_cte
+    from agentflow_core.billing.usage_summary import DAILY_COLUMNS, refresh_usage_summary_day, reporting_windows_cte
 
     now = datetime.now(timezone.utc)
     yesterday = now.replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
@@ -1883,7 +1883,7 @@ async def test_usage_attribution_preserves_recorded_identity_across_rename_and_n
     authed_client, monkeypatch, grain
 ):
     """Mutable catalog/conversation state cannot relabel historical spend in either report."""
-    from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+    from agentflow_core.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
 
     now = _freeze_usage_summary_clock(monkeypatch, datetime(2026, 11, 29, 12, 30, tzinfo=timezone.utc))
     recorded_at = now if grain == "tail" else now.replace(hour=9)
@@ -2183,7 +2183,7 @@ async def test_budget_reflects_per_tenant_override_not_env_default(authed_client
 @pytest.mark.asyncio
 async def test_by_user_uses_recorded_monthly_spend_not_reservation_state(authed_client):
     """Per-user cost rows use durable spend and hide internal reservation state."""
-    from framework.budget.user_settings import set_user_monthly_budget
+    from agentflow_core.budget.user_settings import set_user_monthly_budget
 
     await set_user_monthly_budget(
         canonical_test_user_id("auth0|alice"), 12.5, updated_by=canonical_test_user_id("auth0|admin")
@@ -2256,13 +2256,13 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
 @pytest.mark.asyncio
 async def test_by_user_reports_user_and_tenant_caps_separately(app_dependency_overrides, authed_client):
     """Human and bot rows expose real spend, labels and separate caps, including unused bots."""
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import ensure_budget_policy_in_session
-    from framework.budget.providers import tenant_budget_context
-    from framework.budget.user_settings import set_user_monthly_budget
-    from framework.database.migration_models import SlackBot, TeamsBot
-    from framework.slack.identity import slack_bot_identity
-    from framework.teams.identity import teams_bot_identity
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.budget.user_settings import set_user_monthly_budget
+    from agentflow_core.database.migration_models import SlackBot, TeamsBot
+    from agentflow_core.slack.identity import slack_bot_identity
+    from agentflow_core.teams.identity import teams_bot_identity
 
     bot_id, unused_bot_id = uuid.uuid4(), uuid.uuid4()
     bot_principal = teams_bot_identity(TENANT, bot_id).user_id
@@ -2349,9 +2349,9 @@ async def test_by_user_reports_user_and_tenant_caps_separately(app_dependency_ov
 async def test_summary_uses_scoped_policy_default_for_human_without_override(
     app_dependency_overrides, authed_client, user_cap
 ):
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_store import ensure_budget_policy_in_session
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
+    from agentflow_core.budget.providers import tenant_budget_context
 
     policy_id = f"usage-scoped-{uuid.uuid4().hex}"
     context = tenant_budget_context(TENANT).model_copy(update={"policy_template_id": policy_id})
@@ -2775,12 +2775,12 @@ async def test_summary_comparison_has_no_infinite_change_from_zero_baseline(auth
 
 @pytest.mark.asyncio
 async def test_channel_reporting_batches_active_roster_and_inactive_ids_without_cross_tenant_labels():
-    from framework.database.migration_models import SlackBot, TeamsBot
-    from framework.identity.channel_reporting import load_channel_principal_displays
-    from framework.slack.identity import slack_bot_identity
-    from framework.slack.reporting import SLACK_REPORTING_SOURCE
-    from framework.teams.identity import teams_bot_identity
-    from framework.teams.reporting import TEAMS_REPORTING_SOURCE
+    from agentflow_core.database.migration_models import SlackBot, TeamsBot
+    from agentflow_core.identity.channel_reporting import load_channel_principal_displays
+    from agentflow_core.slack.identity import slack_bot_identity
+    from agentflow_core.slack.reporting import SLACK_REPORTING_SOURCE
+    from agentflow_core.teams.identity import teams_bot_identity
+    from agentflow_core.teams.reporting import TEAMS_REPORTING_SOURCE
 
     sources = (SLACK_REPORTING_SOURCE, TEAMS_REPORTING_SOURCE)
     db = await get_database()

@@ -14,8 +14,8 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.agent_definition_history import agent_definition_document
-from framework.database.migration_models import (
+from agentflow_core.database.agent_definition_history import agent_definition_document
+from agentflow_core.database.migration_models import (
     Agent,
     AgentDefinitionVersion,
     ArtifactDefinitionVersion,
@@ -23,7 +23,7 @@ from framework.database.migration_models import (
     SkillDefinitionVersion,
     ToolDefinitionVersion,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 DefinitionKind = Literal["agent", "artifact_type", "prompt_block", "skill", "tool"]
 

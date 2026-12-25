@@ -6,7 +6,7 @@ from collections.abc import Mapping
 import hashlib
 import json
 
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE
 
 AGENT_LAB_METADATA_KEY = "agent_lab"
 AGENT_LAB_METADATA_KEYS = frozenset({AGENT_LAB_METADATA_KEY})

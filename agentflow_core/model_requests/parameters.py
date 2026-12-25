@@ -8,12 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.database.connection import get_database, tenant_context
-from framework.model_requests.response_formats import validate_response_format
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.model_requests.response_formats import validate_response_format
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 
 class LLMRequestParameters(BaseModel):

@@ -38,9 +38,9 @@ from typing import Any, TypedDict
 
 import aiohttp
 
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_text
-from framework.security.url_safety import PublicNetworkResolver
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.security.url_safety import PublicNetworkResolver
 
 logger = get_logger()
 

@@ -2,16 +2,16 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import _error_info, _http_exception_message
-from app.agent_tool_preflight import _resolve_and_validate_tools
-from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
-from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
-from framework.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.memory_policy import MemoryPolicy
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.app.agent_start_service import _error_info, _http_exception_message
+from agentflow_core.app.agent_tool_preflight import _resolve_and_validate_tools
+from agentflow_core.app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from agentflow_core.context.tool_context import clear_context, get_tools, set_knowledge_base_scope
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def _base_agent_request(*, call_id: object = None) -> BaseAgentRequest:

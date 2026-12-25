@@ -26,36 +26,36 @@ from pydantic import (
     model_validator,
 )
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
-from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.shared import get_agent_by_id
-from app.middleware.auth import get_current_principal, security
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_scope_policy import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
+from agentflow_core.app.endpoints.request_context import set_request_tool_context
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_scope_policy import (
     can_manage_catalog_owner,
     can_read_catalog_owner,
     catalog_creation_owner,
     catalog_owner_reader,
 )
-from framework.context.tool_context import set_memory_policy, set_tools
-from framework.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
-from framework.database.connection import get_database
-from framework.database.errors import ConstraintViolation
-from framework.database.prompt_store import PromptStore
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import effective_memory_policy
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_models import AgentConfig
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.prompts.block_registry import (
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.context.tool_context import set_memory_policy, set_tools
+from agentflow_core.database.base import PromptBlockData, PromptBlockReferenced, PromptRevisionConflict
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.scoped_runtime import effective_memory_policy
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.prompts.block_registry import (
     PromptBlockRegistration,
     invalidate_prompt_block_cache,
     prompt_block_registry,
@@ -63,12 +63,12 @@ from framework.prompts.block_registry import (
     validate_prompt_block_agents,
     wrap_prompt_block,
 )
-from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
-from framework.prompts.user_templates import validate_user_prompt_template
-from framework.settings.run_preferences import load_run_memory_capabilities
-from framework.utils.db_session import write_scope
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_validation import (
+from agentflow_core.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
+from agentflow_core.prompts.user_templates import validate_user_prompt_template
+from agentflow_core.settings.run_preferences import load_run_memory_capabilities
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_validation import (
     default_prompt_block_message,
     default_prompt_block_mode,
     validate_prompt_block_name,
@@ -76,7 +76,7 @@ from framework.utils.prompt_validation import (
     validate_prompt_mode,
     validate_prompt_tags,
 )
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])

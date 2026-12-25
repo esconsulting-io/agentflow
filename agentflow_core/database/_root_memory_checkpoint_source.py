@@ -9,11 +9,11 @@ from typing import Any, cast as typing_cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import conversation_part_queries
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
-from framework.database.migration_models import ConversationPart
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, is_user_visible_part
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 # How many times a root checkpoint re-verifies its source when the conversation moved between the unlocked
 # verification and the locked compare-and-write.

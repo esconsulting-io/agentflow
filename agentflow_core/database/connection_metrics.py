@@ -13,9 +13,9 @@ from uuid import uuid4
 
 from sqlalchemy import Engine, event
 
-from framework.database import connection
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.tracing import start_span
+from agentflow_core.database import connection
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.observability.tracing import start_span
 
 _CONNECT_STARTED = "agentflow_physical_connect_started"
 _CHECKOUT_STARTED = "agentflow_checkout_started"

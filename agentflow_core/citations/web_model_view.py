@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from framework.citations.handles import build_web_citation, citation_handle_ordinal
+from agentflow_core.citations.handles import build_web_citation, citation_handle_ordinal
 
 
 def build_web_search_model_view(result: Mapping[str, Any]) -> dict[str, Any]:

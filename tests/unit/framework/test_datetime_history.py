@@ -20,18 +20,18 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints import chat_message_persistence
-from framework import conversation_part_store
-from framework.agents._prompt_mixin import PromptMixin
-from framework.artifacts.context_writer import build_artifact_summary_event_payload
-from framework.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
-from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY
-from framework.conversations.conversation_records import message_records
-from framework.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
-from framework.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
-from framework.execution.runtime_context import RuntimeContext
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.prompts.runtime_blocks import RuntimePromptBlockGroups
+from agentflow_core import conversation_part_store
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.app.endpoints import chat_message_persistence
+from agentflow_core.artifacts.context_writer import build_artifact_summary_event_payload
+from agentflow_core.context.message_roles import USER_TURN_STARTED_AT_KEY, MessageRole
+from agentflow_core.context.turn_input import TURN_INPUT_ENRICHMENT_KEY
+from agentflow_core.conversations.conversation_records import message_records
+from agentflow_core.conversations.history_rebuilder import resolve_user_turn_started_at, stamp_user_message
+from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.prompts.runtime_blocks import RuntimePromptBlockGroups
 
 
 class _MixinHost(PromptMixin):
@@ -48,7 +48,7 @@ class _MixinHost(PromptMixin):
 
 def _make_rebuilder_instance(parts: list[ConversationPartData]):
     """Import here to avoid triggering DB imports at module load."""
-    from framework.conversations.history_rebuilder import _HistoryRebuilder
+    from agentflow_core.conversations.history_rebuilder import _HistoryRebuilder
 
     return _HistoryRebuilder(conversation_id=parts[0].conversation_id, parent_call_id=None, all_parts=parts)
 
@@ -231,7 +231,7 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
 
 def _stamped_user_messages_for_one_part(started_at, content="look this up"):
     """Render the same user part through all three history producers."""
-    from framework.conversations.history_rebuilder import build_sub_agent_scoped_history
+    from agentflow_core.conversations.history_rebuilder import build_sub_agent_scoped_history
 
     part = ConversationPartData(
         id=str(uuid4()),
@@ -326,8 +326,8 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
     read-time-only version broke: it gave the live turn the frozen moment and
     the rebuilt turn the wall clock the row actually carried.
     """
-    from app.endpoints import chat_preparation as prep_mod
-    from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+    from agentflow_core.app.endpoints import chat_preparation as prep_mod
+    from agentflow_core.evals.reference import CORE_EVAL_REFERENCE_DATETIME
 
     persisted: dict[str, Any] = {}
 

@@ -11,12 +11,12 @@ import uuid
 from fastapi import Depends, Form, Request
 from pydantic import ValidationError
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
-from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
-from app.endpoints.knowledge_bases.processors import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
+from agentflow_core.app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
+from agentflow_core.app.endpoints.knowledge_bases.processors import (
     knowledge_base_settings_error,
     parse_field_alphas,
     parse_json_field,
@@ -30,15 +30,15 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
-from app.middleware.auth import get_current_user
-from app.resource_draft_context import resource_draft_creation
-from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
-from framework.plugins.catalog_scope import catalog_owner_path
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.resource_draft_context import resource_draft_creation
+from agentflow_core.config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge_bases.creation_runtime import create_kb_instance, submit_website_creation_job
+from agentflow_core.plugins.catalog_scope import catalog_owner_path
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 
 
 @router.post(

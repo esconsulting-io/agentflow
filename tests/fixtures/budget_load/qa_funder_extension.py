@@ -13,16 +13,16 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from framework.budget import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
-from framework.budget.policy import BudgetPolicyDocument
-from framework.extensions import (
+from agentflow_core.budget import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.extensions import (
     AgentFlowExtension,
     register_budget_guardrail_identity_contributor,
     register_budget_policy_template_default,
     register_budget_primary_context_provider,
 )
-from framework.plugins import AuthPrincipal, ScopePath
-from framework.plugins.registry import register_runtime_auth_provider
+from agentflow_core.plugins import AuthPrincipal, ScopePath
+from agentflow_core.plugins.registry import register_runtime_auth_provider
 
 PROVIDER_ID = "qa-funder"
 POLICY_TEMPLATE_ID = "qa-funder-tenant"

@@ -28,10 +28,10 @@ from typing import Any
 
 from bs4 import BeautifulSoup  # pyright: ignore[reportPrivateImportUsage]
 
-from framework.attachments import fetch_attachment_bytes, get_attachment_metadata
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.json_types import JsonObject
+from agentflow_core.attachments import fetch_attachment_bytes, get_attachment_metadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

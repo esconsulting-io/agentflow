@@ -8,8 +8,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
-from framework.conversation_scope import ConversationCreationScopeAttribution, UnrecordedConversationCreationScope
-from framework.database.base import (
+from agentflow_core.conversation_scope import ConversationCreationScopeAttribution, UnrecordedConversationCreationScope
+from agentflow_core.database.base import (
     ConversationMarkerKind,
     ConversationMarkerSourceType,
     ConversationMarkerState,
@@ -17,7 +17,7 @@ from framework.database.base import (
     ConversationPartFeedback,
     ConversationRunStatus,
 )
-from framework.database.goal_vocabulary import GoalRunStatus
+from agentflow_core.database.goal_vocabulary import GoalRunStatus
 
 CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION = (
     "Bumped only by user-visible parts so the SPA's unread blue-dot ignores "

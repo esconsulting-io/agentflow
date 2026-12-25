@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.wiki import WikiPageConflict, edit_wiki_page, get_wiki_page, upsert_wiki_page
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.wiki import WikiPageConflict, edit_wiki_page, get_wiki_page, upsert_wiki_page
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

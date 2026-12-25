@@ -5,16 +5,16 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from framework.artifacts import artifact
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.context.tool_context import get_auth_principal
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationRun
-from framework.domain_errors import CatalogDraftError
-from framework.evaluation_runs.skill_draft_preview_service import require_private_preview_access
-from framework.utils.db_session import session_scope
+from agentflow_core.artifacts import artifact
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import EvaluationRun
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.evaluation_runs.skill_draft_preview_service import require_private_preview_access
+from agentflow_core.utils.db_session import session_scope
 
 RunId = Annotated[str, Field(min_length=1, max_length=255, pattern=r"^\S+$")]
 

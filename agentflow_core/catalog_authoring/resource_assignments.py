@@ -11,33 +11,33 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import (
+from agentflow_core.agent_tool_requirements import (
     RequiredToolError,
     get_agent_tool_requirements,
     require_resource_not_included,
     sync_agent_tool_requirements,
 )
-from framework.catalog.agent_resource_tool_requirements import (
+from agentflow_core.catalog.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
     lock_catalog_resource_assignments,
     require_private_tools_stay_with_their_creator,
     validate_tool_assignment_ids,
 )
-from framework.catalog.assignment import (
+from agentflow_core.catalog.assignment import (
     ASSIGNMENT_OVERRIDE_KEYS,
     AssignmentSource,
 )
-from framework.database.agent_assignment_store import (
+from agentflow_core.database.agent_assignment_store import (
     _assignment_identifiers,
     lock_active_agents_in_session,
 )
-from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.observability.enhanced_logger import get_logger
-from framework.runtime_resources.dependencies import tool_companions
-from framework.utils.db_session import write_scope
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.runtime_resources.dependencies import tool_companions
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

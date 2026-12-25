@@ -7,15 +7,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from config import environment as envvars
-from framework.database.base import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.database.base import (
     asyncpg_pgbouncer_connect_args,
     db_pgbouncer_mode_enabled,
     with_pgbouncer_dialect_args,
 )
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.tenant_names import reject_control_database_tenants
-from framework.database_endpoint import DatabaseEndpoint
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.tenant_names import reject_control_database_tenants
+from agentflow_core.database_endpoint import DatabaseEndpoint
 
 
 @asynccontextmanager

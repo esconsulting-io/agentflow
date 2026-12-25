@@ -8,10 +8,10 @@ from decimal import Decimal
 
 import pytest
 
-from framework.llm.billing.model_spec_pricing import model_spec_rate_card_entries
-from framework.llm.billing.provider_charge_plan import _code_catalog_rate_card, _preflight_provider_rate_card
-from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
-from framework.llm.model_registry import (
+from agentflow_core.llm.billing.model_spec_pricing import model_spec_rate_card_entries
+from agentflow_core.llm.billing.provider_charge_plan import _code_catalog_rate_card, _preflight_provider_rate_card
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     get_model_spec,
 )

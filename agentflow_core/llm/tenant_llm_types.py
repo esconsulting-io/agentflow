@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypedDict
 
-from framework.llm.billing.provider_rate_cards import ProviderPricingAuthorization
-from framework.utils.json_types import JsonObject
+from agentflow_core.llm.billing.provider_rate_cards import ProviderPricingAuthorization
+from agentflow_core.utils.json_types import JsonObject
 
 
 @dataclass(frozen=True)

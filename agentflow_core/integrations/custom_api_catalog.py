@@ -10,20 +10,20 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
     INTEGRATION_STATUS_UNCONFIGURED,
     StoredKeyState,
     stored_key_states,
 )
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import CustomApiIntegrationModel
-from framework.integrations.custom_api_models import (
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import CustomApiIntegrationModel
+from agentflow_core.integrations.custom_api_models import (
     CUSTOM_API_CREATED_VIA,
     custom_api_storage_integration_id,
     validate_custom_api_slug,
 )
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.db_session import session_scope
 
 
 @dataclass(frozen=True, slots=True)

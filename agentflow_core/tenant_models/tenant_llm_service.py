@@ -12,29 +12,29 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from framework.billing.provider_billing_identity import (
+from agentflow_core.billing.provider_billing_identity import (
     ProviderBillingIdentity,
     byo_billing_identity,
     platform_billing_identity,
 )
-from framework.context.tool_context import get_auth_principal
-from framework.credential_binding import secret_associated_data
-from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.database.connection import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from agentflow_core.database.connection import (
     require_matching_tenant_identity,
 )
-from framework.database.migration_models import LLMConfigurationModel
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.index_state import mark_active_knowledge_bases_need_reindex
-from framework.llm import tenant_resolution
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.database.migration_models import LLMConfigurationModel
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_model_policy
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.index_state import mark_active_knowledge_bases_need_reindex
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.billing.provider_rate_cards import (
     ProviderPricingAuthorization,
 )
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import (
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import (
     get_decision_model_ids,
     get_image_generation_model_ids,
     get_model_category,
@@ -48,13 +48,13 @@ from framework.llm.model_registry import (
     validate_decision_model_id,
     validate_image_generation_model_id,
 )
-from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.provider_model_access import (
+from agentflow_core.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
+from agentflow_core.llm.provider_model_access import (
     ProviderModelAccess,
     provider_entitlement_reason,
     remember_target_model_access,
 )
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS,
@@ -73,32 +73,36 @@ from framework.llm.providers.bedrock_access import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
-from framework.llm.providers.bedrock_identity import (
+from agentflow_core.llm.providers.bedrock_identity import (
     resolve_platform_bedrock_identity,
 )
-from framework.llm.reasoning import agent_turn_reasoning
-from framework.llm.tenant_default_models import (
+from agentflow_core.llm.reasoning import agent_turn_reasoning
+from agentflow_core.llm.tenant_default_models import (
     _TENANT_CONFIG_SINGLETON_ID,
     TenantProviderConfigurationSnapshot,
     set_credentialed_default,
 )
-from framework.llm.tenant_llm_types import OpenRouterLiteLLMParams, ResolvedAgentLlmConfig, ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy, TenantModelPolicyError
-from framework.llm.tenant_resolution import ResolvedTenantModel, chat_model_waterfall
-from framework.llm.tenant_resolver import tenant_resolver_factory
-from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.tenant_models.model_settings import (
+from agentflow_core.llm.tenant_llm_types import (
+    OpenRouterLiteLLMParams,
+    ResolvedAgentLlmConfig,
+    ResolvedLiteLLMCredentials,
+)
+from agentflow_core.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy, TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel, chat_model_waterfall
+from agentflow_core.llm.tenant_resolver import tenant_resolver_factory
+from agentflow_core.memory.reembed_queue import enqueue_memory_reembed_in_session
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.tenant_models.model_settings import (
     _POLICY_CAPABILITY_NAMES,
     TenantModelSettings,
     is_supported_provider_id,
     resolve_effective_platform_bedrock_region,
     resolve_model_access_availability,
 )
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 

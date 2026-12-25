@@ -10,68 +10,68 @@ from typing import Any
 from redis.exceptions import RedisError
 import sqlalchemy as sa
 
-from app.endpoints.direct_runs import _direct_tool_persisting_stream
-from app.foreground_continuation import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.foreground_steps import advance_foreground_step
+from agentflow_core.app.endpoints.direct_runs import _direct_tool_persisting_stream
+from agentflow_core.app.foreground_continuation import (
     _JournalSink,
     _require_accepted_agent_frames,
     _require_current_user_turn,
     _resume_accepted_agent_frame,
     _resumed_root_cancellation,
 )
-from framework import conversation_part_store
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.foreground_steps import advance_foreground_step
-from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import mark_failed
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_admission import read_admission_headroom
-from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
-from framework.budget.funder_runtime import runtime_authority
-from framework.cancellation import (
+from agentflow_core.batch.internal_wake_jobs import run_internal_wake_job
+from agentflow_core.batch.job_store import mark_failed
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_admission import read_admission_headroom
+from agentflow_core.budget.funder_authority import AuthorityConflict, AuthorityUnavailable
+from agentflow_core.budget.funder_runtime import runtime_authority
+from agentflow_core.cancellation import (
     OperationCancelled,
     await_with_cancellation,
 )
-from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
-from framework.catalog.execution_guard import execution_guard
-from framework.chat_runs.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
-from framework.context.tool_context import build_internal_proxy_principal, set_full_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database.approval_dispatch_queries import foreground_successor_query
-from framework.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
-from framework.database.errors import DatabaseBusyError
-from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
-from framework.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.catalog.agent_tool_assignment_service import require_active_agent_tools
+from agentflow_core.catalog.execution_guard import execution_guard
+from agentflow_core.chat_runs.agent_chat_runtime import consume_agent_chat_stream, settle_conversation_run
+from agentflow_core.context.tool_context import build_internal_proxy_principal, set_full_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database.approval_dispatch_queries import foreground_successor_query
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context, tenant_session_scope
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
+from agentflow_core.database.migration_models import ApprovalDispatchWait, ForegroundApprovalCheckpoint
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.foreground_step_recovery import ForegroundStepRecovery
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.execution_contract import (
+from agentflow_core.execution.root_turn import RootTurnBusy, hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.execution_contract import (
     FILLED_ARGUMENTS_KEY,
     build_execution_part_id,
     build_execution_response_part_id,
     execution_status_for_terminal_outcome,
 )
-from framework.models.approval_models import ApprovalRequest
-from framework.models.executable import Event
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import set_agent_name
-from framework.streaming.run_event_journal import RunEventJournal, RunReplayExpired
-from framework.tools.approval_dispatch_waits import approval_policy_for_dispatch
-from framework.tools.approval_manager import ensure_dispatch_approval_card
-from framework.tools.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.utils.json_types import JsonObject
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.models.executable import Event
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import set_agent_name
+from agentflow_core.streaming.run_event_journal import RunEventJournal, RunReplayExpired
+from agentflow_core.tools.approval_dispatch_waits import approval_policy_for_dispatch
+from agentflow_core.tools.approval_manager import ensure_dispatch_approval_card
+from agentflow_core.tools.foreground_approvals import ForegroundApprovalCheckpointData, park_foreground_approval
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.document_parsing.native_parser import read_native_document
+from agentflow_core.document_parsing.native_parser import read_native_document
 
 
 async def read_html(file_path: str) -> tuple[str, dict]:

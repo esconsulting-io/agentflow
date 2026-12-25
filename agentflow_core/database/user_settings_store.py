@@ -8,13 +8,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import UserSettingsData
-from framework.database.migration_models import UserSettings
-from framework.database.session_host import SessionHost
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.settings_merge import merge_settings_objects
+from agentflow_core.database.base import UserSettingsData
+from agentflow_core.database.migration_models import UserSettings
+from agentflow_core.database.session_host import SessionHost
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.settings_merge import merge_settings_objects
 
 
 @dataclass(frozen=True, slots=True)

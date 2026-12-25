@@ -19,19 +19,19 @@ from fastapi.testclient import TestClient
 import pytest
 from starlette.requests import Request
 
-from app import agent_start_service as execution
-from app.endpoints import conversation_read_scope, conversations, execution_principal, scope_selection
-from framework import conversation_access
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.conversation_management import conversation_service
-from framework.database.base import ConversationData
-from framework.database.connection import set_current_tenant
-from framework.database.conversation_pages import ConversationPage
-from framework.execution import runtime_partition
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
-from framework.scoping.scoped_config_effective_service import EffectiveScopedConfig
+from agentflow_core import conversation_access
+from agentflow_core.app import agent_start_service as execution
+from agentflow_core.app.endpoints import conversation_read_scope, conversations, execution_principal, scope_selection
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.conversation_management import conversation_service
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.database.conversation_pages import ConversationPage
+from agentflow_core.execution import runtime_partition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.scoping.scoped_config_effective_service import EffectiveScopedConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _TENANT = "fabrikam_fitness"

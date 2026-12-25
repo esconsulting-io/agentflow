@@ -5,8 +5,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator, StrictStr
 
-from framework.ui_icon_contract import UI_ICON_KEYS
-from framework.utils.validation import is_exact_str
+from agentflow_core.ui_icon_contract import UI_ICON_KEYS
+from agentflow_core.utils.validation import is_exact_str
 
 ICON_ASSET_ID_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 MAX_ICON_UPLOAD_BYTES = 1024 * 1024

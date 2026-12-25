@@ -81,7 +81,9 @@ def test_load_question_set_imports_a_multi_turn_scenario_as_one_question(tmp_pat
 
 
 def test_load_demo_dataset_binds_its_registered_eval_environment() -> None:
-    question_set, skipped = load_question_set(PROJECT_ROOT / "eval_datasets/local/demo_smoke.json")
+    question_set, skipped = load_question_set(
+        PROJECT_ROOT / "agentflow_core/bundled/eval_datasets/local/demo_smoke.json"
+    )
 
     assert question_set is not None
     assert question_set.eval_environment == "demo"

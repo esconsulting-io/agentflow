@@ -6,19 +6,19 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.cancellation import owned_call_cancellation_outcome
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import tenant_write_scope
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import ForegroundContinuation
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.database.response_write_fences import capture_current_writer_in_session
+from agentflow_core.cancellation import owned_call_cancellation_outcome
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import ForegroundContinuation
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.database.response_write_fences import capture_current_writer_in_session
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.models.executable import ExecutionContext
+    from agentflow_core.models.executable import ExecutionContext
 
 
 async def preserve_interrupted_foreground_join(

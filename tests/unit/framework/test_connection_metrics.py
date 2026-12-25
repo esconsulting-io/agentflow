@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from sqlalchemy import create_engine
 from sqlalchemy.pool import QueuePool
 
-import framework.database.connection_metrics as metrics
+import agentflow_core.database.connection_metrics as metrics
 
 
 def test_physical_metrics_distinguish_reuse_overflow_and_invalidation(monkeypatch):

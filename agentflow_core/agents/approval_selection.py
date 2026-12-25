@@ -2,14 +2,14 @@
 
 from typing import TYPE_CHECKING
 
-from framework.context.tool_context import bind_tool_runtime_scopes
-from framework.exceptions import ToolExecutionError
-from framework.execution.runtime_context import RuntimeContext
-from framework.tools.foreground_approvals import foreground_approval_context_is_eligible
-from framework.tools.tool import Tool
+from agentflow_core.context.tool_context import bind_tool_runtime_scopes
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.tools.foreground_approvals import foreground_approval_context_is_eligible
+from agentflow_core.tools.tool import Tool
 
 if TYPE_CHECKING:
-    from framework.tools.tool_manager import ToolManager
+    from agentflow_core.tools.tool_manager import ToolManager
 
 
 def require_selected_foreground_approval_tools(

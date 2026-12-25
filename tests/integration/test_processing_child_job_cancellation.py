@@ -7,14 +7,14 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import cancellation
-from framework.batch import job_cancellation, job_store
-from framework.database.connection import get_database
-from framework.database.job_control import job_claim, job_identity
-from framework.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
-from framework.execution_contract import build_execution_part_id
-from framework.job_admission import JobMetadata
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints import cancellation
+from agentflow_core.batch import job_cancellation, job_store
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control import job_claim, job_identity
+from agentflow_core.database.migration_models import Agent as AgentRow, Conversation, ConversationPart
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

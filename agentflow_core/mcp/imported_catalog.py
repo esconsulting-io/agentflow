@@ -10,11 +10,11 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog.mcp_tools import ToolPersistence
-from framework.database.catalog_locks import acquire_locks, tool_lock_key
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.notifications import McpServiceError, _mcp_session, _require_uuid
-from framework.mcp_contract import (
+from agentflow_core.catalog.mcp_tools import ToolPersistence
+from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.notifications import McpServiceError, _mcp_session, _require_uuid
+from agentflow_core.mcp_contract import (
     CATALOG_STATUSES,
     CatalogStatus,
     ImportedMcpTool,
@@ -24,8 +24,8 @@ from framework.mcp_contract import (
     index_imported_mcp_tools,
     tool_digest,
 )
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 _DISCOVERY_CONFIGURATION_COLUMNS = (
     "endpoint_url",

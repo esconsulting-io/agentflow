@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, bindparam, text
 
-from framework.artifacts.child_drafts import (
+from agentflow_core.artifacts.child_drafts import (
     ARTIFACT_PRIVATE_RESULT_METADATA_KEY,
     NOT_DRAFTED,
     artifact_draft_placeholder,
@@ -17,11 +17,11 @@ from framework.artifacts.child_drafts import (
     referenced_artifact_ids,
     withhold_artifact_drafts,
 )
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_session_scope
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_session_scope
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

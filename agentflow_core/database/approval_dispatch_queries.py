@@ -4,7 +4,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ConversationRun,

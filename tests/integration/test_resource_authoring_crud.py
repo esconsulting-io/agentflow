@@ -4,11 +4,11 @@ from uuid import uuid4
 
 import pytest
 
-from app.resource_authoring import register_resource_authoring_runtime
-from framework.catalog.resource_authoring import execute_resource_operation
-from framework.context.tool_context import set_auth_principal
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.exceptions import ToolError
+from agentflow_core.app.resource_authoring import register_resource_authoring_runtime
+from agentflow_core.catalog.resource_authoring import execute_resource_operation
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.exceptions import ToolError
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
@@ -17,9 +17,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 @pytest.fixture
 async def author(processing_tenant, monkeypatch):
-    from framework.agent_catalog import shared_registry
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from scripts.sync_system_catalog import register_runtime_catalog_modules
+    from agentflow_core.agent_catalog import shared_registry
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
 
     register_runtime_catalog_modules()
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
@@ -36,7 +36,7 @@ async def author(processing_tenant, monkeypatch):
 async def test_create_read_update_delete(author, monkeypatch, kind):
     from unittest.mock import AsyncMock
 
-    from framework.guardrails import catalog as guardrail_catalog
+    from agentflow_core.guardrails import catalog as guardrail_catalog
 
     monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", AsyncMock())
     name = f"author_{uuid4().hex[:12]}"
@@ -142,7 +142,7 @@ async def test_a_member_cannot_author_skills(processing_tenant):
 @pytest.mark.parametrize("operation,source_type", [("refresh", "website"), ("reindex", "file")])
 async def test_knowledge_base_edit_and_index_job(author, source_kb, operation, source_type):
     """Chat authoring must enqueue a real index job, not leave edited content permanently stale."""
-    from framework.batch.job_store import get_status, parse_job_metadata
+    from agentflow_core.batch.job_store import get_status, parse_job_metadata
     from tests.fixtures.knowledge_base_rows import write_kb_row
 
     kb, _ = source_kb
@@ -182,18 +182,18 @@ async def test_admin_assigns_and_reads_kb_outside_executing_agents_retrieval_sel
     author, source_kb, processing_tool_catalog, monkeypatch
 ):
     """A newly authored KB can be assigned through approval without first granting it to the authoring agent."""
-    from framework.context.tool_context import get_knowledge_bases, set_knowledge_bases
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.connection import get_database
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-    from framework.models.executable import EventType
-    from framework.tools import executable_approval
-    from framework.tools.approval_manager import get_approval_manager
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
+    from agentflow_core.bundled.tools.settings.read_settings import read_settings
+    from agentflow_core.context.tool_context import get_knowledge_bases, set_knowledge_bases
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools import executable_approval
+    from agentflow_core.tools.approval_manager import get_approval_manager
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
     from tests.fixtures.principals import set_full_context_fixture
-    from tools.settings.edit_settings import edit_settings
-    from tools.settings.read_settings import read_settings
 
     kb, _ = source_kb
     created = await execute_resource_operation(

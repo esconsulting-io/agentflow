@@ -7,19 +7,19 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from app.endpoints import agents
-from app.endpoints.agents import AgentSummary
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agents import catalog
-from framework.agents.sub_agent import SubAgent
-from framework.bootstrap import tenant_bootstrap
-import framework.bootstrap.database_registry as registry_module
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
-from framework.catalog import agent_catalog_service
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.models.agent_models import AgentConfig
-from framework.plugins.contributed_resources import contributed_resources
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agents import catalog
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.endpoints import agents
+from agentflow_core.app.endpoints.agents import AgentSummary
+from agentflow_core.bootstrap import tenant_bootstrap
+import agentflow_core.bootstrap.database_registry as registry_module
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred
+from agentflow_core.catalog import agent_catalog_service
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.plugins.contributed_resources import contributed_resources
 
 MAIN_ID = "00000000-0000-0000-0000-000000000001"
 
@@ -301,7 +301,7 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
 
 
 async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(monkeypatch):
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     main = AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
     db.rows = [main]
@@ -318,7 +318,7 @@ async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(mo
 
 async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
     """The settings read routes resolve their agent through this entry lookup."""
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     db, _ = _wire_unconverged_tenant(monkeypatch)
 
     async def pool_exhausted(_agent_id, **_kwargs):
@@ -382,10 +382,10 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
 
 
 async def test_expected_metadata_lookup_refusals_remain_domain_errors(monkeypatch):
-    monkeypatch.setattr("framework.agents.catalog.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
     from unittest.mock import AsyncMock
 
-    from framework.domain_errors import DomainOperationError
+    from agentflow_core.domain_errors import DomainOperationError
 
     database = AsyncMock(return_value=SimpleNamespace(get_agent=AsyncMock(return_value=None)))
     monkeypatch.setattr(catalog, "get_database", database)

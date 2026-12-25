@@ -17,16 +17,18 @@ from pydantic import (
     ValidationError,
 )
 
-from app.api_errors import ApiError, api_error_responses, legacy_detail_message
-from app.authorization import (
+from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+from agentflow_core.agents.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
+from agentflow_core.app.api_errors import ApiError, api_error_responses, legacy_detail_message
+from agentflow_core.app.authorization import (
     CALLER_OWNED,
     TENANT_ADMIN,
     authorize,
     machine_scope,
     user_or_machine_scope,
 )
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.llm_chat_models import (
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.llm_chat_models import (
     AutocompleteRequest,
     AutocompleteResponse,
     LLMChatOutcome,
@@ -37,7 +39,7 @@ from app.endpoints.llm_chat_models import (
     LLMRecommendRequest,
     RecommendationChoice,
 )
-from app.endpoints.llm_config_models import (
+from agentflow_core.app.endpoints.llm_config_models import (
     APIKeyProviderOption,
     CredentialTestResponse,
     DecisionDefaultRequest,
@@ -58,8 +60,12 @@ from app.endpoints.llm_config_models import (
     SaveLLMConfigRequest,
     TestAPIKeyRequest,
 )
-from app.endpoints.llm_errors import _classified_llm_http_detail, bedrock_discovery_copy, sanitize_provider_error
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.llm_errors import (
+    _classified_llm_http_detail,
+    bedrock_discovery_copy,
+    sanitize_provider_error,
+)
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
     MACHINE_TENANT_ADMIN_SCOPE,
@@ -67,30 +73,28 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from app.endpoints.shared import SuccessResponse
-from app.middleware.auth import get_current_principal, get_current_user
-from app.sse_admission import acquire_sse_slot_or_503
-from config.settings import (
+from agentflow_core.app.endpoints.shared import SuccessResponse
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.billing.provider_billing_identity import byo_billing_scope_id
+from agentflow_core.config.settings import (
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
-from framework.agent_chat_error_classifier import classify_agent_chat_error
-from framework.agents.follow_up_suggestions import FollowUpSuggestion, generate_follow_up_suggestions
-from framework.billing.provider_billing_identity import byo_billing_scope_id
-from framework.connections.workspace_keys import resolve_external_api_key
-from framework.context.usage import LLMUsageContext
-from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.database.errors import DatabaseError
-from framework.error_codes import ErrorCode
-from framework.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm import tenant_resolution
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.llm_config import (
+from agentflow_core.connections.workspace_keys import resolve_external_api_key
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from agentflow_core.database.errors import DatabaseError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution_contract import ERROR_CLASSIFICATION_KEYS, ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.llm_config import (
     LLMGenerationConfig,
     validate_top_p_value,
 )
-from framework.llm.memory_config import MemoryConfig
-from framework.llm.model_registry import (
+from agentflow_core.llm.memory_config import MemoryConfig
+from agentflow_core.llm.model_registry import (
     ModelOutputLimitUnavailableError,
     ResponsesAPIRequiredError,
     get_decision_model_ids,
@@ -108,14 +112,14 @@ from framework.llm.model_registry import (
     supports_tools,
     supports_vision,
 )
-from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
-from framework.llm.provider_model_access import (
+from agentflow_core.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
+from agentflow_core.llm.provider_model_access import (
     PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     ProviderCredentialValidationError,
     ProviderModelAccess,
     validate_candidate_provider_credentials,
 )
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_AUTH_MODE_API_KEY,
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
     BEDROCK_AUTH_MODE_KEY,
@@ -127,40 +131,40 @@ from framework.llm.providers.bedrock_access import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningNotSupportedError,
     background_reasoning_for_model,
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.llm.tenant_model_access import resolve_scope_provider_access
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import ResolvedTenantModel, resolve_chat_model_from_policy
-from framework.llm.usage_helpers import usage_field
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.provider_catalog.integrations import is_external_api_key_provider
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.streaming.response import create_sse_response
-from framework.streaming.run_contract import RUN_SSE_MEDIA
-from framework.tenant_models.model_settings import (
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.llm.tenant_model_access import resolve_scope_provider_access
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel, resolve_chat_model_from_policy
+from agentflow_core.llm.usage_helpers import usage_field
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.executable import Event, EventMetadata, ExecutionContext
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.provider_catalog.integrations import is_external_api_key_provider
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.streaming.response import create_sse_response
+from agentflow_core.streaming.run_contract import RUN_SSE_MEDIA
+from agentflow_core.tenant_models.model_settings import (
     ModelAccessReferenced,
     get_supported_byo_model_ids,
     get_supported_provider_ids,
     is_supported_provider_id,
     resolve_model_access_availability,
 )
-from framework.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
-from framework.tools.image_generation_service import (
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService, get_tenant_llm_service
+from agentflow_core.tools.image_generation_service import (
     available_image_generation_models,
 )
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 # Router with authentication required for all routes
 router = APIRouter(

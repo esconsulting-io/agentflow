@@ -6,10 +6,10 @@ from dataclasses import replace
 
 import pytest
 
-from framework.evals.attempt import prepare_eval_attempt, verify_eval_attempt
-from framework.evals.context import active_eval_attempt, eval_environment_scope
-from framework.evals.environment_registry import EvalEnvironmentRegistry, eval_environment_registry
-from framework.evals.environments import (
+from agentflow_core.evals.attempt import prepare_eval_attempt, verify_eval_attempt
+from agentflow_core.evals.context import active_eval_attempt, eval_environment_scope
+from agentflow_core.evals.environment_registry import EvalEnvironmentRegistry, eval_environment_registry
+from agentflow_core.evals.environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
@@ -67,7 +67,7 @@ async def test_preparation_rejection_closes_lease_before_candidate_entry(owned_e
 
 
 async def test_provider_rejection_prevents_accounting_or_provider_dispatch(owned_environment):
-    from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+    from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
 
     request, state = owned_environment
     async with prepare_eval_attempt(request):
@@ -80,8 +80,8 @@ async def test_provider_rejection_prevents_accounting_or_provider_dispatch(owned
 
 
 async def test_tool_rejection_prevents_wrapped_function_effect(owned_environment):
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.tools.tool import Tool
 
     request, state = owned_environment
     effects = []
@@ -125,7 +125,7 @@ async def test_verified_environment_cannot_dispatch_without_native_binding(owned
 
 
 async def test_verification_deadline_closes_preparation_without_entry(owned_environment, monkeypatch):
-    from framework.evals import attempt
+    from agentflow_core.evals import attempt
 
     request, state = owned_environment
     contribution = eval_environment_registry.require(request.eval_environment)
@@ -152,8 +152,8 @@ async def test_verification_deadline_closes_preparation_without_entry(owned_envi
 
 
 async def test_tool_rechecks_after_preapproval_metadata_before_effect(owned_environment):
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.tools.tool import Tool
 
     request, state = owned_environment
     effects = []
@@ -191,7 +191,7 @@ async def test_verified_judge_cannot_reset_or_bypass_completed_candidate_receipt
 
 
 async def test_fresh_worker_registry_accepts_builtin_demo_environment(monkeypatch):
-    from framework.evals import attempt
+    from agentflow_core.evals import attempt
 
     monkeypatch.setattr(attempt, "eval_environment_registry", EvalEnvironmentRegistry())
     request = EvalEnvironmentAttemptRequest("demo", "tenant", "owner", "agent", "run", "attempt")

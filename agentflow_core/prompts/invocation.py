@@ -1,8 +1,8 @@
 """Select the engine invocation instructions for the actual execution mode."""
 
-from framework.content_paths import builtin_prompt_root
-from framework.context.system_context import PromptPart
-from framework.execution.runtime_context import AgentInvocationMode
+from agentflow_core.content_paths import builtin_prompt_root
+from agentflow_core.context.system_context import PromptPart
+from agentflow_core.execution.runtime_context import AgentInvocationMode
 
 _ROOT = builtin_prompt_root() / "invocation"
 _DIRECT = (_ROOT / "direct.md").read_text(encoding="utf-8").rstrip("\n")

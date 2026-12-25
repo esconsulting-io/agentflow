@@ -10,9 +10,9 @@ carries the same tool_calls so the run's next Gemini request resends them.
 import json
 from unittest.mock import AsyncMock, patch
 
-from framework.agents.tool_executor import ToolExecutor
-from framework.models.executable import ExecutionContext
-from framework.tools.tool import Tool
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.tool import Tool
 
 SIGNATURE = "EsoBCkgIDhABGAIiP2J"
 
@@ -89,10 +89,10 @@ async def test_thought_signatures_stored_on_the_turn_anchor_and_kept_in_memory()
 
     with (
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_mock,
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_1")),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_1")),
     ):
         async for _ in executor.execute(
             tool_calls=tool_calls, context=context, content="hi", reasoning_provenance=PROVENANCE

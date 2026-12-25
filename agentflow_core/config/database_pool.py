@@ -1,6 +1,6 @@
 """Pool defaults and strict integer settings shared by connection and admission configuration."""
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 # Per-tenant SQLAlchemy pool defaults, shared by the engine builder
 # (framework/database/connection.py), the ``DatabaseConfig`` field defaults,

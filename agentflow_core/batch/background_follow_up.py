@@ -10,18 +10,18 @@ from typing import Any
 from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import outbox_service
-from framework.context.system_context import data_provenance_disclosure, named_context_block
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.migration_models import BatchJob, Conversation
-from framework.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
-from framework.execution_contract import (
+from agentflow_core import outbox_service
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.migration_models import BatchJob, Conversation
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.utils.validation import require_trimmed_str
 
 
 def background_follow_up_seed_part_id(job_id: str) -> str:

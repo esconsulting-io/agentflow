@@ -9,8 +9,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.db_session import session_scope
 
 
 class InactiveSubAgentRelationshipError(RuntimeError):

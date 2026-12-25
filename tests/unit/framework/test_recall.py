@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from framework.memory.recall import MemoryRecallMatch, fuse_archival_matches
+from agentflow_core.memory.recall import MemoryRecallMatch, fuse_archival_matches
 
 
 def _match(memory_id: str, content: str, score: float, *, scope: str = "user", agent_id: str | None = None):

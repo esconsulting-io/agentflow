@@ -17,14 +17,14 @@ from fastapi import APIRouter, Depends, Path, Query, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.shared import get_agent_registry
-from app.middleware.auth import get_current_user
-from config.settings import local_development_features_enabled, settings
-from framework.agent_catalog.access import agent_is_accessible
-from framework.connections.availability import ConnectionAvailability, agent_connection_availability
-from framework.connections.oauth_broker import (
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.shared import get_agent_registry
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.config.settings import local_development_features_enabled, settings
+from agentflow_core.connections.availability import ConnectionAvailability, agent_connection_availability
+from agentflow_core.connections.oauth_broker import (
     ConnectionFlowError,
     ConnectionFlowForbiddenError,
     ConnectionOAuthNotConfiguredError,
@@ -35,30 +35,30 @@ from framework.connections.oauth_broker import (
     start_connection_flow,
     tenant_from_connection_state,
 )
-from framework.connections.providers import connection_provider_public_settings
-from framework.connections.store import (
+from agentflow_core.connections.providers import connection_provider_public_settings
+from agentflow_core.connections.store import (
     MAX_CONNECTIONS_PAGE,
     ConnectionRecord,
     list_user_connections,
     list_user_connections_needing_attention,
 )
-from framework.database.connection import get_database, tenant_context
-from framework.error_codes import ErrorCode
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import (
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     bind_integration_action_flow,
     complete_connection_action,
 )
-from framework.integrations.attention import list_integration_attention
-from framework.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
-from framework.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
-from framework.security.redaction import redact_text
-from framework.tools.tool import Tool
+from agentflow_core.integrations.attention import list_integration_attention
+from agentflow_core.oauth.handoff import oauth_callback_failure_page, oauth_handoff_page
+from agentflow_core.oauth.protocol import OAuthOriginError, validate_url_in_origin_allowlist
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.tool import Tool
 
 logger = get_logger()
 

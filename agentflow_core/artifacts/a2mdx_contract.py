@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 from typing import Any, Never
 
-from framework.artifacts.a2mdx_bindings import MISSING, lookup_data_path, match_binding, replace_bindings
+from agentflow_core.artifacts.a2mdx_bindings import MISSING, lookup_data_path, match_binding, replace_bindings
 
 COMPONENT_CONTRACT: dict[str, dict[str, Any]] = json.loads(
     Path(__file__).with_name("a2mdx_component_contract.json").read_text()

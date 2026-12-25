@@ -6,31 +6,31 @@ import asyncio
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.endpoints.conversation_cursor import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.conversation_cursor import (
     keyset_page,
     scoped_keyset_cursor,
 )
-from app.endpoints.conversation_principal import (
+from agentflow_core.app.endpoints.conversation_principal import (
     ConversationWriter,
     get_conversation_principal,
 )
-from app.endpoints.conversation_views import (
+from agentflow_core.app.endpoints.conversation_views import (
     ConversationAttentionDismissRequest,
     ConversationAttentionDismissResponse,
     ConversationMarkerListResponse,
     _conversation_marker_to_response,
 )
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.schemas.conversation_stream import ConversationMarkerResponse
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import (
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.schemas.conversation_stream import ConversationMarkerResponse
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import (
     ConversationMarkerKind,
     ConversationMarkerState,
 )
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 router = APIRouter()
 

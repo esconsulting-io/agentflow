@@ -6,12 +6,12 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints.conversations import list_all_conversations
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.models.agent_models import AgentConfig
-from framework.teams.conversations import resolve_teams_conversation
-from framework.teams.events import TeamsChannelMessage
+from agentflow_core.app.endpoints.conversations import list_all_conversations
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.teams.conversations import resolve_teams_conversation
+from agentflow_core.teams.events import TeamsChannelMessage
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
@@ -66,15 +66,15 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
 
     import sqlalchemy as sa
 
-    from app.job_runtimes import register_app_job_runtimes
-    from framework.agent_catalog.shared_registry import set_agent_registry
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.database.migration_models import BatchJob, TeamsBot
-    from framework.teams.identity import teams_bot_identity, teams_member_identity
-    from framework.teams.jobs import TeamsTurnJob, process_teams_turn_job, queue_teams_turn
-    from framework.teams.models import TeamsBotSettings
-    from framework.teams.service import enroll_current_user, save_bot
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+    from agentflow_core.app.job_runtimes import register_app_job_runtimes
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.database.migration_models import BatchJob, TeamsBot
+    from agentflow_core.teams.identity import teams_bot_identity, teams_member_identity
+    from agentflow_core.teams.jobs import TeamsTurnJob, process_teams_turn_job, queue_teams_turn
+    from agentflow_core.teams.models import TeamsBotSettings
+    from agentflow_core.teams.service import enroll_current_user, save_bot
+    from agentflow_core.utils.encryption import get_encryption_service
 
     state = funded_agent_runtime
     set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
@@ -113,7 +113,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             delivered.append((conversation_id, root_message_id, text))
             return str(len(delivered))
 
-    monkeypatch.setattr("framework.teams.jobs.TeamsConnector", Connector)
+    monkeypatch.setattr("agentflow_core.teams.jobs.TeamsConnector", Connector)
     channel_id = "19:qa-channel@thread.tacv2"
     activity = {
         "type": "message",
@@ -187,7 +187,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
         assert len(listed.conversations) == 1
         chat = listed.conversations[0]
         assert chat.title == "Remember the teal otter."
-        from framework.conversation_management.conversation_service import ConversationService
+        from agentflow_core.conversation_management.conversation_service import ConversationService
 
         parts, _ = await ConversationService.list_conversation_message_parts(chat.id)
         assert [(part.part_type, part.content) for part in parts] == [
@@ -231,12 +231,12 @@ async def test_authenticated_callback_queues_once_and_ignores_unrelated_messages
     import jwt
     import sqlalchemy as sa
 
-    from app.endpoints.teams import router
-    from framework.database.migration_models import BatchJob
-    from framework.teams.client import bot_framework_jwks
-    from framework.teams.models import TeamsBotSettings
-    from framework.teams.service import save_bot
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.app.endpoints.teams import router
+    from agentflow_core.database.migration_models import BatchJob
+    from agentflow_core.teams.client import bot_framework_jwks
+    from agentflow_core.teams.models import TeamsBotSettings
+    from agentflow_core.teams.service import save_bot
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()
@@ -315,14 +315,14 @@ async def test_account_enrollment_respects_agent_access_and_admin_identity_mappi
     from fastapi import HTTPException
     import sqlalchemy as sa
 
-    from agents.eval_improver_agent import EvalImproverAgent
-    from app.endpoints.teams import connect_account
-    from framework.context.tool_context import get_auth_principal, set_auth_principal
-    from framework.database.migration_models import TeamsUserLink
-    from framework.domain_errors import DomainOperationError
-    from framework.teams.models import TeamsAccountConnection, TeamsBotSettings
-    from framework.teams.service import enroll_current_user, save_bot
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.app.endpoints.teams import connect_account
+    from agentflow_core.bundled.agents.eval_improver_agent import EvalImproverAgent
+    from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+    from agentflow_core.database.migration_models import TeamsUserLink
+    from agentflow_core.domain_errors import DomainOperationError
+    from agentflow_core.teams.models import TeamsAccountConnection, TeamsBotSettings
+    from agentflow_core.teams.service import enroll_current_user, save_bot
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()
@@ -382,10 +382,10 @@ async def test_teams_settings_domain_refusals_keep_http_status_and_saved_identit
     from fastapi import HTTPException
     import sqlalchemy as sa
 
-    from app.teams_operations import get_bot, save_bot
-    from framework.database.migration_models import TeamsBot
-    from framework.teams.models import TeamsBotSettings
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.app.teams_operations import get_bot, save_bot
+    from agentflow_core.database.migration_models import TeamsBot
+    from agentflow_core.teams.models import TeamsBotSettings
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
     get_encryption_service.cache_clear()

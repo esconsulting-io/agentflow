@@ -27,7 +27,7 @@ RULE = Rule(
         "needs it out of the modules startup imports (an exception class or data type into a leaf module). "
         "`python scripts/check_startup_imports.py --update` drops allowed packages that left startup."
     ),
-    example="framework/attachments/artifact_export.py",
+    example="agentflow_core/attachments/artifact_export.py",
     rationale=(
         "Every process pays for what startup imports at module scope: the app, each worker and every pytest run "
         "(the mutation gate starts one per suite). A feature's SDK imported eagerly costs seconds per process."

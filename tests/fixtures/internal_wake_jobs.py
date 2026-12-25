@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import internal_wake_jobs
-from framework.batch.job_store import RetryProcessingOutcome
+from agentflow_core.batch import internal_wake_jobs
+from agentflow_core.batch.job_store import RetryProcessingOutcome
 
 
 @pytest.fixture

@@ -1,9 +1,9 @@
-from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_ARTIFACT_TYPES
-from framework.artifacts import compute_artifact_preview
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.tool_catalog import is_default_for_new_agent
+from agentflow_core.agents.new_agent_template import NEW_AGENT_DEFAULT_ARTIFACT_TYPES
+from agentflow_core.artifacts import compute_artifact_preview
+from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from agentflow_core.bundled.tools.data.python_analysis import python_analysis
+from agentflow_core.tool_catalog import is_default_for_new_agent
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
-from tools.data.python_analysis import python_analysis
 
 load_artifact_defaults()
 

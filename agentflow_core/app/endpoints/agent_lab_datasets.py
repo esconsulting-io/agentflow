@@ -7,22 +7,22 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from fastapi import APIRouter, Depends, Path
 from pydantic import ValidationError
 
-from app.api_errors import ApiError
-from app.domain_errors import http_domain_boundary
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth import get_current_principal
-from framework.agent_lab.evaluation_dataset_sources import (
+from agentflow_core.agent_lab.evaluation_dataset_sources import (
     DatasetSourceChanged,
     PreparedDatasetQuestion,
     read_dataset_question_source,
 )
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.db_session import session_scope
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.domain_errors import http_domain_boundary
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.session import DbSession
+    from agentflow_core.database.session import DbSession
 
 router = APIRouter(prefix="/agent-lab/sessions", tags=["Agent Lab datasets"])
 conversation_router = APIRouter(prefix="/conversations", tags=["Evaluation datasets"])

@@ -11,17 +11,22 @@ from __future__ import annotations
 from collections.abc import Sequence
 import uuid
 
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases, get_user_id
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
-from framework.knowledge.access_policy import can_read_knowledge_base
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
-from framework.knowledge.kb_lookup import list_agent_knowledge_base_records
-from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
-from framework.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.knowledge_scope import owner_scope_from_columns
+from agentflow_core.context.tool_context import (
+    get_auth_principal,
+    get_is_tenant_admin,
+    get_knowledge_bases,
+    get_user_id,
+)
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
+from agentflow_core.knowledge.access_policy import can_read_knowledge_base
+from agentflow_core.knowledge.kb_document_lookup import lookup_kb_document_reference
+from agentflow_core.knowledge.kb_lookup import list_agent_knowledge_base_records
+from agentflow_core.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_knowledge_base
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.knowledge_scope import owner_scope_from_columns
 
 logger = get_logger()
 

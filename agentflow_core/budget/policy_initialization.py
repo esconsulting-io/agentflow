@@ -10,8 +10,8 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import ensure_budget_policy_in_session
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
 
 
 class BudgetPolicyInitializationConflict(RuntimeError):

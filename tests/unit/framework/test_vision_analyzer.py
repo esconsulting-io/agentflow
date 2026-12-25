@@ -10,26 +10,26 @@ from unittest.mock import AsyncMock
 from PIL import Image
 import pytest
 
-from framework.attachments import extracted_text as extracted_text_module, ingestion as ingestion_module
-from framework.attachments.parsers import ImageParser
-from framework.budget import contributions as extensions
-from framework.budget.contributed_context import attach_budget_guardrail_identity
-from framework.context.tool_context import (
+from agentflow_core.attachments import extracted_text as extracted_text_module, ingestion as ingestion_module
+from agentflow_core.attachments.parsers import ImageParser
+from agentflow_core.budget import contributions as extensions
+from agentflow_core.budget.contributed_context import attach_budget_guardrail_identity
+from agentflow_core.context.tool_context import (
     build_service_principal,
     clear_context,
     get_auth_principal,
     set_auth_principal,
     set_tenant_context,
 )
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.plugins.budget_context import (
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.plugins.budget_context import (
     BudgetContext,
     BudgetGuardrailIdentity,
     BudgetSubject,
     budget_context_scope,
 )
-from framework.vision import analyzer as analyzer_module
+from agentflow_core.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.usefixtures("mini_model_policy")
@@ -275,7 +275,7 @@ def stored_original(monkeypatch):
 
     monkeypatch.setattr(ingestion_module, "AttachmentStore", lambda db: db)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: Store())
-    monkeypatch.setattr("framework.database.connection.get_database", AsyncMock(return_value=Database()))
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", AsyncMock(return_value=Database()))
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", AsyncMock(return_value=1))
     original_get_parser = extracted_text_module.get_parser
     # Exercise the configured helper; startup service-registration timing is a separate boundary.

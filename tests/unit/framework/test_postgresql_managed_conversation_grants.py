@@ -3,8 +3,8 @@
 import json
 from types import TracebackType
 
-from framework.database.base import ConversationGrantData
-from framework.database.conversation_grant_store import ConversationGrantStore, conversation_grant_id
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore, conversation_grant_id
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

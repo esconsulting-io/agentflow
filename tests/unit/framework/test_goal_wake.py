@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.agents import goal_wake
-from framework.agents.goal_continuation_runner import _winning_wait_config
-from framework.agents.goal_wake import wake_goal
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import GoalContinuationRequest, GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.wake_types import WakeReason, continuation_wake_event_type
+from agentflow_core.agents import goal_wake
+from agentflow_core.agents.goal_continuation_runner import _winning_wait_config
+from agentflow_core.agents.goal_wake import wake_goal
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import GoalContinuationRequest, GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.wake_types import WakeReason, continuation_wake_event_type
 
 
 def _snapshot(*, status: str = "waiting") -> GoalSnapshot:
@@ -295,7 +295,7 @@ def test_matching_checks_workflow_identity_only_for_event_wakes(
 
 @pytest.fixture
 def goal_and_continuation() -> tuple[Any, Any]:
-    from framework.goals.models import GoalContinuationData
+    from agentflow_core.goals.models import GoalContinuationData
 
     now = datetime(2026, 7, 30, 12, 0, 0)
     goal = _snapshot().goal

@@ -22,9 +22,9 @@ alwaysApply: true
 **Absolute imports only** — enforced by ruff TID rule (`ban-relative-imports = "all"`):
 ```python
 # Correct
-from framework.agents.agent import Agent
-from app.endpoints.shared import get_agent_by_id
-from framework.security.redaction import redact_text
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.security.redaction import redact_text
 
 # Banned — ruff will reject these
 from .agent import Agent
@@ -38,7 +38,7 @@ Enforced by ruff isort with `known-first-party` in pyproject.toml.
 so FastAPI endpoint modules depend inward.
 Rule `LAYER-1/app-dependency` (`make rules`) walks the first-party import graph, including function-level
 imports, to enforce it. A framework worker that must run an app-owned entry point declares a registration hook, and
-`app/job_runtimes.py` registers the implementation at startup.
+`agentflow_core/app/job_runtimes.py` registers the implementation at startup.
 
 ## Formatting & Linting
 **Formatter: ruff** (not black):
@@ -53,7 +53,7 @@ ruff check . --fix && ruff format .  # Both
 - Target: Python 3.11+ syntax (`target-version = "py311"`)
 - Lint rules: E, W, F, I, UP, B, BLE, C4, SIM, TID, ARG
 - `B008` ignored (FastAPI `Depends()` in defaults)
-- `ARG001` ignored in `app/endpoints/` (FastAPI auth injection)
+- `ARG001` ignored in `agentflow_core/app/endpoints/` (FastAPI auth injection)
 
 ## Python Version
 - **Runtime**: Python 3.11 in CI/CD and Docker; packaging allows Python `>=3.11,<3.13`
@@ -64,7 +64,7 @@ ruff check . --fix && ruff format .  # Both
 ## Data Architecture
 - **Pydantic models**: Request/response validation, API contracts
 - **Dataclasses**: Simple config structures, internal data
-- **Enums**: Type-safe constants in `framework/models/enums.py`
+- **Enums**: Type-safe constants in `agentflow_core/models/enums.py`
 - **Type hints**: Required on all public APIs
 - **Validation**: Input validation at boundaries with clear error messages
 
@@ -127,7 +127,7 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 ## Environment & Configuration
 - All config via `.env` (create from `.env.sample`)
 - Never commit credentials or API keys
-- `config/settings.py` — centralized settings with env var support
+- `agentflow_core/config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
 - `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; configured `AgentFlowExtension.content_root` directories add content after the effective base. Every discovery error
   (tools, prompts, skills, artifacts, mentions, KB templates, extensions) and every reference to an unregistered agent,
@@ -138,13 +138,13 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 - gitleaks (`.gitleaks.toml`) is the CI secret scanner; mark intentional test fixtures with `pragma: allowlist secret`
 - `bandit` runs in pre-commit for security linting
 - `detect-private-key` hook in pre-commit catches committed private keys
-- Externally visible tool/log diagnostics should use `framework/security/redaction.py`; its key matching intentionally
+- Externally visible tool/log diagnostics should use `agentflow_core/security/redaction.py`; its key matching intentionally
   preserves LLM metric fields such as `input_tokens` while still redacting explicit secret/token keys.
 - A settings or startup error names the setting and says what is wrong; it never includes the rejected value, which may
   be a secret. Name a list item by position (`SETTING[2]`), and raise `from None` when the cause's message has the value
   (`int()`, `urlsplit()`). The one exception is an import error, which names the module it could not import.
   `tests/unit/config/test_settings_error_redaction.py` covers the existing readers.
-- Auth0 middleware in `app/middleware/` handles authentication
+- Auth0 middleware in `agentflow_core/app/middleware/` handles authentication
 - File uploads validated and sandboxed in `uploads/`
 
 ## Caching In A Multi-Instance Deployment
@@ -158,7 +158,7 @@ the agent keeps behaving the old way on whichever replica takes the next turn.
 - **Local cache** is appropriate when the underlying read is cheap to repeat — a single indexed query — and the
   entry is validated against a shared invalidation marker.
 - **Redis** owns the invalidation, not necessarily the value. The established pattern is
-  `framework/prompts/block_registry.py`: local TTL entries validated by one batched Redis `MGET` against
+  `agentflow_core/prompts/block_registry.py`: local TTL entries validated by one batched Redis `MGET` against
   invalidation markers (`_DISTRIBUTED_TENANT_INVALIDATION_PREFIX` and siblings). A write bumps the marker; every
   replica drops its local copy on the next read. Local speed, cross-replica correctness.
 - **Tenant id belongs in every cache key.** Omitting it leaks one tenant's data into another's request, which is
@@ -180,7 +180,7 @@ Deliver the whole task, not the part that was easy to reach.
   something is done and verified, say it plainly.
 
 ## Execution Protocol
-All `Agent` and `Tool` classes inherit from `Executable` (ABC, not Protocol) in `framework/models/executable.py`:
+All `Agent` and `Tool` classes inherit from `Executable` (ABC, not Protocol) in `agentflow_core/models/executable.py`:
 ```python
 async def run(
     self, input: str, *, stream: bool = True, verbose: bool | None = None,

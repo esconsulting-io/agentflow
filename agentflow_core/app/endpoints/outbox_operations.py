@@ -7,13 +7,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
-from app.api_errors import ApiError
-from app.authorization import authorize, machine_only_scope
-from app.endpoints.principal_guards import require_scoped_machine_principal
-from app.middleware.auth import get_current_principal
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.workers.outbox_recovery import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, machine_only_scope
+from agentflow_core.app.endpoints.principal_guards import require_scoped_machine_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.workers.outbox_recovery import (
     OutboxRecoveryConflict,
     OutboxRecoveryNotFound,
     list_parked_outbox,

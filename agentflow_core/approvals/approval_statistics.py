@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-from framework.database.connection import get_database
-from framework.models.approval_models import ApprovalStats
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope
+from agentflow_core.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.approval_models import ApprovalStats
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

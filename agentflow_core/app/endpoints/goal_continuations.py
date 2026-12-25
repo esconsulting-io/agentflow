@@ -6,23 +6,27 @@ import asyncio
 
 from fastapi import APIRouter, Depends, Path
 
-from app.api_errors import ApiError
-from app.authorization import authorize, machine_scope
-from app.endpoints.principal_guards import (
+from agentflow_core.agents.goal_wake import wake_goal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, machine_scope
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
 )
-from app.middleware.auth import get_current_principal
-from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
-from framework.agents.goal_wake import wake_goal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.error_codes import ErrorCode
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
-from framework.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError
-from framework.goals.wake_types import WakeReason
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.schemas.goals import (
+    GoalContinuationCallbackRequest,
+    GoalOverviewResponse,
+    goal_overview_response,
+)
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
+from agentflow_core.goals.errors import GoalContinuationFollowUpEnqueueError, GoalNotFoundError, GoalServiceError
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
 
 router = APIRouter(prefix="/internal/goals/continuations", tags=["internal-goals"])
 logger = get_logger()

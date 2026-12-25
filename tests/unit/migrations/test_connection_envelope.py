@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from agentflow_core.extensions.public_ddl_guard import diff_public_schema
 from agentflow_core.migrations import connection_envelope
 from agentflow_core.migrations.connection_envelope import migration_connection_options, migration_context_options
-from framework.extensions.public_ddl_guard import diff_public_schema
 
 _REPO = Path(__file__).resolve().parents[3]
 # Every Alembic environment in the repository. A new env.py must join this list and use the envelope.
-_ENVIRONMENTS = ("agentflow_core/migrations/env.py", "framework/extensions/alembic/env.py")
+_ENVIRONMENTS = ("agentflow_core/migrations/env.py", "agentflow_core/extensions/alembic/env.py")
 
 
 def _calls(tree: ast.AST) -> list[ast.Call]:
@@ -28,7 +28,7 @@ def _name(call: ast.Call) -> str:
 def test_the_environment_list_is_complete():
     found = {
         path.relative_to(_REPO).as_posix()
-        for root in ("agentflow_core/migrations", "framework")
+        for root in ("agentflow_core/migrations", "agentflow_core")
         for path in (_REPO / root).rglob("env.py")
     }
     assert found == set(_ENVIRONMENTS)
@@ -55,7 +55,7 @@ def test_every_environment_uses_the_shared_envelope(relative_path: str):
 
 
 def test_extension_environment_installs_the_public_ddl_guard():
-    tree = ast.parse((_REPO / "framework/extensions/alembic/env.py").read_text(encoding="utf-8"))
+    tree = ast.parse((_REPO / "agentflow_core/extensions/alembic/env.py").read_text(encoding="utf-8"))
     configure = next(call for call in _calls(tree) if _name(call) == "configure")
     assert "on_version_apply" in {kw.arg for kw in configure.keywords}
     assert "snapshot_public_schema" in {_name(call) for call in _calls(tree)}

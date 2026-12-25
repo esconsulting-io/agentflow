@@ -11,15 +11,15 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import artifact_types, mcp_server_contracts, mcp_servers, skills
-from config.database_pool import DB_POOL_SIZE_DEFAULT
-from framework.artifacts.catalog import get_artifact
-from framework.context.tool_context import get_auth_principal, set_auth_principal
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import parse_database_url, set_current_tenant
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.mcp import notifications as mcp_notifications
-from framework.skills import get_skill_by_id, list_skills
+from agentflow_core.app.endpoints import artifact_types, mcp_server_contracts, mcp_servers, skills
+from agentflow_core.artifacts.catalog import get_artifact
+from agentflow_core.config.database_pool import DB_POOL_SIZE_DEFAULT
+from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import parse_database_url, set_current_tenant
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.mcp import notifications as mcp_notifications
+from agentflow_core.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

@@ -12,29 +12,33 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
-from app.api_errors import ApiError
-from app.auth_failures import auth_rejection
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE, MACHINE_TENANT_ADMIN_SCOPE
-from app.middleware.auth import get_current_principal
-from config.settings import settings as config_settings
-from framework.budget import BudgetContext
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import RuntimeSessionError
-from framework.extensions import runtime_session_service as runtime_sessions
-from framework.identity.authorization import scope_values_include_scope
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.auth_failures import auth_rejection
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    BRANDING_WRITE_SCOPE,
+    MACHINE_TENANT_ADMIN_SCOPE,
+)
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.budget import BudgetContext
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import RuntimeSessionError
+from agentflow_core.extensions import runtime_session_service as runtime_sessions
+from agentflow_core.identity.authorization import scope_values_include_scope
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     ScopeRef,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.scoping.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
 )
-from framework.security.redaction import exception_type_names, redact_text
-from framework.utils.json_types import JsonObject
+from agentflow_core.security.redaction import exception_type_names, redact_text
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

@@ -6,19 +6,19 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_chat_execution
-from app.endpoints.shared import BaseAgentRequest
-from app.resource_authoring import register_resource_authoring_runtime
-from framework.agent_catalog import shared_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_database
-from framework.models.approval_models import ApprovalStatus
-from framework.tools import executable_approval
-from framework.tools.approval_manager import get_approval_manager
-from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.resource_authoring import register_resource_authoring_runtime
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools import executable_approval
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.mock_services import MockLLMService
@@ -111,8 +111,8 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     }
     resource_id = None
     if editing:
-        from framework.catalog.resource_authoring import execute_resource_operation
-        from framework.context.tool_context import set_auth_principal
+        from agentflow_core.catalog.resource_authoring import execute_resource_operation
+        from agentflow_core.context.tool_context import set_auth_principal
 
         set_auth_principal(principal)
         original = {**definition, "files": {"references/keep.md": "Unchanged", "references/checklist.md": "Old"}}
@@ -163,11 +163,11 @@ async def test_normal_chat_authoring_approval_and_catalog_isolation(
     assert bool(llm.root_catalogs) == (entry == "chat")
     assert all(not AUTHOR_TOOLS.intersection(catalog) for catalog in llm.root_catalogs)
     assert all(catalog >= AUTHOR_TOOLS | {"read_settings", "edit_settings"} for catalog in llm.child_catalogs)
-    from framework.skills import list_skills
+    from agentflow_core.skills import list_skills
 
     assert all("# Resource authoring" not in text for text in llm.root_messages)
     if editing:
-        from framework.catalog.resource_authoring import execute_resource_operation
+        from agentflow_core.catalog.resource_authoring import execute_resource_operation
 
         saved = (await execute_resource_operation("read", "skill", resource_id))["resource"]
         assert saved["definition"]["body"] == "Read references/checklist.md."

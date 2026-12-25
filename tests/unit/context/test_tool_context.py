@@ -7,7 +7,7 @@ from contextvars import copy_context
 
 import pytest
 
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
@@ -38,13 +38,13 @@ from framework.context.tool_context import (
     set_tenant_context,
     set_tool_approval_policies,
 )
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.memory_policy import MemoryPolicy
-from framework.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
-from framework.plugins.budget_context import BudgetSubject
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.observability.usage_context import get_agent_id, get_agent_name, set_agent_id, set_agent_name
+from agentflow_core.plugins.budget_context import BudgetSubject
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -492,7 +492,7 @@ def test_background_principals_carry_a_budget_context_without_awaiting():
     sleep-time memory and wiki curation silently dead.
     """
 
-    from framework.context.tool_context import build_service_principal
+    from agentflow_core.context.tool_context import build_service_principal
 
     principal = build_service_principal(tenant_id="tenant-a")
     context = principal.runtime_budget_context

@@ -39,8 +39,8 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from framework.core_paths import REPO_ROOT
-from scripts.migrate_tenants import (
+from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.scripts.migrate_tenants import (
     build_admin_database_url,
     normalize_tenant_name,
 )

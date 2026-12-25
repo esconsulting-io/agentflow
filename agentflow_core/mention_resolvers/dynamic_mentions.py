@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.context.entity_resolvers import (
+from agentflow_core.context.entity_resolvers import (
     EntityResolverResult,
     UnresolvedContextRef,
     build_unresolved_ref,
     entity_resolver,
 )
-from framework.database.connection import get_database
-from framework.mentions.catalog import get_mention_type
-from framework.mentions.models import MentionDefinition
-from framework.mentions.providers import MentionContext, hydrate_mention_context
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.database.connection import get_database
+from agentflow_core.mentions.catalog import get_mention_type
+from agentflow_core.mentions.models import MentionDefinition
+from agentflow_core.mentions.providers import MentionContext, hydrate_mention_context
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 

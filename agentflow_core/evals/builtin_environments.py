@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from framework.core_paths import BUNDLED_ROOT
-from framework.evals.environments import (
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.evals.environments import (
     EvalEnvironmentContribution,
     EvalEnvironmentDataset,
     EvalEnvironmentReferenceGuidance,

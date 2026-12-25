@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE
-from framework.streaming.run_contract import AcceptedFrame, DetachedFrame, RunStartedFrame
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE
+from agentflow_core.streaming.run_contract import AcceptedFrame, DetachedFrame, RunStartedFrame
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 CONVERSATION_STREAM_RECOVERY_MODE = "snapshot"
 

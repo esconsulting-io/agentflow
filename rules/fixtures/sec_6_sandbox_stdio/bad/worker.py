@@ -1,4 +1,4 @@
-# path: framework/tools/sandbox/example_worker.py
+# path: agentflow_core/tools/sandbox/example_worker.py
 import json
 import os
 import selectors  # expect: SEC-6/sandbox-stdio

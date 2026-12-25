@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter
 
-from framework.document_parsing.image_text_policy import (
+from agentflow_core.document_parsing.image_text_policy import (
     ImageTextConfig,
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
@@ -16,12 +16,12 @@ from framework.document_parsing.image_text_policy import (
     PdfRegionImageTextConfig,
     PdfTableRegionImageTextConfig,
 )
-from framework.utils import pdf_pages
+from agentflow_core.utils import pdf_pages
 
 if TYPE_CHECKING:
     import pypdfium2 as pdfium
 
-    from framework.utils.pdf_pages import Box
+    from agentflow_core.utils.pdf_pages import Box
 
 from typing import Any, Literal
 

@@ -2,7 +2,7 @@
 
 from sqlalchemy.dialects.postgresql import dialect
 
-from framework.database.migration_plan import MigrationPlan
+from agentflow_core.database.migration_plan import MigrationPlan
 
 _QUOTE = dialect().identifier_preparer.quote_identifier
 

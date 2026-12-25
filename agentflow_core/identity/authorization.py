@@ -1,7 +1,7 @@
 """Signed tenant-administration authority shared by API admission and framework data access."""
 
-from config.settings import settings
-from framework.identity.principal import (
+from agentflow_core.config.settings import settings
+from agentflow_core.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     LOCAL_DEV_ISSUER,
     LOCAL_DEV_PROVIDER,

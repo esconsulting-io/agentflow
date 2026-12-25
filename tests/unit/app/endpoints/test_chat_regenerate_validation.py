@@ -24,31 +24,31 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from app import agent_start_service as execution_module
-from app.asgi import app
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.conversation_memory import build_memory_checkpoint_fingerprint
+from agentflow_core.app import agent_start_service as execution_module
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import (
     cancellation,
     chat_configuration_events,
     chat_preparation as prep_mod,
 )
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import get_current_principal, get_current_user
-from framework import conversation_part_store
-from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import ConversationData, ConversationPartData
-from framework.execution.request_lock import RequestLockLease
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.tools.tool_manager import ToolManager
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import ConversationData, ConversationPartData
+from agentflow_core.execution.request_lock import RequestLockLease
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.tool_manager import ToolManager
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership
@@ -303,8 +303,12 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _stub_reserve_and_persist)
     monkeypatch.setattr(_StubAgent, "run", _capturing_agent_run, raising=False)
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _stub_init_authenticated_request)
-    monkeypatch.setattr("app.agent_chat_execution.prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.init_authenticated_request", _stub_init_authenticated_request
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.prime_tenant_artifact_types_best_effort", _stub_prime_artifact_cache
+    )
     monkeypatch.setattr(execution_module, "resolve_or_create_conversation", _stub_resolve_or_create_conversation)
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
@@ -316,7 +320,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", _stub_recall_conversations)
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _stub_fetch_user_profile)
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _stub_load_prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", _stub_load_prompt_configs)
     monkeypatch.setattr(
         prep_mod,
         "gather_authorized_attachment_contents",
@@ -327,7 +331,7 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
     patch_root_turn_ownership(monkeypatch, execution_module)
     from tests.fixtures.root_turn import owned_root_turn
 
-    monkeypatch.setattr("app.conversations.root_turn.hold_root_turn", owned_root_turn)
+    monkeypatch.setattr("agentflow_core.app.conversations.root_turn.hold_root_turn", owned_root_turn)
 
     async def conversation_for_truncation(_conversation_id):
         return _make_conversation(metadata=captured["conversation_metadata"])
@@ -343,9 +347,9 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
         "auto_skip_pending_question_requests",
         _stub_auto_skip_pending_question_requests,
     )
-    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _stub_build_runtime_kwargs)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.build_runtime_kwargs", _stub_build_runtime_kwargs)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prepare_prompt_guardrails",
+        "agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", _stub_build_request_context)
@@ -368,11 +372,11 @@ def regenerate_client(app_dependency_overrides, monkeypatch: pytest.MonkeyPatch)
 
     # Short-circuit the history rebuild so the happy path doesn't try to hit
     # the database after the validator passes.
-    monkeypatch.setattr("framework.conversations.history_rebuilder.rebuild", _stub_rebuild_history)
+    monkeypatch.setattr("agentflow_core.conversations.history_rebuilder.rebuild", _stub_rebuild_history)
 
     app_dependency_overrides[get_current_principal] = _override_principal
     app_dependency_overrides[get_current_user] = _override_principal
-    from framework.database.connection import get_current_tenant, set_current_tenant
+    from agentflow_core.database.connection import get_current_tenant, set_current_tenant
 
     previous_tenant = get_current_tenant()
     set_current_tenant(_TENANT)

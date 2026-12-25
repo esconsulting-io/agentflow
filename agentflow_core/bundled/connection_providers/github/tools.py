@@ -10,11 +10,11 @@ from urllib.parse import quote
 
 from pydantic import Field
 
-from framework.connections.requirements import Connection
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 GITHUB = Connection("github", capabilities=["repos.read"], owner="user")
 

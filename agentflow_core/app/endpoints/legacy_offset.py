@@ -8,8 +8,8 @@ cursors mid-listing. Remove this module and every ``deprecated-offset`` waiver a
 
 from __future__ import annotations
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 DEPRECATED_OFFSET = "Deprecated; accepted until the next release. Page with cursor (next_cursor) instead."
 

@@ -18,20 +18,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.knowledge import kb_lookup, kb_registry
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.knowledge import kb_lookup, kb_registry
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.kb_persistence import build_kb_config_dict
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 @pytest.fixture(autouse=True)
 def _isolate():
-    from framework.database.connection import set_current_tenant
+    from agentflow_core.database.connection import set_current_tenant
 
     clear_context()
     set_current_tenant("tenant-a")
@@ -50,7 +50,7 @@ def _provider_billing_identity():
         billing_scope_kind="platform",
     )
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+        "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
         new=AsyncMock(return_value=credentials),
     ):
         yield
@@ -161,27 +161,27 @@ def _mock_embedding_io(admitted_budget_context):
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             side_effect=_noop_capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+            "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
+            "agentflow_core.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
             return_value=0.00000002,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(return_value=True),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.observability.metrics.MetricsClient.get",
+            "agentflow_core.observability.metrics.MetricsClient.get",
             return_value=MagicMock(),
         ),
     ):
@@ -253,8 +253,8 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         owner_scope_type="account",
         owner_scope_id="downtown",
     )
-    monkeypatch.setattr("framework.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
-    monkeypatch.setattr("framework.knowledge.knowledge_base.resolved_tenant_name", lambda: "tenant-a")
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.get_database", AsyncMock(return_value=_Db([record])))
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.resolved_tenant_name", lambda: "tenant-a")
 
     kb = await KnowledgeBase.load_from_database(str(record.id))
 
@@ -389,7 +389,7 @@ async def test_registration_connects_persisted_kbs_without_loading_sources(
     kb._id = "kb-1"
     kb._db_backed = True
     kb._embedder = SimpleNamespace(initialize=AsyncMock())
-    from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+    from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
 
     vector_db = SimpleNamespace(
         document_count=AsyncMock(return_value=0 if index_state == "empty" else 12),
@@ -639,34 +639,34 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             capacity,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+            "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
+            "agentflow_core.knowledge.embedders.litellm_embedder.embedding_input_cost_per_token",
             return_value=0.00000002,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(return_value=True),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_llm_usage_event",
             new=AsyncMock(),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.observability.metrics.MetricsClient.get", return_value=metrics_client),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", return_value=metrics_client),
     ):
         await embedder.embed_query("cached question")
         aembedding_calls.clear()

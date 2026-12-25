@@ -21,10 +21,10 @@ from langchain_text_splitters import (
 from pydantic import BaseModel, ConfigDict, Field
 import yaml
 
-from framework.core_paths import CONFIG_ROOT
-from framework.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
-from framework.document_parsing.parser_transport import encode_result
-from framework.knowledge.constants import (
+from agentflow_core.core_paths import CONFIG_ROOT
+from agentflow_core.document_parsing.native_parser import NativeDocumentParseError, run_native_parser_bytes
+from agentflow_core.document_parsing.parser_transport import encode_result
+from agentflow_core.knowledge.constants import (
     DEFAULT_CHUNK_SIZE,
     MAX_CONFIGURABLE_CHUNK_SIZE,
     MIN_CONFIGURABLE_CHUNK_SIZE,
@@ -32,12 +32,12 @@ from framework.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS,
     SEMANTIC_BOUNDARY_MODEL_REVISION,
 )
-from framework.knowledge.document import Document
-from framework.knowledge.metadata_extractor import DocumentMetadata
-from framework.knowledge_errors import ChunkingError
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.token_count import count_text_tokens, fixed_tokenizer
+from agentflow_core.knowledge.document import Document
+from agentflow_core.knowledge.metadata_extractor import DocumentMetadata
+from agentflow_core.knowledge_errors import ChunkingError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.token_count import count_text_tokens, fixed_tokenizer
 
 # Page markers emitted by the PDF reader (framework/knowledge/sources/pdf.py).
 PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)

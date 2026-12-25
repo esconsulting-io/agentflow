@@ -8,19 +8,19 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.batch.background_follow_up import build_background_completion_follow_up_payload
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session
-from framework.database.migration_models import ConversationPart
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import (
+from agentflow_core import conversation_part_store
+from agentflow_core.batch.background_follow_up import build_background_completion_follow_up_payload
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import queue_follow_up

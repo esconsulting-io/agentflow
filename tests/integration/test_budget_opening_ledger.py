@@ -84,8 +84,8 @@ async def test_unresolved_unbound_dispatch_aborts_upgrade_without_releasing_it(m
 
 
 async def test_retained_hold_blocks_cutover_until_real_receipt_then_enters_opening_ledger(monkeypatch):
-    from framework import outbox_service
-    from framework.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
+    from agentflow_core import outbox_service
+    from agentflow_core.budget.provider_dispatch_attempt import record_provider_dispatch_unknown
     from tests.integration.test_durable_attempt_evidence import record
 
     async with enrollment_stack(monkeypatch, opening_ledger=False) as (_, database, context, fence, _):

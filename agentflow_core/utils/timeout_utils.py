@@ -12,7 +12,7 @@ import contextvars
 import inspect
 from typing import TypeVar
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 T = TypeVar("T")
 

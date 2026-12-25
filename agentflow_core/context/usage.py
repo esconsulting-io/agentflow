@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from framework.context.tool_context import get_auth_principal
-from framework.plugins.budget_context import BudgetContext, get_current_budget_context
-from framework.utils.principal_ref import PrincipalKind, parse_canonical_principal_id
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.plugins.budget_context import BudgetContext, get_current_budget_context
+from agentflow_core.utils.principal_ref import PrincipalKind, parse_canonical_principal_id
 
 
 def _trusted_runtime_budget_context() -> BudgetContext | None:

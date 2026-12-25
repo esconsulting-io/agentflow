@@ -1,7 +1,7 @@
 """``scripts/af_rules.py``: run every rule, judge it against one baseline, explain and scaffold rules.
 
 python scripts/af_rules.py                       # every rule of the `rules` job (CI, pre-commit)
-python scripts/af_rules.py --paths app/x.py      # only these files (Script rules that key on files too)
+python scripts/af_rules.py --paths agentflow_core/app/x.py      # only these files (Script rules that key on files too)
 python scripts/af_rules.py --rule QRY-5          # one rulebook ID, or an exact rule ID; repeatable
 python scripts/af_rules.py --report              # current counts per rule and directory
 python scripts/af_rules.py --update              # lower counts after fixes; seed a new ratchet rule

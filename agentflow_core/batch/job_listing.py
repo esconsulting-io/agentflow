@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.legacy_offset import legacy_offset_sql
-from framework.utils.db_session import session_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.legacy_offset import legacy_offset_sql
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

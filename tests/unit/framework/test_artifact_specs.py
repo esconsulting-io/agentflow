@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
-from framework.artifacts.progress import (
+from agentflow_core.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
+from agentflow_core.artifacts.progress import (
     ArtifactProgressContractError,
     ArtifactResultDelta,
     artifact_progress_payload,
@@ -14,16 +14,16 @@ from framework.artifacts.progress import (
     artifact_result_delta_payload,
     require_artifact_progress_state,
 )
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.specs import (
     ArtifactContentValidationError,
     artifact,
     get_content_schema,
     normalize_artifact_content,
 )
-from framework.artifacts.summarizers import get_summarizer
-from framework.database.base import ArtifactData
-from framework.models.executable import Event
-from framework.streaming.event_json import event_to_public_dict
+from agentflow_core.artifacts.summarizers import get_summarizer
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.models.executable import Event
+from agentflow_core.streaming.event_json import event_to_public_dict
 
 # Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
 # its ``@artifact`` decorator and registers its summarizer in _SUMMARIZERS.
@@ -183,7 +183,7 @@ def test_model_council_vote_summary_reports_tally_and_votes():
 
 @pytest.mark.asyncio
 async def test_live_snapshot_hash_matches_http_content_and_survives_event_serialization():
-    from app.endpoints.artifact_response import artifact_to_response
+    from agentflow_core.app.endpoints.artifact_response import artifact_to_response
 
     artifact = ArtifactData(
         id="art_live_1",
@@ -224,7 +224,7 @@ def test_custom_instance_title_is_in_the_live_artifact_preview():
 
 
 def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatch):
-    import framework.artifacts.progress as progress_module
+    import agentflow_core.artifacts.progress as progress_module
 
     warnings = []
 
@@ -567,7 +567,7 @@ EXPECTED_ARTIFACTS = {
 
 
 def _by_name() -> dict:
-    from framework.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
 
     return {d.name: d for d in load_artifact_defaults()}
 

@@ -5,8 +5,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.knowledge.creation_publication import fail_created_knowledge_base_in_session, is_creation_job
-from framework.security.redaction import redact_text
+from agentflow_core.knowledge.creation_publication import fail_created_knowledge_base_in_session, is_creation_job
+from agentflow_core.security.redaction import redact_text
 
 
 async def fail_source_job_in_session(session: AsyncSession, *, job_id: str, error_message: str) -> None:

@@ -1,10 +1,10 @@
 import pytest
 
-from framework.agents.agent import Agent
-from framework.execution.runtime_context import RuntimeContext
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
-from framework.prompts.block_registry import PromptContext
+from agentflow_core.agents.agent import Agent
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.prompts.block_registry import PromptContext
 
 
 async def test_prepare_run_binds_tools_before_propagating_request_context_failures(monkeypatch):

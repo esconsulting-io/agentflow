@@ -4,14 +4,14 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
-from framework.database.connection import tenant_session_scope
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.database.migration_models import (
+from agentflow_core.database.approval_dispatch_queries import foreground_dispatch_run_query
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
 )
-from framework.models.approval_models import ApprovalRequest
+from agentflow_core.models.approval_models import ApprovalRequest
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

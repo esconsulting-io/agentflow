@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.tool_permissions import require_tool_scope_for_machine
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

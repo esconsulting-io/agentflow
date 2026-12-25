@@ -7,8 +7,8 @@ import json
 import httpx
 import pytest
 
-from app.mcp_server.oauth import clients
-from app.mcp_server.oauth.clients import (
+from agentflow_core.app.mcp_server.oauth import clients
+from agentflow_core.app.mcp_server.oauth.clients import (
     CLAUDE_CODE_CLIENT_ID,
     ClientError,
     redirect_uri_allowed_by_policy,

@@ -7,20 +7,20 @@ from fastapi import Depends, Query
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as StarletteRequest
 
-from app.endpoints.conversation_cursor import (
+from agentflow_core.app.endpoints.conversation_cursor import (
     conversation_cursor_context,
     decode_conversation_cursor,
     encode_conversation_cursor,
 )
-from app.endpoints.conversation_views import ConversationSummary, _conversation_summary_payload
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import require_user_principal
-from app.middleware.auth import get_current_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
-from framework.models.legacy_paging import DeprecatedOffset
+from agentflow_core.app.endpoints.conversation_views import ConversationSummary, _conversation_summary_payload
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import require_user_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
+from agentflow_core.models.legacy_paging import DeprecatedOffset
 
 
 class EvaluationConversationListResponse(BaseModel):

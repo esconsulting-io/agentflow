@@ -9,8 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
-from framework.models.proposed_setup import ProposedSetup
-from framework.skills.draft import SkillDraftContent
+from agentflow_core.models.proposed_setup import ProposedSetup
+from agentflow_core.skills.draft import SkillDraftContent
 
 
 def skill_definition_sha256(definition: SkillDraftContent) -> str:

@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
-from app.conversations import budget_warning_service
-from framework.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.app.conversations import budget_warning_service
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
 
 
 def _snapshot(*, tenant: float | None, user: float | None) -> budget_warning_service.BudgetWarningSnapshot:

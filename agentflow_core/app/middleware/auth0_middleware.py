@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import warnings
 
-from app.middleware.auth.claims import CLAIM_KEY_PREFIX, parse_special_keys
-from app.middleware.auth.dependencies import (
+from agentflow_core.app.middleware.auth.claims import CLAIM_KEY_PREFIX, parse_special_keys
+from agentflow_core.app.middleware.auth.dependencies import (
     cached_rate_limit_subject,
     get_current_principal,
     get_current_user,
@@ -21,7 +21,7 @@ from app.middleware.auth.dependencies import (
     security,
     verified_tenant_from_token,
 )
-from app.middleware.auth.headers import (
+from agentflow_core.app.middleware.auth.headers import (
     TENANT_HEADER,
     USER_ID_HEADER,
     IdentityHeader,
@@ -29,22 +29,25 @@ from app.middleware.auth.headers import (
     read_identity_header,
     selected_scope_from_headers,
 )
-from app.middleware.auth.principals import AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE, build_user_principal
-from app.middleware.auth.routing import TokenKind, verify_token_for_request
-from app.middleware.auth.runtime_session import load_runtime_snapshot
-from app.middleware.auth.trust import Auth0TrustEntry, AuthServiceTrustConfig
-from app.middleware.auth.verifiers import MACHINE_TOKEN_CLASSIFICATION_DETAIL, MACHINE_TOKEN_ON_USER_PATH_DETAIL
-from config.settings import (
+from agentflow_core.app.middleware.auth.principals import AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE, build_user_principal
+from agentflow_core.app.middleware.auth.routing import TokenKind, verify_token_for_request
+from agentflow_core.app.middleware.auth.runtime_session import load_runtime_snapshot
+from agentflow_core.app.middleware.auth.trust import Auth0TrustEntry, AuthServiceTrustConfig
+from agentflow_core.app.middleware.auth.verifiers import (
+    MACHINE_TOKEN_CLASSIFICATION_DETAIL,
+    MACHINE_TOKEN_ON_USER_PATH_DETAIL,
+)
+from agentflow_core.config.settings import (
     AUTH0_CLAIM_KEY,
     AUTH0_CLAIM_NAMESPACE,
     AUTH0_LEGACY_CLAIM_KEY,
     AUTH0_LEGACY_CLAIM_NAMESPACES,
     settings,
 )
-from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.plugins.contracts import AuthPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.plugins.contracts import AuthPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 __all__ = [
     "AUTH0_CLAIM_KEY",

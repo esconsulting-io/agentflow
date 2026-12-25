@@ -13,7 +13,7 @@ from typing import Annotated, Any, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.database.goal_vocabulary import (
+from agentflow_core.database.goal_vocabulary import (
     GOAL_ACTIVE_STATUS_VALUES,
     GOAL_CHECKPOINT_OUTCOME_VALUES,
     GOAL_OPEN_STATUS_VALUES,
@@ -29,7 +29,7 @@ from framework.database.goal_vocabulary import (
     GoalEvidenceSourceType,
     GoalRunStatus,
 )
-from framework.utils.validation import require_exact_str
+from agentflow_core.utils.validation import require_exact_str
 
 GOAL_BUDGET_CONTEXT_METADATA_KEY = "agentflow_budget_context"
 GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY = "agentflow_knowledge_base_scope"

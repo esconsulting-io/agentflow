@@ -12,9 +12,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, event, text
 
-from framework.catalog import evaluation_config_integrity as integrity
-from framework.database.connection import get_database, parse_database_url
-from framework.database.migration_models import (
+from agentflow_core.catalog import evaluation_config_integrity as integrity
+from agentflow_core.database.connection import get_database, parse_database_url
+from agentflow_core.database.migration_models import (
     Agent,
     AgentArtifacts,
     AgentKnowledgeBases,
@@ -29,7 +29,7 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

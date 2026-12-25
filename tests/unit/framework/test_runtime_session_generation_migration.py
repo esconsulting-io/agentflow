@@ -43,7 +43,7 @@ def test_runtime_session_generation_migration_creates_standalone_opaque_tables()
 
 
 def test_runtime_session_models_match_generation_and_snapshot_contract() -> None:
-    from framework.database.migration_models import RuntimeSessionGeneration, RuntimeSessionSnapshot
+    from agentflow_core.database.migration_models import RuntimeSessionGeneration, RuntimeSessionSnapshot
 
     family = RuntimeSessionGeneration.__table__
     assert set(family.primary_key.columns) == {family.c.principal_key, family.c.session_family}

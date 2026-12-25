@@ -15,25 +15,25 @@ from typing import Any
 import httpx
 from httpx_sse import EventSource, SSEError
 
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.provider_receipts import (
     ProviderBillingEvidence,
     openrouter_embedding_receipt_from_response,
     openrouter_receipt_from_json,
 )
-from framework.llm.http_client import get_shared_http_client
-from framework.llm.providers.chat import (
+from agentflow_core.llm.http_client import get_shared_http_client
+from agentflow_core.llm.providers.chat import (
     ChatOutput,
     ChatRequest,
     ChatStream,
     NativeChatTransport,
     project_chat_output,
 )
-from framework.llm.providers.errors import (
+from agentflow_core.llm.providers.errors import (
     ProviderRequestNotSent,
     ProviderTransportError,
 )
-from framework.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers
-from framework.llm.providers.reasoning import OpenRouterReasoningDetails
+from agentflow_core.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers
+from agentflow_core.llm.providers.reasoning import OpenRouterReasoningDetails
 
 # Only generation parameters belong in the JSON body. The request can also
 # contain transport configuration, including the resolved credential.

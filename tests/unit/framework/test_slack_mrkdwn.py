@@ -1,6 +1,6 @@
 import pytest
 
-from framework.slack.mrkdwn import (
+from agentflow_core.slack.mrkdwn import (
     SlackBroadMentionBlockedError,
     SlackMention,
     apply_slack_broad_mention_policy,

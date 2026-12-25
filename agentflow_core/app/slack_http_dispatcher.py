@@ -3,9 +3,9 @@
 from collections.abc import Callable
 from typing import Any
 
-from app.channel_runtime import AgentFlowChannelRuntimeService
-from framework.slack.http_dispatcher import register_slack_turn_handler_factory
-from framework.slack.turn_handler import SlackAgentTurnHandler
+from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
+from agentflow_core.slack.http_dispatcher import register_slack_turn_handler_factory
+from agentflow_core.slack.turn_handler import SlackAgentTurnHandler
 
 
 def _build_app_slack_turn_handler(

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
-from framework.context.tool_context import get_tenant_id
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import (
     get_known_model_ids,
     get_model_catalog_ids,
     get_model_category,
@@ -21,18 +21,18 @@ from framework.llm.model_registry import (
     supports_tools,
     supports_vision,
 )
-from framework.llm.provider_model_access import (
+from agentflow_core.llm.provider_model_access import (
     ProviderCredentialMode,
     ProviderModelAccess,
     probe_provider_model_access,
 )
-from framework.llm.tenant_default_models import (
+from agentflow_core.llm.tenant_default_models import (
     TenantProviderConfigurationSnapshot,
 )
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy
-from framework.llm.tenant_resolver import tenant_model_resolver
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import NoChatModelError, TenantModelPolicy
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 
 @dataclass(frozen=True)

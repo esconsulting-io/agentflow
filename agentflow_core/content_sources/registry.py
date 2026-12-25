@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import threading
 
-from framework.content_sources.descriptors import AgentFlowExtension
-from framework.security.redaction import redact_text
+from agentflow_core.content_sources.descriptors import AgentFlowExtension
+from agentflow_core.security.redaction import redact_text
 
 
 @dataclass

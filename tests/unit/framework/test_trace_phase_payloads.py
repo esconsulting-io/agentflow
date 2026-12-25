@@ -11,10 +11,10 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import conversation_part_queries
-from framework.database.base import AGENT_TEXT_PART_TYPE, TRACE_PHASE_REQUEST_PART_TYPE, ConversationPartData
-from framework.observability.trace_payloads import (
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, TRACE_PHASE_REQUEST_PART_TYPE, ConversationPartData
+from agentflow_core.observability.trace_payloads import (
     TracePhasePayloadWrite,
     canonical_trace_phase_payload_bytes,
     decode_trace_phase_payload,

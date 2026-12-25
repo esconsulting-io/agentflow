@@ -6,7 +6,7 @@ models (LAYER-2).
 
 from typing import TypeAlias
 
-from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
+from agentflow_core.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
 
 SlackBotRecord: TypeAlias = SlackBot
 """A stored tenant Slack bot row."""

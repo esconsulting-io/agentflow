@@ -1,6 +1,6 @@
 from unittest.mock import AsyncMock
 
-from framework.budget import user_settings
+from agentflow_core.budget import user_settings
 
 
 async def test_list_user_monthly_budgets_empty_filter_does_not_run_unfiltered_query(monkeypatch):

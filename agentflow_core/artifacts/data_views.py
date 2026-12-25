@@ -15,7 +15,7 @@ import re
 
 from pydantic import JsonValue
 
-from framework.artifacts.a2mdx_components import (
+from agentflow_core.artifacts.a2mdx_components import (
     CHART_ROW_LIMIT,
     COMPONENT_ATTRIBUTES,
     WATERFALL_NEEDS_ROWS,
@@ -23,8 +23,8 @@ from framework.artifacts.a2mdx_components import (
     validate_component_values,
     validate_table_view,
 )
-from framework.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
-from framework.datasets import DatasetColumn, parse_dataset
+from agentflow_core.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
+from agentflow_core.datasets import DatasetColumn, parse_dataset
 
 # A dataset ``chart`` kind draws the data view of the same name: ``bar`` is the ``bar_chart`` view.
 

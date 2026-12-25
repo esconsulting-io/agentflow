@@ -21,13 +21,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from config.settings import settings
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_scope import ConversationCreationScope, ConversationScopeSegment
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import PersonalScopePolicy, ScopeRef
-from framework.plugins.registry import plugin_registry
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_scope import ConversationCreationScope, ConversationScopeSegment
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import PersonalScopePolicy, ScopeRef
+from agentflow_core.plugins.registry import plugin_registry
 
 PERSONAL_SCOPE_REQUIRED_DETAIL = "A verified selected scope is required for personal Wiki and Memory."
 

@@ -22,26 +22,26 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
-from app.api_errors import ApiError, api_error_handler
-from framework import conversation_part_store
-from framework.artifacts.artifact_service import ArtifactService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.first_party.model_council.personas import COUNCIL_ROSTER
-from framework.first_party.model_council.tool import model_council
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig, background_reasoning_for_model
-from framework.llm.tenant_resolution import chat_model_waterfall
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core import conversation_part_store
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bundled.agents.model_council_agent import MODEL_COUNCIL_AGENT_NAME, ModelCouncilAgent
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.first_party.model_council.personas import COUNCIL_ROSTER
+from agentflow_core.first_party.model_council.tool import model_council
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig, background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
@@ -452,7 +452,7 @@ async def test_vote_arguments_are_refused_outside_their_contract_before_anything
 
 def _llm_config_client(tenant: str) -> httpx.AsyncClient:
     """The LLM config endpoints as a tenant admin of ``tenant``."""
-    from app.endpoints import llm as llm_endpoint
+    from agentflow_core.app.endpoints import llm as llm_endpoint
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     app = FastAPI()
@@ -539,9 +539,9 @@ async def _dispatch(
     Returns the input on the call's live START event, the conversation's saved tool requests, the argument names
     the agent's model is offered for the tool, and the call's error messages.
     """
-    from framework.agents.agent_factory import AgentFactory
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.models.executable import ExecutionContext, reserve_owned_seq_block
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
 
     db = await get_database()
     message_id = RealTestDataFactory.create_unique_id("msg")
@@ -636,7 +636,7 @@ async def test_blank_models_seat_the_workspace_default_and_the_input_records_the
 async def test_locked_models_are_hidden_refused_when_supplied_and_seated(council: _Council) -> None:
     """Fails when a workspace-locked models value is offered to the agent's model, accepted from the agent, or not
     the models the members run on and the call's input shows."""
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     locked = council.available[1:4]
     async with tenant_context(council.tenant):
@@ -696,7 +696,7 @@ async def test_a_locked_model_must_be_enabled_and_one_disabled_later_is_reported
 ) -> None:
     """Fails when a models lock naming a model the workspace has not enabled is saved, or when a locked model that
     is disabled afterwards runs, is replaced, or is refused with the agent-facing message instead of the admin's."""
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     later_disabled = next(model for model in reversed(council.available) if model not in _SEEDED_DEFAULT)
     locked = [council.available[0], later_disabled]
@@ -742,7 +742,7 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
     import os
     from pathlib import Path
 
-    from framework.tenant_discovery import build_tenant_database_url
+    from agentflow_core.tenant_discovery import build_tenant_database_url
 
     await council.run({"question": "Keep the accepted history?", "models": council.available[:2], "rounds": 1})
     (artifact,) = await council.artifacts()
@@ -768,7 +768,7 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
         environment["AGENTFLOW_FIRST_PARTY_MODULES"] = (
             "framework.first_party.brand,framework.first_party.model_council"
             if enabled
-            else "framework.first_party.brand"
+            else "agentflow_core.first_party.brand"
         )
         process = await create_fast_child(
             "-m",

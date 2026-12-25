@@ -1,6 +1,6 @@
 # path: tests/api/conftest.py
-from app.asgi import app
-from app.middleware.auth import get_current_user
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
 
 
 def install(principal):

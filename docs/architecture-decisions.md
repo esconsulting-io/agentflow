@@ -14,7 +14,7 @@ Accepted November 28, 2026. Each decision records its scope and the evidence nee
 | Agent execution | Keep the existing agent loop as execution owner. The provider seam and durable job state have distinct responsibilities that can be tested without another runner. | Revisit when a second execution mode needs the same orchestration or when an extraction demonstrably removes duplicated behavior. See [background execution](async-execution.md). |
 
 Tenant-administrator authorization is shared by API/Lab guards and framework attachment tools through
-`framework.identity.authorization`: signed exact/wildcard `agentflow:admin` permission, plus the existing explicitly
+`agentflow_core.identity.authorization`: signed exact/wildcard `agentflow:admin` permission, plus the existing explicitly
 enabled local-development human bypass. An ambient admin flag or role label grants no attachment authority.
 Framework attachment reads and searches also require the signed principal tenant to match the bound execution
 tenant. Ordinary users retain conversation/uploader access checks; the accepted administrator policy still permits

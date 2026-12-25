@@ -7,23 +7,23 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.agents.goal_continuation_runner import (
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.agents.goal_continuation_runner import (
     GoalWakeFollowUpError,
     goal_wake_follow_up_call_id,
     goal_wake_follow_up_part_id,
     run_goal_wake_follow_up,
 )
-from framework.agents.goal_follow_up_context import GoalFollowUpContext
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
-from framework.database.base import ConversationPartData
-from framework.exceptions import ToolError
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.turn_context import add_goal_prompt_blocks
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.turn_context import add_goal_prompt_blocks
+from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 
 def _now() -> datetime:
@@ -83,7 +83,7 @@ def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
 
 
 def test_continuation_trigger_display_uses_wait_event_metadata() -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record(
         metadata={
@@ -124,7 +124,7 @@ def test_continuation_trigger_display_uses_wait_event_metadata() -> None:
 
 
 def test_continuation_trigger_display_generalizes_event_labels() -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record(
         metadata={
@@ -198,7 +198,7 @@ async def test_run_goal_wake_follow_up_records_invalid_persisted_wait_provenance
     metadata: dict[str, object],
     expected_error: str,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record(metadata=metadata)
     trigger_follow_up = AsyncMock()
@@ -255,7 +255,7 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
     monkeypatch: pytest.MonkeyPatch,
     deferred: bool,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -332,7 +332,7 @@ async def test_run_goal_wake_follow_up_runs_root_agent_and_checkpoints(
 async def test_run_goal_wake_follow_up_defers_before_completing_when_run_is_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
@@ -361,7 +361,7 @@ async def test_run_goal_wake_follow_up_defers_before_completing_when_run_is_acti
 async def test_run_goal_wake_follow_up_allows_non_terminal_next_iteration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -393,7 +393,7 @@ async def test_run_goal_wake_follow_up_allows_non_terminal_next_iteration(
 async def test_run_goal_wake_follow_up_accepts_agent_goal_tool_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     root_call_id = goal_wake_follow_up_call_id(record)
@@ -456,7 +456,7 @@ async def test_run_goal_wake_follow_up_accepts_agent_goal_tool_checkpoint(
 async def test_run_goal_wake_follow_up_accepts_agent_goal_wait_tool_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     root_call_id = goal_wake_follow_up_call_id(record)
@@ -534,7 +534,7 @@ async def test_run_goal_wake_follow_up_accepts_agent_goal_wait_tool_checkpoint(
 async def test_run_goal_wake_follow_up_noops_for_ignored_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     trigger_follow_up = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
@@ -548,7 +548,7 @@ async def test_run_goal_wake_follow_up_noops_for_ignored_callback(
 async def test_run_goal_wake_follow_up_allows_duplicate_seed_reconciliation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -576,7 +576,7 @@ async def test_run_goal_wake_follow_up_allows_duplicate_seed_reconciliation(
 
 
 async def test_run_goal_wake_follow_up_noops_for_terminal_goal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     trigger_follow_up = AsyncMock()
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
@@ -590,7 +590,7 @@ async def test_run_goal_wake_follow_up_noops_for_terminal_goal(monkeypatch: pyte
 async def test_run_goal_wake_follow_up_blocks_goal_for_failed_follow_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -625,7 +625,7 @@ async def test_run_goal_wake_follow_up_blocks_goal_for_failed_follow_up(
 async def test_run_goal_wake_follow_up_returns_blocked_goal_when_trigger_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(side_effect=RuntimeError("runner exploded"))
@@ -650,7 +650,7 @@ async def test_run_goal_wake_follow_up_returns_blocked_goal_when_trigger_raises(
 async def test_run_goal_wake_follow_up_blocks_goal_without_root_call_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -681,7 +681,7 @@ async def test_run_goal_wake_follow_up_blocks_goal_without_root_call_id(
 async def test_run_goal_wake_follow_up_enforces_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(
@@ -713,7 +713,7 @@ async def test_run_goal_wake_follow_up_enforces_contract(
 async def test_run_goal_wake_follow_up_blocks_when_turn_contract_setup_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     current = _snapshot(status="in_progress")
@@ -754,7 +754,7 @@ async def test_run_goal_wake_follow_up_blocks_when_turn_contract_setup_fails(
 async def test_run_goal_wake_follow_up_raises_when_failure_state_cannot_be_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     record = _callback_record()
     trigger_follow_up = AsyncMock(side_effect=RuntimeError("runner exploded"))

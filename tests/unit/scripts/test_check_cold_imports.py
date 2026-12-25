@@ -289,66 +289,74 @@ _CONTRACT = check_cold_imports.LayerContract(
     name="engine loads no content",
     sources=("framework", "app"),
     forbidden=("agents", "prompts"),
-    exceptions={"framework.adapter": "composes the bundled distribution"},
+    exceptions={"agentflow_core.adapter": "composes the bundled distribution"},
 )
 
 
 def test_layer_contract_follows_import_time_chains_and_names_the_offending_import() -> None:
     graph = {
-        "app.routes": {"framework.service"},
-        "framework.service": {"framework.leaf"},
-        "framework.leaf": {"agents"},  # e.g. `import agents.main_agent` hoisted to module level
-        "framework.lazy": set(),  # imports agents inside a function body: no import-time edge
-        "framework.adapter": {"prompts"},
-        "agents": {"framework.leaf"},
+        "agentflow_core.app.routes": {"agentflow_core.service"},
+        "agentflow_core.service": {"agentflow_core.leaf"},
+        "agentflow_core.leaf": {"agents"},  # e.g. `import agents.main_agent` hoisted to module level
+        "agentflow_core.lazy": set(),  # imports agents inside a function body: no import-time edge
+        "agentflow_core.adapter": {"prompts"},
+        "agents": {"agentflow_core.leaf"},
         "tools.anything": {"agents"},  # not a source layer
     }
 
     chains, stale = check_cold_imports.contract_violations(graph, _CONTRACT)
 
     assert chains == [
-        ["app.routes", "framework.service", "framework.leaf", "agents"],
-        ["framework.leaf", "agents"],
-        ["framework.service", "framework.leaf", "agents"],
+        ["agentflow_core.app.routes", "agentflow_core.service", "agentflow_core.leaf", "agents"],
+        ["agentflow_core.leaf", "agents"],
+        ["agentflow_core.service", "agentflow_core.leaf", "agents"],
     ]
     assert stale == []
 
 
 def test_layer_contract_exception_covers_only_its_own_module_and_goes_stale() -> None:
-    through_adapter = {"framework.adapter": {"prompts"}, "app.main": {"framework.adapter"}}
+    through_adapter = {"agentflow_core.adapter": {"prompts"}, "app.main": {"agentflow_core.adapter"}}
     chains, stale = check_cold_imports.contract_violations(through_adapter, _CONTRACT)
-    assert chains == [["app.main", "framework.adapter", "prompts"]]
+    assert chains == [["app.main", "agentflow_core.adapter", "prompts"]]
     assert stale == []
 
-    chains, stale = check_cold_imports.contract_violations({"framework.adapter": set()}, _CONTRACT)
+    chains, stale = check_cold_imports.contract_violations({"agentflow_core.adapter": set()}, _CONTRACT)
     assert chains == []
-    assert stale == ["framework.adapter"]
+    assert stale == ["agentflow_core.adapter"]
 
 
 def test_layer_contracts_see_unscanned_content_packages_but_not_content_gated_discovery(monkeypatch, tmp_path) -> None:
     root = _write(
         tmp_path,
         {
-            "framework/__init__.py": "",
-            "framework/hoisted.py": "from migrations.versions import head\n",
-            "framework/loader.py": "",
-            "framework/clean.py": "def f():\n    import agents.main_agent\n",
-            "prompts/dynamic/role/PROMPT.py": "import agents.main_agent\n",
+            "agentflow_core/__init__.py": "",
+            "agentflow_core/hoisted.py": "from migrations.versions import head\n",
+            "agentflow_core/loader.py": "",
+            "agentflow_core/clean.py": "def f():\n    import agents.main_agent\n",
+            "agentflow_core/bundled/prompts/dynamic/role/PROMPT.py": "import agents.main_agent\n",
         },
     )
-    monkeypatch.setattr(check_cold_imports, "DYNAMIC_IMPORTERS", {"framework.loader": ("prompts/dynamic/*/PROMPT.py",)})
-    monkeypatch.setattr(check_cold_imports, "CONTENT_GATED_PATTERNS", frozenset({"prompts/dynamic/*/PROMPT.py"}))
-    modules = {name: root / f"{name.replace('.', '/')}.py" for name in ("framework.hoisted", "framework.loader")}
-    modules["framework.clean"] = root / "framework/clean.py"
+    monkeypatch.setattr(
+        check_cold_imports,
+        "DYNAMIC_IMPORTERS",
+        {"agentflow_core.loader": ("agentflow_core/bundled/prompts/dynamic/*/PROMPT.py",)},
+    )
+    monkeypatch.setattr(
+        check_cold_imports, "CONTENT_GATED_PATTERNS", frozenset({"agentflow_core/bundled/prompts/dynamic/*/PROMPT.py"})
+    )
+    modules = {
+        name: root / f"{name.replace('.', '/')}.py" for name in ("agentflow_core.hoisted", "agentflow_core.loader")
+    }
+    modules["agentflow_core.clean"] = root / "agentflow_core/clean.py"
     keep = frozenset({"agents", "migrations"})
 
     contract_graph = check_cold_imports.build_graph(modules, root, include_gated=False, keep_tops=keep)
-    assert contract_graph["framework.hoisted"] == {"migrations"}
-    assert contract_graph["framework.loader"] == set()
-    assert contract_graph["framework.clean"] == set()
+    assert contract_graph["agentflow_core.hoisted"] == {"migrations"}
+    assert contract_graph["agentflow_core.loader"] == set()
+    assert contract_graph["agentflow_core.clean"] == set()
 
     # Cycle detection still follows gated discovery; the contract graph alone ignores it.
-    assert check_cold_imports.build_graph(modules, root, keep_tops=keep)["framework.loader"] == {"agents"}
+    assert check_cold_imports.build_graph(modules, root, keep_tops=keep)["agentflow_core.loader"] == {"agents"}
 
 
 def test_checked_in_layer_contracts_hold_on_this_tree() -> None:
@@ -362,16 +370,18 @@ def test_checked_in_layer_contracts_hold_on_this_tree() -> None:
 
 def test_a_broken_layer_contract_fails_the_static_gate(monkeypatch, tmp_path, capsys) -> None:
     monkeypatch.setattr(check_cold_imports, "BASELINE_PATH", tmp_path / "import_cycles.json")
-    monkeypatch.setattr(check_cold_imports, "first_party_modules", lambda: {"framework.x": None, "app.y": None})
-    graph = {"framework.x": {"agents"}, "app.y": {"framework.x"}}
+    monkeypatch.setattr(check_cold_imports, "first_party_modules", lambda: {"agentflow_core.x": None, "app.y": None})
+    graph = {"agentflow_core.x": {"agents"}, "app.y": {"agentflow_core.x"}}
     monkeypatch.setattr(check_cold_imports, "build_graph", lambda _modules, *_, **__: graph)
     monkeypatch.setattr(check_cold_imports, "LAYER_CONTRACTS", (_CONTRACT,))
     check_cold_imports.write_baseline(set())
 
     assert check_cold_imports.main(["--static-only"]) == 1
     out = capsys.readouterr().out
-    assert "framework.x imports agents at import time, so 2 module(s) load it, e.g. framework.x -> agents" in out
-    assert "Stale layer-contract exception (engine loads no content): framework.adapter" in out
+    assert (
+        "agentflow_core.x imports agents at import time, so 2 module(s) load it, e.g. agentflow_core.x -> agents" in out
+    )
+    assert "Stale layer-contract exception (engine loads no content): agentflow_core.adapter" in out
 
 
 def test_packages_that_start_native_threads_are_never_preloaded_in_the_fork_parent() -> None:

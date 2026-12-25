@@ -7,14 +7,14 @@ from contextlib import AbstractAsyncContextManager
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 
-from framework.database.asyncpg_dialect import pooled_asyncpg_url
-from framework.database.base import (
+from agentflow_core.database.asyncpg_dialect import pooled_asyncpg_url
+from agentflow_core.database.base import (
     DatabaseConfig,
     asyncpg_pgbouncer_connect_args,
     with_pgbouncer_dialect_args,
 )
-from framework.database.connection_metrics import install_connection_metrics
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.database.connection_metrics import install_connection_metrics
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

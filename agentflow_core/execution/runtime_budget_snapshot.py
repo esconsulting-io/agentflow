@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.context import tool_context
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.context import tool_context
+from agentflow_core.plugins.budget_context import BudgetContext
 
 
 def capture_current_runtime_budget_context_payload() -> dict[str, Any]:

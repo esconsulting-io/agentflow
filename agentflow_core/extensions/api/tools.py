@@ -1,7 +1,7 @@
 """Public tool authoring contracts."""
 
-from framework.base_client import BaseClientSingleton, depends_on_client, get_client
-from framework.context.tool_context import (
+from agentflow_core.base_client import BaseClientSingleton, depends_on_client, get_client
+from agentflow_core.context.tool_context import (
     ensure_request_cache,
     get_auth_principal,
     get_bearer_token,
@@ -11,16 +11,16 @@ from framework.context.tool_context import (
     get_tenant_id,
     get_user_id,
 )
-from framework.datasets import CACHE_ID_TOKEN
-from framework.decorators import tool
-from framework.exceptions import FrameworkError, ToolError
-from framework.goals import GOAL_STATE_TOOL_NAMES
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.approval_models import RequiredApproval
-from framework.observability.usage_context import get_agent_id
-from framework.tool_arguments import AppliesWhen
-from framework.tools.progress import ToolProgress
-from framework.tools.result_summarizers import (
+from agentflow_core.datasets import CACHE_ID_TOKEN
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import FrameworkError, ToolError
+from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.approval_models import RequiredApproval
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.tool_arguments import AppliesWhen
+from agentflow_core.tools.progress import ToolProgress
+from agentflow_core.tools.result_summarizers import (
     TTL_COMMS,
     TTL_CRM,
     TTL_METADATA,
@@ -28,14 +28,14 @@ from framework.tools.result_summarizers import (
     register_cached_tool,
     summarize_record_list,
 )
-from framework.tools.runtime_context import (
+from agentflow_core.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,
     build_tool_runtime_context,
     require_runtime_user_id,
 )
-from framework.tools.streaming import AwaitableToolStream
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.tools.streaming import AwaitableToolStream
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 __all__ = [
     "ToolRuntimeSnapshot",

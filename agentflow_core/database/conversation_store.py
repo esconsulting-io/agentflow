@@ -19,8 +19,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import response_write_fences, row_mapping
-from framework.database.base import (
+from agentflow_core.database import response_write_fences, row_mapping
+from agentflow_core.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_OWNER_GRANT_SOURCE,
     ConversationContextRefData,
@@ -30,25 +30,25 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
-from framework.database.conversation_grant_store import ConversationGrantStore, conversation_grant_id
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore, conversation_grant_id
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
 )
-from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
-from framework.database.migration_models import (
+from agentflow_core.database.conversation_title_store import TITLE_STATE_KEY, TitleState
+from agentflow_core.database.migration_models import (
     Conversation,
     ConversationContextRef,
     ConversationGrant,
 )
-from framework.identity.display import authenticated_profile_observation, record_profiles
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.identity.display import authenticated_profile_observation, record_profiles
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

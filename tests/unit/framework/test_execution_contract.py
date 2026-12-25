@@ -1,10 +1,10 @@
 import pytest
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_BLOCKED,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,

@@ -8,19 +8,33 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Header, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.conversation_title_generation import generate_title_background, log_title_generation_error
-from app.endpoints import eval_environment as eval_environment_guards
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.conversation_principal import (
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.agents.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
+from agentflow_core.agents.goal_start_follow_up import (
+    create_and_enqueue_goal_start_follow_up,
+    create_goal_start_follow_up_run,
+    record_goal_start_follow_up_failure,
+    run_goal_start_follow_up,
+)
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.conversation_title_generation import (
+    generate_title_background,
+    log_title_generation_error,
+)
+from agentflow_core.app.endpoints import eval_environment as eval_environment_guards
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.conversation_principal import (
     ConversationWriter,
     get_conversation_principal,
 )
-from app.endpoints.conversation_views import _require_conversation_mutation_access, goal_overview_for_snapshot
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.schemas.goals import (
+from agentflow_core.app.endpoints.conversation_views import (
+    _require_conversation_mutation_access,
+    goal_overview_for_snapshot,
+)
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from agentflow_core.app.schemas.goals import (
     GoalActionRequest,
     GoalEventsResponse,
     GoalOverviewResponse,
@@ -28,38 +42,30 @@ from app.schemas.goals import (
     GoalUpdateRequest,
     goal_event_responses,
 )
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.agents.goal_check_now_jobs import GoalCheckNowAlreadyQueuedError, enqueue_goal_check_now
-from framework.agents.goal_start_follow_up import (
-    create_and_enqueue_goal_start_follow_up,
-    create_goal_start_follow_up_run,
-    record_goal_start_follow_up_failure,
-    run_goal_start_follow_up,
-)
-from framework.context.tool_context import get_knowledge_base_scope
-from framework.conversation_management.conversation_service import ConversationService
-from framework.error_codes import ErrorCode
-from framework.evals.context import eval_environment_scope
-from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.errors import (
+from agentflow_core.context.tool_context import get_knowledge_base_scope
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.context import eval_environment_scope
+from agentflow_core.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.errors import (
     ActiveGoalConflictError,
     GoalDeadlineNotFutureError,
     GoalNotFoundError,
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
-from framework.goals.knowledge_base_context import (
+from agentflow_core.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
+from agentflow_core.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     goal_knowledge_base_scope_payload,
 )
-from framework.goals.models import GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.goals.models import GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 

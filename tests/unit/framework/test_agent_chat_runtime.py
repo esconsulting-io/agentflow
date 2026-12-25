@@ -10,15 +10,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.chat_runs import agent_chat_runtime
-from framework.database.admission_retry import acquire_with_retry
-from framework.database.errors import DatabaseBusyError
-from framework.execution import request_lock as request_dedup_module
-from framework.execution_contract import (
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.database.admission_retry import acquire_with_retry
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.execution import request_lock as request_dedup_module
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.models.executable import Event, EventMetadata, EventType
+from agentflow_core.models.executable import Event, EventMetadata, EventType
 
 
 class CollectingSink:
@@ -1289,7 +1289,7 @@ async def test_detached_progress_heartbeat_quiet_after_tool_closes() -> None:
 )
 def test_detached_progress_heartbeat_bounded_below_idle_window(monkeypatch, idle_window, expected) -> None:
     """(finding 4) Heartbeat is derived from and bounded below the idle window."""
-    from config.settings import settings as runtime_settings
+    from agentflow_core.config.settings import settings as runtime_settings
 
     monkeypatch.setattr(runtime_settings, "DETACHED_RUN_IDLE_CANCEL_SECONDS", idle_window)
     heartbeat = agent_chat_runtime._detached_progress_heartbeat_seconds()

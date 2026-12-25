@@ -11,8 +11,12 @@ import re
 
 import pytest
 
+from agentflow_core.bundled.tools.youtube.youtube_tools import (
+    get_youtube_transcript,
+    list_youtube_videos,
+    search_youtube_videos,
+)
 from tests.e2e.tools.chat_timeline import chat
-from tools.youtube.youtube_tools import get_youtube_transcript, list_youtube_videos, search_youtube_videos
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

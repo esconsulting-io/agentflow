@@ -20,14 +20,18 @@ from pydantic import SecretStr, ValidationError
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.middleware import rate_limit
-from app.middleware.auth import claims as auth_claims, dependencies as auth_dependencies, tenant as auth_tenant
-import config.settings as config_settings
-from framework.budget import contributed_context
-from framework.error_codes import ErrorCode
-from framework.plugins.budget_context import BudgetGuardrailIdentity
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware import rate_limit
+from agentflow_core.app.middleware.auth import (
+    claims as auth_claims,
+    dependencies as auth_dependencies,
+    tenant as auth_tenant,
+)
+from agentflow_core.budget import contributed_context
+import agentflow_core.config.settings as config_settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.plugins.budget_context import BudgetGuardrailIdentity
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer
 
 BROKEN = "x\ud800"
@@ -262,7 +266,7 @@ async def test_a_broken_claim_passes_the_heavy_route_limiter_and_auth_refuses_it
 
     monkeypatch.setattr(rate_limit, "get_shared_redis", redis)
     monkeypatch.setattr(rate_limit, "increment_window_counter", count)
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     limiter = rate_limit.HeavyRouteRateLimitMiddleware(endpoint, routes=app.routes, limit_per_minute=10)
     token = sign(path, claims)

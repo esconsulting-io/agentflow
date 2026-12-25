@@ -6,20 +6,20 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from app.artifacts.custom_artifact_service import (
+from agentflow_core.app.artifacts.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     finalize_custom_artifact_draft,
 )
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.assets import validate_a2mdx_assets
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.assets import validate_a2mdx_assets
+from agentflow_core.artifacts.custom_renderer import (
     CustomArtifactDefinition,
     a2mdx_asset_references,
 )
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     ArtifactModel,
     Attachment,
     Conversation,

@@ -6,18 +6,18 @@ from uuid import uuid4
 
 import pytest
 
-from config import settings
-from framework import conversation_part_store
-from framework.execution import tool_concurrency
-from framework.models.executable import (
+from agentflow_core import conversation_part_store
+from agentflow_core.config import settings
+from agentflow_core.execution import tool_concurrency
+from agentflow_core.models.executable import (
     EventType,
     ExecutionContext,
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
 )
-from framework.tools.progress import ToolProgress
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.tools.progress import ToolProgress
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 
 
 async def test_delayed_rollover_coalesces_and_never_moves_back_past_a_child_adoption(monkeypatch):
@@ -71,7 +71,7 @@ def owned_sequence_store(monkeypatch):
     monkeypatch.setattr(conversation_part_store, "reserve_conversation_part_seq_block", reserve)
     # Persistence is a separate ownership boundary; the real worker, stream,
     # allocator checks, backpressure and cancellation remain in this test.
-    monkeypatch.setattr("framework.tools.tool.persist_live_stream_delta", AsyncMock())
+    monkeypatch.setattr("agentflow_core.tools.tool.persist_live_stream_delta", AsyncMock())
     return state
 
 

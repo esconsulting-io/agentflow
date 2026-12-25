@@ -2,7 +2,7 @@
 
 from collections.abc import Collection
 
-from framework.database.catalog_locks import agent_lock_key, tool_lock_key
+from agentflow_core.database.catalog_locks import agent_lock_key, tool_lock_key
 
 
 def relationship_lock_key(parent_id: str, child_id: str) -> str:

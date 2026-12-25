@@ -3,8 +3,8 @@
 from pydantic import ValidationError
 import pytest
 
-from framework.domain_errors import ToolDraftGenerationError
-from framework.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
+from agentflow_core.domain_errors import ToolDraftGenerationError
+from agentflow_core.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 

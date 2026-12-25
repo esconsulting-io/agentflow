@@ -18,15 +18,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.endpoints import slack_admin
-from framework.database.connection import get_async_session, get_database, parse_database_url
-from framework.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
-from framework.oauth.flow_states import new_flow_state
-from framework.slack import user_links as service_module
-from framework.slack.slack_integration_service import SlackIntegrationService
-from framework.slack.user_links import (
+from agentflow_core.app.endpoints import slack_admin
+from agentflow_core.database.connection import get_async_session, get_database, parse_database_url
+from agentflow_core.database.migration_models import Agent, OAuthFlowState, SlackBot, SlackUserLink
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.slack_user_link_store import WorkspaceIdentityConflict, bind_workspace_identity
+from agentflow_core.oauth.flow_states import new_flow_state
+from agentflow_core.slack import user_links as service_module
+from agentflow_core.slack.slack_integration_service import SlackIntegrationService
+from agentflow_core.slack.user_links import (
     SlackUserLinkConfigurationError,
     SlackUserLinkConflictError,
     SlackUserLinkService,
@@ -34,8 +34,8 @@ from framework.slack.user_links import (
     _openid_access_token_hash,
     _sha256_hex,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [

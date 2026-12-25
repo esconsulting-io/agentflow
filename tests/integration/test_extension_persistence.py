@@ -3,8 +3,8 @@
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import CURRENT_TENANT, set_current_tenant
-from framework.extensions.api.persistence import bound_tenant_session, get_async_session, tenant_context
+from agentflow_core.database.connection import CURRENT_TENANT, set_current_tenant
+from agentflow_core.extensions.api.persistence import bound_tenant_session, get_async_session, tenant_context
 
 pytestmark = pytest.mark.integration
 

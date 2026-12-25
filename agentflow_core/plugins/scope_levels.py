@@ -6,9 +6,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.content_sources.registry import ExtensionReport
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.validation import is_exact_str
+from agentflow_core.content_sources.registry import ExtensionReport
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.validation import is_exact_str
 
 
 @dataclass(frozen=True, slots=True)

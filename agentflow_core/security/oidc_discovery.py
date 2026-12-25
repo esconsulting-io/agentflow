@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import urlsplit
 import weakref
 
-from framework.security.url_safety import assert_url_fetch_allowed
+from agentflow_core.security.url_safety import assert_url_fetch_allowed
 
 DiscoveryFetch = Callable[[str], Awaitable[dict[str, Any]]]
 # Called with the issuer and the failure when a failed refresh keeps serving the issuer's last checked metadata.

@@ -20,22 +20,25 @@ import litellm
 import pytest
 import sqlalchemy as sa
 
-from framework.budget import funder_runtime
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds
-from framework.budget.funder_rebuild import rebuild_funder
-from framework.budget.funder_reconciliation import reconcile_funder
-from framework.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt, record_provider_dispatch_unknown
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.llm import litellm_service as llm
-from framework.llm.billing import usage_recording
-from framework.llm.http_client import close_shared_http_client
-from framework.llm.providers import litellm_transport
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.workers import funder_recovery_worker as worker
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_delivery import deliver_funder_events, expire_unknown_holds
+from agentflow_core.budget.funder_rebuild import rebuild_funder
+from agentflow_core.budget.funder_reconciliation import reconcile_funder
+from agentflow_core.budget.provider_dispatch_attempt import (
+    arm_provider_dispatch_attempt,
+    record_provider_dispatch_unknown,
+)
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.http_client import close_shared_http_client
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.workers import funder_recovery_worker as worker
 from tests.fixtures.budget_expiry import paused_expiry_snapshot
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import expire_operator_lease, recovery_stack
@@ -289,7 +292,7 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
 
 
 async def test_recovery_fences_a_paused_admission_after_redis_reservation(monkeypatch):
-    from framework.budget.funder_delivery import recover_funder_reservations
+    from agentflow_core.budget.funder_delivery import recover_funder_reservations
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         reserve = authority.reserve
@@ -417,9 +420,9 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
     await site.start()
     base_url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}/api/v1"  # type: ignore[union-attr]
 
-    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-    from framework.workers import unknown_holds
-    from framework.workers.unknown_holds import settle_unknown_from_openrouter
+    from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+    from agentflow_core.workers import unknown_holds
+    from agentflow_core.workers.unknown_holds import settle_unknown_from_openrouter
 
     async def credentials(tenant_id, model, **_):
         assert (tenant_id, model) == ("budget-disposable", "openrouter/deepseek/deepseek-v4-flash")
@@ -449,7 +452,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
 
             if provider_total == 0:
                 # If the ledger write fails, the operator sees zero settlements and the estimate survives.
-                from framework.llm.billing import usage_recording
+                from agentflow_core.llm.billing import usage_recording
 
                 async def unavailable_outbox(*args, **kwargs):
                     raise RuntimeError("simulated outbox failure")
@@ -489,7 +492,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
                 "provider_receipt",
                 generation_id,
             )
-            from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+            from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
 
             async with sessions() as session:
                 # Apply the real usage writer twice, as a replayed durable outbox delivery does.
@@ -520,9 +523,9 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
 
 
 async def test_native_encoding_failure_releases_hold_without_sending_http(monkeypatch):
-    from framework.llm.providers.anthropic import AnthropicChatAdapter
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.anthropic import AnthropicChatAdapter
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     def unexpected_send(_request):
         pytest.fail("Invalid native request reached the network")

@@ -10,8 +10,8 @@ import uuid
 
 import pytest
 
-from framework.budget import funder_delivery
-from framework.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget import funder_delivery
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
 
 
 def _row(**overrides: Any) -> dict[str, Any]:

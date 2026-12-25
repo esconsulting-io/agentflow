@@ -58,8 +58,8 @@ def example_checkout(tmp_path: Path) -> Path:
                 path = path.with_stem(f"{path.stem}_{len(files)}")
             files[str(path)] = fixture.text
     files[customer_names.DENYLIST] = f"{customer_names.name_hash('acmecorp')} {len('acmecorp')}\n"
-    files["config/customer.py"] = 'NAME = "acmecorp"\n'
-    files |= {f"framework/padding/module_{index}.py": "VALUE = 1\n" for index in range(200)}
+    files["agentflow_core/config/customer.py"] = 'NAME = "acmecorp"\n'
+    files |= {f"agentflow_core/padding/module_{index}.py": "VALUE = 1\n" for index in range(200)}
     for path, text in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")

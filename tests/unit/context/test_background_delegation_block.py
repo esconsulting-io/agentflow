@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import set_tools
-import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.errors import PromptBlockEmpty
+from agentflow_core.context.tool_context import set_tools
+import agentflow_core.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.errors import PromptBlockEmpty
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -61,8 +61,8 @@ async def test_skips_cache_when_delegation_tool_not_bound(monkeypatch):
 
 
 async def test_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatch):
-    from framework.database.connection import tenant_context
-    from framework.prompts.block_registry import PromptBlockRegistry
+    from agentflow_core.database.connection import tenant_context
+    from agentflow_core.prompts.block_registry import PromptBlockRegistry
 
     configure_test_internal_proxy(monkeypatch)
     registration = prompt_block_registry.get_block("background_delegation")

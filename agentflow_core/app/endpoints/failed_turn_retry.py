@@ -10,20 +10,20 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.conversations.failed_turn_retry import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.conversations.failed_turn_retry import (
     AcceptedChatTurnTarget,
     FailedTurnRetryInFlight,
     FailedTurnRetryInputChanged,
     FailedTurnRetryRefused,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     ERROR_CODE_TURN_IN_FLIGHT,
     BaseAgentRequest,
     conflict_error,
 )
-from framework.error_codes import ErrorCode
-from framework.utils.json_types import JsonObject
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.utils.json_types import JsonObject
 
 ERROR_CODE_TURN_RECOVERY_REQUIRED = "turn_recovery_required"
 ERROR_CODE_ACCEPTED_INPUT_CHANGED = "accepted_input_changed"

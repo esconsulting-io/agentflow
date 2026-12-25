@@ -5,10 +5,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.catalog_ownership import CatalogOwnershipUnavailable
-from framework.database.connection import get_database
+from agentflow_core.app.artifacts.custom_artifact_service import finalize_custom_artifact_draft
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.catalog_ownership import CatalogOwnershipUnavailable
+from agentflow_core.database.connection import get_database
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
 
 scoped_draft = scoped_tests.scoped_draft
@@ -23,11 +23,11 @@ async def test_selected_scope_saves_without_activation_and_preserves_ownership(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types, catalog_scope, skills
-    from app.middleware.auth import get_current_user
-    from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import artifact_types, catalog_scope, skills
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, create = scoped_draft

@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
-from framework.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy import BudgetPolicyDocument
 
 
 class BudgetPolicyNotProvisionedError(RuntimeError):

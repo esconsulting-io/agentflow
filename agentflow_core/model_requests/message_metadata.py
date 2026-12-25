@@ -1,6 +1,6 @@
 """Framework-only provenance carried by transcript messages, never by providers."""
 
-from framework.citations.keys import (
+from agentflow_core.citations.keys import (
     CITATION_AUTHORITY_METADATA_KEY,
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,

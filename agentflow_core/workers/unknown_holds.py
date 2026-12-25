@@ -15,16 +15,16 @@ import httpx
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.billing.late_receipts import settle_unknown_attempt_from_receipt
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.llm.billing.provider_receipts import ProviderCostReceipt
-from framework.llm.tenant_resolution import resolve_tenant_litellm_credentials
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.utils.http_client import create_http_client
+from agentflow_core.billing.late_receipts import settle_unknown_attempt_from_receipt
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.llm.billing.provider_receipts import ProviderCostReceipt
+from agentflow_core.llm.tenant_resolution import resolve_tenant_litellm_credentials
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.utils.http_client import create_http_client
 
 # OpenRouter credentials carry ``base_url`` only when OPENROUTER_API_BASE is set
 # (``openrouter_litellm_params``); without it LiteLLM dispatches to this route.

@@ -9,17 +9,17 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget import funder_runtime
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_delivery import deliver_funder_events, fence_from_row
-from framework.budget.identity import canonical_budget_subject_key
-from framework.context.usage import LLMUsageContext
-from framework.llm import litellm_service as llm
-from framework.llm.billing import dispatch_admission
-from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-from framework.llm.providers import litellm_transport
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_delivery import deliver_funder_events, fence_from_row
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.config import settings as config
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.llm import litellm_service as llm
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 from tests.integration.test_durable_attempt_evidence import record, scope
@@ -31,7 +31,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 @pytest.mark.parametrize("state", ["opening_changed", "expired", "no_lease", "worker_owned", "initializing"])
 async def test_epoch_zero_recovery_does_not_enter_first_use(monkeypatch, state):
-    from framework.budget import funder_first_use
+    from agentflow_core.budget import funder_first_use
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -73,7 +73,7 @@ async def test_epoch_zero_recovery_does_not_enter_first_use(monkeypatch, state):
 
 @pytest.mark.parametrize("period_kind", ["prior", "prior_timestamp", "current", "current_timestamp", "unknown"])
 async def test_first_use_outbox_guard_respects_accounting_period(monkeypatch, period_kind):
-    from framework.budget.funder_first_use import ensure_runtime_fence
+    from agentflow_core.budget.funder_first_use import ensure_runtime_fence
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     instant = datetime.now(timezone.utc)
@@ -129,18 +129,18 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
-    from framework.budget import funder_first_use
-    from framework.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
-    from framework.budget.contributions import (
+    from agentflow_core.budget import funder_first_use
+    from agentflow_core.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+    from agentflow_core.budget.contributions import (
         register_budget_policy_template_default,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )
-    from framework.budget.funder_authority import FunderFence
-    from framework.budget.identity import TenantShardIdentity
-    from framework.budget.policy import BudgetPolicyDocument
-    from framework.budget.policy_initialization import initialize_budget_policies_in_session
-    from framework.budget.policy_store import BudgetPolicyConflictError, append_budget_policy_version_in_session
+    from agentflow_core.budget.funder_authority import FunderFence
+    from agentflow_core.budget.identity import TenantShardIdentity
+    from agentflow_core.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.policy_initialization import initialize_budget_policies_in_session
+    from agentflow_core.budget.policy_store import BudgetPolicyConflictError, append_budget_policy_version_in_session
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template_id = "race-" + uuid.uuid4().hex
@@ -273,8 +273,8 @@ async def test_interrupted_initialization_is_recovered_by_worker(monkeypatch):
 
     from redis.exceptions import ConnectionError
 
-    from framework.budget import funder_first_use
-    from framework.budget.funder_reconciliation import reconcile_due_funders
+    from agentflow_core.budget import funder_first_use
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -358,7 +358,7 @@ async def dispatch(context):
 async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
     from redis.exceptions import ConnectionError
 
-    from framework.budget import funder_first_use
+    from agentflow_core.budget import funder_first_use
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
@@ -470,7 +470,7 @@ async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch):
 
 
 async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_context(monkeypatch):
-    from framework.database import connection
+    from agentflow_core.database import connection
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)

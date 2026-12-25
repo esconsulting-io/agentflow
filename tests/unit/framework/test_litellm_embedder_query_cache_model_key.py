@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.billing.provider_billing_identity import byo_billing_identity, platform_billing_identity
-import framework.knowledge.embedders.litellm_embedder as module
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.billing.provider_billing_identity import byo_billing_identity, platform_billing_identity
+import agentflow_core.knowledge.embedders.litellm_embedder as module
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -52,7 +52,7 @@ async def test_query_reuse_tracks_effective_identity_and_credential_rotation(
     monkeypatch.setattr(module, "admit_llm_request", admission)
     monkeypatch.setattr(module, "capture_provider_charge_plan", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
+        "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
     )
     _skip_usage_recording(monkeypatch)
     embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
@@ -114,7 +114,7 @@ async def test_unidentified_credential_context_does_not_cache(monkeypatch, admit
     _skip_usage_recording(monkeypatch)
     provider = AsyncMock(return_value=SimpleNamespace(data=[{"embedding": [0.1, 0.2]}]))
     monkeypatch.setattr(
-        "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
+        "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider
     )
     embedder = module.LiteLLMEmbedder(enforce_tenant_model_policy=False)
     assert await embedder.embed_queries(["", "  "]) == [None, None]

@@ -25,34 +25,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
-from app.api_errors import ApiError
-from app.endpoints import evals
-from app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
-from app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
-from app.endpoints.agents import tenant_model_policy
-from app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
-from app.endpoints.evaluation_configurations import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import evals
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
+from agentflow_core.app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
+from agentflow_core.app.endpoints.agents import tenant_model_policy
+from agentflow_core.app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
+from agentflow_core.app.endpoints.evaluation_configurations import (
     adopt_run_candidate,
     apply_run_candidate_to_source,
     check_run_candidate_adoption,
     check_run_candidate_apply,
 )
-from app.eval_approval_cards import candidate_changes, candidate_comparison, candidate_results, rollback_changes
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.catalog.agent_definition_store import require_agent_name_available
-from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
-from framework.catalog.evaluation_config_integrity import (
+from agentflow_core.app.eval_approval_cards import (
+    candidate_changes,
+    candidate_comparison,
+    candidate_results,
+    rollback_changes,
+)
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.catalog.agent_definition_store import require_agent_name_available
+from agentflow_core.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
+from agentflow_core.catalog.evaluation_config_integrity import (
     AgentInUse,
     EvaluationConfigurationConflict,
     agent_in_use,
     require_person_editable_configuration,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
-from framework.database.connection import tenant_session_scope
-from framework.error_codes import ErrorCode
-from framework.evals.improvement import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.improvement import (
     ApplyMode,
     QueryValue,
     question_set_names,
@@ -60,17 +65,17 @@ from framework.evals.improvement import (
     run_untrusted_label,
     setup_in_use,
 )
-from framework.evals.run_models import EvaluationRunReport
-from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.exceptions import ToolError
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
-from framework.models.approval_models import RequiredApproval
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
-from framework.security.redaction import redact_text, redact_value
-from framework.tools.execution_safety import conversation_untrusted_sources
+from agentflow_core.evals.run_models import EvaluationRunReport
+from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig, reasoning_in_use
+from agentflow_core.models.approval_models import RequiredApproval
+from agentflow_core.models.candidate_config_overrides import EvaluationCandidateOverrides
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tools.execution_safety import conversation_untrusted_sources
 
 API_PREFIX = "/api/v1"
 # GET routes the improver may read: evaluations, their conversations, agent configuration and the catalogs it can add

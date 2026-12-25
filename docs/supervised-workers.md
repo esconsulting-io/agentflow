@@ -1,7 +1,7 @@
 # Supervised background workers
 
 Rulebook ASYNC-3, roadmap C27. Every background loop that a worker process runs is owned by the framework in
-`framework/workers/supervision.py`. Worker code never writes `while True:`.
+`agentflow_core/workers/supervision.py`. Worker code never writes `while True:`.
 
 ## The building blocks
 
@@ -23,7 +23,7 @@ Rulebook ASYNC-3, roadmap C27. Every background loop that a worker process runs 
 - `run_periodic(name, step, interval_seconds=..., timeout_seconds=...)` is the same loop for work that is not per
   tenant, such as tenant discovery and the conversation run reaper. `timeout_seconds=None` must be explicit and is
   only for a step that must finish what it started: the tenant provisioning worker
-  (`framework/workers/tenant_provisioning_worker.py`) provisions one catalog page per pass and awaits each run.
+  (`agentflow_core/workers/tenant_provisioning_worker.py`) provisions one catalog page per pass and awaits each run.
 - Heartbeats: both loops record a heartbeat on their supervised loop after every pass (`heartbeat()`, a no-op outside
   `supervise`). `SupervisedLoop.heartbeat_age_seconds()` is how long the loop has gone without finishing a pass, so a
   loop that is alive but stuck shows a growing age. The lifespan's `workers.heartbeat_monitor` loop calls
@@ -37,7 +37,7 @@ Rulebook ASYNC-3, roadmap C27. Every background loop that a worker process runs 
 
 ## Where they are used
 
-`app/lifespan.py` starts every background loop as `supervise("workers.<name>", ...)` and keeps the tasks in
+`agentflow_core/app/lifespan.py` starts every background loop as `supervise("workers.<name>", ...)` and keeps the tasks in
 `app.state.worker_tasks`, which shutdown cancels. That covers tenant discovery, batch processing, approval cleanup,
 expired-cache cleanup, scheduled jobs, the outbox, the run reaper, MCP token and projection refresh, tenant
 provisioning, funder recovery and the financial projection worker. The funder recovery worker also supervises its
@@ -45,10 +45,10 @@ Redis lane session (`workers.funder_redis_lanes`) inside its own task group.
 
 ## Gates
 
-- The block rule `ASYNC-3/while-true` fails any `while True:` loop in `app/lifespan.py` or `framework/workers/`,
+- The block rule `ASYNC-3/while-true` fails any `while True:` loop in `agentflow_core/app/lifespan.py` or `agentflow_core/workers/`,
   except in `supervision.py`, and any forever loop (a `while True:` with no `break` or `return`) anywhere else in
   `app/` and `framework/`, except in an async generator, whose consumer ends it. An owned task elsewhere iterates a
-  helper from `framework.utils.async_tasks`: `every(seconds)` for a ticker, `queue_items(queue)` for a forwarder,
+  helper from `agentflow_core.utils.async_tasks`: `every(seconds)` for a ticker, `queue_items(queue)` for a forwarder,
   `event_signals(event)` for a watcher. Count 0.
 - The block rule `ASYNC-3/tenant-loop` fails `tenant_context(...)` entered inside a loop in the same scope: a worker
   that walks tenants itself has no per-tenant timeout. Write one tenant's work and run it through the poller.

@@ -7,7 +7,7 @@ from typing import Any
 
 from openpyxl.utils.cell import get_column_letter
 
-from framework.spreadsheets.models import SpreadsheetContent
+from agentflow_core.spreadsheets.models import SpreadsheetContent
 
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSV_CONTENT_TYPE = "text/csv"

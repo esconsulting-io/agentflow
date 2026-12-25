@@ -1,4 +1,4 @@
-# path: framework/services/example.py
+# path: agentflow_core/services/example.py
 from typing import Any, Optional
 
 

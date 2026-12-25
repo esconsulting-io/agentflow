@@ -1,7 +1,7 @@
-# path: framework/services/example.py
+# path: agentflow_core/services/example.py
 from typing import Any
 
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 def merge(settings: dict[str, Any], principal: AuthenticatedPrincipal | None) -> dict[str, Any]:

@@ -22,27 +22,27 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools.approval_manager import get_approval_manager
-from framework.utils.async_tasks import drain_background_tasks
-from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
-from framework.wiki.wiki_service import wiki_version_token
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
+from agentflow_core.wiki.wiki_service import wiki_version_token
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory

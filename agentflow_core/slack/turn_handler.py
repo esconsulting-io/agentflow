@@ -9,26 +9,26 @@ from typing import Any, Literal, Protocol, cast, get_args, overload
 
 from slack_sdk.errors import SlackApiError
 
-from config.settings import settings as deployment_settings
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import artifact_server_managed_content_keys
-from framework.artifacts.markers import iter_artifact_markers
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.attachments import collect_file_ids_from_artifact_content
-from framework.channels.runtime import ChannelRuntimeService
-from framework.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.migration_models import SlackThreadBinding
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
-from framework.slack.agent_bridge import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import artifact_server_managed_content_keys
+from agentflow_core.artifacts.markers import iter_artifact_markers
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.attachments import collect_file_ids_from_artifact_content
+from agentflow_core.channels.runtime import ChannelRuntimeService
+from agentflow_core.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
+from agentflow_core.config.settings import settings as deployment_settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.migration_models import SlackThreadBinding
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
+from agentflow_core.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
     SlackOutputDeliveryError,
     slack_conversation_title,
 )
-from framework.slack.assistant_surface import (
+from agentflow_core.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     SLACK_ASSISTANT_PROMPT_ROUTES,
     SLACK_ASSISTANT_WORKING_STATUS,
@@ -37,7 +37,7 @@ from framework.slack.assistant_surface import (
     set_assistant_thread_status,
     set_assistant_thread_title,
 )
-from framework.slack.events import (
+from agentflow_core.slack.events import (
     SLACK_THREAD_GRANT_SOURCE,
     SlackAssistantContext,
     SlackRoute,
@@ -45,14 +45,14 @@ from framework.slack.events import (
     regenerate_message_id,
     slack_origin_id,
 )
-from framework.slack.file_delivery import SlackOutputPart, SlackResponseDelivery, queue_response_delivery
-from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
-from framework.slack.follow_up_prompts import (
+from agentflow_core.slack.file_delivery import SlackOutputPart, SlackResponseDelivery, queue_response_delivery
+from agentflow_core.slack.file_ingest import SlackFileIngestError, ingest_slack_file
+from agentflow_core.slack.follow_up_prompts import (
     build_slack_follow_up_messages,
     generate_slack_follow_up_prompts,
 )
-from framework.slack.identity import slack_bot_identity
-from framework.slack.interactive import (
+from agentflow_core.slack.identity import slack_bot_identity
+from agentflow_core.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
     REGENERATING_NOTICE_TEXT,
@@ -61,13 +61,13 @@ from framework.slack.interactive import (
     build_interrupted_notice_blocks,
     build_regenerating_notice_blocks,
 )
-from framework.slack.mrkdwn import parse_slack_mrkdwn_mentions
-from framework.slack.slack_integration_service import (
+from agentflow_core.slack.mrkdwn import parse_slack_mrkdwn_mentions
+from agentflow_core.slack.slack_integration_service import (
     SlackIntegrationService,
     SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
 )
-from framework.slack.stream_sink import (
+from agentflow_core.slack.stream_sink import (
     SlackStreamError,
     _call_slack_api,
     _ensure_ok,
@@ -75,10 +75,10 @@ from framework.slack.stream_sink import (
     post_slack_message,
     update_slack_blocks_message,
 )
-from framework.slack.workspace_access import SlackWorkspaceAccessService
-from framework.utils.conversation_links import conversation_url
-from framework.utils.http_client import create_http_client
-from framework.utils.principal_ref import SLACK_BOT_PROVIDER
+from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
+from agentflow_core.utils.conversation_links import conversation_url
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.principal_ref import SLACK_BOT_PROVIDER
 
 logger = get_logger()
 

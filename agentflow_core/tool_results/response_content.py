@@ -2,14 +2,14 @@
 
 from typing import Any
 
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     is_execution_request_part_type,
     is_execution_response_part_type,
     response_part_type_for_request,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_from_storage
-from framework.tool_results.result_serialization import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.stored_tool_results import sub_agent_result_for_parent, tool_result_from_storage
+from agentflow_core.tool_results.result_serialization import (
     ToolResultSource,
     cached_tool_result_summary,
     completed_without_output_tool_result,

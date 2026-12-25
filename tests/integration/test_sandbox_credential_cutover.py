@@ -14,21 +14,21 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from config.settings import settings
-from framework.connections.workspace_keys import WorkspaceApiKey
-from framework.context.tool_context import get_auth_principal, set_auth_principal
-from framework.database.connection import get_current_tenant
-from framework.database.migration_models import AdminAuditEvent, AgentTools, ToolDefinitionVersion, ToolModel
-from framework.exceptions import ToolError
-from framework.models.executable import EventType
-from framework.models.tool_data import ToolData
-from framework.tenant_scope import current_tenant_id
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox import credential_policy as policy, host_bridge
-from framework.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, inventory_rows
-from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.workspace_keys import WorkspaceApiKey
+from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.migration_models import AdminAuditEvent, AgentTools, ToolDefinitionVersion, ToolModel
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tenant_scope import current_tenant_id
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox import credential_policy as policy, host_bridge
+from agentflow_core.tools.sandbox.credential_inventory import TOOL_INVENTORY_QUERY, inventory_rows
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -292,7 +292,7 @@ async def test_current_legacy_workflow_and_source_changes_gate_atomic_tenant_ret
         monkeypatch.setattr(policy, "record_audit_event_in_session", audit)
         import sys
 
-        from scripts import sandbox_credential_inventory as command
+        from agentflow_core.scripts import sandbox_credential_inventory as command
 
         # Route only the inventory's connection into this owned schema; activation still rechecks real SQL state.
         async def owned_inventory(requested_tenant, *, read_module_blobs):

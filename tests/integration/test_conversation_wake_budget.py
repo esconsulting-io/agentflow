@@ -13,8 +13,8 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.batch.wake_throttle import increment_conversation_wake_count_in_session
-from framework.utils.db_session import write_scope
+from agentflow_core.batch.wake_throttle import increment_conversation_wake_count_in_session
+from agentflow_core.utils.db_session import write_scope
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -108,7 +108,7 @@ async def test_upgrade_preserves_active_bursts_for_child_and_chain_limits(wake_s
 
 
 async def test_counter_reservations_rollback_and_serialize_across_publishers(wake_schema, monkeypatch):
-    from framework.workers import scheduled_job_handlers
+    from agentflow_core.workers import scheduled_job_handlers
 
     sessions, upgrade = wake_schema
     await upgrade()

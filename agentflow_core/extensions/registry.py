@@ -1,6 +1,6 @@
 """Public extension descriptors and the installation registry."""
 
-from framework.content_sources.registry import (
+from agentflow_core.content_sources.registry import (
     DuplicateExtensionError,
     ExtensionLoadError,
     ExtensionRegistry,

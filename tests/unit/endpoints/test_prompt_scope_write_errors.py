@@ -9,11 +9,11 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_assignment_routes, agents, prompt_blocks, prompts
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.database.prompt_block_ownership import PromptBlockOwnershipError
-from framework.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_assignment_routes, agents, prompt_blocks, prompts
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.database.prompt_block_ownership import PromptBlockOwnershipError
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -30,7 +30,7 @@ async def _no_op_transaction():
 async def test_prompt_ownership_failure_has_safe_http_response(
     monkeypatch: pytest.MonkeyPatch, caplog, seam: str, unavailable: bool
 ) -> None:
-    monkeypatch.setattr("app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_assignment_routes.AgentDefinitionStore", lambda db: db)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|prompt-guard"),
         tenant_name="scope_guard",

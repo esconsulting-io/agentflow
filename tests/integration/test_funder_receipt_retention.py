@@ -10,10 +10,10 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_authority import AuthorityUnavailable, RetiredAuthority
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_period_retirement import retire_closed_funder_receipts
-from framework.budget.funder_rebuild import rebuild_funder
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, RetiredAuthority
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.funder_period_retirement import retire_closed_funder_receipts
+from agentflow_core.budget.funder_rebuild import rebuild_funder
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import record
 from tests.integration.test_funder_recovery import enroll, expire_operator_lease, recovery_stack
@@ -50,15 +50,15 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
     defer_usage_projection(monkeypatch)
     from redis.exceptions import ConnectionError
 
-    from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
-    from framework.budget import user_redis
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.run_budget import RunCounter, RunRedisCounter
-    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.llm import model_dispatch
-    from framework.plugins.budget_context import RunBudget
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
+    from agentflow_core.budget import user_redis
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter
+    from agentflow_core.budget.user_reconciliation import reconcile_runs, reconcile_users
+    from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+    from agentflow_core.llm import model_dispatch
+    from agentflow_core.plugins.budget_context import RunBudget
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration import test_funder_admission as admission_tests
     from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session
 
@@ -86,7 +86,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
         await expire_operator_lease(sessions)
         target = await rebuild_funder(sessions, authority, fence, actor="qa", reason="closed period certificate")
         assert await retire_closed_funder_receipts(sessions, authority) == "staged"
-        from framework.budget import funder_period_retirement as retirement
+        from agentflow_core.budget import funder_period_retirement as retirement
 
         run_script = retirement._run_script
 
@@ -121,7 +121,7 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
                 break
         assert result == "completed"
         # Populated upgrade from a binary that completed only funder cleanup.
-        from framework.budget import user_reconciliation
+        from agentflow_core.budget import user_reconciliation
 
         with monkeypatch.context() as legacy:
             legacy.setattr(user_reconciliation, "_RETIRED_JOURNAL_SQL", "false")
@@ -211,12 +211,12 @@ async def test_terminal_cleanup_retains_balance_replay_and_late_correction(monke
 
 
 async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.run_budget import RunCounter, RunRedisCounter
-    from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
-    from framework.llm import model_dispatch
-    from framework.plugins.budget_context import RunBudget
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter
+    from agentflow_core.budget.user_reconciliation import reconcile_runs, reconcile_users
+    from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+    from agentflow_core.llm import model_dispatch
+    from agentflow_core.plugins.budget_context import RunBudget
     from tests.integration import test_funder_admission as admission_tests
 
     async with recovery_stack(monkeypatch, retirement_certificates=False, period_start=OLD.date().replace(day=1)) as (
@@ -248,8 +248,8 @@ async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch)
         assert (await RunRedisCounter(authority.redis).read(run))[1:] == (0, 0)
         assert await authority.redis.hexists(run.prefix + ":attempts", attempt.attempt_id)
         assert await authority.redis.pttl(fence.attempt_key(uuid.UUID(attempt.attempt_id))) == -1
-        from framework.budget.funder_period_retirement import _DELETE
-        from framework.budget.funder_rebuild import _run_script
+        from agentflow_core.budget.funder_period_retirement import _DELETE
+        from agentflow_core.budget.funder_rebuild import _run_script
 
         with pytest.raises(AuthorityUnavailable, match="active"):
             await _run_script(
@@ -268,7 +268,7 @@ async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch)
 
 
 async def test_opening_adjustment_reopens_closed_period_and_missing_redis_recovers(monkeypatch):
-    from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
+    from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 
     async with recovery_stack(
         monkeypatch,
@@ -301,7 +301,7 @@ async def test_opening_adjustment_reopens_closed_period_and_missing_redis_recove
             assert await session.scalar(sa.text("SELECT status FROM funder_authorities")) == "rebuilding"
         target = await rebuild_funder(sessions, authority, recovered, actor="qa", reason="late opening actual")
         assert (await authority.read(target)).settled_usd == Decimal("0.35")
-        from framework.budget.user_redis import UserCounter, UserRedisCounter
+        from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
 
         _, user_settled, user_reserved = await UserRedisCounter(authority.redis).read(
             UserCounter(target.shard, target.period_start, "qa")

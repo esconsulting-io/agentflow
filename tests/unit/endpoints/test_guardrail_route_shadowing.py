@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from app.asgi import app
-from framework.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.app.asgi import app
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
 
 
 def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:

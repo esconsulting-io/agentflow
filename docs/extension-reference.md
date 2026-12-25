@@ -22,15 +22,15 @@ content/knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed 
 content/eval_question_sets/<name>.json       # read-only, extension-shipped eval questions and expected answers
 ```
 
-Folder name = canonical identifier. Template folders (`prompts/static/_template/`, `prompts/dynamic/_template/`,
-`artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) in Core are copy-starting-points, and
+Folder name = canonical identifier. Template folders (`agentflow_core/bundled/prompts/static/_template/`, `agentflow_core/bundled/prompts/dynamic/_template/`,
+`agentflow_core/bundled/artifacts/_template/`, `agentflow_core/bundled/skills/_template/`, `agentflow_core/bundled/knowledge_bases/_template/`) in Core are copy-starting-points, and
 `scripts/new_content.py` scaffolds artifacts, prompts, skills, and KB templates from them.
 
 ## Registration groups
 
 Use `setup=setup` on the descriptor to receive an `AgentFlowAPI` instance. Write a synchronous
 `def setup(af: AgentFlowAPI) -> None` and import both `AgentFlowAPI` and `AgentFlowExtension` from
-`framework.extensions`. Choose one callback. Supplying both `setup` and `register` raises
+`agentflow_core.extensions`. Choose one callback. Supplying both `setup` and `register` raises
 `InvalidExtensionError`. Content-only extensions still work without either callback.
 
 The methods below expose the existing functions with their original arguments. The one convenience
@@ -38,7 +38,7 @@ is `af.agents.add`. Its optional keyword `tools` calls `register_agent_tool_defa
 the agent. If that call fails, the implementation remains registered, just as it would with separate
 calls. Keep using decorators for code definitions and `content_root` for packaged files.
 
-All paths in the right column are relative to `framework.extensions`.
+All paths in the right column are relative to `agentflow_core.extensions`.
 
 | Setup call | Public registration function |
 | --- | --- |
@@ -90,40 +90,40 @@ All paths in the right column are relative to `framework.extensions`.
 
 ## Supported Python imports
 
-Use `framework.extensions` for installation descriptors and registrations, including the admin/machine/runtime auth,
+Use `agentflow_core.extensions` for installation descriptors and registrations, including the admin/machine/runtime auth,
 scope directory, scope resolver and tenant mapping providers and their contracts (`AuthProvider`, `AuthPrincipal`,
-`ScopeRef`, `ScopePath`, `ScopeOption`, `TenantMapping`). `framework.plugins` is the host's provider registry and is
+`ScopeRef`, `ScopePath`, `ScopeOption`, `TenantMapping`). `agentflow_core.plugins` is the host's provider registry and is
 not a public import root, so an exceptions-file entry for it is stale once a package imports these names from
-`framework.extensions`. The authoring API groups the contracts used in extension code by capability.
+`agentflow_core.extensions`. The authoring API groups the contracts used in extension code by capability.
 
 Check that a package uses only these imports with the default-deny checker Core ships (CI runs it on
 `examples/hello_extension`). Record any reviewed private host dependency in an exceptions file; stale entries fail:
 
 ```bash
-python -m framework.extensions.check_imports my_extension --exceptions core-import-boundary.json
+python -m agentflow_core.extensions.check_imports my_extension --exceptions core-import-boundary.json
 ```
 
 | Import path | Contracts |
 | --- | --- |
-| `framework.extensions.api.agents` | Agent classes, decorators, implementation registration, `TurnSteps`, and `EventType` |
-| `framework.extensions.api.attachments` | Current-tenant attachment metadata, file resolution, byte parsing and byte storage; `FileType` |
-| `framework.extensions.api.evals` | Evaluation environment name and business-egress guard |
-| `framework.extensions.api.host` | Read-only host environment, concurrency limit and integration-gating configuration |
-| `framework.extensions.api.tools` | Tool decorator, runtime context, progress, approval declaration, result caching, streaming registered client dependencies, read-only request context, request-local cache and the verified personal-account subject |
-| `framework.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
-| `framework.extensions.api.prompts` | Prompt block builders, context and cache behavior |
-| `framework.extensions.api.artifacts` | Current-tenant artifact catalog reads, declaration, actions and progress phrases |
-| `framework.extensions.api.testing` | [Check an extension without a database](#test-an-extension-without-a-database) and inspect its declarations |
-| `framework.extensions.api.slack` | Code-owned message button handlers on the signed Slack transport |
-| `framework.extensions.api.diagnostics` | Enhanced logger, redaction, read-only execution correlation, safe metrics and spans |
-| `app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release and outcome handling |
-| `app.extension_api` | FastAPI principal dependencies, machine-scope checks, signed request context, authorized attachment reads and root agent lookup |
-| `framework.extensions.api.llm` | Model options, provider capabilities, schema validation, local token estimation, tenant/task model policy resolution and model dispatch |
-| `framework.extensions.api.validation` | Email address schema and exact string, integer-range and timezone-aware timestamp validators |
-| `framework.extensions.api.integrations` | Requester-scoped availability and shared grants, exact manifest reads and external API-key resolution for trusted code |
-| `framework.extensions.api.persistence` | Current tenant, explicit tenant context and tenant-scoped SQLAlchemy sessions |
+| `agentflow_core.extensions.api.agents` | Agent classes, decorators, implementation registration, `TurnSteps`, and `EventType` |
+| `agentflow_core.extensions.api.attachments` | Current-tenant attachment metadata, file resolution, byte parsing and byte storage; `FileType` |
+| `agentflow_core.extensions.api.evals` | Evaluation environment name and business-egress guard |
+| `agentflow_core.extensions.api.host` | Read-only host environment, concurrency limit and integration-gating configuration |
+| `agentflow_core.extensions.api.tools` | Tool decorator, runtime context, progress, approval declaration, result caching, streaming registered client dependencies, read-only request context, request-local cache and the verified personal-account subject |
+| `agentflow_core.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
+| `agentflow_core.extensions.api.prompts` | Prompt block builders, context and cache behavior |
+| `agentflow_core.extensions.api.artifacts` | Current-tenant artifact catalog reads, declaration, actions and progress phrases |
+| `agentflow_core.extensions.api.testing` | [Check an extension without a database](#test-an-extension-without-a-database) and inspect its declarations |
+| `agentflow_core.extensions.api.slack` | Code-owned message button handlers on the signed Slack transport |
+| `agentflow_core.extensions.api.diagnostics` | Enhanced logger, redaction, read-only execution correlation, safe metrics and spans |
+| `agentflow_core.app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release and outcome handling |
+| `agentflow_core.app.extension_api` | FastAPI principal dependencies, machine-scope checks, signed request context, authorized attachment reads and root agent lookup |
+| `agentflow_core.extensions.api.llm` | Model options, provider capabilities, schema validation, local token estimation, tenant/task model policy resolution and model dispatch |
+| `agentflow_core.extensions.api.validation` | Email address schema and exact string, integer-range and timezone-aware timestamp validators |
+| `agentflow_core.extensions.api.integrations` | Requester-scoped availability and shared grants, exact manifest reads and external API-key resolution for trusted code |
+| `agentflow_core.extensions.api.persistence` | Current tenant, explicit tenant context and tenant-scoped SQLAlchemy sessions |
 
-Code-defined installation tools and providers read the current principal, tenant, user, agent and conversation through `framework.extensions.api.tools`. Its `get_bearer_token` is for trusted installation code forwarding the current request, and does not expose saved integration credentials or make bearer-authenticated calls eligible for background execution. Saved custom tools use host-managed authenticated requests. Trusted code-defined integration adapters may resolve external API keys through `framework.extensions.api.integrations`; this does not grant saved sandbox code raw credential access. `ensure_request_cache` shares data only within the current request.
+Code-defined installation tools and providers read the current principal, tenant, user, agent and conversation through `agentflow_core.extensions.api.tools`. Its `get_bearer_token` is for trusted installation code forwarding the current request, and does not expose saved integration credentials or make bearer-authenticated calls eligible for background execution. Saved custom tools use host-managed authenticated requests. Trusted code-defined integration adapters may resolve external API keys through `agentflow_core.extensions.api.integrations`; this does not grant saved sandbox code raw credential access. `ensure_request_cache` shares data only within the current request.
 
 Artifact `get_artifact(id_or_name, ...)` and `list_artifacts(...)` acquire their tenant database internally and preserve catalog/agent/invocation authority. Installation authors do not acquire a database merely to pass it back into these catalog reads.
 
@@ -137,7 +137,7 @@ and the distinction between curated authoring contracts and explicitly qualified
 ### Slack message buttons
 
 Register an async handler with `register_slack_action(action_id, handler)` from
-`framework.extensions.api.slack` in the extension's `register()` callback. The exact
+`agentflow_core.extensions.api.slack` in the extension's `register()` callback. The exact
 ID must be a lowercase name of at most 255 characters; `slack_regenerate` is reserved.
 Use a namespace such as `example.choose` in the Slack button's `action_id`.
 
@@ -160,7 +160,7 @@ to `agent.run(..., request_context=context)`. Import both types from the agent
 authoring API.
 
 ```python
-from framework.extensions.api.agents import AgentInvocationMode, RuntimeContext
+from agentflow_core.extensions.api.agents import AgentInvocationMode, RuntimeContext
 
 context = RuntimeContext(
     agent_invocation_mode=AgentInvocationMode.DIRECT,
@@ -198,13 +198,13 @@ examples/hello_extension/hello_extension/
 ```python
 from pathlib import Path
 
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowExtension
 
 
 def register() -> None:
     """Register the extension's code: the agent implementation, its default tool and one authenticated route."""
-    from framework.extensions import ExtensionApiRouterMount, register_agent_tool_defaults, register_api_router
-    from framework.extensions.api.agents import AgentFactory
+    from agentflow_core.extensions import ExtensionApiRouterMount, register_agent_tool_defaults, register_api_router
+    from agentflow_core.extensions.api.agents import AgentFactory
     from hello_extension import api, tools as _tools  # noqa: F401  # imports the @tool definitions
     from hello_extension.agent import HelloAgent
 
@@ -228,9 +228,9 @@ export PYTHONPATH="$PWD/examples/hello_extension"
 export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
 # Optional: omit bundled agent discovery when the extension registers every required implementation.
 # export AGENTFLOW_AGENT_PACKAGES=
-uv run python -m framework.bootstrap.check_extensions
+uv run python -m agentflow_core.bootstrap.check_extensions
 make db-migrate            # migrations plus the catalog sync, which now includes HelloAgent
-uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
+uv run python -m uvicorn agentflow_core.main:app --port 8000 --log-config agentflow_core/config/uvicorn_logging.json
 ```
 
 The check runs the configured registration callbacks and content discovery without starting the server or
@@ -270,7 +270,7 @@ more parent agents delegate to; sub-agents can also be chat roots). Core registe
 `agents/`; an extension registers its own in `register()`:
 
 ```python
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(
@@ -278,7 +278,7 @@ from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
     name="HelloAgent",
     parents=[MAIN_AGENT_NAME],  # agents that can delegate to this one
     description="Greets a person by name in a requested language. Delegate any request to greet someone.",
-    icon="chat",  # a key from framework.ui_icon_contract.UI_ICON_KEYS
+    icon="chat",  # a key from agentflow_core.ui_icon_contract.UI_ICON_KEYS
     label="Hello",
     verbosity="low",
 )
@@ -288,8 +288,8 @@ class HelloAgent(SubAgent):
 
 ```python
 def register() -> None:
-    from framework.extensions.api.agents import AgentFactory
-    from framework.extensions import register_agent_tool_defaults
+    from agentflow_core.extensions.api.agents import AgentFactory
+    from agentflow_core.extensions import register_agent_tool_defaults
     from hello_extension import tools as _tools  # imports the @tool definitions
     from hello_extension.agent import HelloAgent
 
@@ -315,7 +315,7 @@ What each piece does:
   override response preferences per agent.
 
 Tenants receive the agent the next time their catalog converges: at startup for pre-warmed tenants, on first use,
-or through `make db-migrate` / `scripts/sync_system_catalog.py`. `uv run python scripts/inspect_agent.py HelloAgent` lists its prompt blocks without a database;
+or through `make db-migrate` / `agentflow_core/scripts/sync_system_catalog.py`. `uv run python agentflow_core/scripts/inspect_agent.py HelloAgent` lists its prompt blocks without a database;
 `GET /api/v1/agents/{agent_id}/manifest` shows the full assigned catalog of a running server.
 
 The sections below show each content kind using Core's own folders (`prompts/`, `skills/`, ...). In an extension the
@@ -325,10 +325,10 @@ same folders live under `content_root`.
 
 ## Adding a static prompt block
 
-Drop a folder in `prompts/static/` with a `PROMPT.md` inside:
+Drop a folder in `agentflow_core/bundled/prompts/static/` with a `PROMPT.md` inside:
 
 ```
-prompts/static/fiscal_year/PROMPT.md
+agentflow_core/bundled/prompts/static/fiscal_year/PROMPT.md
 ```
 
 ```markdown
@@ -341,7 +341,7 @@ Our fiscal year starts February 1.
 Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
 ```
 
-That's it. At startup, discovery registers the block. `uv run python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), give the folder a numeric prefix, such as `15-fiscal_year`, under `prompts/static/`. The number is stripped from the name but sets the `order` field.
+That's it. At startup, discovery registers the block. `uv run python agentflow_core/scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), give the folder a numeric prefix, such as `15-fiscal_year`, under `agentflow_core/bundled/prompts/static/`. The number is stripped from the name but sets the `order` field.
 
 Tenant admins manage the prompt block library through `/api/v1/prompt-blocks/{prompt_block_id}` (CRUD plus
 `impact`, `revert`, `preview`, `invalidate-cache`). An agent's ordered composition is
@@ -352,11 +352,11 @@ Tenant admins manage the prompt block library through `/api/v1/prompt-blocks/{pr
 When the block needs code — fetching live data, varying by agent — use a `PROMPT.py`:
 
 ```
-prompts/dynamic/active_deals/PROMPT.py
+agentflow_core/bundled/prompts/dynamic/active_deals/PROMPT.py
 ```
 
 ```python
-from framework.extensions.api.prompts import PromptContext, prompt_block
+from agentflow_core.extensions.api.prompts import PromptContext, prompt_block
 
 
 @prompt_block(name="active_deals", agents=["MainAgent"], scope="conversation", ttl=300)
@@ -380,11 +380,11 @@ Use `ctx.agent_name` for per-agent variation. The initial prompt and later froze
 Drop a folder in `artifacts/` with an `ARTIFACT.py`:
 
 ```
-artifacts/schedule_followup/ARTIFACT.py
+agentflow_core/bundled/artifacts/schedule_followup/ARTIFACT.py
 ```
 
 ```python
-from framework.extensions.api.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
+from agentflow_core.extensions.api.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
 
 
 def normalize_cached_result(result):
@@ -424,7 +424,7 @@ def summarize(content):
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
 - **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
-- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship and export formats live beside the artifact they govern. New-agent artifact defaults live only in the core template (`framework/agents/new_agent_template.py`). Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
+- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship and export formats live beside the artifact they govern. New-agent artifact defaults live only in the core template (`agentflow_core/agents/new_agent_template.py`). Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
 - **Cached-result sources** — `cache_ref_sources` names the cached tools whose results `<artifact_type ref="cr_..." />` may expand; a cache id from any other tool is fed back to the agent.
 - **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Declared content behaviour** — implemented once by the framework:
@@ -500,7 +500,7 @@ extension content.
 Skills are long-form playbooks loaded on demand (not always-injected into the prompt). Same folder pattern:
 
 ```
-skills/qbr-prep/SKILL.md
+agentflow_core/bundled/skills/qbr-prep/SKILL.md
 ```
 
 ```markdown
@@ -515,7 +515,7 @@ description: How to prepare for a customer QBR
 
 New agents independently select no core skill roots; the default Report output includes report-preparation
 through its dependency contract. New-agent skill defaults live only in the core template
-(`NEW_AGENT_DEFAULT_SKILL_NAMES` in `framework/agents/new_agent_template.py`); bundled agents retain their purpose-specific skill assignments. Standard describes
+(`NEW_AGENT_DEFAULT_SKILL_NAMES` in `agentflow_core/agents/new_agent_template.py`); bundled agents retain their purpose-specific skill assignments. Standard describes
 where a skill comes from, not whether it must be assigned.
 
 A skill declares the skills it always needs in `required_skills:` frontmatter, stored on its catalog row:
@@ -563,7 +563,7 @@ remain as listed below. Revisit this explicit contract when introducing a tool t
 Decorate a function under `tools/<domain>/`:
 
 ```python
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions.api.tools import tool
 
 
 @tool(auth="service", supports_async=True)
@@ -580,7 +580,7 @@ not whether an agent needs it. New-agent recommendations are optional selections
 `save_as_file` is recommended for user-created agents and included in the shared
 bundled-agent defaults; restricted authoring agents retain their explicit manifests.
 
-`framework/agent_tool_requirements.py` reconciles required assignments:
+`agentflow_core/agent_tool_requirements.py` reconciles required assignments:
 the conversation tools (`get_cached_result`, `search_current_conversation`,
 `search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
 `search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
@@ -807,12 +807,12 @@ Operational checks:
   during local development, then provision the tenant bucket with
   `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
 - `python_analysis` and `python_stats` run on Pyodide inside a stateful SugarBun
-  worker (`sandbox/pyodide/runner.ts`); no other runtime is involved. Each
+  worker (`agentflow_core/sandbox/pyodide/runner.ts`); no other runtime is involved. Each
   run uses a single-use Python worker that has no network grant and may read only the vendored assets in
   `AGENTFLOW_PYODIDE_DIR` (default `/opt/agentflow/pyodide`, pinned with sha256 in
-  `sandbox/pyodide/assets.json` and provisioned by `scripts/fetch_pyodide_assets.py`). The standard library and the
+  `agentflow_core/sandbox/pyodide/assets.json` and provisioned by `agentflow_core/scripts/fetch_pyodide_assets.py`). The standard library and the
   packages ship with their compiled bytecode (`scripts/build_pyodide_bytecode.py`; the upgrade steps are in
-  `sandbox/pyodide/packages/NOTICE.md`);
+  `agentflow_core/sandbox/pyodide/packages/NOTICE.md`);
   the worker is discarded afterwards and one pre-warmed spare per tenant serves the
   next run. `SANDBOX_MAX_PYTHON_WORKERS` (default `2`) caps running workers plus spares
   per API replica, and `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`) caps each
@@ -823,7 +823,7 @@ Operational checks:
 - Validate the release image, not only a developer shell:
 
 ```bash
-uv run python scripts/check_sandbox.py
+uv run python agentflow_core/scripts/check_sandbox.py
 ```
 
 ### SugarBun sandbox
@@ -834,7 +834,7 @@ uv run python scripts/check_sandbox.py
   the syntax tree: only `@agentflow/sandbox` is a bare import, and `require()`
   is refused. `.tsx` modules are not supported.
 - `@agentflow/sandbox` is bundled into every module as a SugarBun virtual
-  module: `sandbox/agentflow-sandbox/sdk/integration.ts`, a single
+  module: `agentflow_core/sandbox/agentflow-sandbox/sdk/integration.ts`, a single
   self-contained file whose host transport is `sugarbun.hostCall`.
   `SandboxHostBridge` answers `integration.credential` with the tenant,
   declared-dependency, availability, and scope checks.
@@ -910,7 +910,7 @@ providers, tools and jobs.
 ### Scope access policy
 
 A registered scope resolver opts in by **inheriting** either or both abstract classes from
-`framework.extensions`. Matching method names alone have no effect. Registration stays the same.
+`agentflow_core.extensions`. Matching method names alone have no effect. Registration stays the same.
 
 - `ConversationScopePolicy.conversation_read_scope(*, path)` returns `"tenant"` for a root only,
   `"exact"` for one partition, or a nonempty `frozenset[str]` of immediate child types to include
@@ -938,9 +938,9 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 
-from app.extension_api import AuthenticatedPrincipal, get_current_principal
-from framework.extensions.api.agents import AgentFactory
-from framework.extensions import (
+from agentflow_core.app.extension_api import AuthenticatedPrincipal, get_current_principal
+from agentflow_core.extensions.api.agents import AgentFactory
+from agentflow_core.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
     ExtensionMigrationSet,
@@ -1075,7 +1075,7 @@ export AGENTFLOW_EXTENSION_MODULES=customer_agentflow.extension
 
 The descriptor is a composition boundary, not a second framework. Tools still
 use `@tool`; agents use `AgentFactory.register_implementation`; auth, scope, and
-tenant providers use the provider helpers in `framework.extensions`; integration manifests and probes use
+tenant providers use the provider helpers in `agentflow_core.extensions`; integration manifests and probes use
 their existing registries. The callback imports/registers those code capabilities
 explicitly. The content root supplies prompts, artifacts, skills, knowledge
 bases, mentions, and entity resolvers through the same discovery code as core.
@@ -1093,21 +1093,21 @@ Supported extension capabilities are:
 | Agents and sub-agents | decorators plus `AgentFactory.register_implementation` in `register()` |
 | Resource assignment and access policy | `register_resource_policy` in `register()` |
 | Tools | `@tool` modules imported by `register()` |
-| Admin/machine/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_machine_auth_provider` (optionally with `MachineTokenMatcher`), `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts, all in `framework.extensions` |
-| Integration catalog and health probes | manifest/probe helpers in `framework.extensions` |
-| Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `framework.extensions` |
+| Admin/machine/runtime auth, scope directory/resolution, tenant mapping | `register_admin_auth_provider`, `register_machine_auth_provider` (optionally with `MachineTokenMatcher`), `register_runtime_auth_provider`, `register_scope_directory_provider`, `register_scope_resolver` and `register_tenant_mapping_provider` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts, all in `agentflow_core.extensions` |
+| Integration catalog and health probes | manifest/probe helpers in `agentflow_core.extensions` |
+| Bindings for an existing core integration | `register_integration_manifest_bindings(...)` in `agentflow_core.extensions` |
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
-| Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
-| Shared client singleton ownership | `register_client(...)` in `framework.extensions` |
-| Default agent-tool and agent-relationship assignments and readiness | contribution helpers in `framework.extensions` |
+| Native integration provisioning | `register_native_integration_provisioner(...)` in `agentflow_core.extensions` |
+| Shared client singleton ownership | `register_client(...)` in `agentflow_core.extensions` |
+| Default agent-tool and agent-relationship assignments and readiness | contribution helpers in `agentflow_core.extensions` |
 | Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
 | Trusted HTTP endpoints | `register_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount; every route depends on `get_current_principal`/`get_current_user` or is listed in `public_routes` with a reason |
 | Scheduled jobs | `register_scheduled_job(...)` with an exact cron, timezone, and async handler |
 | Bounded process cleanup | `register_shutdown_hook(...)` with a stable id and async callback |
 | Installation platform-model policy | `register_platform_model_policy(...)` with code-owned specs and exact platform replacements |
 | UI streaming tags | `register_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
-| Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
+| Request user-profile enrichment | `register_request_user_profile_provider` in `agentflow_core.extensions` |
 | Deterministic eval environments | `register_eval_environment(EvalEnvironmentContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
@@ -1120,7 +1120,7 @@ continue to use the catalog API.
 ### HTTP routes and authentication
 
 Core has no app-wide auth middleware; each route declares its own. When extension routers mount, Core rejects
-any route that does not depend on `get_current_principal` or `get_current_user` from `app.extension_api`, directly or
+any route that does not depend on `get_current_principal` or `get_current_user` from `agentflow_core.app.extension_api`, directly or
 through another dependency. A route that is deliberately public, or verifies its own credential (a JWKS document, a
 token exchange that checks a partner's bearer, a healthcheck), is listed with the reason it needs no AgentFlow
 principal. Paths are the router's own paths, before the `/api/v1` mount prefix:
@@ -1187,7 +1187,7 @@ Core's MainAgent can author skills, tools, and custom artifact definitions direc
 An installation can choose a dedicated agent through `register_resource_policy`:
 
 ```python
-from framework.extensions import register_resource_policy
+from agentflow_core.extensions import register_resource_policy
 
 register_resource_policy(
     "skill",
@@ -1219,7 +1219,13 @@ Declare a list or tuple on your existing directory provider. Register the provid
 `register()` callback. The example returns no options until you supply the lookup for the requesting principal.
 
 ```python
-from framework.extensions import AuthPrincipal, ScopeLevel, ScopeOption, ScopeRef, register_scope_directory_provider
+from agentflow_core.extensions import (
+    AuthPrincipal,
+    ScopeLevel,
+    ScopeOption,
+    ScopeRef,
+    register_scope_directory_provider,
+)
 
 
 class Places:
@@ -1277,7 +1283,7 @@ With your existing `scoped_context` callback, choose one registration style.
 ```python
 from datetime import date
 
-from framework.extensions import AgentFlowAPI
+from agentflow_core.extensions import AgentFlowAPI
 
 
 def setup(af: AgentFlowAPI) -> None:
@@ -1290,7 +1296,7 @@ Or use the same declaration in `register()`.
 ```python
 from datetime import date
 
-from framework.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
+from agentflow_core.extensions import register_budget_primary_context_provider, register_scoped_cache_coverage
 
 
 def register() -> None:
@@ -1326,7 +1332,7 @@ tenant, just as it does elsewhere on the Cost page.
 
 Use the existing directory registration. On the directory instance set a plain attribute, for example
 `self.scope_management = ScopeManagement(grant=self.grant, revoke=self.revoke, list_grants=self.lookup)`.
-Import the types below from `framework.extensions`. Only callbacks in this declaration enable operations.
+Import the types below from `agentflow_core.extensions`. Only callbacks in this declaration enable operations.
 Use a fully typed `scope_levels` hierarchy. For a configured directory, call
 `GET /api/v1/admin/scopes/management?provider_id=...`. The response lists declared `operations` and effective
 operations `by_level`. Combine this with the levels in `GET /api/v1/admin/scopes/providers`. Hide controls
@@ -1393,7 +1399,7 @@ nor failure.
 ### Member discovery before runtime exchange
 
 An installation can add the optional `TenantDirectoryProvider` capability to its configured admin auth
-provider. Import it and `TenantAccess` from `framework.extensions`. Existing registration stays the same.
+provider. Import it and `TenantAccess` from `agentflow_core.extensions`. Existing registration stays the same.
 Implement `async def list_tenant_access(self, *, token: str) -> tuple[TenantAccess, ...] | None`.
 Verify the bearer independently of the current tenant and load all memberships in one bulk read.
 Return `None` for rejected credentials, `()` for no access and raise on outages. Each
@@ -1439,7 +1445,7 @@ in whole seconds. Core rounds the provider delay up and never returns partial op
 ### Transactional scope reference guards
 
 A registered scope resolver can also implement the optional
-`TransactionalScopeWriteValidator` protocol from `framework.extensions`. Core calls
+`TransactionalScopeWriteValidator` protocol from `agentflow_core.extensions`. Core calls
 `validate_scope_writes_in_session(session=..., requests=...)` before saving scoped
 overrides, resource bindings, or tenant mappings. Each `ScopeWriteRequest` carries
 the owner `ScopeRef` and any included/excluded scope IDs in that provider's
@@ -1471,8 +1477,8 @@ selection. The replaced core IDs remain registered, so tenants using their own
 provider credentials can still select them explicitly:
 
 ```python
-from framework.extensions import register_platform_model_policy
-from framework.extensions.api.llm import ModelSpec
+from agentflow_core.extensions import register_platform_model_policy
+from agentflow_core.extensions.api.llm import ModelSpec
 
 PROFILE_ID = "bedrock/us.vendor.model-profile"
 
@@ -1508,7 +1514,7 @@ the pack from the extension's explicit callback:
 ```python
 from pathlib import Path
 
-from framework.extensions import (
+from agentflow_core.extensions import (
     EvalEnvironmentDataset,
     EvalEnvironmentContribution,
     register_eval_environment,
@@ -1626,8 +1632,8 @@ contracts before mounting any extension route. The OpenAPI cache is invalidated
 after mounting so extension schemas appear in the served contract.
 
 New-agent tool and artifact selections come only from the core template
-(`NEW_AGENT_DEFAULT_TOOL_NAMES` in `framework/tools/catalog.py` and
-`NEW_AGENT_DEFAULT_ARTIFACT_TYPES` in `framework/agents/new_agent_template.py`);
+(`NEW_AGENT_DEFAULT_TOOL_NAMES` in `agentflow_core/tools/catalog.py` and
+`NEW_AGENT_DEFAULT_ARTIFACT_TYPES` in `agentflow_core/agents/new_agent_template.py`);
 extensions do not contribute them.
 
 Catalog exposure policy is process-wide and additive across configured
@@ -1683,7 +1689,7 @@ operations; otherwise the runtime raises the corresponding explicit
 provider-unavailable error.
 
 An extension whose tools use a different connection from a core transport must register its availability owner
-through `framework.extensions.api.integrations.register_integration_availability_resolver`. Its optional
+through `agentflow_core.extensions.api.integrations.register_integration_availability_resolver`. Its optional
 `dependency_resolver(tenant_id, dependency, authenticated_principal)` returns the existing exact
 `ToolIntegrationDependencyAvailability` contract and takes precedence over native availability, including when it
 reports unavailable. An installed bot, for example, cannot satisfy a requester-owned connection. Preserve the
@@ -1700,7 +1706,7 @@ its `IntegrationManifest` first, then register exactly one
 `NativeIntegrationProvisioner` under the same exact integration id. The
 provisioner implements only `get_state(tenant_id)`, `install(tenant_id)`, and
 `test_connection(tenant_id)` and returns the corresponding typed result models
-exported by `framework.extensions`. Duplicate ownership fails registration;
+exported by `agentflow_core.extensions`. Duplicate ownership fails registration;
 calling a known native manifest without a provisioner produces an explicit
 not-found error. Provisioners do not receive application lifecycle or arbitrary
 router hooks.
@@ -1774,7 +1780,7 @@ folder to `entity_resolvers/`.
 Keep the declaration in your package and pass the same object to both public functions.
 
 ```python
-from framework.extensions import SettingsField, SettingsSection, read_settings, register_settings_section
+from agentflow_core.extensions import SettingsField, SettingsSection, read_settings, register_settings_section
 
 sync = SettingsSection(
     "crm_sync",
@@ -1824,12 +1830,12 @@ if they should be deleted.
 
 ## Test an extension without a database
 
-Import `check_extension` from `framework.extensions.api.testing`. Pass the same dotted descriptor module
+Import `check_extension` from `agentflow_core.extensions.api.testing`. Pass the same dotted descriptor module
 you would put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in
 your Python environment. This works from a checkout or an installed Core wheel.
 
 ```python
-from framework.extensions.api.testing import check_extension
+from agentflow_core.extensions.api.testing import check_extension
 
 result = check_extension("hello_extension.extension")
 card = result.artifact_view("greeting_card")
@@ -1837,7 +1843,7 @@ assert card.example_data["language"] == "French"
 ```
 
 With the Hello package on your Python path, this runs the same offline composition and validation as
-`python -m framework.bootstrap.check_extensions`. Each call starts a fresh interpreter and discards it
+`python -m agentflow_core.bootstrap.check_extensions`. Each call starts a fresh interpreter and discards it
 on success, error or timeout. Reuse the result for several assertions.
 
 - `result.scope_levels("places")` gives the ordered typed `ScopeLevel` declarations for a directory.
@@ -1869,10 +1875,10 @@ external services if you want the check to work offline.
 uv run python scripts/new_content.py artifact schedule_followup --agent MainAgent
 
 # Text table of everything MainAgent sees
-uv run python scripts/inspect_agent.py MainAgent
+uv run python agentflow_core/scripts/inspect_agent.py MainAgent
 
 # Same data as JSON (same shape as GET /api/v1/agents/MainAgent/manifest)
-uv run python scripts/inspect_agent.py MainAgent --json
+uv run python agentflow_core/scripts/inspect_agent.py MainAgent --json
 
 # Full test + snapshot suite
 uv run pytest tests/unit -m "not real_api and not live" --no-cov
@@ -1890,7 +1896,7 @@ Any `agents=[...]`, `default_agents`, sub-agent `parents=`, or extension default
 ### Installation-wide tool restrictions
 
 Register `register_tool_runtime_policy("installation-tools", disabled_tools={"tool_name"})`
-from `framework.extensions` in the extension registration callback to prevent exact tool names
+from `agentflow_core.extensions` in the extension registration callback to prevent exact tool names
 from being offered to models or executed throughout that installation. Policies are additive;
 an assignment or request-scoped allow cannot override a disabled tool. Other installations are
 unaffected. Names may refer to tools introduced by a future core release.
@@ -1908,7 +1914,7 @@ After verifying a service credential and authorizing its tenant and full directo
 ancestry, an extension can call the supported in-process issuance API:
 
 ```python
-from framework.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+from agentflow_core.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
 
 session = await issue_machine_runtime_session(
     MachineRuntimeSessionRequest(
@@ -1992,7 +1998,7 @@ caller-selected family. Family reuse alone would not remove old snapshots.
 
 ### Public-fetch host policy
 
-Trusted extension `register()` code may call `register_public_fetch_policy(domain, user_agent=..., before_request=...)` from `framework.extensions`. The domain and its subdomains have one non-overlapping owner. Shared SSRF-safe public fetches resolve the identity and await the optional access callback independently on every validated redirect hop; the identity is never forwarded to an unrelated host. Contact addresses belong in installation code, never agent prompts or tenant-user personalization.
+Trusted extension `register()` code may call `register_public_fetch_policy(domain, user_agent=..., before_request=...)` from `agentflow_core.extensions`. The domain and its subdomains have one non-overlapping owner. Shared SSRF-safe public fetches resolve the identity and await the optional access callback independently on every validated redirect hop; the identity is never forwarded to an unrelated host. Contact addresses belong in installation code, never agent prompts or tenant-user personalization.
 
 An access callback may raise `PublicFetchPolicyError` with code `RATE_LIMITED` or `FETCH_UNAVAILABLE` and an explicit retryable flag. The URL reader retains that failure per page, so other readable pages remain usable. Extensions own any cross-process coordination; a local process lock cannot guarantee a service-wide quota.
 
@@ -2013,16 +2019,16 @@ are counted in `verification/rules_baseline.json`, each one `source -> target` e
 `rules/layer_1_import_layering.py` (two first-party composition adapters today), never a whole-module exemption.
 This ratchet does not claim that every framework package is cycle-free. `scripts/check_import_contracts.py` adds the other layer contracts (config is a
 leaf, foundation packages never reach the database, endpoints never import SQLAlchemy, only
-`framework.observability` imports the Datadog SDKs), each with its own shrink-only edge baseline.
+`agentflow_core.observability` imports the Datadog SDKs), each with its own shrink-only edge baseline.
 
 
 `AGENTFLOW_TOOL_PACKAGES` selects optional installation tool modules/packages (comma-separated, default `tools`).
 The eight required conversation, cached-result, attachment and mention tools are engine-owned under
-`framework/first_party/builtins` and always load through the existing tool discovery pipeline. An explicitly empty
+`agentflow_core/first_party/builtins` and always load through the existing tool discovery pipeline. An explicitly empty
 value selects descriptor-contributed tools plus those required primitives. Missing configured modules fail startup.
 
 `AGENTFLOW_DEFAULT_CONTENT_ENABLED=false` disables optional shipped filesystem content and default first-party
-content roots. It preserves required execution/resource-catalog prompt contracts under `framework/prompts/builtins`,
+content roots. It preserves required execution/resource-catalog prompt contracts under `agentflow_core/prompts/builtins`,
 including invocation instructions. Base roots still load before engine contracts, and descriptor content still
 loads after them. `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` controls separate content packs.
 A descriptor-only host sets both package lists empty, disables optional default content and packs, and explicitly
@@ -2033,7 +2039,7 @@ budget Redis. A migrated tenant can bootstrap and load such an agent without imp
 
 An installation can configure `AGENTFLOW_TENANT_DISCOVERY_PROVIDER=your_extension.tenants:discover`
 to supply its active tenant roster. The callable implements
-`framework.extensions.tenant_discovery.TenantDiscoveryProvider`: it accepts the environment mapping and returns
+`agentflow_core.extensions.tenant_discovery.TenantDiscoveryProvider`: it accepts the environment mapping and returns
 a list of unique, exact tenant names. Reads must be bounded, read-only, and raise when no fresh authoritative
 roster is available. Core imports this callable directly; migration discovery does not register HTTP routers.
 The module path is trusted deployment configuration, like an extension package name; never derive it from

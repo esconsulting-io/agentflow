@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from typing import Literal
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,

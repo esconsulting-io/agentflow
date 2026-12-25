@@ -3,16 +3,16 @@
 from collections.abc import Collection
 from typing import Any
 
-from framework.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
-from framework.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.database.base import ConversationHistoryCursor, ConversationPartData
-from framework.database.child_notice_receipts import is_root_receipt
-from framework.database.connection import get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.utils.json_types import JsonObject
+from agentflow_core.batch.background_follow_up import background_follow_up_call_id, background_follow_up_seed_part_id
+from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
+from agentflow_core.database.base import ConversationHistoryCursor, ConversationPartData
+from agentflow_core.database.child_notice_receipts import is_root_receipt
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.utils.json_types import JsonObject
 
 
 def attach_child_notice_result(message: JsonObject, part: Any) -> None:

@@ -1,7 +1,8 @@
 """DATA-7/oauth-flow-state-store: OAuth flow state lives in ``oauth_flow_states``, read and written by one module.
 
 CQ-094 merged four per-integration flow-state tables, each with its own expiry sweep, into ``oauth_flow_states``.
-This rule keeps it that way: no new ``*oauth*state*`` table, and no module other than ``framework/oauth/flow_states.py``
+This rule keeps it that way: no new ``*oauth*state*`` table, and no module other than
+``agentflow_core/oauth/flow_states.py``
 touches the table, its ORM class or its expiry. Self-contained rule (not part of the shared rules engine internals).
 """
 
@@ -13,7 +14,7 @@ import re
 from rules._ast import docstring_nodes
 from rules.engine.api import PRODUCTION, Rule, SourceFile, Visitor
 
-_OWNER = "framework/oauth/flow_states.py"
+_OWNER = "agentflow_core/oauth/flow_states.py"
 _STATE_TABLE = re.compile(r"\boauth_flow_states\b|\b[a-z_]*oauth_states?\b")
 _TABLE_NAME = re.compile(r"oauth.*state|state.*oauth")
 
@@ -30,7 +31,7 @@ def check(file: SourceFile):
             and node.value.value != "oauth_flow_states"
         ):
             found.add((node.lineno, f"new OAuth state table {node.value.value!r}"))
-    if file.path in (_OWNER, "framework/database/migration_models.py"):
+    if file.path in (_OWNER, "agentflow_core/database/migration_models.py"):
         yield from sorted(found)
         return
     for node in file.of(ast.Constant):
@@ -54,10 +55,10 @@ RULE = Rule(
     mode="block",
     scope=PRODUCTION,
     fix=(
-        "Use framework/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, "
+        "Use agentflow_core/oauth/flow_states.py: new_flow_state() to start a flow, consume_flow_state() to use it, "
         "and the oauth_flow_state_reaper job for expiry. Add a flow_kind there rather than a new table."
     ),
-    example="framework/slack/user_links.py",
+    example="agentflow_core/slack/user_links.py",
     rationale=(
         "Four OAuth flow-state tables had four expiry conventions, clock types and delete-expired paths (CQ-094). "
         "One table, one consume helper and one sweeper keep single-use and expiry semantics identical everywhere."

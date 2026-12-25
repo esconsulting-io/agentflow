@@ -24,7 +24,7 @@ RULE = Rule(
     mode="block",  # block (the default and the target) | ratchet (scaffolding while violations remain) | external
     scope=PRODUCTION,  # include/exclude globs; owner exemptions are excludes
     fix="Return a fixed public message and log the exception with its traceback.",
-    example="app/api_errors.py:58",  # a good example in the tree
+    example="agentflow_core/app/api_errors.py:58",  # a good example in the tree
     rationale="Exception text leaks internals (SQL, paths, secrets) across the trust boundary.",
 )
 ```
@@ -76,7 +76,7 @@ cased waivers (allowed, not debt).
 ## One baseline
 
 ```json
-{"rules": {"QRY-5/S608-waived": {"app/endpoints/usage.py": 3}, "DATA-1/closed-vocabulary": {"agents.icon_type": 1}}}
+{"rules": {"QRY-5/S608-waived": {"agentflow_core/app/endpoints/usage.py": 3}, "DATA-1/closed-vocabulary": {"agents.icon_type": 1}}}
 ```
 
 Per rule, per key: a count. The key is a file for per-file rules and whatever the rule names for `Script` rules
@@ -116,7 +116,7 @@ whose message lists the rule's allowed cases. `waivers="none"` accepts no waiver
 ## Fixtures are the examples
 
 `rules/fixtures/<slug>/bad/*.py` must trigger the rule on exactly the lines marked `# expect: RULE-ID`;
-`good/*.py` must not trigger it. A fixture's first line may be `# path: framework/x.py` to check it as if it lived
+`good/*.py` must not trigger it. A fixture's first line may be `# path: agentflow_core/x.py` to check it as if it lived
 there (scopes and owner exemptions depend on the path). `tests/unit/rules/test_rule_fixtures.py` runs them all, and
 every per-file rule must have both. `--explain` and [rules.md](rules.md) print the same files, and a test fails when
 `rules.md` is stale, so the examples people read are the ones the detector is tested against.
@@ -125,7 +125,7 @@ every per-file rule must have both. `--explain` and [rules.md](rules.md) print t
 
 ```bash
 make rules                                   # every rule of the `rules` job
-make rules ARGS="--paths framework/services" # one area
+make rules ARGS="--paths agentflow_core/services" # one area
 make rules-update                            # after fixes, or to seed a new rule
 make rules-explain ID=QRY-5                  # what, why, how to fix, examples
 make new-rule ID=ERR-9/short-name            # scaffold a rule and its fixtures

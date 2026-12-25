@@ -21,12 +21,12 @@ from pptx.shapes.base import BaseShape
 from pptx.shapes.graphfrm import GraphicFrame
 from pptx.shapes.group import GroupShape
 
-from framework.document_parsing.office_package import (
+from agentflow_core.document_parsing.office_package import (
     OfficePackageError,
     validate_office_file,
     validate_package_directory,
 )
-from framework.document_parsing.preview import (
+from agentflow_core.document_parsing.preview import (
     MAX_PREVIEW_COLUMNS,
     MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,
@@ -34,7 +34,7 @@ from framework.document_parsing.preview import (
     _preview_display_frame,
     truncate_context_text,
 )
-from framework.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
 
 
 def _document_blocks(container: BaseOxmlElement, parent: DocxDocument | _Cell) -> Iterator[Paragraph | Table]:

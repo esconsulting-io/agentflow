@@ -8,8 +8,8 @@ import threading
 from pydantic import ValidationError
 import pytest
 
-from framework.knowledge import chunking
-from framework.knowledge.chunking import (
+from agentflow_core.knowledge import chunking
+from agentflow_core.knowledge.chunking import (
     BaseChunker,
     ChunkingConfig,
     ChunkingStrategy,
@@ -23,9 +23,9 @@ from framework.knowledge.chunking import (
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
-from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
-from framework.knowledge.metadata_extractor import DocumentMetadata
-from framework.utils.token_count import count_text_tokens
+from agentflow_core.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE
+from agentflow_core.knowledge.metadata_extractor import DocumentMetadata
+from agentflow_core.utils.token_count import count_text_tokens
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 
@@ -94,9 +94,9 @@ def test_token_strategy_uses_chonkie_windows_and_native_offsets() -> None:
 async def test_structured_file_chunking_preserves_chunks_in_owned_worker(
     tmp_path, monkeypatch, strategy, filename, content
 ):
-    from framework.knowledge.chunking import ChunkingOverrides, resolve_chunking_config
-    from framework.knowledge.sources.file import FileKnowledgeSource
-    from framework.knowledge.utils import get_document_type_from_extension
+    from agentflow_core.knowledge.chunking import ChunkingOverrides, resolve_chunking_config
+    from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+    from agentflow_core.knowledge.utils import get_document_type_from_extension
 
     path = tmp_path / filename
     path.write_text(content, encoding="utf-8")
@@ -139,7 +139,7 @@ async def test_structured_file_chunking_preserves_chunks_in_owned_worker(
 
 @pytest.mark.asyncio
 async def test_isolated_json_chunking_preserves_invalid_document_error():
-    from framework.knowledge_errors import ChunkingError
+    from agentflow_core.knowledge_errors import ChunkingError
 
     chunker = DocumentSplitter.create_chunker(ChunkingConfig(strategy=ChunkingStrategy.JSON))
     with pytest.raises(ChunkingError) as error:

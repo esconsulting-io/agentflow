@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
-    from framework.models.tool_data import ToolData
+    from agentflow_core.models.tool_data import ToolData
 
 TOOL_DEFINITION_FIELDS = (
     "description",

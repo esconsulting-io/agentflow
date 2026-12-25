@@ -9,8 +9,8 @@ import json
 import os
 from typing import Any, Callable, Literal
 
-from framework.extensions.migrations import MigrationPlan, MigrationTarget, build_migration_plan
-from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
+from agentflow_core.extensions.migrations import MigrationPlan, MigrationTarget, build_migration_plan
+from agentflow_core.tenant_discovery import build_tenant_database_url, resolve_tenants
 
 AUDIT_NAME = "tenant_migration_heads"
 

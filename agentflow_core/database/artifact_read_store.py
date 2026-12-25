@@ -8,13 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import row_mapping
-from framework.database.base import ArtifactData
-from framework.database.migration_models import ArtifactInstance, ArtifactModel
-from framework.utils.db_session import session_scope
+from agentflow_core.database import row_mapping
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

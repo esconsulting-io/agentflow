@@ -7,14 +7,14 @@ import hashlib
 
 import psycopg
 
-from framework.database.tenant_catalog import (
+from agentflow_core.database.tenant_catalog import (
     CATALOG_QUERY,
     TenantCatalog,
     catalog_lock_key,
     comment_statement,
     read_catalog,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 PHASES = frozenset({"queued", "storage", "migrations", "model_defaults", "bootstrap", "registration", "complete"})
 

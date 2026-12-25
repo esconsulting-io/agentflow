@@ -5,15 +5,15 @@ from datetime import datetime, timedelta, timezone
 from pydantic import ValidationError
 import pytest
 
-from app.schemas.goals import (
+from agentflow_core.app.schemas.goals import (
     GoalActionRequest,
     GoalContinuationCallbackRequest,
     GoalStartRequest,
     GoalUpdateRequest,
     goal_overview_response,
 )
-from framework.database.base import ConversationMarkerData
-from framework.goals.models import (
+from agentflow_core.database.base import ConversationMarkerData
+from agentflow_core.goals.models import (
     GoalContinuationData,
     GoalCriterionData,
     GoalEventData,

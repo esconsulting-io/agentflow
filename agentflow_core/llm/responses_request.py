@@ -8,23 +8,27 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from framework import request_capture
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.database.job_control import root_turn_authority
-from framework.llm._prompt_cache import (
+from agentflow_core import request_capture
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.database.job_control import root_turn_authority
+from agentflow_core.llm._prompt_cache import (
     _emit_anthropic_cache_metric,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
     apply_prompt_cache_routing,
 )
-from framework.llm.billing import dispatch_admission
-from framework.llm.billing.errors import LLMUsageAccountingError
-from framework.llm.billing.usage_recording import _decimal_cost, _resolve_usage_conversation_id, resolve_usage_event_key
-from framework.llm.generation_params import _optional_generation_params
-from framework.llm.http_client import capture_request_timing
-from framework.llm.llm_clock import llm_clock
-from framework.llm.llm_config import validate_top_p_value
-from framework.llm.model_dispatch import (
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError
+from agentflow_core.llm.billing.usage_recording import (
+    _decimal_cost,
+    _resolve_usage_conversation_id,
+    resolve_usage_event_key,
+)
+from agentflow_core.llm.generation_params import _optional_generation_params
+from agentflow_core.llm.http_client import capture_request_timing
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.llm_config import validate_top_p_value
+from agentflow_core.llm.model_dispatch import (
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
     _PREPARE_MODEL_STREAM_DIAGNOSTIC,
     ResponseMetadata,
@@ -49,7 +53,7 @@ from framework.llm.model_dispatch import (
     _validate_tool_support,
     attach_provider_request_correlation,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_model_provider,
     get_model_spec,
     map_text_verbosity_for_model,
@@ -57,8 +61,8 @@ from framework.llm.model_registry import (
     supports_top_p,
     validate_model_response_format,
 )
-from framework.llm.provider_request_ledger import attempt_usage_event_key
-from framework.llm.provider_stream import (
+from agentflow_core.llm.provider_request_ledger import attempt_usage_event_key
+from agentflow_core.llm.provider_stream import (
     _emit_llm_histograms_async,
     _emit_stream_open_metrics,
     _finish_unstarted_stream,
@@ -66,16 +70,16 @@ from framework.llm.provider_stream import (
     _prime_async_stream,
     _ResponsesEventHeartbeat,
 )
-from framework.llm.providers.chat import JSON_OBJECT_INSTRUCTION
-from framework.llm.providers.errors import provider_rejection_proves_no_spend
-from framework.llm.providers.responses import (
+from agentflow_core.llm.providers.chat import JSON_OBJECT_INSTRUCTION
+from agentflow_core.llm.providers.errors import provider_rejection_proves_no_spend
+from agentflow_core.llm.providers.responses import (
     messages_to_responses_input,
     responses_tool_choice,
     tools_to_responses_format,
 )
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.service_tier import service_tier_for_model
-from framework.llm.stream_protocol import (
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.service_tier import service_tier_for_model
+from agentflow_core.llm.stream_protocol import (
     _assert_responses_nonstream_output_contract,
     _compaction_output,
     _redacted_provider_exc_info,
@@ -83,20 +87,20 @@ from framework.llm.stream_protocol import (
     _tool_catalog_diagnostics,
     _tool_names_from_response_tools,
 )
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
-from framework.llm.usage_helpers import usage_field
-from framework.llm.utils import extract_provider
-from framework.model_requests.parameters import dispatched_generation_parameters
-from framework.model_requests.provider_request import provider_reasoning_effort
-from framework.model_requests.response_formats import to_responses_text_format
-from framework.observability import llmobs, tracing
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import LLMObsSpanHandle
-from framework.observability.usage_context import get_agent_name
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.llm.thinking_history import ThinkingHistory, validate_thinking_history
+from agentflow_core.llm.usage_helpers import usage_field
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.model_requests.parameters import dispatched_generation_parameters
+from agentflow_core.model_requests.provider_request import provider_reasoning_effort
+from agentflow_core.model_requests.response_formats import to_responses_text_format
+from agentflow_core.observability import llmobs, tracing
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import LLMObsSpanHandle
+from agentflow_core.observability.usage_context import get_agent_name
 
 if TYPE_CHECKING:
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
 logger = get_logger()
 
@@ -214,7 +218,7 @@ class _ResponsesRequest:
         return await self._stream()
 
     async def _open_responses_stream(self) -> Any:
-        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
+        from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
             send_response,
             shared_request_client,
         )
@@ -680,7 +684,7 @@ class _ResponsesRequest:
                 self.llmobs_span_handle = None
 
     async def _complete(self):
-        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
+        from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when a Responses request is sent
             send_response,
             shared_request_client,
         )

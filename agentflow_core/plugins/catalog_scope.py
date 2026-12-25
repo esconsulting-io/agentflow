@@ -11,7 +11,7 @@ Availability bindings can narrow access; they never transfer ownership.
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.plugins.contracts import ScopeRef
 
 
 def scope_refs_from_runtime_path(path: object) -> tuple[ScopeRef, ...]:

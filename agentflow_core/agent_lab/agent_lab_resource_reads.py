@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.utils.db_session import session_scope
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

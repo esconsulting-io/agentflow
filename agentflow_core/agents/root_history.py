@@ -4,15 +4,15 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from framework.agents.memory_checkpoint import (
+from agentflow_core.agents.memory_checkpoint import (
     MemoryCheckpoint,
     conversation_summary_message,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationData
-from framework.database.child_notice_receipts import unconsumed_receipt_seqs
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.child_notice_receipts import unconsumed_receipt_seqs
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

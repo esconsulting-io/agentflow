@@ -22,14 +22,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.litellm_service import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.litellm_service import (
     LiteLLMService,
 )
-from framework.llm.providers.chat import ChatRequest, FunctionCall, ToolCall
-from framework.llm.providers.gemini import tool_calls_without_thought_signatures
-from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
+from agentflow_core.llm.providers.chat import ChatRequest, FunctionCall, ToolCall
+from agentflow_core.llm.providers.gemini import tool_calls_without_thought_signatures
+from agentflow_core.llm.providers.litellm_transport import LiteLLMChatAdapter
 
 SIGNATURE = "EsoBCkgIDhABGAIiP2J"
 ENCODED_ID = f"call_abc123__thought__{SIGNATURE}"
@@ -164,7 +164,7 @@ def _history_with_signature() -> list[dict]:
 
 @pytest.fixture()
 def service(admitted_budget_context):
-    with patch("framework.llm.providers.litellm_transport.litellm"):
+    with patch("agentflow_core.llm.providers.litellm_transport.litellm"):
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4"
         svc.request_timeout = 60
@@ -193,8 +193,8 @@ async def _run_chat_completion(service: LiteLLMService, messages: list[dict], mo
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
     with (
-        patch("framework.llm.providers.litellm_transport.litellm") as mock_litellm,
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+        patch("agentflow_core.llm.providers.litellm_transport.litellm") as mock_litellm,
+        patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
     ):
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         output = await service.create_chat_completion(

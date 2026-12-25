@@ -9,13 +9,13 @@ from dataclasses import dataclass
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_request_options import validate_exact_non_empty_string
-from framework.context.tool_context import get_is_tenant_admin, get_user_id
-from framework.database.proposed_assignments import assignment_text
-from framework.knowledge.access_policy import read_policy_sql_predicate
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import owner_scope_from_columns
-from framework.utils.db_session import session_scope
+from agentflow_core.agent_request_options import validate_exact_non_empty_string
+from agentflow_core.context.tool_context import get_is_tenant_admin, get_user_id
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.knowledge.access_policy import read_policy_sql_predicate
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import owner_scope_from_columns
+from agentflow_core.utils.db_session import session_scope
 
 
 @dataclass(slots=True, frozen=True)

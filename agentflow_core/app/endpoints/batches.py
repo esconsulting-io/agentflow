@@ -16,16 +16,16 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.api_errors import ApiError
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
-from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
-from app.middleware.auth import get_current_user
-from app.sse_admission import acquire_sse_slot_or_503
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_listing import JobListPosition, list_jobs
-from framework.batch.job_store import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
+from agentflow_core.app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_next_offset, legacy_offset
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_listing import JobListPosition, list_jobs
+from agentflow_core.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     BatchJobDeletionConflict,
     count_kb_ingest_outcomes,
@@ -37,34 +37,34 @@ from framework.batch.job_store import (
     get_status,
     public_async_job_status,
 )
-from framework.batch.models import (
+from agentflow_core.batch.models import (
     CompletionRequest,
     JobListResponse,
     JobResultsResponse,
     JobStatusResponse,
     OperationJobResponse,
 )
-from framework.batch.provider_batches import (
+from agentflow_core.batch.provider_batches import (
     ProviderBatchError,
     cancel_provider_batch,
     captured_provider_batch_credentials,
 )
-from framework.cancellation import cancel_call
-from framework.conversation_management.conversation_service import ConversationService
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.listing_cursor import (
+from agentflow_core.cancellation import cancel_call
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamp_cursor,
     encode_keyset_cursor,
     encode_timestamp_cursor,
     listing_context,
 )
-from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_text
-from framework.streaming.response import SSE_RESPONSE, create_sse_response
+from agentflow_core.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.streaming.response import SSE_RESPONSE, create_sse_response
 
 router = APIRouter(
     prefix="/batches",

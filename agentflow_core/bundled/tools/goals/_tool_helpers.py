@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework import ToolRuntimeContext
-from framework.exceptions import ToolError
-from framework.goal_runs.goal_service import GoalService
-from framework.utils.validation import is_exact_str
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.exceptions import ToolError
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.utils.validation import is_exact_str
 
 
 def _tool_error(tool_name: str, message: str) -> ToolError:

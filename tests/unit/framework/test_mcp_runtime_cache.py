@@ -2,7 +2,7 @@
 
 import asyncio
 
-from framework.execution.mcp_runtime_cache import McpRuntimeCache
+from agentflow_core.execution.mcp_runtime_cache import McpRuntimeCache
 
 
 async def test_later_authorization_observation_fences_an_inflight_snapshot_and_inherited_guards():

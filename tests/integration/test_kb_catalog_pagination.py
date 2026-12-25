@@ -7,12 +7,12 @@ from fastapi import Request, Response
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError
-import app.endpoints.knowledge_bases.list_get as endpoint
-from framework.database.base import DatabaseConfig
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.knowledge.catalog import list_knowledge_bases
+from agentflow_core.app.api_errors import ApiError
+import agentflow_core.app.endpoints.knowledge_bases.list_get as endpoint
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.knowledge.catalog import list_knowledge_bases
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

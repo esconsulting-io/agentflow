@@ -3,19 +3,19 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from framework.artifacts import ArtifactViewDefinition, EditableContentView, StateAction, artifact
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.report_charts import (
+from agentflow_core.artifacts import ArtifactViewDefinition, EditableContentView, StateAction, artifact
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.artifacts.report_charts import (
     ReportChartError,
     elide_chart_rows,
     prepare_report_charts,
     restore_chart_rows,
     validate_report_charts,
 )
-from framework.artifacts.report_markdown import render_markdown_to_html
-from framework.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
-from framework.attachments.report_preview import render_markdown_to_text
+from agentflow_core.artifacts.report_markdown import render_markdown_to_html
+from agentflow_core.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
+from agentflow_core.attachments.report_preview import render_markdown_to_text
 
 
 class ReportContent(BaseModel):

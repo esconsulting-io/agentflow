@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.batch import internal_wake_jobs, subtree_cancellation
+from agentflow_core.batch import internal_wake_jobs, subtree_cancellation
 
 
 async def process_subtree_cancellation_job(

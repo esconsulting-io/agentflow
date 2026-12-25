@@ -8,23 +8,23 @@ import uuid
 import pytest
 from sqlalchemy import event
 
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog import agent_tool_assignment_service
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.database.mcp_tool_access import UNSETTLED_TOOL_ACCESS_SECONDS
-from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.mcp import imported_catalog, notifications, service as mcp_service, token_refresh
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.errors import McpClientError
-from framework.mcp.notifications import McpServiceError, invalidate_notified_catalog
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.tools.discovery import import_tool_modules
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog import agent_tool_assignment_service
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.mcp_tool_access import UNSETTLED_TOOL_ACCESS_SECONDS
+from agentflow_core.integrations.mcp_projection_refresh import refresh_projection_candidates
+from agentflow_core.mcp import imported_catalog, notifications, service as mcp_service, token_refresh
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp.notifications import McpServiceError, invalidate_notified_catalog
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

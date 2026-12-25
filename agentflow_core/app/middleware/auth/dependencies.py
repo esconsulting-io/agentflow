@@ -5,22 +5,22 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 
-from app.api_errors import ApiError
-from app.chat_only_access import require_chat_only_route
-from app.middleware.auth.claims import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.chat_only_access import require_chat_only_route
+from agentflow_core.app.middleware.auth.claims import (
     _extract_auth_service_claim,
     _extract_machine_token_tenant,
     _extract_user_token_tenant,
     configured_token_tenant,
 )
-from app.middleware.auth.headers import (
+from agentflow_core.app.middleware.auth.headers import (
     TENANT_HEADER,
     USER_ID_HEADER,
     _require_unpadded_identity_header,
     read_identity_header,
 )
-from app.middleware.auth.machine_provider import build_machine_provider_principal, machine_provider_ref
-from app.middleware.auth.principals import (
+from agentflow_core.app.middleware.auth.machine_provider import build_machine_provider_principal, machine_provider_ref
+from agentflow_core.app.middleware.auth.principals import (
     AUTH_SERVICE_PROVIDER,
     _auth_service_principal_type,
     _bind_principal_with_budget_identity,
@@ -30,24 +30,24 @@ from app.middleware.auth.principals import (
     build_user_principal,
     credential_principal_ref,
 )
-from app.middleware.auth.routing import (
+from agentflow_core.app.middleware.auth.routing import (
     TokenKind,
     _cached_verified_token,
     admin_provider_ref,
     verify_token_for_request,
 )
-from app.middleware.auth.runtime_session import _build_runtime_session_principal
-from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
-from app.middleware.auth.trust import m2m_trusted_issuers, user_principal_issuers
-from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL
-from config import environment as envvars
-from config.settings import local_development_features_enabled, settings
-from framework.budget import tenant_budget_context
-from framework.error_codes import ErrorCode
-from framework.identity.principal import DEFAULT_LOCAL_DEV_SUBJECT, AuthenticatedPrincipal, local_dev_principal_ref
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal
-from framework.utils.validation import is_utf8_encodable
+from agentflow_core.app.middleware.auth.runtime_session import _build_runtime_session_principal
+from agentflow_core.app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
+from agentflow_core.app.middleware.auth.trust import m2m_trusted_issuers, user_principal_issuers
+from agentflow_core.app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import local_development_features_enabled, settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import DEFAULT_LOCAL_DEV_SUBJECT, AuthenticatedPrincipal, local_dev_principal_ref
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import AuthPrincipal
+from agentflow_core.utils.validation import is_utf8_encodable
 
 logger = get_logger()
 

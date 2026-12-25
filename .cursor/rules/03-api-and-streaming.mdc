@@ -1,21 +1,21 @@
 ---
 description: FastAPI endpoint routing, SSE streaming, and API conventions
-globs: ["app/**", "framework/streaming/**", "tests/integration/api/**"]
-paths: ["app/**", "framework/streaming/**", "tests/integration/api/**"]
+globs: ["agentflow_core/app/**", "agentflow_core/streaming/**", "tests/integration/api/**"]
+paths: ["agentflow_core/app/**", "agentflow_core/streaming/**", "tests/integration/api/**"]
 alwaysApply: false
 ---
 # API Endpoints & Streaming
 
 ## Routing structure
 
-`app/asgi.py` mounts the built-in and extension routers and their middleware.
-`app/router_catalog.py` imports the route groups. Use the composed application's
+`agentflow_core/app/asgi.py` mounts the built-in and extension routers and their middleware.
+`agentflow_core/app/router_catalog.py` imports the route groups. Use the composed application's
 OpenAPI document to find registered paths, methods, security and response schemas.
 For a Core checkout, export the versioned routes with
 `uv run python -m scripts.export_openapi /tmp/agentflow-openapi.json --path-prefix /api/v1`.
-Use `app/asgi.py` to inspect intentionally hidden, internal or unversioned routes.
-The chat HTTP adapter lives in `app/endpoints/execution.py` and calls the shared
-entry point in `app/agent_chat_execution.py`.
+Use `agentflow_core/app/asgi.py` to inspect intentionally hidden, internal or unversioned routes.
+The chat HTTP adapter lives in `agentflow_core/app/endpoints/execution.py` and calls the shared
+entry point in `agentflow_core/app/agent_chat_execution.py`.
 
 ## Endpoint Standard (binding)
 
@@ -54,7 +54,7 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 | `PUT /agents/{agent_id}/<type>/{<type>_id}` | Assign, idempotent; returns the summary. The optional body is the assignment config (tool approval/config, guardrail instance config). |
 | `DELETE /agents/{agent_id}/<type>/{<type>_id}` | Unassign, idempotent: 204 even when it was not assigned. |
 
-- Build these with `agent_assignment_router(AgentAssignmentSpec(...))` (`app/endpoints/agent_assignment_routes.py`);
+- Build these with `agent_assignment_router(AgentAssignmentSpec(...))` (`agentflow_core/app/endpoints/agent_assignment_routes.py`);
   it authorizes before loading the agent and hands the type's callables the loaded agent. A type whose authority
   depends on the request (knowledge bases: the selected owner scope) sets `request_scoped=True`, and its callables
   also receive `request=`.
@@ -75,7 +75,7 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 
 ### Response models
 - Every route declares `response_model` (or `response_class=Response` for 204). No raw dicts.
-- Catalog models subclass `CatalogResourceBase` (`app/endpoints/resource_models.py`), which carries the shared
+- Catalog models subclass `CatalogResourceBase` (`agentflow_core/app/endpoints/resource_models.py`), which carries the shared
   fields with one name and one meaning each: `id`, `name`, `description`, `source` (`system` | `custom`; tools may
   add a separate `kind`), `available`, `editable`, `default_for_new_agent`, `agents: [{id, name}]`
   (`ResourceAgentRef`), `created_at`, `updated_at`. Types with revisions or creation scopes add `revision` and
@@ -88,8 +88,8 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 ### Errors
 - One HTTP error core: `{"code": "<stable_snake_case>", "message": "<sentence>", "details": {...} | null,
   "request_id": "<correlation-id>"}` with optional `retryable` / `retry_after_seconds` when known. Raise
-  `ApiError(status_code, code, message, details=None)` from `app/api_errors.py`; the one handler is registered in
-  `app/asgi.py`. A bare `FastAPI()` built in a test registers it with
+  `ApiError(status_code, code, message, details=None)` from `agentflow_core/app/api_errors.py`; the one handler is registered in
+  `agentflow_core/app/asgi.py`. A bare `FastAPI()` built in a test registers it with
   `app.add_exception_handler(ApiError, api_error_handler)`. Declare the statuses a route raises with
   `responses=api_error_responses(...)` so the OpenAPI schema carries `ApiErrorBody`.
 - Codes are stable contract values clients branch on: `permission_denied`, `<type>_not_found`, `agent_not_found`,
@@ -111,20 +111,20 @@ Use the composed OpenAPI export above for the current versioned routes. Router-s
 Infrastructure probes use the unversioned root paths. `/health` checks process health and `/ready` checks database readiness. A database outage returns HTTP 503 from `/ready`.
 
 ## SSE Streaming
-- **Helper**: `framework/streaming/response.py` — `create_sse_response(async_gen, *, cancel_on_disconnect=...)` (the disconnect mode is required; cleanup is shielded and bounded); event JSON projection in
-  `framework/streaming/event_json.py`
+- **Helper**: `agentflow_core/streaming/response.py` — `create_sse_response(async_gen, *, cancel_on_disconnect=...)` (the disconnect mode is required; cleanup is shielded and bounded); event JSON projection in
+  `agentflow_core/streaming/event_json.py`
 - **Events**: All generators yield events with `type`, `content`, optional `metadata`
 - **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type
-- **Capacity/shutdown**: `framework/streaming/capacity.py`. `MAX_SSE_CONNECTIONS_PER_REPLICA` (default 200) caps concurrent SSE streams in one API process with a local semaphore. `MAX_SSE_CONNECTIONS_FLEET` (default 200) caps them across every replica through the Redis sorted set `agentflow:sse:active_connections`; `MAX_SSE_CONNECTIONS_PER_TENANT` (default 50) and `MAX_SSE_CONNECTIONS_PER_USER` (default 10) are also fleet-wide Redis caps. A stream needs a slot at every level, and a full level returns 503 with `Retry-After: 1`. Zero refuses every new stream. Without reachable Redis, production-like environments refuse new streams (fail closed) and local environments apply only the per-replica cap. `MAX_SSE_CONNECTIONS` is a deprecated alias that sets both the per-replica and the fleet cap; it is honoured for one release and logs a startup warning.
-  Timers: `SSE_HEARTBEAT_INTERVAL_SECONDS` and `SSE_CONNECTION_SLOT_TTL_SECONDS`. `app/lifespan.py` calls `mark_sse_shutting_down()` during shutdown
+- **Capacity/shutdown**: `agentflow_core/streaming/capacity.py`. `MAX_SSE_CONNECTIONS_PER_REPLICA` (default 200) caps concurrent SSE streams in one API process with a local semaphore. `MAX_SSE_CONNECTIONS_FLEET` (default 200) caps them across every replica through the Redis sorted set `agentflow:sse:active_connections`; `MAX_SSE_CONNECTIONS_PER_TENANT` (default 50) and `MAX_SSE_CONNECTIONS_PER_USER` (default 10) are also fleet-wide Redis caps. A stream needs a slot at every level, and a full level returns 503 with `Retry-After: 1`. Zero refuses every new stream. Without reachable Redis, production-like environments refuse new streams (fail closed) and local environments apply only the per-replica cap. `MAX_SSE_CONNECTIONS` is a deprecated alias that sets both the per-replica and the fleet cap; it is honoured for one release and logs a startup warning.
+  Timers: `SSE_HEARTBEAT_INTERVAL_SECONDS` and `SSE_CONNECTION_SLOT_TTL_SECONDS`. `agentflow_core/app/lifespan.py` calls `mark_sse_shutting_down()` during shutdown
   so new streams fail fast while in-flight streams drain.
 - **KB preview**: Supports `stream=true` with events: `header`, `file`, `suggestions`, `done`
-- **Artifact streaming**: Middleware in `app/endpoints/artifacts.py`
-- **Artifact XML parsing**: `framework/streaming/artifact_parsers.py` now parses in three stages:
+- **Artifact streaming**: Middleware in `agentflow_core/app/endpoints/artifacts.py`
+- **Artifact XML parsing**: `agentflow_core/streaming/artifact_parsers.py` now parses in three stages:
   1) embedded JSON payloads, 2) flat `<key>value</key>` fields preserved as raw strings, 3) `xmltodict` fallback.
   This preserves original text values for fields like Slack timestamps and avoids unintended nested parsing of markdown/HTML-like text.
 - **Artifact ref → marker resolver**: LLM-facing prompts teach a single self-closing
-  `<artifact ref="art_xxx" />` tag for reusing existing artifacts. `framework/streaming/artifact_middleware.py`
+  `<artifact ref="art_xxx" />` tag for reusing existing artifacts. `agentflow_core/streaming/artifact_middleware.py`
   resolves each ref by looking the id up in the artifacts table and splicing the canonical wire-format
   `<artifact-marker type="..." id="..." stream_status="..." has_renderable_payload="..." />` tag (4 named
   attributes) into the outbound stream. Lookups are memoised per call, unknown refs log a single
@@ -132,9 +132,9 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   failures are not memoised so a later chunk can retry. The legacy positional
   `[artifact:type:id:status:...]` marker grammar and the dead `renderable_unit_count` / `renderable_unit_type`
   wire fields were retired in PRs #644 and #646.
-- **Report artifact content**: `artifacts/report/ARTIFACT.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
-- **Artifact action routes**: generic state/event slots live under `app/endpoints/artifacts.py`,
-  while specialized routes are declared in `app/endpoints/artifact_action_routes.py` and
+- **Report artifact content**: `agentflow_core/bundled/artifacts/report/ARTIFACT.py` requires Markdown-only report bodies (`<report><title>...<content>...`) and explicitly disallows embedding XML tags such as `<cite>` or `<mention>` inside report content.
+- **Artifact action routes**: generic state/event slots live under `agentflow_core/app/endpoints/artifacts.py`,
+  while specialized routes are declared in `agentflow_core/app/endpoints/artifact_action_routes.py` and
   registered onto the artifacts router via `register_artifact_action_routes(...)`. They cover
   `POST /artifacts/{id}/automation`, `POST /artifacts/{id}/automation/launch`,
   `POST /artifacts/{id}/automation/pause`, `POST /artifacts/{id}/automation/resume`,
@@ -143,10 +143,10 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   These names are also surfaced in generated artifact manifests as `"route": "backend"`.
 - **Artifact action follow-ups**: `EventAction(triggers_follow_up=True)` event actions
   (`POST /artifacts/{id}/action`) queue a hidden root-agent follow-up via
-  `framework/artifacts/follow_up.py::trigger_artifact_action_follow_up`. The action context is
+  `agentflow_core/artifacts/follow_up.py::trigger_artifact_action_follow_up`. The action context is
   always persisted first; the follow-up uses a deterministic seed part id so duplicate POSTs
   cannot double-run the agent.
-- **Server-managed artifact state keys**: `framework/artifacts/artifact_service.py` rejects user
+- **Server-managed artifact state keys**: `agentflow_core/artifacts/artifact_service.py` rejects user
   `PATCH /artifacts/{id}/state` updates that touch backend-owned keys via
   `ArtifactStatePermissionError`. Currently `automation` reserves
   `last_operation`, `last_operation_at`, `launched`, `paused`, `deleted`, `sync_status`, and `last_error` — these
@@ -162,7 +162,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   `retry_after_seconds` and a `Retry-After` header.
 - `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
-- `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
+- `agentflow_core/app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
   even on early middleware/handler failures.
 - KB search request models use strict validation: unknown fields are rejected, filters are structured
   `metadata_filters`, and `alpha` is the single hybrid-fusion weight.
@@ -191,9 +191,9 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   `brand` returns `409` `skill_name_taken`.
 
 ## Batch APIs
-- `/api/v1/batches/*` accepts the `CompletionRequest` model (`framework/batch/models.py`) which carries
+- `/api/v1/batches/*` accepts the `CompletionRequest` model (`agentflow_core/batch/models.py`) which carries
   `execution_mode: "local" | "provider_batch"` (default `local`). `provider_batch` routes the job to a
-  discounted provider Batch API via `framework/batch/provider_batches.py`.
+  discounted provider Batch API via `agentflow_core/batch/provider_batches.py`.
 - Provider Batch coverage (`SUPPORTED_PROVIDER_BATCH_PROVIDERS`): OpenAI / Azure / Vertex AI use
   the LiteLLM Files+Batches plumbing (`LITELLM_BATCH_PROVIDERS`); Anthropic, xAI, and Google use
   native HTTP integrations (`NATIVE_BATCH_PROVIDERS`). Validation runs on the batch submission path and rejects
@@ -203,21 +203,21 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   `POST /batches/{id}/cancel` cancels submitted provider batches via `cancel_provider_batch`
   (HTTP `502` on provider failure) before releasing the local call.
 - Optional `webhook_url` / `webhook_secret` on the request fire an HMAC-signed completion webhook
-  when the batch finishes. Webhook hosts must be public (`framework/security/url_safety.py`
+  when the batch finishes. Webhook hosts must be public (`agentflow_core/security/url_safety.py`
   + DNS recheck on delivery); `webhook_secret` is redacted from any client-visible metadata.
 
 ## Conversations API
 - `/api/v1/conversations` supports `source` and `exclude_source` query filters; both accept a
   comma-separated list (e.g. `exclude_source=day-at-a-glance,playground`) and the SQL filter in
-  `framework/database/postgresql.py::_conversation_list_filters` switches between equality and
+  `agentflow_core/database/postgresql.py::_conversation_list_filters` switches between equality and
   `NOT IN` based on list length.
 - `/api/v1/conversations/search` accepts the same `exclude_source` query parameter, plumbed
   through `ConversationService.search_conversations`.
 - Day at a Glance runs (`source == "day-at-a-glance"`, exposed as
-  `framework.conversation_management.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
-  conversations: the chat handler in `app/endpoints/execution.py` skips title generation,
+  `agentflow_core.conversation_management.conversation_service.DAY_AT_A_GLANCE_SOURCE`) are treated as synthetic
+  conversations: the chat handler in `agentflow_core/app/endpoints/execution.py` skips title generation,
   long-term memory creation, and conversation-run memory scheduling for these sessions, and
-  `framework/tools/builtins/search_past_conversations.py` excludes them from past-conversation search
+  `agentflow_core/tools/builtins/search_past_conversations.py` excludes them from past-conversation search
   results.
 - Chat regenerate: `BaseAgentRequest.regenerate_after_user_part_id` (optional string) targets the
   user message a regeneration replaces. The request lock is scoped to conversation and
@@ -228,7 +228,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   Assistant rows following a visible user row expose its exact part id as `request_user_part_id`.
 
 ## Memory Recall & Per-Turn Enrichment
-- `MemoryPolicy` (`app/endpoints/shared.py`) is the per-request policy that controls automatic memory and
+- `MemoryPolicy` (`agentflow_core/app/endpoints/shared.py`) is the per-request policy that controls automatic memory and
   past-conversation enrichment. The model is `extra="forbid"`. Fields: `archival_auto_recall: bool` (default
   `False`), `conversation_auto_recall: bool` (default `False`), `min_score: float` (default `0.05`, ge `0.0`),
   `archival_limit: int` (default `10`, range 1–50), `conversation_limit: int` (default `1`, range 1–5),
@@ -247,15 +247,15 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   count at `conversation_limit` regardless.
 - Memory FTS (migration `0064_memory_fts_columns.py`) adds generated `content_tsvector` columns plus
   `idx_memory_blocks_fts` / `idx_conversation_parts_fts` GIN indexes on `memory_blocks` and
-  `conversation_parts`. `framework/memory/recall.py::ARCHIVAL_RECALL_SQL` and the
-  `search_conversations_for_recall` path in `framework/database/postgresql.py` both rank rows against the
+  `conversation_parts`. `agentflow_core/memory/recall.py::ARCHIVAL_RECALL_SQL` and the
+  `search_conversations_for_recall` path in `agentflow_core/database/postgresql.py` both rank rows against the
   same `NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery` expression so OR
   semantics and stopword-only-query guards are identical across recall paths. Archival match unit is the
   whole `memory_blocks` row (one per `(owner_user_id, subject_type, subject_id, block_type)`), not per-line
   snippets.
 - `recall_memory` / `search_past_conversations` / `read_conversation` rely on per-`(agent, user)` filtering at the
-  service layer. Their bundled assignments are declared by the consuming agents in `agents/tool_defaults.py`.
-  The three conversation readers return plain strings rendered by `framework/memory/conversation_records.py`: every
+  service layer. Their bundled assignments are declared by the consuming agents in `agentflow_core/bundled/agents/tool_defaults.py`.
+  The three conversation readers return plain strings rendered by `agentflow_core/memory/conversation_records.py`: every
   non-empty body starts with `RECALL_RECORDS_PREFACE` and records render as `[seq:N | Role] text` (JSON args and
   results; untrusted results tagged with their `content_trust`; user lines carry the send time). Search ranks
   all-terms anchors first but any term matches; the matched record is tagged `| match` and shown whole or as a
@@ -269,7 +269,7 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
   `[next_seq: N, part_offset: M]` when a record longer than a page continues.
 
 ## Chat History Compaction & Budgets
-- One pre-request check compacts (`_ensure_provider_context_budget` in `framework/agents/agent.py`): before every
+- One pre-request check compacts (`_ensure_provider_context_budget` in `agentflow_core/agents/agent.py`): before every
   model request it measures the exact outbound payload (system messages, history as sent, tool schemas) plus the
   reserved output against `HISTORY_COMPACTION_THRESHOLD_PCT` (90%) of the model window. Over it, attachment bodies
   are deferred, then everything before the current user turn is folded into one handoff message
@@ -283,13 +283,13 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - Compaction emits a `system_event` conversation part with `trigger_reason` `context_budget` or `manual`. Sub-agent
   compaction events are scoped under the sub-agent's `call_id` so timelines render nested correctly.
 - `HistoryBudgetExceeded` (a summary prompt that cannot fit, or an over-budget request) is translated by
-  `app/endpoints/execution.py` to HTTP `413` with `error_type="HistoryBudgetExceeded"` instead of
+  `agentflow_core/app/endpoints/execution.py` to HTTP `413` with `error_type="HistoryBudgetExceeded"` instead of
   bubbling as `500`.
 
 ## Request Caps
-- `app/endpoints/shared.py` uses `REQUEST_ID_LIST_MAX_ITEMS = 50` for `attachment_ids`, `knowledge_bases`, `skills`,
+- `agentflow_core/app/endpoints/shared.py` uses `REQUEST_ID_LIST_MAX_ITEMS = 50` for `attachment_ids`, `knowledge_bases`, `skills`,
   `artifacts`, and other bounded resource lists.
-- `framework/agent_request_options.py` owns the shared `selected_tools` validator and its
+- `agentflow_core/agent_request_options.py` owns the shared `selected_tools` validator and its
   `AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000` cap. Chat requests preserve
   three states: omitted or `null` uses the full assigned catalog, `[]` disables tools for that run, and a
   non-empty list requests an assigned subset. Selecting `planning` also includes its assigned `read_artifact` and
@@ -298,17 +298,17 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` reads and updates the active budget policy. A trusted scoped allowance can override its monthly cap.
 - `/api/v1/admin/budget/users` lists or upserts individual monthly overrides. Clearing an override inherits the active policy, and disabling human caps removes their admission limit.
-- Tenant and user budget exhaustion, plus configured tenant/user LLM RPM limits, raise HTTP `429` from `app/asgi.py`
+- Tenant and user budget exhaustion, plus configured tenant/user LLM RPM limits, raise HTTP `429` from `agentflow_core/app/asgi.py`
   with structured JSON and `Retry-After`.
 - BYOK/model-policy violations raise HTTP `403` with `code="tenant_model_policy_violation"`.
 - `/api/v1/admin/usage/summary` aggregates LLM usage events, legacy execution metrics, and live budget counters for admin dashboards.
 
 ## LLM & External API Key Configuration
-- `/api/v1/llm/config` manages BYO LLM provider keys through `framework/services/tenant_llm_service.py`; it rejects
+- `/api/v1/llm/config` manages BYO LLM provider keys through `agentflow_core/services/tenant_llm_service.py`; it rejects
   external tool providers (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
   OpenCorporates, YouTube) and reports them with `provider_type="external"`. Their keys are workspace connections
   managed through `/api/v1/integrations` and read by the internal `/config/resolve-key/{provider}` route from the same
-  store (`framework/connections/workspace_keys.py`).
+  store (`agentflow_core/connections/workspace_keys.py`).
 - A workspace key is AES-256-GCM sealed to its connection row; a `platform` connection holds no secret and refers to
   the deployment's `*_API_KEY` env vars, which tenant bootstrap keeps in step with the deployment.
 - `/api/v1/llm/config/model-options` and `/api/v1/llm/config/test-key` cover BYO LLM model discovery and key
@@ -327,13 +327,13 @@ Infrastructure probes use the unversioned root paths. `/health` checks process h
 - Internal self-cancel paths (for example SSE disconnect cleanup) can use admin wildcard ownership (`tenant=None`, `user_id=None`) when cancelling their own root call
 
 ## Auth
-- Bearer-token authentication in `app/middleware/auth/` (`app/middleware/auth0_middleware.py` is a deprecated
+- Bearer-token authentication in `agentflow_core/app/middleware/auth/` (`agentflow_core/app/middleware/auth0_middleware.py` is a deprecated
   re-export); operator reference in `docs/authentication.md`
-- Endpoint dependencies enforce authentication and authorization. `app/middleware/public_routes.py` controls whether the app mounts Swagger, ReDoc and OpenAPI at startup through `AGENTFLOW_ENABLE_PUBLIC_DOCS` and the environment.
+- Endpoint dependencies enforce authentication and authorization. `agentflow_core/app/middleware/public_routes.py` controls whether the app mounts Swagger, ReDoc and OpenAPI at startup through `AGENTFLOW_ENABLE_PUBLIC_DOCS` and the environment.
 - User and machine tokens are verified against the issuer entries in `AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS` and
   `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS` (deprecated: `AUTH0_*_TRUSTED_ISSUER_AUDIENCES`), with optional
   `AGENTFLOW_AUTH_M2M_REQUIRED_SCOPE`. Each entry's `provider` labels its principal IDs.
-- User tokens of `AGENTFLOW_AUTH_STATIC_ISSUER` are verified only by `app/middleware/auth/static_keys.py`, with a
+- User tokens of `AGENTFLOW_AUTH_STATIC_ISSUER` are verified only by `agentflow_core/app/middleware/auth/static_keys.py`, with a
   configured secret or public key. `HS*` algorithms exist only there; the JWKS verifier stays asymmetric-only.
-- `DEV_AUTH_BYPASS` is guarded in `config/settings.py` and cannot be enabled in production-like environments.
+- `DEV_AUTH_BYPASS` is guarded in `agentflow_core/config/settings.py` and cannot be enabled in production-like environments.
 - FastAPI `Depends()` injection for auth context (B008 and ARG001 ruff ignores configured for this)

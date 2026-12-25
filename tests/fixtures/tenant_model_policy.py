@@ -13,14 +13,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context import tool_context
-from framework.llm import tenant_resolution
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import get_model_provider
-from framework.llm.providers import bedrock_identity
-from framework.llm.providers.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.context import tool_context
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import get_model_provider
+from agentflow_core.llm.providers import bedrock_identity
+from agentflow_core.llm.providers.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
 
 def platform_model_policy(
@@ -100,7 +100,7 @@ async def clear_default_council_models(tenant: str) -> None:
     """
     import sqlalchemy as sa
 
-    from framework.database.connection import get_database, tenant_context
+    from agentflow_core.database.connection import get_database, tenant_context
 
     async with tenant_context(tenant), (await get_database()).async_session_factory() as session:
         await session.execute(sa.text("UPDATE tenant_config SET default_council_models = CAST('[]' AS jsonb)"))

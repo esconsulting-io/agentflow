@@ -9,15 +9,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.settings import (
+from agentflow_core.budget.escrow import create_budget_redis_client
+from agentflow_core.config.settings import (
     AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
     AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
     AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS,
     REDIS_URL,
 )
-from framework.budget.escrow import create_budget_redis_client
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.redis_pool import SharedRedis
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.redis_pool import SharedRedis
 
 logger = get_logger()
 

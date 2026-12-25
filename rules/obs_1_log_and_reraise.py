@@ -32,5 +32,5 @@ RULE = Rule(
         "(`raise DomainError(...) from exc`, or `exc.add_note(...)`) instead of logging; the handler that finally "
         "catches it logs it with the traceback."
     ),
-    example="framework/database/postgresql.py:724",
+    example="agentflow_core/database/postgresql.py:724",
 )

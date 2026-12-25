@@ -11,15 +11,15 @@ from typing import Any, Literal
 
 import sqlalchemy as sa
 
-from framework.database.connection import close_database
-from framework.database.operator import readonly_tenant_connection
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.extensions.loader import load_configured_extensions
-from framework.extensions.shutdown import run_extension_shutdown_hooks
-from framework.integrations.native_provisioners import native_integration_provisioner_registry
-from framework.security.redaction import redact_text
-from framework.tenant_discovery import resolve_business_tenants
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.database.connection import close_database
+from agentflow_core.database.operator import readonly_tenant_connection
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.extensions.shutdown import run_extension_shutdown_hooks
+from agentflow_core.integrations.native_provisioners import native_integration_provisioner_registry
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tenant_discovery import resolve_business_tenants
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 
 BacklogPolicy = Literal["report-only", "require-empty", "reviewed-existing"]
 

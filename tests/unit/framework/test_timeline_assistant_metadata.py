@@ -2,11 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.conversations import timeline_service
-from app.conversations.timeline_service import _terminal_outcome_metadata
-from framework.billing import assistant_metadata
-from framework.billing.assistant_metadata import build_assistant_metadata
-from framework.context_usage import DEBUG_CAPTURE_METRIC_KEY
+from agentflow_core.app.conversations import timeline_service
+from agentflow_core.app.conversations.timeline_service import _terminal_outcome_metadata
+from agentflow_core.billing import assistant_metadata
+from agentflow_core.billing.assistant_metadata import build_assistant_metadata
+from agentflow_core.context_usage import DEBUG_CAPTURE_METRIC_KEY
 
 
 @pytest.mark.parametrize(

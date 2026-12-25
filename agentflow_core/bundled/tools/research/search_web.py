@@ -4,20 +4,20 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework import ToolRuntimeContext, tool
-from framework.citations.assignment import assign_web_search_citations
-from framework.connections.requirements import Connection
-from framework.exceptions import ToolError
-from framework.integrations.web_search_client import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.citations.assignment import assign_web_search_citations
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.web_search_client import (
     MAX_SEARCH_WEB_RESULTS,
     TOOL_NAME,
     build_search_web_result,
     search_sources,
     search_tenant_id,
 )
-from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
-from framework.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
-from framework.tools.progress import ToolProgress
+from agentflow_core.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from agentflow_core.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
+from agentflow_core.tools.progress import ToolProgress
 
 MAX_SEARCH_WEB_QUERY_CHARS = 1000
 SEARCH_WEB_TIMEOUT_SECONDS = 100.0

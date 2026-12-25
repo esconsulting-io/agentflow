@@ -7,13 +7,13 @@ from contextlib import contextmanager
 
 import pytest
 
-from framework.connections.key_provider import get_key_provider
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.connections.workspace_keys import (
     converge_platform_api_keys,
     delete_workspace_api_key,
     save_workspace_api_key,
 )
-from framework.database.connection import get_database, tenant_context
+from agentflow_core.database.connection import get_database, tenant_context
 from tests.fixtures.principals import canonical_test_user_id
 
 WORKSPACE_KEY_ADMIN = canonical_test_user_id("workspace-key-admin")

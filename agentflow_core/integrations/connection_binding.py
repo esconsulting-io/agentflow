@@ -4,24 +4,24 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
-from framework.connections.availability import unmet_reason
-from framework.connections.requirements import Connection, ConnectionRequiredError, MissingConnection
-from framework.connections.runtime import ToolConnections, _Binding, _missing
-from framework.connections.store import default_user_connections
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.availability import unmet_reason
+from agentflow_core.connections.requirements import Connection, ConnectionRequiredError, MissingConnection
+from agentflow_core.connections.runtime import ToolConnections, _Binding, _missing
+from agentflow_core.connections.store import default_user_connections
+from agentflow_core.connections.workspace_keys import (
     WorkspaceApiKey,
     WorkspaceApiKeyUnavailable,
     resolve_workspace_api_keys,
 )
-from framework.database.connection import get_current_tenant, get_database
-from framework.exceptions import ToolError
-from framework.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
-from framework.provider_catalog.integrations import (
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.web_search import WebSearchProviderUnresolved, resolve_web_search_provider
+from agentflow_core.provider_catalog.integrations import (
     CONNECTION_PROVIDERS,
     integration_error_details,
 )
-from framework.settings.tenant_web_search import get_tenant_web_search_provider
-from framework.utils.db_session import session_scope
+from agentflow_core.settings.tenant_web_search import get_tenant_web_search_provider
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

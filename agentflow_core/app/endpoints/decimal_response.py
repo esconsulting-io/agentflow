@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, PlainSerializer, model_validator
 
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 LegacyDecimal = Annotated[Decimal, PlainSerializer(float, return_type=float, when_used="json")]
 ExactDecimal = Annotated[Decimal, PlainSerializer(canonical_decimal, return_type=str, when_used="json")]

@@ -12,22 +12,25 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.eval_question_set_routes import list_evaluation_question_sets
-from app.endpoints.evals import router
-from app.middleware.auth import get_current_principal
-from framework.content_sources.registry import LoadedExtension, extension_registry
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentError
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.question_sets import find_packaged_question_set
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
-from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.eval_question_set_routes import list_evaluation_question_sets
+from agentflow_core.app.endpoints.evals import router
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.content_sources.registry import LoadedExtension, extension_registry
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentError
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.question_sets import find_packaged_question_set
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evaluation_runs.evaluation_run_service import (
+    EvaluationQuestionSetNotFoundError,
+    EvaluationRunService,
+)
+from agentflow_core.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.session_database import clone_migrated_tenant
 

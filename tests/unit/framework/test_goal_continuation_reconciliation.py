@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
-from framework.goals.wake_types import WakeReason
-from framework.workers import goal_continuation_reconciliation as reconciliation
+from agentflow_core.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.workers import goal_continuation_reconciliation as reconciliation
 
 
 @pytest.fixture(autouse=True)

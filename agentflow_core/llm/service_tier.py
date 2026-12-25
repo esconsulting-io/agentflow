@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import cast
 
-from config.settings import settings
-from framework.context.service_tier import ServiceTier, tenant_service_tier
-from framework.llm.model_registry import get_model_provider
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.lru_cache import LruCache
+from agentflow_core.config.settings import settings
+from agentflow_core.context.service_tier import ServiceTier, tenant_service_tier
+from agentflow_core.llm.model_registry import get_model_provider
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.lru_cache import LruCache
 
 logger = get_logger()
 

@@ -7,23 +7,23 @@ from pydantic import BaseModel, ConfigDict
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
-from config.settings import settings
-from framework.batch.job_store import create_job_in_session
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import tenant_write_scope
-from framework.database.job_control.job_claim import current_job_claim
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import ConversationPart, ForegroundContinuation
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.database.response_write_fences import capture_current_writer_in_session
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.job_admission import JobMetadata
-from framework.models.executable import ExecutionContext
-from framework.tools.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.batch.job_store import create_job_in_session
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.job_control.job_claim import current_job_claim
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import ConversationPart, ForegroundContinuation
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.database.response_write_fences import capture_current_writer_in_session
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.foreground_approvals import AgentApprovalContinuation, ForegroundApprovalProcessor
+from agentflow_core.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

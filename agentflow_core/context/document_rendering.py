@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
-from framework.context.system_context import (
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from agentflow_core.context.system_context import (
     named_context_block,
 )
-from framework.image_formats import VISION_FILE_TYPES
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.image_formats import VISION_FILE_TYPES
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

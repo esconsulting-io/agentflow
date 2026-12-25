@@ -22,10 +22,10 @@ from botocore.credentials import Credentials
 from botocore.eventstream import ChecksumMismatch, EventStreamBuffer, InvalidHeadersLength, InvalidPayloadLength
 import httpx
 
-from framework.llm.billing.provider_receipts import ProviderBillingEvidence
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.llm.providers.chat import (
+from agentflow_core.llm.billing.provider_receipts import ProviderBillingEvidence
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers.bedrock_identity import create_aws_client
+from agentflow_core.llm.providers.chat import (
     ChatChoice,
     ChatMessage,
     ChatOutput,
@@ -34,7 +34,7 @@ from framework.llm.providers.chat import (
     NativeChatTransport,
     ToolCall,
 )
-from framework.llm.providers.errors import (
+from agentflow_core.llm.providers.errors import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
@@ -43,9 +43,9 @@ from framework.llm.providers.errors import (
     ProviderTransportError,
     ProviderUnavailableError,
 )
-from framework.llm.providers.http import ProviderHTTPResponse, open_provider_response
-from framework.llm.reasoning import REASONING_BUDGET_TOKENS
-from framework.utils.http_client import create_http_client
+from agentflow_core.llm.providers.http import ProviderHTTPResponse, open_provider_response
+from agentflow_core.llm.reasoning import REASONING_BUDGET_TOKENS
+from agentflow_core.utils.http_client import create_http_client
 
 _STOP_REASONS = {
     "end_turn": "stop",

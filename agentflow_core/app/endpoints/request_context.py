@@ -2,10 +2,10 @@
 
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from framework.context.tool_context import set_full_context
-from framework.database.connection import set_current_tenant
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.context.tool_context import set_full_context
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 async def resolve_request_tool_context_admin(current_user: AuthenticatedPrincipal) -> bool:

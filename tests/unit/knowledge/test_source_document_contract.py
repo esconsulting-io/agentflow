@@ -4,10 +4,10 @@ import zipfile
 
 import pytest
 
-from framework.knowledge.base import BaseKnowledgeSource, SourceDocumentUnavailableError
-from framework.knowledge.chunking import BaseChunker, ChunkingOverrides, get_document_type_config
-from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.knowledge.sources.website import WebsiteKnowledgeSource
+from agentflow_core.knowledge.base import BaseKnowledgeSource, SourceDocumentUnavailableError
+from agentflow_core.knowledge.chunking import BaseChunker, ChunkingOverrides, get_document_type_config
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.sources.website import WebsiteKnowledgeSource
 
 
 class _EmptySource(BaseKnowledgeSource):

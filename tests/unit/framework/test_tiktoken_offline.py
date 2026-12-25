@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import tiktoken
 
-from framework.utils.token_count import FIXED_TOKENIZER_ENCODING, fixed_tokenizer
+from agentflow_core.utils.token_count import FIXED_TOKENIZER_ENCODING, fixed_tokenizer
 
 # tiktoken names a cached file by the sha1 of its blob URL and checks the content against this sha256.
 _CL100K_CACHE_NAME = hashlib.sha1(

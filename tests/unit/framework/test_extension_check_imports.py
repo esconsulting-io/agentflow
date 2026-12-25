@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.extensions import check_imports
+from agentflow_core.extensions import check_imports
 
 EXPORTS = {
     "framework.extensions": frozenset({"AgentFlowExtension"}),

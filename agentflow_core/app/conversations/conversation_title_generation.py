@@ -4,10 +4,10 @@ import asyncio
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.database import conversation_title_store
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, budget_context_scope
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+from agentflow_core.database import conversation_title_store
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, budget_context_scope
 
 logger = get_logger()
 

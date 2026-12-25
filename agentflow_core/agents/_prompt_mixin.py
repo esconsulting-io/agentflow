@@ -11,9 +11,9 @@ import re
 import time
 from typing import Any
 
-from framework.agents import conversation_system_prompts, prompt_composition
-from framework.agents._models import RuntimeContextInvariants
-from framework.agents.conversation_system_prompts import (
+from agentflow_core.agents import conversation_system_prompts, prompt_composition
+from agentflow_core.agents._models import RuntimeContextInvariants
+from agentflow_core.agents.conversation_system_prompts import (
     PROMPT_CONFIGURATION_COMPONENT,
     SystemPromptScope,
     memory_access_digest,
@@ -22,66 +22,70 @@ from framework.agents.conversation_system_prompts import (
     system_prompt_agent_key,
     system_prompt_scope,
 )
-from framework.artifacts import is_llm_authored_artifact_type
-from framework.artifacts.artifact_view_service import get_viewer
-from framework.context.message_roles import (
+from agentflow_core.artifacts import is_llm_authored_artifact_type
+from agentflow_core.artifacts.artifact_view_service import get_viewer
+from agentflow_core.context.message_roles import (
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
     USER_TURN_STARTED_AT_KEY,
     MessageRole,
     normalize_role,
 )
-from framework.context.system_context import PromptPart
-from framework.context.tool_context import (
+from agentflow_core.context.system_context import PromptPart
+from agentflow_core.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     get_runtime_resources,
     memory_policy_scope,
 )
-from framework.conversations.history_rebuilder import stamp_user_message
-from framework.database.base import PromptBlockData, PromptBlockDefinition
-from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
-from framework.execution.scoped_runtime import filter_runtime_resource_catalog
-from framework.execution_contract import ExecutionType
-from framework.memory.recall import build_archival_memory_block
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
-from framework.models.system_prompt_provenance import (
+from agentflow_core.conversations.history_rebuilder import stamp_user_message
+from agentflow_core.database.base import PromptBlockData, PromptBlockDefinition
+from agentflow_core.evals.context import eval_environment_prompt_catalog_scope
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from agentflow_core.execution.scoped_runtime import filter_runtime_resource_catalog
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.memory.recall import build_archival_memory_block
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.models.system_prompt_provenance import (
     PromptComponentProvenance,
     prompt_sha256,
     system_prompt_provenance,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import (
     normalize_style,
     normalize_verbosity,
     normalize_voice,
     response_preference_lines,
     response_preferences_override_block,
 )
-from framework.prompts import PromptBuilder, db_blocks
-from framework.prompts.agent_blocks import (
+from agentflow_core.prompts import PromptBuilder, db_blocks
+from agentflow_core.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
-from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.catalog import build_prompt_block_catalog, managed_system_block_names, project_prompt_block_ids
-from framework.prompts.company_context_deltas import (
+from agentflow_core.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from agentflow_core.prompts.catalog import (
+    build_prompt_block_catalog,
+    managed_system_block_names,
+    project_prompt_block_ids,
+)
+from agentflow_core.prompts.company_context_deltas import (
     COMPANY_CONTEXT_COMPONENT,
     COMPANY_CONTEXT_NAMES,
     append_company_context_update,
     company_context_provenance,
 )
-from framework.prompts.db_blocks import PromptBlockRowsLoadError, runtime_db_prompt_blocks
-from framework.prompts.invocation import invocation_overlay_parts
-from framework.prompts.resource_catalog_deltas import (
+from agentflow_core.prompts.db_blocks import PromptBlockRowsLoadError, runtime_db_prompt_blocks
+from agentflow_core.prompts.invocation import invocation_overlay_parts
+from agentflow_core.prompts.resource_catalog_deltas import (
     RESOURCE_CATALOG_COMPONENT_NAMES,
     RESOURCE_CATALOG_NAMES,
     append_frozen_catalog_updates,
     catalog_provenance,
 )
-from framework.prompts.runtime_blocks import (
+from agentflow_core.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
     compose_user_content_with_runtime_context,
@@ -89,13 +93,13 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.prompts.user_templates import (
+from agentflow_core.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.security.redaction import exception_log_data
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_validation import PromptMessage
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_validation import PromptMessage
 
 logger = get_logger()
 

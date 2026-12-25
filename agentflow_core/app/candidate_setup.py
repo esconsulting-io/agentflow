@@ -12,51 +12,51 @@ from typing import Any, Literal, TypedDict
 
 import sqlalchemy as sa
 
-from app.api_errors import ApiError
-from app.endpoints.agent_assignment_routes import require_assignment_change
-from app.endpoints.artifact_types import ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE
-from app.endpoints.guardrails import GUARDRAIL_ASSIGNMENT_WRITE_GATE
-from app.endpoints.knowledge_bases.authorization import (
+from agentflow_core.agents.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
+from agentflow_core.agents.configuration_service import validate_tool_ids
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.agent_assignment_routes import require_assignment_change
+from agentflow_core.app.endpoints.artifact_types import ARTIFACT_TYPE_ASSIGNMENT_WRITE_GATE
+from agentflow_core.app.endpoints.guardrails import GUARDRAIL_ASSIGNMENT_WRITE_GATE
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
 )
-from app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE
-from app.endpoints.prompts import PROMPT_BLOCKS_WRITE_GATE
-from app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE, SKILL_WRITE_GATE
-from app.endpoints.tools import TOOL_WRITE_GATE
-from framework.agents.agent_lab_source_changes import PreparedChanges, prepare_changes, saved_then_rolled_back
-from framework.agents.configuration_service import validate_tool_ids
-from framework.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
-from framework.catalog_ownership import CatalogKind, catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactModel, SkillModel
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.error_codes import ErrorCode
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.knowledge_base_assignments import validate_knowledge_base_ids
-from framework.models.candidate_config_overrides import (
+from agentflow_core.app.endpoints.knowledge_bases_catalog import KNOWLEDGE_BASE_ASSIGNMENT_WRITE_GATE
+from agentflow_core.app.endpoints.prompts import PROMPT_BLOCKS_WRITE_GATE
+from agentflow_core.app.endpoints.skills import SKILL_ASSIGNMENT_WRITE_GATE, SKILL_WRITE_GATE
+from agentflow_core.app.endpoints.tools import TOOL_WRITE_GATE
+from agentflow_core.catalog.agent_catalog_access import AgentResourceNotVisible, require_agent_resource_visibility
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_resource_tool_requirements import PrivateToolAssignmentError
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
+from agentflow_core.catalog_ownership import CatalogKind, catalog_owners
+from agentflow_core.catalog_scope_policy import can_read_catalog_owner
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactModel, SkillModel
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.knowledge_base_assignments import validate_knowledge_base_ids
+from agentflow_core.models.candidate_config_overrides import (
     CandidateConfigOverrides,
     RecordedSetup,
     ResourceChange,
     ResourceChanges,
     recorded_setup,
 )
-from framework.models.proposed_setup import AssignmentChange, ProposedSetup
-from framework.models.skill_preview import SkillPreviewRun
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.tools.registry import tool_registry
-from framework.tools.tool_service import ToolService
-from framework.utils.db_session import session_scope
-from framework.utils.invariants import present
-from framework.utils.json_types import JsonObject
+from agentflow_core.models.proposed_setup import AssignmentChange, ProposedSetup
+from agentflow_core.models.skill_preview import SkillPreviewRun
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.invariants import present
+from agentflow_core.utils.json_types import JsonObject
 
 
 class AddedToolEffects(TypedDict):

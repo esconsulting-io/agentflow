@@ -1,4 +1,4 @@
-# path: framework/services/example_singletons.py
+# path: agentflow_core/services/example_singletons.py
 import asyncio
 import threading
 

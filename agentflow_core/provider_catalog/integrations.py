@@ -15,9 +15,9 @@ from dataclasses import dataclass
 import re
 from typing import Any, Literal
 
-from framework.provider_catalog.connections import ConnectionProviderSpec
-from framework.provider_catalog.directory_metadata import validate_directory_metadata
-from framework.utils.validation import is_exact_str
+from agentflow_core.provider_catalog.connections import ConnectionProviderSpec
+from agentflow_core.provider_catalog.directory_metadata import validate_directory_metadata
+from agentflow_core.utils.validation import is_exact_str
 
 IntegrationAuthScheme = Literal[
     "api_key",

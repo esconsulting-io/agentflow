@@ -1,6 +1,6 @@
 import pytest
 
-from framework.knowledge.tool_access import validate_retrieval_tool_access
+from agentflow_core.knowledge.tool_access import validate_retrieval_tool_access
 
 
 def test_explicit_kb_selection_requires_search_access():

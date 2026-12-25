@@ -8,13 +8,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.endpoints.eval_request_models import (
+from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationBudgetLimitResponse,
     EvaluationJudgeResponse,
     EvaluationRunBudgetResponse,
 )
-from framework.budget.funder_admission import AdmissionLimit
-from framework.evals.run_models import (
+from agentflow_core.budget.funder_admission import AdmissionLimit
+from agentflow_core.evals.run_models import (
     EvaluationCandidateReport,
     EvaluationModelConfig,
     EvaluationReportMetric,
@@ -22,9 +22,9 @@ from framework.evals.run_models import (
     EvaluationReportMetricUnit,
     EvaluationRunReport,
 )
-from framework.evals.run_status import EvaluationRunStatus
-from framework.evaluation_runs.reports import latest_candidate_attempts
-from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
+from agentflow_core.evals.run_status import EvaluationRunStatus
+from agentflow_core.evaluation_runs.reports import latest_candidate_attempts
+from agentflow_core.llm.reasoning import ReasoningConfig, reasoning_in_use
 
 
 class EvaluationReportMetricResponse(BaseModel):

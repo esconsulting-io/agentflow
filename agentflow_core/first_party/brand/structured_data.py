@@ -9,9 +9,9 @@ from __future__ import annotations
 from functools import cache
 from typing import Any
 
-from framework.first_party.brand import BrandUnavailableError
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
+from agentflow_core.first_party.brand import BrandUnavailableError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 

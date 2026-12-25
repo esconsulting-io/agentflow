@@ -30,14 +30,8 @@ from youtube_transcript_api import (
     YouTubeTranscriptApiException,
 )
 
-from framework.base_client import depends_on_client
-from framework.connections.requirements import Connection
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.content_trust import UNTRUSTED_WEB
-from framework.tools.runtime_context import ToolRuntimeContext
-from tools.youtube.client_singleton import (
+from agentflow_core.base_client import depends_on_client
+from agentflow_core.bundled.tools.youtube.client_singleton import (
     MAX_YOUTUBE_SEARCH_RESULTS,
     MAX_YOUTUBE_VIDEO_IDS,
     YOUTUBE_INTEGRATION_ID,
@@ -45,6 +39,12 @@ from tools.youtube.client_singleton import (
     YOUTUBE_WATCH_URL,
     get_youtube_client,
 )
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.content_trust import UNTRUSTED_WEB
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

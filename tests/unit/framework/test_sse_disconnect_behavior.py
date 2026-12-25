@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.models.executable import Event
-from framework.streaming.capacity import try_acquire_sse_slot
-from framework.streaming.response import create_sse_response
+from agentflow_core.models.executable import Event
+from agentflow_core.streaming.capacity import try_acquire_sse_slot
+from agentflow_core.streaming.response import create_sse_response
 from tests.fixtures.sse_capacity import install_sse_capacity
 
 
@@ -22,7 +22,7 @@ async def _consume_until_blocked(body_iterator):
 
 async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
+    monkeypatch.setattr("agentflow_core.cancellation.cancel_call", cancel_call)
 
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
@@ -39,7 +39,7 @@ async def test_sse_disconnect_cancels_root_call_by_default(monkeypatch):
 
 async def test_sse_disconnect_can_detach_without_cancelling_root_call(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
+    monkeypatch.setattr("agentflow_core.cancellation.cancel_call", cancel_call)
 
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
@@ -56,7 +56,7 @@ async def test_sse_disconnect_can_detach_without_cancelling_root_call(monkeypatc
 
 async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     cancel_call = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
+    monkeypatch.setattr("agentflow_core.cancellation.cancel_call", cancel_call)
 
     semaphore = asyncio.Semaphore(1)
     install_sse_capacity(monkeypatch, semaphore=semaphore)
@@ -82,7 +82,7 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
 async def test_slow_sse_consumer_bounds_production_and_closes_source(monkeypatch, finish):
     """A stalled socket cannot eagerly consume the source; full-buffer teardown must settle."""
     cancel_call = AsyncMock(return_value=True)
-    monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
+    monkeypatch.setattr("agentflow_core.cancellation.cancel_call", cancel_call)
     produced = []
     source_closed = asyncio.Event()
     release = asyncio.Event()
@@ -175,7 +175,7 @@ async def test_disconnect_cleanup_finishes_under_repeated_cancellation(monkeypat
         await asyncio.sleep(0.05)
         finished.set()
 
-    monkeypatch.setattr("framework.cancellation.cancel_call", slow_cancel_call)
+    monkeypatch.setattr("agentflow_core.cancellation.cancel_call", slow_cancel_call)
 
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)
@@ -195,7 +195,7 @@ async def test_disconnect_cleanup_finishes_under_repeated_cancellation(monkeypat
 
 
 async def test_disconnect_cleanup_is_bounded():
-    from framework.streaming import response
+    from agentflow_core.streaming import response
 
     never = asyncio.Event()
 

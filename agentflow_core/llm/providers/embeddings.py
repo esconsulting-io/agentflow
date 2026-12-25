@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from framework.llm.billing.provider_receipts import provider_for_model
-from framework.llm.providers.openrouter import request_embeddings
+from agentflow_core.llm.billing.provider_receipts import provider_for_model
+from agentflow_core.llm.providers.openrouter import request_embeddings
 
 
 async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwargs: Any) -> Any:
@@ -13,11 +13,11 @@ async def aembedding_with_exact_provider_receipt(*, single_attempt: bool, **kwar
         return await request_embeddings(kwargs)
     import litellm  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when an embedding request is sent
 
-    from framework.llm.providers.embedding_clients import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when an embedding request is sent
+    from agentflow_core.llm.providers.embedding_clients import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when an embedding request is sent
         SingleAttemptAsyncHTTPHandler,
         SingleAttemptAsyncOpenAI,
     )
-    from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when an embedding request is sent
+    from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load LiteLLM only when an embedding request is sent
         configure_transport,
     )
 

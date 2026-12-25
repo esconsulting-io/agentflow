@@ -4,12 +4,12 @@ import base64
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from framework.models.executable import EventType
-from framework.models.tool_data import ToolData
-from framework.tenant_scope import current_tenant_id
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tenant_scope import current_tenant_id
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 
 async def test_sandbox_fetch_uses_host_transport_and_preserves_json(monkeypatch):
@@ -20,7 +20,7 @@ async def test_sandbox_fetch_uses_host_transport_and_preserves_json(monkeypatch)
             "body_base64": base64.b64encode(b'{"items":[1,2,3]}').decode(),
         }
     )
-    monkeypatch.setattr("framework.tools.sandbox.http_requests.sandbox_http_request", transport)
+    monkeypatch.setattr("agentflow_core.tools.sandbox.http_requests.sandbox_http_request", transport)
     tool = tool_runtime_from_data(
         ToolData(
             is_public=True,

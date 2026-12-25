@@ -4,7 +4,8 @@ Runs as its own CI job (``cold imports 1/4`` .. ``cold imports 4/4``), not in ``
 application. ``scripts/check_cold_imports.py`` has a static part and a dynamic part:
 
 - static (also a ``lint`` step and a pre-commit hook, ``--static-only``): the import-time import graph may not gain a
-  module in a cycle (``verification/import_cycles.json`` only shrinks), and the layer contract "framework/app load no
+  module in a cycle (``verification/import_cycles.json`` only shrinks), and the layer
+  contract "agentflow_core/app load no
   bundled content" holds transitively at import time;
 - dynamic: each production module is imported alone, with no first-party module preloaded, so every entry order into
   every cycle is tried.
@@ -30,7 +31,7 @@ RULE = Rule(
         "broken layer contract, import the content lazily where it is used or register it through an extension. "
         "`python scripts/check_cold_imports.py --update` drops modules that left a cycle."
     ),
-    example="config/agent_identity.py",
+    example="agentflow_core/config/agent_identity.py",
     rationale=(
         "Two PRs can each pass CI and break main together by closing an import cycle: `from a import name` fails when "
         "`a` is only partly initialised, depending on which module of the cycle is imported first."

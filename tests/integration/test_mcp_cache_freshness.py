@@ -7,10 +7,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.service import McpService
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.service import McpService
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

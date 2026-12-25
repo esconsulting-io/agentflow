@@ -10,12 +10,12 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget import provider_dispatch_attempt
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.funder_rebuild import rebuild_funder
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key_for
+from agentflow_core.budget import provider_dispatch_attempt
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import deliver_funder_events, enroll_funder_attempt_in_session
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.funder_rebuild import rebuild_funder
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key_for
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_durable_attempt_evidence import (
     arm,
@@ -46,7 +46,7 @@ async def test_completed_resume_cannot_overwrite_later_charges(monkeypatch):
 
 
 async def test_bounded_recovery_renews_its_live_owner_without_multiplying_generations(monkeypatch):
-    from framework.budget import funder_rebuild as rebuild
+    from agentflow_core.budget import funder_rebuild as rebuild
 
     monkeypatch.setattr(rebuild, "PAGE_SIZE", 1)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -118,7 +118,7 @@ async def test_bounded_recovery_renews_its_live_owner_without_multiplying_genera
     ["lease_until=clock_timestamp()-interval '1 second'", "epoch=epoch+1", "opening_revision=opening_revision+1"],
 )
 async def test_resume_cannot_renew_expired_or_superseded_ownership(monkeypatch, ownership_change):
-    from framework.budget import funder_rebuild as rebuild
+    from agentflow_core.budget import funder_rebuild as rebuild
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await enroll(sessions, authority, fence, context)
@@ -143,8 +143,8 @@ async def test_resume_cannot_renew_expired_or_superseded_ownership(monkeypatch, 
 
 
 async def test_worker_retires_abandoned_generations_only_after_audited_replacement(monkeypatch):
-    from framework.budget import funder_rebuild as rebuild
-    from framework.budget.funder_retirement import retire_due_funder_generations
+    from agentflow_core.budget import funder_rebuild as rebuild
+    from agentflow_core.budget.funder_retirement import retire_due_funder_generations
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)
@@ -195,11 +195,11 @@ async def test_worker_retires_abandoned_generations_only_after_audited_replaceme
 async def test_full_cache_recovers_at_fixed_capacity_and_repeated_rebuilds_plateau(monkeypatch):
     from redis.exceptions import OutOfMemoryError
 
-    from framework.budget import funder_retirement as retirement
-    from framework.budget.funder_delivery import fence_from_row
-    from framework.budget.funder_rebuild import RebuildPending
-    from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
-    from framework.workers import funder_recovery_worker as worker
+    from agentflow_core.budget import funder_retirement as retirement
+    from agentflow_core.budget.funder_delivery import fence_from_row
+    from agentflow_core.budget.funder_rebuild import RebuildPending
+    from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
+    from agentflow_core.workers import funder_recovery_worker as worker
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
@@ -305,10 +305,10 @@ async def test_full_cache_recovers_at_fixed_capacity_and_repeated_rebuilds_plate
 
 @pytest.mark.parametrize("closure", ["lost", "wrong-token", "unknown-run", "wrong-generation", "unexpired"])
 async def test_closed_reclamation_requires_absent_or_matching_expired_redis_state(monkeypatch, closure):
-    from framework.budget.funder_delivery import fence_from_row
-    from framework.budget.funder_rebuild import RebuildPending
-    from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
-    from framework.budget.funder_retirement import retire_due_funder_generations
+    from agentflow_core.budget.funder_delivery import fence_from_row
+    from agentflow_core.budget.funder_rebuild import RebuildPending
+    from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR, reconcile_due_funders
+    from agentflow_core.budget.funder_retirement import retire_due_funder_generations
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
@@ -348,7 +348,7 @@ async def test_closed_reclamation_requires_absent_or_matching_expired_redis_stat
 
 
 async def test_outcome_committing_after_rebuild_cutoff_delivers_to_new_generation(monkeypatch):
-    from framework.budget import funder_rebuild as rebuild
+    from agentflow_core.budget import funder_rebuild as rebuild
 
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)
@@ -370,7 +370,7 @@ async def test_outcome_committing_after_rebuild_cutoff_delivers_to_new_generatio
 
 
 async def test_lost_rebuild_page_reply_replays_without_duplication(monkeypatch):
-    from framework.budget import funder_rebuild as rebuild
+    from agentflow_core.budget import funder_rebuild as rebuild
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)
@@ -395,7 +395,7 @@ async def test_lost_rebuild_page_reply_replays_without_duplication(monkeypatch):
 
 
 async def test_recovery_rejects_wrong_tenant_before_io(monkeypatch):
-    from framework.budget.funder_delivery import recover_funder_reservations
+    from agentflow_core.budget.funder_delivery import recover_funder_reservations
 
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
         with pytest.raises(ValueError, match="active tenant"):
@@ -405,7 +405,7 @@ async def test_recovery_rejects_wrong_tenant_before_io(monkeypatch):
 
 
 async def test_unprivileged_session_cannot_rebuild(monkeypatch):
-    from framework.budget.recovery_role import require_recovery_role
+    from agentflow_core.budget.recovery_role import require_recovery_role
 
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, _), sessions() as session:
         # The disposable test login is a superuser; use a built-in read-only
@@ -419,7 +419,7 @@ async def test_unprivileged_session_cannot_rebuild(monkeypatch):
 
 
 async def test_expired_operator_cannot_block_active_state(monkeypatch):
-    from framework.budget.funder_rebuild import _BEGIN, _run_script
+    from agentflow_core.budget.funder_rebuild import _BEGIN, _run_script
 
     async with recovery_stack(monkeypatch) as (_, _, _, fence, authority):
         before = await authority.read(fence)
@@ -481,14 +481,14 @@ async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknow
 async def recovery_stack(
     monkeypatch, *, user_cap=None, opening_amounts=(), period_start=None, retirement_certificates=True
 ):
-    monkeypatch.setattr("config.settings.settings.ENVIRONMENT", "test")
+    monkeypatch.setattr("agentflow_core.config.settings.settings.ENVIRONMENT", "test")
     async with isolated_attempts(monkeypatch, pool_size=2, retirement_certificates=retirement_certificates) as (
         sessions,
         database,
     ):
-        from framework.budget.policy import BudgetPolicyDocument
-        from framework.budget.policy_store import ensure_budget_policy_in_session
-        from framework.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, UserBudgetConfig
+        from agentflow_core.budget.policy import BudgetPolicyDocument
+        from agentflow_core.budget.policy_store import ensure_budget_policy_in_session
+        from agentflow_core.database.migration_models import BudgetPolicyActive, BudgetPolicyVersion, UserBudgetConfig
 
         async with database.begin() as connection:
             for table in (BudgetPolicyVersion.__table__, BudgetPolicyActive.__table__, UserBudgetConfig.__table__):
@@ -526,7 +526,7 @@ async def recovery_stack(
                 fence = await enroll_funder(
                     sessions, authority, fence, context=context, actor="qa", reason="disposable fixture"
                 )
-                from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
+                from agentflow_core.budget.user_reconciliation import reconcile_runs, reconcile_users
 
                 await reconcile_users(
                     sessions,
@@ -539,8 +539,8 @@ async def recovery_stack(
                 yield sessions, database, context, fence, authority
             finally:
                 keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
-                from framework.budget.run_budget import RunCounter
-                from framework.budget.user_redis import UserCounter
+                from agentflow_core.budget.run_budget import RunCounter
+                from agentflow_core.budget.user_redis import UserCounter
 
                 prefix = UserCounter(fence.shard, fence.period_start, "baseline").prefix
                 keys += [key async for key in authority.redis.scan_iter(match=prefix + ":*")]
@@ -558,7 +558,7 @@ async def enroll(sessions, authority, fence, context):
         )
         await session.commit()
     await authority.reserve(fence, uuid.UUID(attempt.attempt_id), digest, Decimal("1"))
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
+    from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
 
     await UserRedisCounter(authority.redis).reserve(
         UserCounter(fence.shard, fence.period_start, "qa"),
@@ -609,10 +609,10 @@ async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(mo
     from tests.integration.test_durable_attempt_evidence import defer_usage_projection
 
     defer_usage_projection(monkeypatch)
-    from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
-    from framework.budget.funder_rebuild import RebuildPending
-    from framework.budget.funder_retirement import retire_funder_generation
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
+    from agentflow_core.budget.funder_rebuild import RebuildPending
+    from agentflow_core.budget.funder_retirement import retire_funder_generation
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import insert_llm_usage_event_in_session
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -660,7 +660,7 @@ async def test_signed_corrections_remain_ordered_absolute_and_survive_rebuild(mo
 
 
 async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monkeypatch):
-    from framework.budget import funder_delivery as delivery
+    from agentflow_core.budget import funder_delivery as delivery
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         # Use the eligibility clock, not a zero-grace race between host and DB.
@@ -689,7 +689,7 @@ async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monke
 
 
 async def test_known_no_spend_transition_and_delivery_intent_roll_back_together(monkeypatch):
-    from framework.budget.attempt_evidence import transition_attempt_in_session
+    from agentflow_core.budget.attempt_evidence import transition_attempt_in_session
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await enroll(sessions, authority, fence, context)

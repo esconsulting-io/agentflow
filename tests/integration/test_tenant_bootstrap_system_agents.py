@@ -21,14 +21,14 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from agents import register_agent_implementations
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
-from framework.database.catalog_locks import acquire_locks, agent_lock_key
-from framework.database.connection import get_database
-from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS, AgentConfig
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapError, bootstrap_tenant
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS, AgentConfig
 
 pytestmark = [
     pytest.mark.integration,
@@ -222,7 +222,7 @@ async def test_incompatible_code_model_preserves_saved_reasoning_and_blocks_all_
     monkeypatch, register_model_specs
 ):
     """A code deployment cannot erase saved reasoning or partially converge earlier system agents."""
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.llm.model_registry import ModelSpec
 
     nonthinking_model = "bedrock/anthropic.claude-nonthinking-fixture-v1:0"
     register_model_specs(

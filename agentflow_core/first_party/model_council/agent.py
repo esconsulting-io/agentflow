@@ -13,9 +13,9 @@ the contribution descriptor; knowledge-base search tools arrive through KB-capab
 convergence only when a knowledge base is assigned to it.
 """
 
-from framework.agents.sub_agent import SubAgent
-from framework.decorators import sub_agent
-from framework.prompts.block_registry import static_block
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.decorators import sub_agent
+from agentflow_core.prompts.block_registry import static_block
 
 MODEL_COUNCIL_AGENT_NAME = "ModelCouncilAgent"
 

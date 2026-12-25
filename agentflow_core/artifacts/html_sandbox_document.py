@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
+from agentflow_core.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
 
 _FRAME_STYLE = "html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}"
 _SCRIPT_RELAY = """<script>

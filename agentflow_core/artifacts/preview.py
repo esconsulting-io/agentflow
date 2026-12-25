@@ -21,8 +21,8 @@ from typing import Any
 
 from bs4 import BeautifulSoup, Comment
 
-from framework.artifacts.custom_renderer import is_generated_custom_artifact_type
-from framework.artifacts.summarizers import get_summarizer, is_registered
+from agentflow_core.artifacts.custom_renderer import is_generated_custom_artifact_type
+from agentflow_core.artifacts.summarizers import get_summarizer, is_registered
 
 _MAX_OUTLINE_HEADINGS = 12
 

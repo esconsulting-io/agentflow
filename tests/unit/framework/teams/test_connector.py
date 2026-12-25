@@ -5,8 +5,8 @@ from uuid import uuid4
 
 import httpx
 
-from framework.database.migration_models import TeamsBot
-from framework.teams.client import TeamsConnector
+from agentflow_core.database.migration_models import TeamsBot
+from agentflow_core.teams.client import TeamsConnector
 
 
 async def test_member_lookup_uses_token_from_registered_tenant(monkeypatch):
@@ -32,9 +32,9 @@ async def test_member_lookup_uses_token_from_registered_tenant(monkeypatch):
         return client_class(transport=httpx.MockTransport(respond), **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr("framework.teams.client.create_http_client", create_client)
+        patch.setattr("agentflow_core.teams.client.create_http_client", create_client)
         patch.setattr(
-            "framework.teams.client.get_encryption_service",
+            "agentflow_core.teams.client.get_encryption_service",
             Mock(
                 return_value=Mock(
                     decrypt=Mock(return_value="test-secret"),

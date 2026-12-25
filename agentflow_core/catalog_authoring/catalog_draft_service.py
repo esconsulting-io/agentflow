@@ -6,27 +6,27 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import ToolGrantChanges
-from framework.artifacts.artifact_review_markers import review_marker_id
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog.agent_catalog_access import require_configurable_agents
-from framework.catalog_authoring.resource_assignments import ResourceAssignments
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database.agent_assignment_store import lock_active_agents_in_session
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.agent_tool_requirements import ToolGrantChanges
+from agentflow_core.artifacts.artifact_review_markers import review_marker_id
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog.agent_catalog_access import require_configurable_agents
+from agentflow_core.catalog_authoring.resource_assignments import ResourceAssignments
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database.agent_assignment_store import lock_active_agents_in_session
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     Conversation,
     ConversationMarker,
     SkillModel,
     ToolModel,
 )
-from framework.domain_errors import CatalogDraftError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 
 class CatalogDraftAlreadyFinalized(Exception):  # noqa: N818 - a control-flow signal, not an error

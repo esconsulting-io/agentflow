@@ -38,7 +38,7 @@ Bounds: two live workers, one existing user grant, one lease expiry, one success
 
 Last synchronized product commit: `42391e1048bcb2132f204a54a62eb78161e5bdd0`. Rechecked on 2026-11-26 against current integration: 37 OAuth behavioral checks, both model variants with the released checker, and both production mutations.
 
-- `framework/mcp/token_refresh.py::_perform_refresh` owns the PostgreSQL advisory lock keyed by server, scope, and user before the credential re-read.
+- `agentflow_core/mcp/token_refresh.py::_perform_refresh` owns the PostgreSQL advisory lock keyed by server, scope, and user before the credential re-read.
 - `_refresh_session` commits owned transactions, including definitive reauthorization status, and leaves caller-owned transaction completion to the caller.
 - `_refresh_credential_after_lock` re-reads, exchanges, and persists through the locked session.
 - `McpService.update_credential` and `set_oauth_grant_needs_reauth` retain their reconnect-grant fences.

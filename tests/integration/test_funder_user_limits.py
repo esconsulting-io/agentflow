@@ -11,13 +11,13 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.user_reconciliation import reconcile_users
-from framework.budget.user_redis import UserReservationDenied
-from framework.database.migration_models import UserBudgetConfig
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.user_reconciliation import reconcile_users
+from agentflow_core.budget.user_redis import UserReservationDenied
+from agentflow_core.database.migration_models import UserBudgetConfig
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_enrollment import enrollment_stack, historical_event
 from tests.integration.test_funder_recovery import recovery_stack
@@ -55,8 +55,8 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
                     {"key": uuid.uuid4().hex, "event": event_id, "amount": Decimal(amount)},
                 )
             await session.commit()
-        from framework.budget.funder_delivery import fence_from_row
-        from framework.budget.funder_reconciliation import reconcile_due_funders
+        from agentflow_core.budget.funder_delivery import fence_from_row
+        from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
 
         assert await reconcile_due_funders(sessions, authority) == {"recovered": 1}
         async with sessions() as session:
@@ -73,10 +73,10 @@ async def test_user_admission_counts_multiple_adjustments_once_and_excludes_othe
 
 
 async def test_accepted_opening_attempt_preserves_user_cap_and_late_receipt(monkeypatch):
-    from framework.budget.funder_delivery import fence_from_row
-    from framework.budget.funder_reconciliation import reconcile_due_funders
-    from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.budget.funder_delivery import fence_from_row
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
+    from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import record
 
     async with enrollment_stack(monkeypatch, user_cap=Decimal("1"), legacy_cutoff=False, opening_ledger=False) as (
@@ -213,7 +213,7 @@ async def test_settled_attempt_is_not_counted_again_as_ledger_spend(monkeypatch)
 
 
 async def test_rebuild_does_not_restore_user_headroom_held_by_an_unresolved_attempt(monkeypatch):
-    from framework.budget.funder_rebuild import rebuild_funder
+    from agentflow_core.budget.funder_rebuild import rebuild_funder
     from tests.integration.test_funder_recovery import expire_operator_lease
 
     async with recovery_stack(monkeypatch, user_cap=Decimal("1")) as (sessions, _, context, fence, authority):
@@ -301,8 +301,8 @@ async def test_user_cap_lowered_during_workspace_reserve_blocks_dispatch(monkeyp
 
 @pytest.mark.parametrize("provider", ["slack", "teams"])
 async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_disabled(monkeypatch, provider):
-    from framework.slack.identity import slack_bot_identity
-    from framework.teams.identity import teams_bot_identity
+    from agentflow_core.slack.identity import slack_bot_identity
+    from agentflow_core.teams.identity import teams_bot_identity
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -352,8 +352,8 @@ async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_di
 
 @pytest.mark.parametrize("cap_source", ["override", "policy"])
 async def test_paused_zero_user_cap_denies_before_dispatch_without_holds(monkeypatch, cap_source):
-    from framework.budget.active_policy import get_active_budget_policy_in_session
-    from framework.budget.user_admission import user_caps_in_session
+    from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+    from agentflow_core.budget.user_admission import user_caps_in_session
 
     stack = (
         enrollment_stack(monkeypatch, user_cap=Decimal(0))

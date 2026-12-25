@@ -12,22 +12,22 @@ import asyncio
 from typing import Any
 import uuid
 
-from config.settings import (
+from agentflow_core.agent_catalog.shared_registry import get_agent_registry
+from agentflow_core.config.settings import (
     MCP_TOOL_PROJECTION_REFRESH_BATCH_SIZE,
     MCP_TOOL_PROJECTION_REFRESH_CONCURRENCY,
     MCP_TOOL_PROJECTION_TTL_SECONDS,
 )
-from framework.agent_catalog.shared_registry import get_agent_registry
-from framework.database.connection import tenant_context
-from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.mcp.credentials import headers_for_credential
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.tools.registry import tool_registry
-from framework.utils.redis_pool import get_shared_redis, redis_key_segment
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.integrations.mcp_projection_refresh import refresh_projection_candidates
+from agentflow_core.mcp.credentials import headers_for_credential
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.redis_pool import get_shared_redis, redis_key_segment
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 

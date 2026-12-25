@@ -9,7 +9,7 @@ import pytest
 
 @pytest.mark.protected_behavior("security-0451")
 def test_agent_lab_trace_phase_retention_is_independent_from_snapshot_retention(monkeypatch):
-    import config.settings as settings_module
+    import agentflow_core.config.settings as settings_module
 
     # ``importlib.reload`` re-executes the module in place, rebinding every
     # attribute — including the ``settings`` Settings instance — to NEW objects.

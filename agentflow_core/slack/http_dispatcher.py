@@ -11,29 +11,29 @@ import uuid
 from slack_sdk.web.async_client import AsyncWebClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
-from framework.database.connection import get_current_tenant, tenant_context, validate_tenant_name
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import enqueue_outbox, register_outbox_handler
-from framework.security.redaction import redact_value
-from framework.slack import turn_job
-from framework.slack.actions import SlackMessageAction, normalize_registered_action
-from framework.slack.commands import SlackCommand
-from framework.slack.events import SlackTurn, normalize_slack_event
-from framework.slack.http_events import (
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_current_tenant, tenant_context, validate_tenant_name
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import enqueue_outbox, register_outbox_handler
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.slack import turn_job
+from agentflow_core.slack.actions import SlackMessageAction, normalize_registered_action
+from agentflow_core.slack.commands import SlackCommand
+from agentflow_core.slack.events import SlackTurn, normalize_slack_event
+from agentflow_core.slack.http_events import (
     event_callback_team_id,
     event_callback_type,
     interactivity_team_id,
 )
-from framework.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
-from framework.slack.slack_integration_service import (
+from agentflow_core.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
+from agentflow_core.slack.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackIntegrationService,
     get_slack_integration_service,
 )
-from framework.slack.tenant_config import configured_slack_tenants
-from framework.slack.turn_job import SlackTurnJob
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.slack.tenant_config import configured_slack_tenants
+from agentflow_core.slack.turn_job import SlackTurnJob
+from agentflow_core.utils.startup_slot import StartupSlot
 
 logger = get_logger()
 

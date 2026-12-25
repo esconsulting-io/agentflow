@@ -6,22 +6,22 @@ import sys
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import settings as config_settings
-from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred, TenantBootstrapError
-from framework.content_sources.registry import extension_registry
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.extensions.contributions import extension_contribution_registry
-from framework.plugins.registry import plugin_registry
-from framework.tools.registry import tool_registry
-from scripts import sync_system_catalog
+from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred, TenantBootstrapError
+from agentflow_core.config import settings as config_settings
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.scripts import sync_system_catalog
+from agentflow_core.tools.registry import tool_registry
 
 
 def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A maintenance process must converge extension contributions as well as core."""
     (tmp_path / "catalog_probe.py").write_text(
-        "from framework.extensions.contracts import AgentFlowExtension\n"
-        "from framework.tools.registry import tool_registry\n"
-        "from framework.tools.tool import Tool\n"
+        "from agentflow_core.extensions.contracts import AgentFlowExtension\n"
+        "from agentflow_core.tools.registry import tool_registry\n"
+        "from agentflow_core.tools.tool import Tool\n"
         "def register():\n"
         "    tool_registry.register_tool(Tool(name='catalog_probe', description='Probe', func=lambda: None))\n"
         "extension = AgentFlowExtension(id='catalog-probe', version='1.0.0', register=register)\n"
@@ -81,8 +81,8 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
         observed["received_expected_db"] = "yes" if received_db is db else "no"
         return BootstrapResult()
 
-    monkeypatch.setattr("framework.database.connection.get_database", get_database)
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_tenant)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", get_database)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_tenant)
 
     result = await sync_system_catalog._sync_system_catalog("postgresql://user:pass@localhost/ignored")
 

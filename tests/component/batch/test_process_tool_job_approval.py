@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.models.executable import Event, EventType
-from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.workers.background_execution import _sync_background_interaction_marker, process_tool_job
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.workers.background_execution import _sync_background_interaction_marker, process_tool_job
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 
@@ -20,14 +20,17 @@ def mocked_worker_persistence():
     returns at once as if the work finished first.
     """
     with (
-        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
-        patch("framework.batch.processor.monitor_job_lease", new=AsyncMock(return_value=None)),
         patch(
-            "framework.workers.background_execution.ConversationService.get_marker", new=AsyncMock(return_value=None)
+            "agentflow_core.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()
         ),
-        patch("framework.workers.background_execution.ConversationService.create_marker", new=AsyncMock()),
-        patch("framework.workers.background_execution.ConversationService.update_marker", new=AsyncMock()),
-        patch("framework.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.monitor_job_lease", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.workers.background_execution.ConversationService.get_marker",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("agentflow_core.workers.background_execution.ConversationService.create_marker", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.ConversationService.update_marker", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()),
     ):
         yield
 
@@ -68,21 +71,21 @@ async def test_process_tool_job_persists_approval_and_completion_segments(mocked
 
     with (
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()),
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()),
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()),
-        patch("framework.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch(
-            "framework.workers.background_execution.ExecutionService.record_interaction_event", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ExecutionService.record_interaction_event", new=AsyncMock()
         ) as record_event,
         patch(
-            "framework.conversation_part_store.reserve_conversation_part_seq_block",
+            "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(side_effect=_reserve_conversation_part_seq_block),
         ),
-        patch("framework.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
+        patch("agentflow_core.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
     ):
         await process_tool_job(
             job_id="tool_t1",
@@ -114,22 +117,22 @@ async def test_process_tool_job_continues_when_interaction_projection_fails(mock
 
     with (
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()),
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
         patch(
-            "framework.workers.background_execution.ExecutionService.record_interaction_event",
+            "agentflow_core.workers.background_execution.ExecutionService.record_interaction_event",
             new=AsyncMock(side_effect=Exception("projection unavailable")),
         ),
         patch(
-            "framework.conversation_part_store.reserve_conversation_part_seq_block",
+            "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
-        patch("framework.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
+        patch("agentflow_core.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
     ):
         await process_tool_job(
             job_id="tool_t1",
@@ -155,22 +158,23 @@ async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fai
 
     with (
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()) as save_results,
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock()),
-        patch("framework.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
-        patch("framework.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
-        patch("framework.workers.background_execution.ExecutionService.record_interaction_event", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.workers.background_execution.ExecutionService.complete_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.ExecutionService.record_interaction_event", new=AsyncMock()),
         patch(
-            "framework.conversation_part_store.reserve_conversation_part_seq_block",
+            "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
             new=AsyncMock(return_value=10),
         ),
         patch(
-            "framework.workers.background_execution.get_database", new=AsyncMock(side_effect=ConnectionError("db down"))
+            "agentflow_core.workers.background_execution.get_database",
+            new=AsyncMock(side_effect=ConnectionError("db down")),
         ),
-        patch("framework.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
+        patch("agentflow_core.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize_job,
     ):
         await process_tool_job(
             job_id="tool_t1",
@@ -202,16 +206,17 @@ async def test_background_sub_agent_question_required_creates_needs_reply_marker
 
     with (
         patch(
-            "framework.workers.background_execution.ConversationService.get_marker", new=AsyncMock(return_value=None)
+            "agentflow_core.workers.background_execution.ConversationService.get_marker",
+            new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
         ) as create_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
         ) as update_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
         ) as resolve_marker,
     ):
         await _sync_background_interaction_marker(
@@ -243,15 +248,17 @@ async def test_background_sub_agent_approval_terminal_event_resolves_marker():
     )
 
     with (
-        patch("framework.workers.background_execution.ConversationService.get_marker", new=AsyncMock()) as get_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.get_marker", new=AsyncMock()
+        ) as get_marker,
+        patch(
+            "agentflow_core.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
         ) as create_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
         ) as update_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
         ) as resolve_marker,
     ):
         await _sync_background_interaction_marker(
@@ -281,7 +288,7 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
 
     with (
         patch(
-            "framework.workers.background_execution.ConversationService.get_marker",
+            "agentflow_core.workers.background_execution.ConversationService.get_marker",
             new=AsyncMock(
                 return_value=SimpleNamespace(
                     state="resolved",
@@ -291,13 +298,13 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
             ),
         ),
         patch(
-            "framework.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.create_marker", new=AsyncMock()
         ) as create_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.update_marker", new=AsyncMock()
         ) as update_marker,
         patch(
-            "framework.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
+            "agentflow_core.workers.background_execution.ConversationService.resolve_marker", new=AsyncMock()
         ) as resolve_marker,
     ):
         await _sync_background_interaction_marker(
@@ -317,9 +324,9 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
 
 
 async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(mocked_worker_persistence):
-    from framework.extensions import register_tool_runtime_policy
-    from framework.extensions.contributions import extension_contribution_registry
-    from framework.tools.tool import Tool
+    from agentflow_core.extensions import register_tool_runtime_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
+    from agentflow_core.tools.tool import Tool
 
     calls = []
 
@@ -334,11 +341,11 @@ async def test_queued_tool_is_rejected_by_policy_registered_after_tool_creation(
         register_tool_runtime_policy("test.worker", disabled_tools={tool.name})
         with (
             patch(
-                "framework.workers.background_execution.mark_processing",
+                "agentflow_core.workers.background_execution.mark_processing",
                 new=AsyncMock(side_effect=make_batch_job_ownership),
             ),
-            patch("framework.workers.background_execution.save_results", new=AsyncMock()),
-            patch("framework.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize,
+            patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()),
+            patch("agentflow_core.workers.background_execution.finalize_background_job", new=AsyncMock()) as finalize,
         ):
             await process_tool_job(
                 job_id="queued-policy-job",

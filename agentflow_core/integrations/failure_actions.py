@@ -7,18 +7,18 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.integrations.action_requests import offer_integrations
-from framework.integrations.attention import record_unattended_integration_attention
-from framework.integrations.failure_ledger import record_integration_failure
-from framework.mcp.credentials import McpCredentialError
-from framework.mcp.errors import McpClientError
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.directory import get_integration_directory
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.integrations.action_requests import offer_integrations
+from agentflow_core.integrations.attention import record_unattended_integration_attention
+from agentflow_core.integrations.failure_ledger import record_integration_failure
+from agentflow_core.mcp.credentials import McpCredentialError
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.directory import get_integration_directory
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 _AUTH_ERRORS = frozenset(

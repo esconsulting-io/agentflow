@@ -4,8 +4,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import tools
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import tools
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.process_settings import configure_process_settings

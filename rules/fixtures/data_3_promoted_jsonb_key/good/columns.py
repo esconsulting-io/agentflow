@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-from framework.database.migration_models import Attachment, BatchJob, ConversationRun
+from agentflow_core.database.migration_models import Attachment, BatchJob, ConversationRun
 
 PENDING = sa.text("SELECT id FROM batch_jobs WHERE operation = 'kb_ingest' AND metadata->>'tenant_id' = :t")
 LOCKED = "UPDATE tools SET name=:name WHERE revision = :v"

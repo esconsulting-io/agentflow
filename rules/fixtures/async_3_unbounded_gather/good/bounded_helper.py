@@ -1,4 +1,4 @@
-# path: framework/services/example_bounded_helper.py
+# path: agentflow_core/services/example_bounded_helper.py
 import asyncio
 
 _GATE = asyncio.Semaphore(4)

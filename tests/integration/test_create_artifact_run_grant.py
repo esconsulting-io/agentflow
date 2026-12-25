@@ -11,21 +11,21 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
-from framework.agents.goal_follow_up_context import load_goal_follow_up_context
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.artifacts.artifact_service import ArtifactService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, set_current_tenant
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.models import GoalCreate
-from framework.model_requests.response_formats import strict_json_schema
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bundled.agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.models import GoalCreate
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, provision_tenant, root_answers, system_agents
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_agent_definition_history import history_api  # noqa: F401
@@ -300,7 +300,7 @@ async def test_saved_xml_report_flows_into_docx_without_duplicate_creation(
             "content_type": kwargs["content_type"],
         }
 
-    monkeypatch.setattr("framework.attachments.artifact_export.ingest_bytes", capture)
+    monkeypatch.setattr("agentflow_core.attachments.artifact_export.ingest_bytes", capture)
 
     xml = "<report><title>Renewals</title><content>Three accounts renew.</content></report>"
     call = SimpleNamespace(

@@ -4,11 +4,11 @@ from html import escape
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from framework.evals.reference import eval_environment_now
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import extract_personalization
-from framework.plugins.request_profiles import RequestUserProfile, request_user_profile_provider_registry
+from agentflow_core.evals.reference import eval_environment_now
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import extract_personalization
+from agentflow_core.plugins.request_profiles import RequestUserProfile, request_user_profile_provider_registry
 
 logger = get_logger()
 

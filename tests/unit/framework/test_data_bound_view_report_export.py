@@ -8,11 +8,11 @@ from docx import Document
 from docx.oxml.ns import qn
 from PIL import Image
 
-from framework.artifacts.report_charts import validate_report_charts
-from framework.artifacts.report_markdown import render_markdown_to_html
-from framework.attachments.docx_export import render_report_docx
-from framework.attachments.pdf_export import prepare_report_pdf, render_report_pdf
-from framework.utils import pdf_pages
+from agentflow_core.artifacts.report_charts import validate_report_charts
+from agentflow_core.artifacts.report_markdown import render_markdown_to_html
+from agentflow_core.attachments.docx_export import render_report_docx
+from agentflow_core.attachments.pdf_export import prepare_report_pdf, render_report_pdf
+from agentflow_core.utils import pdf_pages
 
 
 def _chart_png(width: int, height: int) -> bytes:

@@ -6,25 +6,25 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.evals.attempt import verified_metadata_egress_scope
-from framework.evals.context import (
+from agentflow_core.evals.attempt import verified_metadata_egress_scope
+from agentflow_core.evals.context import (
     EvalEnvironmentAttemptBinding,
     eval_attempt_binding_scope,
     eval_environment_prompt_catalog_scope,
     eval_environment_scope,
     guard_business_egress,
 )
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import (
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
     EvalEnvironmentContribution,
     EvalEnvironmentError,
 )
-from framework.exceptions import ToolError
-from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations import availability, shared_grants
-from framework.integrations.shared_provider import (
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.integrations import availability, shared_grants
+from agentflow_core.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
     SharedIntegrationGrantRequirement,

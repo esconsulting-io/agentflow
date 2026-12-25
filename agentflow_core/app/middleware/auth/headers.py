@@ -7,14 +7,14 @@ from typing import Any
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from app.scope_headers import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.scope_headers import (
     IncompleteSelectedScopeHeaders,
     InvalidSelectedScopeHeaders,
     selected_scope_ref_from_headers,
 )
-from framework.error_codes import ErrorCode
-from framework.utils.validation import is_exact_str
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.utils.validation import is_exact_str
 
 
 @dataclass(frozen=True)

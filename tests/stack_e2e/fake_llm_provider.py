@@ -270,7 +270,7 @@ async def embeddings(request: Request) -> Response:
 
 
 # --------------------------------------------------------------------------- provider model discovery
-CATALOG = Path(__file__).resolve().parents[2] / "framework" / "llm" / "catalog" / "models.json"
+CATALOG = Path(__file__).resolve().parents[2] / "agentflow_core" / "llm" / "catalog" / "models.json"
 LISTED_MODELS = sorted(
     {
         model_id.split("/", 1)[1]

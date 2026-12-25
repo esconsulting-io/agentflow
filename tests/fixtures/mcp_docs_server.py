@@ -18,7 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 import mcp_types as mcp_types
 import pytest
 
-from framework.mcp import client as mcp_client_module
+from agentflow_core.mcp import client as mcp_client_module
 from tests.fixtures.mcp_wire import RecordingTransport, route_mcp_client_to
 
 MEMORY_DOC = "# Memory\n\nNotion pages can store durable notes."

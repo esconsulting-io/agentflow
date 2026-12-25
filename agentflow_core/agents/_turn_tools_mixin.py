@@ -6,11 +6,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.tool_context import get_runtime_resources, get_user_id, set_runtime_resources, set_tools
-from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.tool_access import validate_retrieval_tool_access
-from framework.tool_catalog import MCP_RESOURCE_TOOL_NAMES
-from framework.tools.mcp_runtime import McpTool
+from agentflow_core.context.tool_context import get_runtime_resources, get_user_id, set_runtime_resources, set_tools
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.knowledge.tool_access import validate_retrieval_tool_access
+from agentflow_core.tool_catalog import MCP_RESOURCE_TOOL_NAMES
+from agentflow_core.tools.mcp_runtime import McpTool
 
 
 @dataclass(frozen=True, slots=True)

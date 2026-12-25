@@ -1,7 +1,7 @@
 import pytest
 
-from framework.tenant_models import model_settings
-from framework.tenant_models.model_settings import resolve_effective_platform_bedrock_region
+from agentflow_core.tenant_models import model_settings
+from agentflow_core.tenant_models.model_settings import resolve_effective_platform_bedrock_region
 
 
 @pytest.fixture(autouse=True)

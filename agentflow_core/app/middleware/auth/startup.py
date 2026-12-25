@@ -8,11 +8,11 @@ per issuer a deprecated trust list shares with another verifier.
 
 from __future__ import annotations
 
-from app.middleware.auth.static_keys import validate_static_keys
-from config.auth_settings import deprecated_auth_settings_in_use
-from config.settings import AUTH_CLAIM_NAMES, AUTH_ISSUER_OVERLAP_WARNINGS, settings
-from framework.database.connection import validate_tenant_name
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.app.middleware.auth.static_keys import validate_static_keys
+from agentflow_core.config.auth_settings import deprecated_auth_settings_in_use
+from agentflow_core.config.settings import AUTH_CLAIM_NAMES, AUTH_ISSUER_OVERLAP_WARNINGS, settings
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -10,27 +10,27 @@ import copy
 from pydantic import BaseModel
 import pytest
 
-from framework import tool
-from framework.agents.agent import Agent
-from framework.approval_config import ApprovalConfig
-from framework.base_client import depends_on_client
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
-from framework.execution.executable import Executable
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT, ExecutionType
-from framework.integrations.dependency_metadata import (
+from agentflow_core import tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.base_client import depends_on_client
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT, ExecutionType
+from agentflow_core.integrations.dependency_metadata import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
-from framework.models.executable import EventType, ExecutionContext
-from framework.runtime_resources.dependencies import resource_dependencies
-from framework.tool_catalog import registered_tools, tool_resource_declarations
-from framework.tools.approval_manager import ApprovalManager
-from framework.tools.registry import GlobalToolRegistry, tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.tools.tool_manager import ToolManager
+from agentflow_core.models.executable import EventType, ExecutionContext
+from agentflow_core.runtime_resources.dependencies import resource_dependencies
+from agentflow_core.tool_catalog import registered_tools, tool_resource_declarations
+from agentflow_core.tools.approval_manager import ApprovalManager
+from agentflow_core.tools.registry import GlobalToolRegistry, tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
 from tests.utils.agent_dispatch import execute_agent_tool
 
@@ -254,7 +254,7 @@ class TestToolDecorator:
         assert client_dependency_inner_tool.get().client_dependencies == ("youtube",)
 
     def test_always_cache_hint_applies_when_cache_registration_happens_first(self, isolated_service_registry):  # noqa: ARG002
-        from framework.tools import result_summarizers
+        from agentflow_core.tools import result_summarizers
 
         tool_name = "cached_hint_order_fixture"
         try:
@@ -275,7 +275,7 @@ class TestToolDecorator:
             _remove_registered_tool(tool_name)
 
     def test_always_cache_hint_applies_when_cache_registration_happens_last(self, isolated_service_registry):  # noqa: ARG002
-        from framework.tools import result_summarizers
+        from agentflow_core.tools import result_summarizers
 
         tool_name = "cached_hint_late_registration_fixture"
         try:
@@ -645,7 +645,7 @@ class TestGlobalToolRegistry:
 
     @pytest.mark.asyncio
     async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
-        from framework.database.connection import set_current_tenant
+        from agentflow_core.database.connection import set_current_tenant
         from tests.fixtures.principals import set_full_context_fixture
 
         set_full_context_fixture(None, "tenant-a", "user-approval")
@@ -661,7 +661,7 @@ class TestGlobalToolRegistry:
             await handle_timeout(request_id, 0, escalate_on_timeout)
 
         monkeypatch.setattr(manager, "_handle_request_timeout", handle_timeout_immediately)
-        monkeypatch.setattr("framework.tools.executable_approval.get_approval_manager", lambda: manager)
+        monkeypatch.setattr("agentflow_core.tools.executable_approval.get_approval_manager", lambda: manager)
         instance = Tool(
             name="approval_search",
             description="Search with approval",
@@ -764,7 +764,7 @@ class TestGlobalToolRegistry:
 
     def test_argument_validation_failure_is_a_warning_and_a_metric(self, monkeypatch):
         """CQ-119: the model retries bad arguments, so they are counted and logged at WARNING, never ERROR."""
-        import framework.tools.tool as tool_module
+        import agentflow_core.tools.tool as tool_module
 
         def schema_tool(query: str) -> str:
             return query

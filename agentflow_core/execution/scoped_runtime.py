@@ -13,24 +13,24 @@ from dataclasses import dataclass
 from typing import Any, TypeGuard
 import uuid
 
-from framework.agent_catalog.access import agent_is_accessible
-from framework.content_sources.registry import extension_registry
-from framework.context import tool_context
-from framework.database.connection import get_current_tenant
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.context import tool_context
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     combine_runtime_model_policy_overlays,
 )
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.memory_policy import MemoryPolicy
-from framework.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contributed_resources import contributed_resources
-from framework.plugins.registry import is_builtin_provider
-from framework.utils.json_merge import merge_json_objects
-from framework.utils.validation import exact_str_or_none
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.settings_patch import SETTINGS_SECTION_MODELS, SettingsPatch
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.plugins.registry import is_builtin_provider
+from agentflow_core.utils.json_merge import merge_json_objects
+from agentflow_core.utils.validation import exact_str_or_none
 
 logger = get_logger()
 

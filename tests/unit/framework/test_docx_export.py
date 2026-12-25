@@ -7,8 +7,8 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Inches
 import pytest
 
-from framework.attachments import markdown_render
-from framework.attachments.docx_export import markdown_to_docx
+from agentflow_core.attachments import markdown_render
+from agentflow_core.attachments.docx_export import markdown_to_docx
 
 pytestmark = pytest.mark.asyncio
 
@@ -426,8 +426,8 @@ class TestMarkdownToDocxTenantThreading:
         500'd. Now the endpoint passes ``tenant=`` explicitly and the chart
         embeds end-to-end.
         """
-        from framework.context.tool_context import clear_context, get_tenant_id
-        from framework.database.connection import set_current_tenant
+        from agentflow_core.context.tool_context import clear_context, get_tenant_id
+        from agentflow_core.database.connection import set_current_tenant
 
         # Match what the web-request middleware does on a real DOCX download:
         # ``_current_tenant`` is set, ``current_tenant_id`` is not.

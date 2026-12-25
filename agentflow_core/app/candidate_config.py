@@ -15,41 +15,41 @@ from pydantic import ValidationError
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
-from app.api_errors import ApiError
-from app.candidate_setup import AddedToolEffects, added_tool_effects, resolve_candidate_setup
-from app.endpoints.eval_request_models import EvaluationRerunRequest
-from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
-from app.evaluation_tool_behavior import available_mock_tools
-from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.agent_lab.agent_lab_resource_reads import get_agent_lab_available_resource_ids
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.candidate_setup import AddedToolEffects, added_tool_effects, resolve_candidate_setup
+from agentflow_core.app.endpoints.eval_request_models import EvaluationRerunRequest
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
+from agentflow_core.app.evaluation_tool_behavior import available_mock_tools
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationQuestion,
     EvaluationQuestionSet,
     EvaluationQuestionSetItem,
 )
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.error_codes import ErrorCode
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.dispatcher import eval_environment_available_tools, eval_environment_mocked_tools
-from framework.evals.question_sets import find_packaged_question_set
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
-from framework.evals.tool_behavior import blocks_live_tool
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.llm_config import (
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.dispatcher import eval_environment_available_tools, eval_environment_mocked_tools
+from agentflow_core.evals.question_sets import find_packaged_question_set
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evals.tool_behavior import blocks_live_tool
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
     build_llm_config,
     merge_inherited_llm_config,
 )
-from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, configured_llm_reasoning
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import (
+from agentflow_core.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, configured_llm_reasoning
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.candidate_config_overrides import (
     CANDIDATE_PROMPT_LIST_FIELDS,
     SETUP_KEY,
     CandidateConfigOverrides,
@@ -60,12 +60,12 @@ from framework.models.candidate_config_overrides import (
     candidate_resource_overrides,
     recorded_setup,
 )
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.tools.tool_service import ToolService
-from framework.utils.db_session import session_scope
-from framework.utils.inline_prompt_block import InlinePromptBlock
-from framework.utils.validation import validation_error_summary
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.utils.validation import validation_error_summary
 
 
 @dataclass(frozen=True)

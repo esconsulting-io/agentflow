@@ -26,24 +26,24 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from pydantic import JsonValue
 from sqlalchemy import text as sa_text
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_current_tenant, get_database
-from framework.execution.scoped_runtime import has_runtime_scope_context
-from framework.first_party.brand import BrandUnavailableError, require_brand_capability
-from framework.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
-from framework.first_party.brand.rendering import render_brand_reference, render_brand_skill
-from framework.first_party.brand.website import suggest_brand_profile_from_url
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.settings.tenant_config_store import (
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.execution.scoped_runtime import has_runtime_scope_context
+from agentflow_core.first_party.brand import BrandUnavailableError, require_brand_capability
+from agentflow_core.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
+from agentflow_core.first_party.brand.rendering import render_brand_reference, render_brand_skill
+from agentflow_core.first_party.brand.website import suggest_brand_profile_from_url
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.settings.tenant_config_store import (
     get_brand_assets,
     get_persisted_brand_assets,
 )
-from framework.skills.defaults import SkillDefault, load_skill_defaults
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.skills.defaults import SkillDefault, load_skill_defaults
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

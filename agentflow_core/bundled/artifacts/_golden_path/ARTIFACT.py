@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import StateAction, artifact
+from agentflow_core.artifacts import StateAction, artifact
 
 
 class CustomerNoteContent(BaseModel):

@@ -15,8 +15,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.knowledge.processing_status import with_processing_status
-from framework.security.redaction import redact_text
+from agentflow_core.knowledge.processing_status import with_processing_status
+from agentflow_core.security.redaction import redact_text
 
 CREATION_JOB_CONFIG_KEY = "creation"
 

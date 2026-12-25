@@ -16,18 +16,18 @@ import uuid
 
 import pytest
 
-from framework import outbox_service
-from framework.database import outbox_contract
-from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
-from framework.usage_contracts.execution_charges import (
+from agentflow_core import outbox_service
+from agentflow_core.database import outbox_contract
+from agentflow_core.llm.billing.llm_usage_writer import LlmUsageEventConflict
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from agentflow_core.usage_contracts.execution_charges import (
     BillableLineItem,
     ExecutionCharge,
     as_estimated_ceiling,
     request_ceiling_charge,
 )
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.workers import outbox_handlers
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.workers import outbox_handlers
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:

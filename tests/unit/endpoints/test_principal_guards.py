@@ -5,8 +5,8 @@ from __future__ import annotations
 from fastapi import HTTPException
 import pytest
 
-from app.authorization import scope_or_tenant_admin
-from app.endpoints.principal_guards import (
+from agentflow_core.app.authorization import scope_or_tenant_admin
+from agentflow_core.app.endpoints.principal_guards import (
     AGENT_IDENTITY_WRITE_SCOPE,
     BRANDING_WRITE_SCOPE,
     is_dev_bypass_principal,
@@ -17,9 +17,9 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

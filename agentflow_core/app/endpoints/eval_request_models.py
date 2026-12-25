@@ -7,9 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from framework.evals.run_models import EvaluationBulkKind, EvaluationVerdict
-from framework.evals.run_requests import EvaluationJudgeCreateRequest
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.evals.run_models import EvaluationBulkKind, EvaluationVerdict
+from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest
+from agentflow_core.llm.reasoning import ReasoningConfig
 
 
 class EvaluationJudgeResponse(BaseModel):

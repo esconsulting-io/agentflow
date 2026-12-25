@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import chat_preparation as prep_mod
-from framework.database.base import ConversationMarkerData
-from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalRunData, GoalSnapshot
-from framework.prompts.runtime_block_names import (
+from agentflow_core.app.endpoints import chat_preparation as prep_mod
+from agentflow_core.database.base import ConversationMarkerData
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goals.models import GoalContinuationData, GoalCriterionData, GoalRunData, GoalSnapshot
+from agentflow_core.prompts.runtime_block_names import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
 )
-from framework.prompts.runtime_blocks import (
+from agentflow_core.prompts.runtime_blocks import (
     extract_persisted_runtime_user_context_blocks,
 )
 

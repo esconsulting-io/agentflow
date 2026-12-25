@@ -6,10 +6,10 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from framework.database.admin_audit_store import record_audit_event
-from framework.database.connection import tenant_context
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.native_provisioners import (
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.native_provisioners import (
     NativeIntegrationInstallResult,
     NativeIntegrationProvisionerRegistry,
     NativeIntegrationState,

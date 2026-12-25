@@ -35,22 +35,22 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.database.migration_models import KnowledgeBaseModel
-from framework.domain_errors import SourceGenerationConflict
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.database.migration_models import KnowledgeBaseModel
+from agentflow_core.domain_errors import SourceGenerationConflict
 
 # Import knowledge base components
-from framework.knowledge.base import (
+from agentflow_core.knowledge.base import (
     BaseKnowledgeSource,
     Document,
     SourceDocumentUnavailableError,
 )
-from framework.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.enrichment.models import EnrichmentSchema
-from framework.knowledge.index_state import publish_rebuilt_index_state
-from framework.knowledge.kb_config import (
+from agentflow_core.knowledge.chunking import ChunkingStrategy, resolve_chunking_config
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.enrichment.models import EnrichmentSchema
+from agentflow_core.knowledge.index_state import publish_rebuilt_index_state
+from agentflow_core.knowledge.kb_config import (
     REMOVED_SOURCE_TYPES,
     KnowledgeBaseSettings,
     KnowledgeBaseSourceType,
@@ -59,7 +59,7 @@ from framework.knowledge.kb_config import (
     VectorField,
     parse_stored_config,
 )
-from framework.knowledge.kb_persistence import (
+from agentflow_core.knowledge.kb_persistence import (
     ConfigPath,
     build_kb_cache_fingerprint,
     build_kb_config_dict,
@@ -68,10 +68,10 @@ from framework.knowledge.kb_persistence import (
     source_kb_metadata,
     update_knowledge_base_row,
 )
-from framework.knowledge.processing_status import with_processing_status
-from framework.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
-import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
-from framework.knowledge.source_files import (
+from agentflow_core.knowledge.processing_status import with_processing_status
+from agentflow_core.knowledge.processors.contextual_processor import ContextualChunkProcessor, ContextualConfig
+import agentflow_core.knowledge.rerankers.litellm_reranker as litellm_reranker
+from agentflow_core.knowledge.source_files import (
     SourceFileRecord,
     SourceProcessingFailure,
     SourceVersion,
@@ -79,29 +79,29 @@ from framework.knowledge.source_files import (
     fail_source_processing,
     verify_local_source_file,
 )
-from framework.knowledge.source_text import persist_source_text
-from framework.knowledge.sources.file import FileKnowledgeSource
+from agentflow_core.knowledge.source_text import persist_source_text
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
 
 # Import all source types
-from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
-from framework.knowledge_errors import IndexingError, SearchError
-from framework.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
-from framework.security.redaction import exception_log_data, redact_value
-from framework.storage.source_keys import validate_kb_source_object_key
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.file_digest import file_sha256
+from agentflow_core.knowledge.sources.website import WebsiteKnowledgeSource
+from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch, PGVectorDB
+from agentflow_core.knowledge_errors import IndexingError, SearchError
+from agentflow_core.llm.embedding_dimensions import EMBEDDING_STORAGE_DIMENSION
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model, validate_tenant_embedding_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import owner_scope_from_columns, validate_knowledge_base_owner_in_session
+from agentflow_core.security.redaction import exception_log_data, redact_value
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.file_digest import file_sha256
 
 if TYPE_CHECKING:
-    from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.knowledge.chunking import ChunkingOverrides
-from framework.knowledge.sources.image_text import file_image_text_config
-from framework.storage.s3_service import get_s3_service, get_tenant_s3_bucket_name
+    from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.knowledge.chunking import ChunkingOverrides
+from agentflow_core.knowledge.sources.image_text import file_image_text_config
+from agentflow_core.storage.s3_service import get_s3_service, get_tenant_s3_bucket_name
 
 logger = get_logger()
 

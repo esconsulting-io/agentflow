@@ -4,15 +4,15 @@ from typing import Any
 
 import pytest
 
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_effective_service import (
     ScopedConfigEffectiveService,
     compute_effective_resource_bindings,
     compute_effective_resource_decisions,
     merge_json_objects,
 )
-from framework.scoping.scoped_config_override_service import ScopedConfigOverride
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverride
 
 
 class _FakeOverrideService:

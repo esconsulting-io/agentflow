@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from framework.database.base import PromptBlockDefinition
-from framework.prompts.catalog import PromptBlockCatalogItem, build_agent_prompt_block_catalog
-from framework.prompts.db_blocks import load_db_prompt_blocks
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.prompts.catalog import PromptBlockCatalogItem, build_agent_prompt_block_catalog
+from agentflow_core.prompts.db_blocks import load_db_prompt_blocks
 
 
 async def load_agent_prompt_block_catalog(

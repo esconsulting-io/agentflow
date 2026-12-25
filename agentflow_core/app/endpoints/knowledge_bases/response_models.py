@@ -9,9 +9,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StrictFloat, StrictInt, StrictStr
 
-from app.endpoints.resource_models import CatalogResourceBase
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeRelation
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeRelation
 
 SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
 ThresholdAppliedTo = Literal["all_results", "semantic_branch", "none"]

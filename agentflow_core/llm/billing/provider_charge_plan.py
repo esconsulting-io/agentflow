@@ -9,25 +9,25 @@ from decimal import Decimal
 import itertools
 from typing import Any, Literal
 
-from framework.llm.billing.bedrock_billing_dimensions import BedrockBillingDimensionError, bedrock_pricing_model_id
-from framework.llm.billing.code_pricing import code_catalog_rate_card
-from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.llm.billing.extension_model_pricing_authority import (
+from agentflow_core.llm.billing.bedrock_billing_dimensions import BedrockBillingDimensionError, bedrock_pricing_model_id
+from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from agentflow_core.llm.billing.extension_model_pricing_authority import (
     ExtensionModelPricingNotEffectiveError,
     ExtensionModelPricingProvenanceMismatchError,
     build_extension_model_spec_rate_card,
     select_extension_model_pricing_authority,
 )
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.provider_rate_cards import (
     DYNAMIC_PROVIDER_RATE_DIMENSIONS,
     ProviderRateCard,
     ProviderRateCardPricingError,
     price_provider_rate_card,
 )
-from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
-from framework.llm.model_registry import get_canonical_model_id, get_model_provider, get_model_spec
-from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
+from agentflow_core.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
+from agentflow_core.llm.model_registry import get_canonical_model_id, get_model_provider, get_model_spec
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 
 
 @dataclass(frozen=True, slots=True)

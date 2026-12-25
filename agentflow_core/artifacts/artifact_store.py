@@ -21,12 +21,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from framework import outbox_service
-from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.artifacts.specs import normalize_artifact_state
-from framework.database import conversation_part_queries, row_mapping
-from framework.database.approval_dispatch_queries import foreground_dispatch_run_query
-from framework.database.base import (
+from agentflow_core import outbox_service
+from agentflow_core.artifacts.json_contract import canonical_json_hash, json_values_equal
+from agentflow_core.artifacts.specs import normalize_artifact_state
+from agentflow_core.database import conversation_part_queries, row_mapping
+from agentflow_core.database.approval_dispatch_queries import foreground_dispatch_run_query
+from agentflow_core.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactCatalogChangedError,
     ArtifactContentConflict,
@@ -36,12 +36,12 @@ from framework.database.base import (
     ArtifactReviewMarkerProjector,
     ConversationMarkerData,
 )
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
 )
-from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import (
+from agentflow_core.database.legacy_offset import with_legacy_offset
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     ArtifactInstance,
     BatchJob,
@@ -50,20 +50,20 @@ from framework.database.migration_models import (
     ConversationRun,
     ForegroundApprovalCheckpoint,
 )
-from framework.database.response_write_fences import (
+from agentflow_core.database.response_write_fences import (
     fence_current_root_turn,
     lock_current_processing_claim_in_session,
     require_non_replay_writer,
 )
-from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
-from framework.models.approval_models import ApprovalStatus
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.exceptions import ArtifactActionEventLimitError, OptimisticLockError
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

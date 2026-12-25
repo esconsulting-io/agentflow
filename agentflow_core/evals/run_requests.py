@@ -5,10 +5,10 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
-from framework.llm.model_registry import JsonSchemaModelId, SupportedModelId, get_model_spec
-from framework.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides
-from framework.utils.validation import is_exact_str
+from agentflow_core.llm.model_registry import JsonSchemaModelId, SupportedModelId, get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
+from agentflow_core.models.candidate_config_overrides import EvaluationCandidateOverrides
+from agentflow_core.utils.validation import is_exact_str
 
 
 def exact_question_set_ids(value: list[str]) -> list[str]:

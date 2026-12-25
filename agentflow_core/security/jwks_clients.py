@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.security.jwks import AsyncJwksCache
+from agentflow_core.security.jwks import AsyncJwksCache
 
 
 class JwksClients:

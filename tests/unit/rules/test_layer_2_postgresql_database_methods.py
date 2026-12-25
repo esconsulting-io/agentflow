@@ -18,7 +18,7 @@ def _write(root: Path, relative: str, source: str) -> None:
 def _tree(root: Path, *, extra_method: str = "") -> None:
     _write(
         root,
-        "framework/database/_reads_mixin.py",
+        "agentflow_core/database/_reads_mixin.py",
         """
         class _ReadsMixin:
             async def get_agent(self, agent_id): ...
@@ -30,7 +30,7 @@ def _tree(root: Path, *, extra_method: str = "") -> None:
         root,
         rule.CLASS_FILE,
         f"""
-        from framework.database._reads_mixin import _ReadsMixin
+        from agentflow_core.database._reads_mixin import _ReadsMixin
 
 
         class _Local:
@@ -72,7 +72,9 @@ def test_a_new_public_method_exceeds_the_baselined_count(tmp_path: Path) -> None
 
 def test_moving_a_method_out_lowers_the_count(tmp_path: Path) -> None:
     _tree(tmp_path)
-    _write(tmp_path, "framework/database/_reads_mixin.py", "class _ReadsMixin:\n    async def get_agent(self): ...\n")
+    _write(
+        tmp_path, "agentflow_core/database/_reads_mixin.py", "class _ReadsMixin:\n    async def get_agent(self): ...\n"
+    )
     current = core.measure(list(rule.run(Repo(tmp_path))), {rule.RULE.id: rule.RULE})
 
     ratchet = replace(rule.RULE, mode="ratchet")

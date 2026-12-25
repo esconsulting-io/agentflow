@@ -11,7 +11,7 @@ from collections.abc import Sequence
 import re
 from typing import Any
 
-from framework.mentions.models import MENTION_KEY_PATTERN
+from agentflow_core.mentions.models import MENTION_KEY_PATTERN
 
 AGENT_MENTION_TYPE_KEYS_METADATA_KEY = "mention_type_keys"
 _METADATA_FIELD = f"agents.metadata.{AGENT_MENTION_TYPE_KEYS_METADATA_KEY}"

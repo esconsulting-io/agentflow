@@ -101,9 +101,9 @@ AgentFlow is a general-purpose harness designed to power radically different pro
 Build your product's agents, tools, prompts, skills, artifacts, scopes, routes, and settings in an **extension** — a standard Python package loaded explicitly via `AGENTFLOW_EXTENSION_MODULES`. Fork Core only to contribute to the framework itself.
 
 ```python
-from framework.extensions import AgentFlowAPI, AgentFlowExtension
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.tools import tool
 
 
 @tool(name="pick_greeting", description="Return a localized greeting for a visitor.")
@@ -137,8 +137,8 @@ extension = AgentFlowExtension(
 
 ```bash
 # Validate an extension offline with zero database or network setup
-python -m framework.bootstrap.check_extensions
-python -m framework.extensions.check_imports my_extension
+python -m agentflow_core.bootstrap.check_extensions
+python -m agentflow_core.extensions.check_imports my_extension
 ```
 
 - Start with the runnable [**Hello extension**](examples/hello_extension/) and the hierarchical [**Northwind (Region → Plant) extension**](examples/northwind_extension/).
@@ -227,7 +227,7 @@ Point `.env` at local PostgreSQL and Redis (`DATABASE_URL=postgresql://postgres:
 
 ```bash
 make db-migrate
-uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
+uv run python -m uvicorn agentflow_core.main:app --reload --port 8000 --log-config agentflow_core/config/uvicorn_logging.json
 ```
 
 Redis is required: budget admission is fail-closed, so outbound LLM calls return `503` until `REDIS_URL` is reachable. `make db-setup` initializes a local PostgreSQL database with `pgvector` without Docker.
@@ -247,7 +247,7 @@ AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=true
 Inspect everything registered on an agent:
 
 ```bash
-uv run python scripts/inspect_agent.py MainAgent
+uv run python agentflow_core/scripts/inspect_agent.py MainAgent
 # or: GET /api/v1/agents/{agent_id}/manifest
 ```
 
@@ -258,7 +258,7 @@ Under `DEV_AUTH_BYPASS=true` with `LOCAL_DEVELOPMENT=true`, `x-agentflow-tenant`
 #### Health/docs-only mode (no database)
 
 ```bash
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn agentflow_core.main:app --port 8000 --log-config agentflow_core/config/uvicorn_logging.json
 curl http://localhost:8000/health   # 200 {"status": "healthy"}
 curl http://localhost:8000/ready    # 503 {"ready": false, "reason": "database not configured"}
 open http://localhost:8000/docs
@@ -344,7 +344,7 @@ uv run pytest tests/integration tests/security -m "not real_api and not live" --
 
 # Migrations (Alembic)
 make db-migrate                           # Migrate database in DATABASE_URL
-uv run python scripts/migrate_tenants.py  # Migrate all configured tenant databases
+uv run python agentflow_core/scripts/migrate_tenants.py  # Migrate all configured tenant databases
 uv run python -m scripts.alembic_cli heads                      # Check for migration head conflicts
 
 # Dependencies (pinned to uv 0.13.4)

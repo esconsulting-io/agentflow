@@ -6,14 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
-from framework.conversation_topics import store
-from framework.conversation_topics.analytics import TopicAnalytics, analytics
-from framework.conversation_topics.models import Topic, TopicOverview, TopicSettings, TopicWrite
-from framework.database.connection import get_current_tenant
-from framework.database.errors import ConstraintViolation
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.conversation_topics import store
+from agentflow_core.conversation_topics.analytics import TopicAnalytics, analytics
+from agentflow_core.conversation_topics.models import Topic, TopicOverview, TopicSettings, TopicWrite
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.error_codes import ErrorCode
 
 router = APIRouter(
     prefix="/conversation-topics",

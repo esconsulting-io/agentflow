@@ -16,8 +16,8 @@ from typing import Final, Literal
 
 import jwt
 
-from framework.agent_mcp.tokens import TOKEN_ALGORITHM, agent_mcp_issuer, derive_agent_mcp_key
-from framework.utils.json_types import JsonObject
+from agentflow_core.agent_mcp.tokens import TOKEN_ALGORITHM, agent_mcp_issuer, derive_agent_mcp_key
+from agentflow_core.utils.json_types import JsonObject
 
 TicketKind = Literal["authorize", "consent", "client"]
 

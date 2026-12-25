@@ -103,9 +103,11 @@ def main() -> None:
     local_s3 = uses_local_s3(env)
     compose = compose_command(local_s3=local_s3)
     subprocess.run([*compose, "up", "-d", "--wait"], cwd=ROOT, env=env, check=True)
-    subprocess.run([sys.executable, "scripts/migrate_tenants.py"], cwd=ROOT, env=env, check=True)
+    subprocess.run([sys.executable, "agentflow_core/scripts/migrate_tenants.py"], cwd=ROOT, env=env, check=True)
     if local_s3:
-        subprocess.run([sys.executable, "-m", "scripts.create_tenant_bucket"], cwd=ROOT, env=env, check=True)
+        subprocess.run(
+            [sys.executable, "-m", "agentflow_core.scripts.create_tenant_bucket"], cwd=ROOT, env=env, check=True
+        )
     port = env.get("AGENTFLOW_LOCAL_API_PORT", "8001")
     print(f"Local Core: http://127.0.0.1:{port} (one installation, no sign-in)", flush=True)
     if env["AGENTFLOW_EXTENSION_MODULES"]:
@@ -118,13 +120,13 @@ def main() -> None:
             sys.executable,
             "-m",
             "uvicorn",
-            "main:app",
+            "agentflow_core.main:app",
             "--host",
             "127.0.0.1",
             "--port",
             port,
             "--log-config",
-            "config/uvicorn_logging.json",
+            "agentflow_core/config/uvicorn_logging.json",
         ],
         env,
     )

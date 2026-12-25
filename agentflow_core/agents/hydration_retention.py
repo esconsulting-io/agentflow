@@ -23,22 +23,22 @@ from decimal import Decimal
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
-from framework.context.message_roles import MessageRole, normalize_role
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.eviction_stubs import STUB_MARKER, _build_stub
-from framework.database.connection import get_current_tenant
-from framework.execution_contract import CACHED_TOOL_RESULT_KEY
-from framework.llm._prompt_cache import history_cache_ttl_seconds
-from framework.llm.model_registry import get_canonical_model_id, get_model_spec
-from framework.model_requests.message_seq import message_seq
-from framework.models.message_turns import counts_as_user_turn
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram, safe_increment
-from framework.stored_tool_results import tool_result_artifact_ids
-from framework.tools.registry import tool_registry
+from agentflow_core.context.message_roles import MessageRole, normalize_role
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.eviction_stubs import STUB_MARKER, _build_stub
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution_contract import CACHED_TOOL_RESULT_KEY
+from agentflow_core.llm._prompt_cache import history_cache_ttl_seconds
+from agentflow_core.llm.model_registry import get_canonical_model_id, get_model_spec
+from agentflow_core.model_requests.message_seq import message_seq
+from agentflow_core.models.message_turns import counts_as_user_turn
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram, safe_increment
+from agentflow_core.stored_tool_results import tool_result_artifact_ids
+from agentflow_core.tools.registry import tool_registry
 
 if TYPE_CHECKING:
-    from framework.agents.conversation_memory import ConversationMemoryManager
+    from agentflow_core.agents.conversation_memory import ConversationMemoryManager
 
 logger = get_logger()
 

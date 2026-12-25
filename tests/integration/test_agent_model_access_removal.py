@@ -12,19 +12,19 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from framework.agents import configuration_service as agent_configuration_service
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.base import DatabaseConfig
-from framework.database.connection import require_current_tenant, tenant_context
-from framework.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.models.agent_models import AgentConfig
-from framework.tenant_models import tenant_llm_service
-from framework.tenant_models.model_settings import ModelAccessReferenced
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.tools.discovery import import_tool_modules
+from agentflow_core.agents import configuration_service as agent_configuration_service
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.connection import require_current_tenant, tenant_context
+from agentflow_core.database.migration_models import Agent, LLMConfigurationModel, TenantConfigModel
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tenant_models import tenant_llm_service
+from agentflow_core.tenant_models.model_settings import ModelAccessReferenced
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.tools.discovery import import_tool_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -11,15 +11,15 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.database.scoped_config_lock import lock_scoped_config
-from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
-from framework.plugins.contributed_resources import contributed_resources
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.plugins.scoped_config import ScopedConfigSectionHandler
-from framework.scoped_config_sections import scoped_config_sections
-from framework.scoping._scoped_storage_common import (
+from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+from agentflow_core.database.scoped_config_lock import lock_scoped_config
+from agentflow_core.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
+from agentflow_core.plugins.contracts import ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.plugins.scoped_config import ScopedConfigSectionHandler
+from agentflow_core.scoped_config_sections import scoped_config_sections
+from agentflow_core.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_json_object,
@@ -28,8 +28,8 @@ from framework.scoping._scoped_storage_common import (
     validate_required_string,
     validate_scope_path,
 )
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

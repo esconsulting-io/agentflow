@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from framework.execution.request_preparation import render_local_date_context
+from agentflow_core.execution.request_preparation import render_local_date_context
 
 
 def test_local_date_follows_the_users_timezone_on_both_sides_of_utc() -> None:

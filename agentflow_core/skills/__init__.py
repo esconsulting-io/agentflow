@@ -1,6 +1,6 @@
 """Skill registry — DB-backed catalog of agent skills."""
 
-from framework.skills.skill import (
+from agentflow_core.skills.skill import (
     Skill,
     SkillFileEntry,
     filter_skills_for_runtime,

@@ -8,14 +8,15 @@ from typing import Any
 _: Any = None
 
 DYNAMIC = (
-    _._is_absolute_iri,  # jsonschema calls it for the "iri" format (framework/model_requests/response_formats.py)
+    _._is_absolute_iri,  # jsonschema calls it for the "iri" format (agentflow_core/model_requests/response_formats.py)
     _._is_iri_reference,  # jsonschema calls it for the "iri-reference" format, registered beside the one above
     _.converter,  # pydub reads AudioSegment.converter for podcast audio import and export
     _.create_module,  # importlib calls the alias loader before exec_module
-    _.do_ping,  # SQLAlchemy dialect hook (framework/database/asyncpg_dialect.py) called by the pool's pre-ping
+    _.do_ping,  # SQLAlchemy dialect hook (agentflow_core/database/asyncpg_dialect.py) called by the pool's pre-ping
     _.ffmpeg,  # pydub's AudioSegment.ffmpeg alias for the configured executable
-    _.get_tenant_overview,  # called by the dynamically loaded prompts/dynamic/company_context/PROMPT.py
-    _.get_tokenizer,  # chonkie embedding-handler hook (framework/knowledge/chunking.py)
+    # called by the dynamically loaded agentflow_core/bundled/prompts/dynamic/company_context/PROMPT.py
+    _.get_tenant_overview,
+    _.get_tokenizer,  # chonkie embedding-handler hook (agentflow_core/knowledge/chunking.py)
     _.model_post_init,  # pydantic model hook
     _.pycache_prefix,  # the interpreter reads sys.pycache_prefix, set per forked suite by mutation_forkserver.py
     _.pytest_collection_finish,  # pytest discovers the preflight_partitions selection hook by name
@@ -44,7 +45,7 @@ DYNAMIC = (
     _.rollback_revision,  # source_change_receipt reads AgentLabSourceChange fields by name after the rollback flush
     _.rolled_back_by_user_id,  # SQLAlchemy flushes the actor required by the agent_lab_source_changes rollback check
     _.server_info_stamp,  # overrides the MCP SDK server property that stamps server identity
-    _.set_exc_info,  # ddtrace span interface implemented by the no-op span (framework/observability/_noop.py)
+    _.set_exc_info,  # ddtrace span interface implemented by the no-op span (agentflow_core/observability/_noop.py)
     _.stop_authority,  # SQLAlchemy flushes the authority checked by ck_client_request_fence_stop_authority
     _.stop_requested_by_user_id,  # the same fence constraint checks the requester against the owner on flush
     _.tempdir,  # tempfile reads tempfile.tempdir, reset per forked suite by mutation_forkserver.py

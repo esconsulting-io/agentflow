@@ -18,17 +18,17 @@ Usage:
 from collections.abc import Sequence
 from typing import Any
 
-from framework.context.tool_context import get_tenant_id
-from framework.knowledge.enrichment.models import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.knowledge.enrichment.models import (
     CategoryMode,
     EnrichmentField,
     EnrichmentSchema,
     EnrichmentType,
 )
-from framework.llm.retry_manager import RetryManager, RetryStrategy
-from framework.llm.task_executor import OperationConfig, OperationItem, execute_operation
-from framework.model_requests.response_formats import strict_json_schema
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.llm.retry_manager import RetryManager, RetryStrategy
+from agentflow_core.llm.task_executor import OperationConfig, OperationItem, execute_operation
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

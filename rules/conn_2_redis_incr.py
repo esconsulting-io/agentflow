@@ -24,5 +24,5 @@ RULE = Rule(
         "Create the counter and its TTL atomically: `pipeline.incr(key).expire(key, ttl)` in one transaction (or a "
         "registered Lua script). A bare INCR leaves a key without TTL if the process dies."
     ),
-    example="framework/memory/sleep_time.py:469",
+    example="agentflow_core/memory/sleep_time.py:469",
 )

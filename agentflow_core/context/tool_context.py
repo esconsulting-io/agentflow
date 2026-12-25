@@ -14,27 +14,27 @@ from contextvars import ContextVar
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
-from framework.approval_config import ApprovalConfig
-from framework.budget.providers import tenant_budget_context
-from framework.context.service_tier import clear_tenant_service_tier
-from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
-from framework.identity.principal import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.service_tier import clear_tenant_service_tier
+from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
+from agentflow_core.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
     current_auth_principal,
     current_is_tenant_admin,
 )
-from framework.memory_policy import MemoryPolicy
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import current_agent_id, current_agent_name
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
-from framework.tenant_scope.context_values import validate_optional_context_value, validate_required_context_value
-from framework.utils.principal_ref import PrincipalKind, PrincipalRef, parse_canonical_principal_id
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import current_agent_id, current_agent_name
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeProjection
+from agentflow_core.tenant_scope import CURRENT_TENANT, current_tenant_id
+from agentflow_core.tenant_scope.context_values import validate_optional_context_value, validate_required_context_value
+from agentflow_core.utils.principal_ref import PrincipalKind, PrincipalRef, parse_canonical_principal_id
 
 if TYPE_CHECKING:
-    from framework.resource_catalog import RuntimeResourceCatalog
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
 

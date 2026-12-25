@@ -12,17 +12,17 @@ from tempfile import TemporaryDirectory
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+import agentflow_core as framework
 from agentflow_core._migration_imports import migration_imports
-import config
-import framework
-from framework.bootstrap.startup import get_application
-from framework.evals.dispatcher import _load_environment
-from framework.evals.environment_registry import eval_environment_registry
-from framework.extensions.api.testing import check_extension
-from framework.extensions.migrations import build_migration_plan
-from framework.skills.defaults import load_skill_defaults
-from framework.tools.sandbox.python_runner import python_runner_sources
-from framework.tools.sandbox.sugarbun_sdk import agentflow_sandbox_sdk_module_source
+from agentflow_core.bootstrap.startup import get_application
+import agentflow_core.config as config
+from agentflow_core.evals.dispatcher import _load_environment
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.extensions.api.testing import check_extension
+from agentflow_core.extensions.migrations import build_migration_plan
+from agentflow_core.skills.defaults import load_skill_defaults
+from agentflow_core.tools.sandbox.python_runner import python_runner_sources
+from agentflow_core.tools.sandbox.sugarbun_sdk import agentflow_sandbox_sdk_module_source
 
 
 async def verify(*, source: bool) -> None:
@@ -76,18 +76,18 @@ extension = AgentFlowExtension("wheel-probe", "1.0.0", register=register)
                 sys.path.pop(0)
 
     await get_application()
-    from agents import AgentFactory
-    from framework.prompts.block_registry import prompt_block_registry
-    from framework.tools.registry import tool_registry
+    from agentflow_core.bundled.agents import AgentFactory
+    from agentflow_core.prompts.block_registry import prompt_block_registry
+    from agentflow_core.tools.registry import tool_registry
 
     assert "MainAgent" in AgentFactory.list_implementations()
     assert tool_registry.get_tool("load_skill") is not None
     assert prompt_block_registry.get_block("company_context") is not None
-    from main import app
+    from agentflow_core.main import app
 
     assert app.title == "AgentFlow API"
     command = (
-        [sys.executable, "-m", "uvicorn", "main:app", "--help"]
+        [sys.executable, "-m", "uvicorn", "agentflow_core.main:app", "--help"]
         if source
         else [str(Path(sys.executable).with_name("agentflow-serve")), "--help"]
     )

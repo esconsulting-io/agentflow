@@ -16,15 +16,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._prompt_mixin import PromptMixin
-from framework.agents.sub_agent import SubAgent
-from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
-from framework.goals.turn_context import add_goal_prompt_blocks, build_goal_mode_prompt
-from framework.llm._prompt_cache import (
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
+from agentflow_core.goals.turn_context import add_goal_prompt_blocks, build_goal_mode_prompt
+from agentflow_core.llm._prompt_cache import (
     _HISTORY_ANTHROPIC_CACHE_TTL_ENV,
     _STATIC_ANTHROPIC_CACHE_TTL_ENV,
     AnthropicCacheTtls,
@@ -36,10 +36,10 @@ from framework.llm._prompt_cache import (
     _supports_anthropic_prompt_cache,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.litellm_service import _strip_runtime_context_marker
-from framework.llm.platform_models import platform_models
-from framework.llm.providers import responses
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from agentflow_core.llm.litellm_service import _strip_runtime_context_marker
+from agentflow_core.llm.platform_models import platform_models
+from agentflow_core.llm.providers import responses
+from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 

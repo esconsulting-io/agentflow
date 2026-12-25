@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from redis.asyncio.lock import Lock
 
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 RunScript = Callable[[], Awaitable[Any]]
 AroundScript = Callable[[str, list[Any], list[Any], RunScript], Awaitable[Any]]

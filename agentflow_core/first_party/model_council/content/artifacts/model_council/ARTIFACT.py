@@ -1,6 +1,6 @@
 from typing import Any
 
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(

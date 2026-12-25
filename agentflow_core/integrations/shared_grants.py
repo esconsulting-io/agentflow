@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import asyncio
 
-from framework.context.tool_context import get_effective_user_subject, get_tenant_id
-from framework.evals.attempt import verify_eval_attempt
-from framework.evals.context import active_eval_attempt
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
-from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations.availability_cache import resolve_request_cached_integration_availability
-from framework.integrations.shared_provider import (
+from agentflow_core.context.tool_context import get_effective_user_subject, get_tenant_id
+from agentflow_core.evals.attempt import verify_eval_attempt
+from agentflow_core.evals.context import active_eval_attempt
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentAttemptPhase, EvalEnvironmentError
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.integrations.availability_cache import resolve_request_cached_integration_availability
+from agentflow_core.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationConsumer,
     SharedIntegrationGrant,
@@ -28,7 +28,7 @@ from framework.integrations.shared_provider import (
     require_shared_integration_provider,
     validate_shared_integration_grant_result,
 )
-from framework.provider_catalog.grant_requirements import declared_shared_integration_requirements
+from agentflow_core.provider_catalog.grant_requirements import declared_shared_integration_requirements
 
 
 async def resolve_shared_integration_grant(

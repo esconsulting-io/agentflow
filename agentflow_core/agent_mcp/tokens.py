@@ -20,9 +20,9 @@ import uuid
 
 import jwt
 
-from config.settings import settings
-from framework.agent_mcp.contract import PUBLIC_ID_RE
-from framework.database.connection import validate_tenant_name
+from agentflow_core.agent_mcp.contract import PUBLIC_ID_RE
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import validate_tenant_name
 
 ACCESS_TOKEN_TYPE: Final = "at+jwt"
 TOKEN_ALGORITHM: Final = "HS256"

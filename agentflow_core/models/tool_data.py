@@ -4,14 +4,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.tool_catalog import (
+from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+from agentflow_core.tool_catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
     ToolSource,
     validate_tool_source,
 )
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 @dataclass

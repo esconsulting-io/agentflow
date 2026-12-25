@@ -2,14 +2,14 @@ import re
 
 import pytest
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 
 @pytest.mark.parametrize("key", ["ſecret", "authorızatıon", "authorİzatİon", "appıd", "Key", "cooKie"])
 def test_redact_text_preserves_case_insensitive_unicode_secret_matching(key):
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     assert redact_text(f"{key}:sensitive-value") == f"{key}:[REDACTED]"
 
@@ -51,7 +51,7 @@ def test_redact_value_does_not_redact_llm_token_metrics():
     ``[REDACTED]``, silently degrading diagnostics that flow through
     ``redact_value``.
     """
-    from framework.security.redaction import redact_value
+    from agentflow_core.security.redaction import redact_value
 
     redacted = redact_value(
         {
@@ -79,7 +79,7 @@ def test_redact_value_does_not_redact_llm_token_metrics():
 @pytest.mark.protected_behavior("security-0500")
 def test_redact_value_still_redacts_secret_keys():
     """Sanity check: exact and suffix-shaped secret keys keep redacting."""
-    from framework.security.redaction import redact_value
+    from agentflow_core.security.redaction import redact_value
 
     secret = "very-secret-jwt-payload-12345"
     redacted = redact_value(
@@ -109,8 +109,8 @@ def test_redact_value_still_redacts_secret_keys():
 def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
     from types import MappingProxyType
 
-    from framework.security.redaction import redact_value
-    from framework.tools.runtime_context import ToolClientContext
+    from agentflow_core.security.redaction import redact_value
+    from agentflow_core.tools.runtime_context import ToolClientContext
 
     redacted = redact_value(
         ToolClientContext(tool_approval_policies=MappingProxyType({"password": ("hunter2",), "always": ("x",)}))
@@ -121,7 +121,7 @@ def test_redact_value_redacts_secret_keys_inside_read_only_mappings():
 
 
 def test_provider_credentials_in_diagnostic_text_are_redacted():
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     for token in (
         "xoxb-test-987654321",
@@ -142,7 +142,7 @@ def test_redact_text_masks_inline_secret_pairs():
     ``SENSITIVE_VALUE_PATTERNS`` only matched well-formed token shapes, so
     these leaked. Shared ``redact_text`` must now cover them so the tool-side
     fork is unnecessary."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     # raw diagnostic -> (expected redacted fragment, secret that must be gone)
     cases = {
@@ -168,7 +168,7 @@ def test_redact_text_masks_inline_secret_pairs():
 def test_redact_text_keeps_observability_counters():
     """The inline secret-pair patterns must not eat LLM token counters that
     appear as ``key=value`` in free-text diagnostics."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     text = "usage total_tokens=1801 input_tokens=1234 output_tokens=567 cost=0.5 retries=3"
 
@@ -182,7 +182,7 @@ def test_redact_text_does_not_treat_auth_schemes_as_prose_secrets():
     Free-floating scheme words appear in ordinary prompt/tool text; treating
     them as credentials corrupts request snapshots and diagnostics.
     """
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     cases = [
         "Performs basic calculations with two numbers",
@@ -197,7 +197,7 @@ def test_redact_text_does_not_treat_auth_schemes_as_prose_secrets():
 
 @pytest.mark.protected_behavior("security-0491")
 def test_redact_text_redacts_authorization_bearer_and_basic_headers():
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     cases = {
         "Authorization: Bearer abcdefghijklmnop": "Authorization: [REDACTED]",
@@ -215,7 +215,7 @@ def test_redact_text_redacts_quoted_multi_word_secret_values():
     """A quoted secret value that contains spaces must be redacted in full.
     The unquoted single-token capture stops at the first space, so a quoted
     ``key: "a b c"`` would otherwise leak everything after the first word."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     # raw diagnostic -> (expected redacted output, secret tail that must be gone)
     cases = {
@@ -236,7 +236,7 @@ def test_redact_text_redacts_quoted_and_multi_word_authorization_values():
     next delimiter), which does not exclude quotes or whitespace. A quoted,
     multi-word, or scheme-prefixed authorization value is therefore captured and
     redacted in full, with no trailing secret characters left behind."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     # raw diagnostic -> secret substrings that must be absent from the output
     cases = {
@@ -258,7 +258,7 @@ def test_redact_text_unquoted_secret_does_not_over_redact_following_prose():
     """An unquoted secret value is one token; the words after it are prose,
     not part of the secret, and must survive. Guards against the inline
     capture swallowing the rest of a diagnostic line."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     cases = {
         "token=plainsessionvalue leaked here": "token=[REDACTED] leaked here",
@@ -276,7 +276,7 @@ def test_redact_text_masks_query_param_credentials():
     ``api_key`` nor an ``Authorization`` header: OpenWeather uses ``appid`` and
     the YouTube Data API uses a bare ``key``. ``redact_text`` must mask both so a
     flattened URL in a diagnostic does not leak the secret."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     # raw diagnostic -> (expected redacted fragment, secret that must be gone)
     cases = {
@@ -298,7 +298,7 @@ def test_redact_text_masks_query_param_credentials():
 
 @pytest.mark.protected_behavior("security-0485")
 def test_error_payload_from_exception_redacts_exception_messages():
-    from framework.security.redaction import error_payload_from_exception
+    from agentflow_core.security.redaction import error_payload_from_exception
 
     payload = error_payload_from_exception(RuntimeError('request failed with api_key="secret-value"'))
 
@@ -310,7 +310,7 @@ def test_error_payload_from_exception_redacts_exception_messages():
 
 @pytest.mark.protected_behavior("security-0495")
 def test_redact_text_returns_text_at_the_bound_unchanged():
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     text = "a" * 4096
 
@@ -333,7 +333,7 @@ def test_redact_text_returns_text_at_the_bound_unchanged():
     ],
 )
 def test_redact_text_truncation_fits_max_chars_and_counts_what_was_cut(length, max_chars):
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     text = "a" * length
     bounded = redact_text(text, max_chars=max_chars)
@@ -350,7 +350,7 @@ def test_redact_text_truncation_fits_max_chars_and_counts_what_was_cut(length, m
 @pytest.mark.parametrize("max_chars", [0, 1, 20, 24])
 def test_redact_text_bound_too_small_for_the_marker_keeps_a_plain_prefix(max_chars):
     """``...<truncated 100 chars>`` is 24 characters; smaller bounds still cap the output."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     text = "abcdefghij" * 10
 
@@ -360,7 +360,7 @@ def test_redact_text_bound_too_small_for_the_marker_keeps_a_plain_prefix(max_cha
 @pytest.mark.protected_behavior("security-0492")
 def test_redact_text_redacts_before_truncating_and_counts_the_redacted_text():
     """Cutting first would keep ``sk-AAAAAAA``, too short for the key pattern to redact."""
-    from framework.security.redaction import redact_text
+    from agentflow_core.security.redaction import redact_text
 
     text = "a" * 29 + " sk-" + "A" * 40 + " " + "b" * 200
 

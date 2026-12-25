@@ -3,10 +3,10 @@
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import get_database
-from framework.models.tool_data import ToolData
-from framework.tool_catalog import validate_tool_source
-from framework.utils.db_session import session_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tool_catalog import validate_tool_source
+from agentflow_core.utils.db_session import session_scope
 
 
 class ToolCatalogReader:

@@ -12,19 +12,19 @@ from sqlalchemy import RowMapping
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.models import CompletionRequest
-from framework.batch.provider_batches import (
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.provider_batches import (
     ANTHROPIC_JOB_CUSTOM_ID_SCHEMA,
     ProviderBatchError,
     captured_provider_batch_credentials,
     poll_provider_batch,
 )
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import get_database
-from framework.database.legacy_offset import legacy_offset_sql
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.principal_ref import PrincipalKind
-from framework.utils.validation import is_exact_str
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.legacy_offset import legacy_offset_sql
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.principal_ref import PrincipalKind
+from agentflow_core.utils.validation import is_exact_str
 
 
 class ProviderBatchRecoveryNotFoundError(LookupError):

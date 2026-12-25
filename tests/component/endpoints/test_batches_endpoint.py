@@ -9,11 +9,11 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi import HTTPException, UploadFile
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints import batches
-from framework.batch.job_listing import JobListPosition
-from framework.batch.models import CompletionRequest, OperationJobResponse
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import batches
+from agentflow_core.batch.job_listing import JobListPosition
+from agentflow_core.batch.models import CompletionRequest, OperationJobResponse
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -141,7 +141,7 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
 
     with (
         patch.object(batches, "get_status", new=get_status),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
         patch.object(batches, "create_sse_response", new=_create_sse_response),
     ):
         stream = await batches.stream_batch_status("batch-1", poll_interval=0.001, current_user=_user())
@@ -180,7 +180,7 @@ async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
         patch.object(
             batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
         ),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=acquire_slot),
         pytest.raises(HTTPException) as exc_info,
     ):
         await batches.stream_batch_status("batch-1", current_user=_user())
@@ -197,7 +197,7 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
 
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
-        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("agentflow_core.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(batches, "create_sse_response", new=_raise_create_sse_response),
         pytest.raises(RuntimeError, match="response setup failed"),
     ):

@@ -20,9 +20,9 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.bounded_transaction import TimeoutProfile, statement_lock_wait
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.execution_contract import RootTurnAuthorityLost
+from agentflow_core.database.bounded_transaction import TimeoutProfile, statement_lock_wait
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.execution_contract import RootTurnAuthorityLost
 
 
 class JobClaimStopped(RootTurnAuthorityLost):

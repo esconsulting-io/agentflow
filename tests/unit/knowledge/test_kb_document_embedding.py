@@ -12,8 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.knowledge.base import Document
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

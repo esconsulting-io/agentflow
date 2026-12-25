@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import event, text
 
-from framework.mcp.service import McpService
+from agentflow_core.mcp.service import McpService
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

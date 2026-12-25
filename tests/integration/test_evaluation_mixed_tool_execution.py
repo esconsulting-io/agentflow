@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -18,30 +17,31 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select
 
-from app.endpoints import conversations, evals
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from framework.agent_catalog import shared_registry
-from framework.batch.job_store import get_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import ConversationCitationHandle, EvaluationEnvironmentSession
-from framework.evals import dispatcher
-from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.integrations import web_search_client
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.batch_worker import _request_payload_from_job
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.endpoints import conversations, evals
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import ConversationCitationHandle, EvaluationEnvironmentSession
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.judge_input import JUDGE_INSTRUCTIONS
+from agentflow_core.integrations import web_search_client
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.batch_worker import _request_payload_from_job
 from scripts.eval.benchmark import audit_run, blind_review, verify_durable, verify_state
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_ENVIRONMENT_FILE = Path(__file__).resolve().parents[2] / "eval_environments" / "generic" / "ENVIRONMENT.json"
+_ENVIRONMENT_FILE = BUNDLED_ROOT / "eval_environments" / "generic" / "ENVIRONMENT.json"
 _MIXED_QUESTION = "Check what we said earlier in this conversation and get the latest Anthropic news."
 _ANSWER_ONLY_QUESTION = "Reply with the word ready."
 _LIVE_ARGUMENTS = {"query": "Anthropic"}
@@ -154,9 +154,9 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
     app.dependency_overrides[resolve_conversation_principal] = lambda: principal
 
-    from framework.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
-    from framework.tools.registry import tool_registry
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.evals.tool_behavior import EvaluationToolMock, tool_contract_hash
+    from agentflow_core.tools.registry import tool_registry
+    from agentflow_core.tools.tool_service import ToolService
 
     search_tool = tool_registry.get_tool("search_web")
     search_row = await ToolService.get_tool_by_name("search_web")

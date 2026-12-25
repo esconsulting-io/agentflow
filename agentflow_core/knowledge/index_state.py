@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
-    from framework.knowledge.kb_persistence import ConfigPath
+    from agentflow_core.knowledge.kb_persistence import ConfigPath
 
 NEEDS_REINDEX_PATH: ConfigPath = ("source_config", "needs_reindex")
 

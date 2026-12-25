@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from typing import TypeVar
 
-from framework.security.url_safety import UnsafeUrlError, UrlHostResolutionTimeoutError, resolve_public_addresses
+from agentflow_core.security.url_safety import UnsafeUrlError, UrlHostResolutionTimeoutError, resolve_public_addresses
 
 SocketOption = tuple[int, int, int] | tuple[int, int, bytes | bytearray] | tuple[int, int, None, int]
 _Stream = TypeVar("_Stream")

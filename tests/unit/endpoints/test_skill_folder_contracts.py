@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.skills.defaults import scan_skill_root
+from agentflow_core.skills.defaults import scan_skill_root
 
 
 def test_skill_folder_with_both_markdown_and_template_is_rejected(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from framework.utils.loop_local import LoopKeyed
+from agentflow_core.utils.loop_local import LoopKeyed
 
 _PROMPT_READ_CONCURRENCY = 4
 _active: ContextVar[bool] = ContextVar("prompt_database_reads", default=False)

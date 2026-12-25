@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any
 
-from framework.models.executable import Event
-from framework.streaming.artifact_draft_projection import LiveDraftWithholder
-from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
-from framework.streaming.run_contract import CallbackChatAccepted
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.models.executable import Event
+from agentflow_core.streaming.artifact_draft_projection import LiveDraftWithholder
+from agentflow_core.streaming.event_json import event_to_public_dict, is_trace_phase_event
+from agentflow_core.streaming.run_contract import CallbackChatAccepted
+from agentflow_core.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
-    from framework.streaming.capacity import SseSlotLease
+    from agentflow_core.streaming.capacity import SseSlotLease
 
 
 class AgentEventStream(AsyncIterator[dict[str, Any]]):

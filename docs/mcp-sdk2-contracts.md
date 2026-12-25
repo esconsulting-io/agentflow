@@ -66,7 +66,7 @@ one arrives while it runs; the newer notification stays pending and the list is 
 at most `UNSETTLED_TOOL_ACCESS_SECONDS` (75 seconds, fixed). Every reader applies that limit,
 so it also holds when no worker runs. A poll interval longer than the limit leaves the tools
 suspended until the next poll. A changed credential, another stored refresh, or a changed
-server configuration still refuses the result. `framework/database/mcp_tool_access.py`
+server configuration still refuses the result. `agentflow_core/database/mcp_tool_access.py`
 describes the stored states.
 
 Model projection preserves the stored wrapper, protocol keys and list positions so named

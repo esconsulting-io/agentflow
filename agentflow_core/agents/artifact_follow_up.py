@@ -4,28 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.agents.goal_follow_up_context import load_goal_follow_up_context
-from framework.agents.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
-from framework.agents.goal_turn_contract import enforce_goal_turn_contract
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
-from framework.artifacts.follow_up import (
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
+from agentflow_core.agents.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
+from agentflow_core.agents.goal_turn_contract import enforce_goal_turn_contract
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
+from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
     ArtifactActionFollowUp,
     artifact_action_follow_up_call_id,
     artifact_action_follow_up_display,
     build_artifact_action_follow_up_prompt,
 )
-from framework.context.tool_context import get_user_id
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeProjection
-from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCheckpoint, GoalSnapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeProjection
+from agentflow_core.security.redaction import error_payload_from_exception, redact_text, redact_value
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()
 _FAILURE_ACTOR_ID = "artifact_action_follow_up"

@@ -5,16 +5,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_markers
-from framework.artifacts.result_preview import is_client_bounded_preview
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.citations.source_result import CitationSourceResult, CitationSourceText
-from framework.domain_errors import ToolResultContractError
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY, withhold_artifact_drafts
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN, split_artifact_markers
+from agentflow_core.artifacts.result_preview import is_client_bounded_preview
+from agentflow_core.citations.keys import CITATION_SOURCE_HINT_KEY
+from agentflow_core.citations.source_result import CitationSourceResult, CitationSourceText
+from agentflow_core.domain_errors import ToolResultContractError
+from agentflow_core.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
-    from framework.database.base import ConversationPartData
+    from agentflow_core.database.base import ConversationPartData
 
 
 def unique_active_result_source(parts: Sequence[ConversationPartData]) -> ConversationPartData:

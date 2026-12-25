@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from config.settings import WEB_SEARCH_PROVIDER
-from framework.integrations.availability import get_integration_availability
-from framework.provider_catalog.integrations import INTEGRATION_SPECS
-from framework.provider_catalog.web_search import web_search_provider_ids
+from agentflow_core.config.settings import WEB_SEARCH_PROVIDER
+from agentflow_core.integrations.availability import get_integration_availability
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.provider_catalog.web_search import web_search_provider_ids
 
 WebSearchUnresolvedCase = Literal[
     "selected_unconfigured",

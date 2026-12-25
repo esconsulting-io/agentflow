@@ -4,7 +4,7 @@ from pathlib import Path
 from fastapi import UploadFile
 import pytest
 
-from framework.knowledge.upload_staging import resolve_kb_upload_dir
+from agentflow_core.knowledge.upload_staging import resolve_kb_upload_dir
 
 _KB_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -15,7 +15,7 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
 ) -> None:
     monkeypatch.chdir(tmp_path)
 
-    from framework.knowledge import upload_staging
+    from agentflow_core.knowledge import upload_staging
 
     paths = await upload_staging.save_uploaded_files(
         [UploadFile(file=io.BytesIO(b"staged content"), filename="../../../../escaped.txt")],
@@ -32,7 +32,7 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
 
 
 async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing_inputs(tmp_path, monkeypatch):
-    from framework.knowledge import upload_staging
+    from agentflow_core.knowledge import upload_staging
 
     monkeypatch.chdir(tmp_path)
     directory = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
@@ -66,7 +66,7 @@ async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing
 
 @pytest.mark.parametrize(("prefix", "suffix"), [("../escape_", ".txt"), ("kb_", "/escape.txt")])
 async def test_save_temp_file_rejects_path_components(prefix: str, suffix: str) -> None:
-    from framework.knowledge.upload_staging import save_temp_file
+    from agentflow_core.knowledge.upload_staging import save_temp_file
 
     with pytest.raises(ValueError, match="must be a single path segment"):
         await save_temp_file(b"content", prefix=prefix, suffix=suffix)

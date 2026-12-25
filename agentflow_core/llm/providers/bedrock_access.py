@@ -14,17 +14,17 @@ from typing import Any, Literal, cast
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 import httpx
 
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
     sort_model_ids_for_display,
 )
-from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
-from framework.security.fingerprints import credential_fingerprint
-from framework.utils.http_client import create_http_client
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.llm.providers.bedrock_identity import create_aws_client
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
+from agentflow_core.security.fingerprints import credential_fingerprint
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.validation import is_unpadded_str
 
 _BEDROCK_MODEL_DISCOVERY_CACHE_TTL = 300
 _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500

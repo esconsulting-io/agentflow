@@ -22,9 +22,9 @@ from pydantic import (
     model_validator,
 )
 
-from framework.content_frontmatter import parse_frontmatter_text
-from framework.content_layout import validate_agent_names
-from framework.skills.validation import (
+from agentflow_core.content_frontmatter import parse_frontmatter_text
+from agentflow_core.content_layout import validate_agent_names
+from agentflow_core.skills.validation import (
     MAX_SKILL_DESCRIPTION_LENGTH,
     SKILL_CONTENT_FIELDS,
     SkillDescription,

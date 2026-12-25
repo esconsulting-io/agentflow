@@ -5,14 +5,14 @@ import argparse
 import asyncio
 import json
 
-from framework.batch.legacy_extraction_backfill import (
+from agentflow_core.batch.legacy_extraction_backfill import (
     enqueue_legacy_extraction,
     enqueue_legacy_extraction_page,
     inventory_legacy_extractions,
     legacy_extraction_status,
     request_legacy_extraction_cancel,
 )
-from framework.database.connection import tenant_context
+from agentflow_core.database.connection import tenant_context
 
 
 async def run(args):

@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.execution.trace_phases import (
+from agentflow_core.execution.trace_phases import (
     TracePhase,
     TracePhaseRecorder,
     _trace_phase_event_sort_key,
     completed_phase_events,
     persist_trace_phase_completion,
 )
-from framework.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
 
 
 def test_completed_phase_events_rejects_bool_start_seq():
@@ -131,7 +131,7 @@ async def test_persist_trace_phase_completion_skips_malformed_event_payload():
     event.content["input"] = []  # type: ignore[index]
 
     record_trace_phase = AsyncMock()
-    with patch("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+    with patch("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
         await persist_trace_phase_completion(context, event)
 
     record_trace_phase.assert_not_awaited()
@@ -150,7 +150,7 @@ async def test_persist_trace_phase_completion_skips_missing_phase_name():
     event.metadata.additional_data.pop("phase_name")
 
     record_trace_phase = AsyncMock()
-    with patch("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+    with patch("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
         await persist_trace_phase_completion(context, event)
 
     record_trace_phase.assert_not_awaited()
@@ -163,7 +163,7 @@ async def test_persist_trace_phase_completion_skips_when_policy_disabled():
     event = phase.end_event(context, result={"message_count": 1})
 
     record_trace_phase = AsyncMock()
-    with patch("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+    with patch("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
         await persist_trace_phase_completion(context, event)
 
     record_trace_phase.assert_not_awaited()
@@ -181,7 +181,7 @@ async def test_persist_trace_phase_completion_writes_when_policy_enabled():
     event = phase.end_event(context, result={"message_count": 1})
 
     record_trace_phase = AsyncMock()
-    with patch("framework.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
+    with patch("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", record_trace_phase):
         await persist_trace_phase_completion(context, event)
 
     assert record_trace_phase.await_args.kwargs["phase_name"] == "build_prompt"

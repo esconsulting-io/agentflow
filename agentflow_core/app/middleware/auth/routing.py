@@ -7,29 +7,36 @@ from typing import Literal
 from fastapi import HTTPException, Request
 import jwt
 
-from app.api_errors import ApiError
-from app.auth_failures import auth_rejection
-from app.middleware.auth.headers import TENANT_HEADER, _optional_identity_header_value, _selected_scope_from_headers
-from app.middleware.auth.machine_provider import machine_provider_owns_token, verify_machine_provider_token
-from app.middleware.auth.principals import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.auth_failures import auth_rejection
+from agentflow_core.app.middleware.auth.headers import (
+    TENANT_HEADER,
+    _optional_identity_header_value,
+    _selected_scope_from_headers,
+)
+from agentflow_core.app.middleware.auth.machine_provider import (
+    machine_provider_owns_token,
+    verify_machine_provider_token,
+)
+from agentflow_core.app.middleware.auth.principals import (
     require_encodable_profile,
     validated_provider_principal,
     verified_principal_ref,
 )
-from app.middleware.auth.static_keys import verify_static_key_token
-from app.middleware.auth.tenant import (
+from agentflow_core.app.middleware.auth.static_keys import verify_static_key_token
+from agentflow_core.app.middleware.auth.tenant import (
     _configured_tenant_mapping_provider_id,
     _tenant_mapping_scope,
     _tenant_override_mapping_enabled,
     log_tenant_mapping_failure,
 )
-from app.middleware.auth.trust import (
+from agentflow_core.app.middleware.auth.trust import (
     _matches_configured_auth_service_issuer,
     _unverified_token_claims,
     claimed_static_key_issuer,
     is_machine_credential,
 )
-from app.middleware.auth.verifiers import (
+from agentflow_core.app.middleware.auth.verifiers import (
     _custom_admin_auth_enabled,
     _custom_machine_auth_enabled,
     _matches_configured_runtime_session_issuer,
@@ -38,14 +45,14 @@ from app.middleware.auth.verifiers import (
     _verify_runtime_session_token,
     _verify_user_token,
 )
-from config.settings import settings
-from framework.database.connection import validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.security.redaction import exception_type_names
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.security.redaction import exception_type_names
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 

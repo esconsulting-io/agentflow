@@ -10,7 +10,7 @@ import asyncio
 from contextlib import suppress
 from typing import Literal
 
-from framework.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.async_tasks import cancel_and_drain
 
 _READ_CHUNK_BYTES = 64 * 1024
 

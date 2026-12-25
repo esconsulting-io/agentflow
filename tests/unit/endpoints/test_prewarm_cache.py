@@ -15,21 +15,21 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_prewarm, agent_start_service as execution
-from app.agent_prewarm import prewarm_agent_cache
-from app.endpoints import request_context
-from framework.agents._prompt_mixin import PromptMixin
-from framework.agents.agent import Agent
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import set_tenant_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import ExecutionType
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.agents._prompt_mixin import PromptMixin
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app import agent_prewarm, agent_start_service as execution
+from agentflow_core.app.agent_prewarm import prewarm_agent_cache
+from agentflow_core.app.endpoints import request_context
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     resolve_reasoning,
 )
-from framework.models.agent_models import AgentConfig
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.prewarm import FakePrewarmAgent, patch_prewarm_dependencies, prewarm_principal
 from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.settings import user_settings_fixture
@@ -89,8 +89,8 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("isolated_prompt_block_registry")
 async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeypatch) -> None:
-    from framework.prompts.block_registry import static_block
-    from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent
+    from agentflow_core.prompts.block_registry import static_block
+    from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent
 
     host = _PrefixHost()
     # A block name no bundled content registers, so the framework fallback is this test's own.
@@ -195,7 +195,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
     agent = FakePrewarmAgent("anthropic/claude-opus-4-8", gate=gate)
     patch_prewarm_dependencies(monkeypatch, agent)
     monkeypatch.setattr(
-        "framework.settings.run_preferences.load_user_settings",
+        "agentflow_core.settings.run_preferences.load_user_settings",
         AsyncMock(return_value=user_settings_fixture({"capabilities": {"memoryEnabled": memory_enabled}})),
     )
     filter_host = Agent(name=agent.name, llm_service=agent.llm_service)
@@ -361,8 +361,8 @@ async def test_prewarm_skips_user_settings_but_keeps_authenticated_agent_admissi
 
 
 async def test_anthropic_warm_binds_the_budget_principal_at_provider_entry(monkeypatch):
-    from framework.context.tool_context import get_auth_principal
-    from framework.utils.async_tasks import drain_background_tasks
+    from agentflow_core.context.tool_context import get_auth_principal
+    from agentflow_core.utils.async_tasks import drain_background_tasks
 
     model = "anthropic/claude-opus-4-8"
     agent = FakePrewarmAgent(model)

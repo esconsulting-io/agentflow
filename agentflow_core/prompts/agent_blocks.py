@@ -12,9 +12,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from framework.prompts.agent_targets import validate_agent_execution_role
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.metadata_overrides import (
+from agentflow_core.prompts.agent_targets import validate_agent_execution_role
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
     prompt_block_available,
@@ -24,7 +24,7 @@ from framework.prompts.metadata_overrides import (
 )
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
+    from agentflow_core.database.base import PromptBlockDefinition
 
 
 def get_agent_blocks(agent_name: str | None, *, role: Any = None) -> list[str]:

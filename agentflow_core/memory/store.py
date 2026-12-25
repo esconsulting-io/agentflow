@@ -23,9 +23,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
-from framework.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_outgrows_budget
-from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
-from framework.database.base import (
+from agentflow_core.core_memory_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_outgrows_budget
+from agentflow_core.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL
+from agentflow_core.database.base import (
     SHORTHAND_MEMORY_PREFIX,
     MemoryBatchResult,
     MemoryBudgetExceeded,
@@ -38,20 +38,20 @@ from framework.database.base import (
     ShorthandMemoryError,
     shorthand_terms,
 )
-from framework.database.migration_models import Memory
-from framework.database.session_host import SessionHost
-from framework.memory.listing import MemoryListPosition
-from framework.memory.recall import (
+from agentflow_core.database.migration_models import Memory
+from agentflow_core.database.session_host import SessionHost
+from agentflow_core.memory.listing import MemoryListPosition
+from agentflow_core.memory.recall import (
     ArchivalRecall,
     CoreRecall,
     MemoryListingPage,
     MemoryRecallMatch,
     fuse_archival_matches,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

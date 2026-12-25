@@ -19,10 +19,10 @@ from typing import get_args
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from config import environment as envvars
-from framework.extension_settings import SettingsSection
-from framework.plugins.registry import ProviderKind
-from framework.plugins.scope_levels import ScopeLevel
+from agentflow_core.config import environment as envvars
+from agentflow_core.extension_settings import SettingsSection
+from agentflow_core.plugins.registry import ProviderKind
+from agentflow_core.plugins.scope_levels import ScopeLevel
 
 __all__ = ["ArtifactView", "ExtensionCheckError", "ExtensionCheckResult", "check_extension"]
 
@@ -96,7 +96,7 @@ def check_extension(
         output = Path(directory) / "result.json"
         try:
             child = subprocess.run(
-                [sys.executable, "-m", "framework.bootstrap.inspect_extension", str(output)],
+                [sys.executable, "-m", "agentflow_core.bootstrap.inspect_extension", str(output)],
                 cwd=directory,
                 env=env,
                 timeout=timeout,

@@ -7,11 +7,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from framework import ToolRuntimeContext, tool
-from framework.context.tool_context import get_auth_principal
-from framework.exceptions import ToolError
-from framework.integrations.action_requests import offer_integrations
-from framework.models.executable import Event, EventMetadata, EventType
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.action_requests import offer_integrations
+from agentflow_core.models.executable import Event, EventMetadata, EventType
 
 SUGGEST_INTEGRATIONS_DESCRIPTION = """Show a card to connect or enable integrations from
 <integration_directory> that you lack.

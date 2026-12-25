@@ -8,28 +8,32 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import llm
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import llm
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
     get_model_category,
     get_supported_model_ids,
     sort_model_ids_for_display,
 )
-from framework.llm.provider_model_access import is_provider_model_access_probe_supported
-from framework.llm.providers.bedrock_access import (
+from agentflow_core.llm.provider_model_access import is_provider_model_access_probe_supported
+from agentflow_core.llm.providers.bedrock_access import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     BedrockDiscoveredModel,
     BedrockModelDiscoveryError,
 )
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS, ModelAccessReferenced, ResolvedModelPricing
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.model_settings import (
+    SUPPORTED_PROVIDER_IDS,
+    ModelAccessReferenced,
+    ResolvedModelPricing,
+)
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
@@ -56,7 +60,7 @@ def _stub_provider_model_access(monkeypatch):
             for model_id in model_ids
         }
 
-    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
+    monkeypatch.setattr("agentflow_core.llm.tenant_resolution.resolve_provider_model_access", resolve_access)
 
 
 def _build_test_app() -> FastAPI:
@@ -419,7 +423,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=True) for model_id in kwargs["model_ids"]
@@ -491,7 +495,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 candidate: llm.ProviderModelAccess(
@@ -602,14 +606,14 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
         )
     )
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+    from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
     tenant_service.resolve_litellm_credentials = AsyncMock(
         return_value=ResolvedLiteLLMCredentials(params={"api_key": "local-image-test-key"})
     )
-    monkeypatch.setattr("framework.tools.image_generation_service.get_tenant_llm_service", lambda: tenant_service)
+    monkeypatch.setattr("agentflow_core.tools.image_generation_service.get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(
-        "framework.llm.tenant_resolution.resolve_provider_model_access",
+        "agentflow_core.llm.tenant_resolution.resolve_provider_model_access",
         AsyncMock(
             side_effect=lambda **kwargs: {
                 model_id: llm.ProviderModelAccess(accessible=model_id != static_model)
@@ -1417,8 +1421,8 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
 @pytest.fixture
 def registered_embedding_model():
-    from framework.extensions import register_platform_model_policy
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions import register_platform_model_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     snapshot = extension_contribution_registry.snapshot()
     model_id = "openai/extension-embedding-v1"
@@ -1780,7 +1784,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(
         }
 
     access_probe = AsyncMock(side_effect=access)
-    monkeypatch.setattr("framework.llm.tenant_resolution.resolve_provider_model_access", access_probe)
+    monkeypatch.setattr("agentflow_core.llm.tenant_resolution.resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_model_catalog_ids", lambda **_kwargs: model_ids)
     monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))

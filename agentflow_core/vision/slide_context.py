@@ -2,8 +2,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
-from framework.attachment_policy import validate_attachment_file_id
-from framework.citations.citation_locator import parse_kb_document_locator
+from agentflow_core.attachment_policy import validate_attachment_file_id
+from agentflow_core.citations.citation_locator import parse_kb_document_locator
 
 MAX_AUTOMATIC_SOURCES = 4
 MAX_AUTOMATIC_SLIDES = 8

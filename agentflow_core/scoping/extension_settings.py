@@ -9,19 +9,19 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.store import (
+from agentflow_core.connections.store import (
     delete_stored_workspace_connection,
     open_connection_secret,
     save_workspace_secret,
     workspace_connections,
 )
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import require_current_tenant, tenant_session_scope, tenant_write_scope
-from framework.extension_settings import TENANT, SettingsHandler, SettingsSection, sections
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
-from framework.utils.json_merge import merge_json_objects
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import require_current_tenant, tenant_session_scope, tenant_write_scope
+from agentflow_core.extension_settings import TENANT, SettingsHandler, SettingsSection, sections
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigConflictError, ScopedConfigOverrideService
+from agentflow_core.utils.json_merge import merge_json_objects
 
 
 async def _bundles(session: AsyncSession, providers: tuple[str, ...]) -> dict[str, dict[str, Any]]:

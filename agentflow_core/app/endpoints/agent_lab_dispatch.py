@@ -8,26 +8,26 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import ValidationError
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError
-from app.endpoints.shared import BaseAgentRequest
-from framework.agent_lab.conversations import (
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_CANDIDATE_ID_KEY,
     AGENT_LAB_METADATA_KEY,
     agent_lab_candidate_experiment_id,
     agent_lab_lane_job_id,
     is_agent_lab_session_conversation,
 )
-from framework.agent_lab.tool_behavior import lab_tool_needs_live_credentials
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
-from framework.database.connection import get_database
-from framework.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
-from framework.error_codes import ErrorCode
-from framework.evals.tool_behavior import ToolBehavior
-from framework.execution_contract import ExecutionType
-from framework.tools.tool import Tool
-from framework.utils.db_session import session_scope
+from agentflow_core.agent_lab.tool_behavior import lab_tool_needs_live_credentials
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_LAB_ORIGIN_TYPE, ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_claim import current_job_claim, lock_processing_claim_in_session
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.tool_behavior import ToolBehavior
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.db_session import session_scope
 
 # These fields affect transport or diagnostics, rather than the compared configuration.
 _TRANSPORT_FIELDS = {

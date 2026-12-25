@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from framework.knowledge.document import Document as Document
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.knowledge.document import Document as Document
+from agentflow_core.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.knowledge.chunking import ChunkingConfig
+    from agentflow_core.knowledge.chunking import ChunkingConfig
 
 logger = get_logger()
 
@@ -55,7 +55,7 @@ class BaseKnowledgeSource(ABC):
         enrichment_schema: Any | None = None,
         kb_metadata: dict | None = None,
     ) -> None:
-        from framework.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
+        from agentflow_core.knowledge.chunking import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
             DocumentSplitter,
         )
 
@@ -149,7 +149,7 @@ class BaseKnowledgeSource(ABC):
 
         context_builder = build_context or _default_context
 
-        from framework.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
+        from agentflow_core.knowledge.enrichment import (  # noqa: PLC0415  # LAYER-1[parser-worker]: keep chunking and enrichment services out of the resource-limited parser process
             EnrichmentProcessor,
         )
 

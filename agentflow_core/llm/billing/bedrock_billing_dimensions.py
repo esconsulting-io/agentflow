@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 from typing import Literal
 
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.validation import is_exact_str
 
 BedrockRoutingType = Literal["in_region", "geo", "global"]
 

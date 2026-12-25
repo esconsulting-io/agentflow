@@ -14,9 +14,9 @@ import hashlib
 from typing import Any, AsyncIterator, Literal
 import uuid
 
-from framework.budget.identity import TenantShardIdentity, require_sha256_digest
-from framework.utils.redis_pool import RedisClientLimits, build_redis_client
-from framework.utils.usd import MAX_UNITS, SCALE, usd_units
+from agentflow_core.budget.identity import TenantShardIdentity, require_sha256_digest
+from agentflow_core.utils.redis_pool import RedisClientLimits, build_redis_client
+from agentflow_core.utils.usd import MAX_UNITS, SCALE, usd_units
 
 
 class AuthorityUnavailable(RuntimeError):

@@ -4,18 +4,18 @@ import asyncio
 
 import pytest
 
-from app.endpoints import chat_message_persistence, chat_preparation
-from framework.agents import _prompt_mixin as prompt_mixin_mod
-from framework.agents.sub_agent import SubAgent
-from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
-from framework.memory_policy import MemoryPolicy
-from framework.models.executable import ExecutionContext
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
-from framework.prompts.db_blocks import runtime_db_prompt_blocks
-from framework.prompts.metadata_overrides import (
+from agentflow_core.agents import _prompt_mixin as prompt_mixin_mod
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.endpoints import chat_message_persistence, chat_preparation
+from agentflow_core.execution.runtime_context import RuntimeContext, StoredSystemPrompt
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from agentflow_core.prompts.db_blocks import runtime_db_prompt_blocks
+from agentflow_core.prompts.metadata_overrides import (
     effective_prompt_block_override,
 )
-from framework.prompts.runtime_blocks import (
+from agentflow_core.prompts.runtime_blocks import (
     RuntimePromptBlockGroups,
     add_prompt_block_groups_to_request_context,
     build_user_turn_input_with_runtime_context,
@@ -26,7 +26,7 @@ from framework.prompts.runtime_blocks import (
     route_prompt_blocks,
     route_registered_prompt_blocks,
 )
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 
@@ -503,9 +503,9 @@ def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
 
 
 async def test_conversation_start_snapshot_renders_once_and_reuses_durable_content(monkeypatch):
-    from framework.context.tool_context import current_conversation_metadata
-    from framework.prompts import block_registry
-    from framework.prompts.block_registry import PromptBlockRegistry, prompt_block
+    from agentflow_core.context.tool_context import current_conversation_metadata
+    from agentflow_core.prompts import block_registry
+    from agentflow_core.prompts.block_registry import PromptBlockRegistry, prompt_block
 
     registry = PromptBlockRegistry()
     monkeypatch.setattr(block_registry, "prompt_block_registry", registry)
@@ -556,7 +556,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
         return {"slow_context": "<slow_context>late</slow_context>"}
 
     monkeypatch.setattr(prompt_mixin_mod, "SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr("framework.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
+    monkeypatch.setattr("agentflow_core.prompts.block_registry.prompt_block_registry.build_blocks", _slow_build_blocks)
 
     sub_agent = SubAgent(name="MainAgent", llm_service=object())
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")

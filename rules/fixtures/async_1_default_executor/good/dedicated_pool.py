@@ -1,6 +1,6 @@
-# path: framework/storage/bucket_lifecycle.py
-from framework.utils.executors import get_s3_executor, run_in_executor_with_context
-from framework.utils.timeout_utils import run_with_timeout
+# path: agentflow_core/storage/bucket_lifecycle.py
+from agentflow_core.utils.executors import get_s3_executor, run_in_executor_with_context
+from agentflow_core.utils.timeout_utils import run_with_timeout
 
 
 async def upload(client, body) -> None:

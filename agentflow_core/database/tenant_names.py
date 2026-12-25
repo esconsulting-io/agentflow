@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 import re
 from urllib.parse import unquote, urlparse
 
-from framework.database_endpoint import validate_tenant_name as normalize_tenant_name
+from agentflow_core.database_endpoint import validate_tenant_name as normalize_tenant_name
 
 
 def parse_tenant_list(raw_tenant_list: str) -> list[str]:

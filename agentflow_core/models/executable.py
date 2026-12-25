@@ -7,14 +7,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
-from framework import conversation_part_store
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
-from framework.exceptions import FrameworkError
-from framework.execution_contract import (
+from agentflow_core import conversation_part_store
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.context_usage import PRIVATE_CONTEXT_USAGE_METRIC_KEYS
+from agentflow_core.exceptions import FrameworkError
+from agentflow_core.execution_contract import (
     ExecutionType,
 )
-from framework.models.events import (
+from agentflow_core.models.events import (
     RESULT_SEGMENT_BOUNDARY_KEY,
     RESULT_SEGMENT_DISCARD_KEY,
     Event,
@@ -22,12 +22,12 @@ from framework.models.events import (
     EventType,
     HistoryRewrite,
 )
-from framework.plugins.budget_context import BudgetContext
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 if TYPE_CHECKING:
-    from framework.citations.egress import CitationInvocation
-    from framework.models.recorded_tool_call import RecordedToolCall
+    from agentflow_core.citations.egress import CitationInvocation
+    from agentflow_core.models.recorded_tool_call import RecordedToolCall
 
 
 class SeqBlockExhausted(FrameworkError):

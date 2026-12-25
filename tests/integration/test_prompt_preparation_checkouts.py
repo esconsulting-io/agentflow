@@ -13,9 +13,9 @@ import asyncpg.connection
 import pytest
 from sqlalchemy import event, text
 
-from framework.context.tool_context import clear_context, set_memory_policy, set_skills, set_tools
-from framework.database.connection import parse_database_url, tenant_context
-from framework.database.migration_models import (
+from agentflow_core.context.tool_context import clear_context, set_memory_policy, set_skills, set_tools
+from agentflow_core.database.connection import parse_database_url, tenant_context
+from agentflow_core.database.migration_models import (
     Agent,
     AgentArtifacts,
     AgentKnowledgeBases,
@@ -26,11 +26,11 @@ from framework.database.migration_models import (
     SkillModel,
     WikiPage,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.memory_policy import MemoryPolicy
-import framework.prompts  # noqa: F401 - discover the production builders
-from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.memory_policy import MemoryPolicy
+import agentflow_core.prompts  # noqa: F401 - discover the production builders
+from agentflow_core.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 from tests.fixtures.knowledge_bases import stored_config
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -103,14 +103,14 @@ async def counted_pool(db):
 @asynccontextmanager
 async def preparation_fixture(monkeypatch, count):
     """Only database resolution is replaced; SQL, auth filters, builders and caches are real."""
-    from framework import wiki_summaries
-    from framework.database import connection
-    from framework.first_party.brand import brand_profile_service, overview
-    from framework.knowledge import kb_lookup, kb_persistence
-    from framework.memory import prompt_memory
-    from framework.prompts import catalog_block
-    from framework.settings import tenant_config_service
-    from framework.wiki import wiki_service
+    from agentflow_core import wiki_summaries
+    from agentflow_core.database import connection
+    from agentflow_core.first_party.brand import brand_profile_service, overview
+    from agentflow_core.knowledge import kb_lookup, kb_persistence
+    from agentflow_core.memory import prompt_memory
+    from agentflow_core.prompts import catalog_block
+    from agentflow_core.settings import tenant_config_service
+    from agentflow_core.wiki import wiki_service
 
     mentions = sys.modules[prompt_block_registry.get_block("available_mention_types").builder.__module__]
 
@@ -289,7 +289,7 @@ async def test_overlapping_uncached_chats_share_four_checkouts(monkeypatch):
 
 
 async def test_cancelled_prompt_queries_return_real_pool_slots(requires_database):
-    from framework.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
+    from agentflow_core.utils.prompt_read_budget import prompt_database_read, prompt_database_reads
 
     db = PostgreSQLSessionPool(parse_database_url(requires_database))
     await db.initialize()

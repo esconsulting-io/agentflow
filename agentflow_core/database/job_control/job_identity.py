@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     build_execution_part_id,
 )
 

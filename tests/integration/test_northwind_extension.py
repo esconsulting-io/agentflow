@@ -8,19 +8,19 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agents, conversations, member_access, memory, runtime_auth
-from config.settings import settings
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agents, conversations, member_access, memory, runtime_auth
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.execution.runtime_partition import PersonalScopePartitionRequired
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.memory.prompt_memory import list_prompt_core_memories
+from agentflow_core.plugins.registry import plugin_registry
 from examples.northwind_extension.northwind_extension import extension
-from framework.agent_catalog import shared_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.context.tool_context import set_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.execution.runtime_partition import PersonalScopePartitionRequired
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.memory.prompt_memory import list_prompt_core_memories
-from framework.plugins.registry import plugin_registry
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

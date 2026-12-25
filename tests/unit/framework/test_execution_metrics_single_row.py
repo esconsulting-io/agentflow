@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import pytest
 
-from framework.execution.executable import Executable
-from framework.execution_contract import ExecutionType
-from framework.models.executable import ExecutionContext
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.async_tasks import drain_background_tasks
 
 
 class _RecordingExecutable(Executable):
@@ -155,7 +155,7 @@ async def test_early_agent_failure_without_body_finalizer_still_persists_one_row
         writes.append(kwargs)
 
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.log_execution_metrics",
+        "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
         capture_log_execution_metrics,
     )
 
@@ -178,7 +178,7 @@ async def test_early_agent_failure_respects_disabled_metrics(monkeypatch):
         writes.append(kwargs)
 
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.log_execution_metrics",
+        "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
         capture_log_execution_metrics,
     )
 

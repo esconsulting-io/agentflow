@@ -6,7 +6,11 @@ from typing import Annotated, Any, Literal, Self, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictStr, model_validator
 
-from framework.model_requests.response_formats import ResponseFormat, strict_json_schema, validate_json_object_response
+from agentflow_core.model_requests.response_formats import (
+    ResponseFormat,
+    strict_json_schema,
+    validate_json_object_response,
+)
 
 EVALUATION_JUDGE_AGENT_NAME = "EvaluationJudgeAgent"
 EVALUATION_JUDGE_AGENT_ID = "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a"

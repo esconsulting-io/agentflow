@@ -8,8 +8,8 @@ failure can safely be retried. Uses the normal tenant database resolver.
 import argparse
 import asyncio
 
-from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
-from framework.database.connection import get_database, tenant_context
+from agentflow_core.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
+from agentflow_core.database.connection import get_database, tenant_context
 
 
 async def run(tenant: str, max_days: int, *, durations: bool = False) -> None:

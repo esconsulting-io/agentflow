@@ -13,12 +13,12 @@ from types import SimpleNamespace
 from jsonschema import ValidationError as JsonSchemaValidationError, validate
 import pytest
 
-from framework.chat_runs.agent_chat_runtime import auto_skip_pending_question_requests
-from framework.chat_runs.question_manager import QuestionManager
-from framework.models.executable import EventType
-from framework.models.question_models import QuestionItem, QuestionOption, QuestionRequest
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.internal import ask_question as ask_question_module
+from agentflow_core.bundled.tools.internal import ask_question as ask_question_module
+from agentflow_core.chat_runs.agent_chat_runtime import auto_skip_pending_question_requests
+from agentflow_core.chat_runs.question_manager import QuestionManager
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.question_models import QuestionItem, QuestionOption, QuestionRequest
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -86,15 +86,15 @@ async def test_auto_skip_pending_question_resolves_manager_as_skipped(monkeypatc
         return marker
 
     monkeypatch.setattr(
-        "framework.chat_runs.agent_chat_runtime.ConversationService.list_markers",
+        "agentflow_core.chat_runs.agent_chat_runtime.ConversationService.list_markers",
         list_markers,
     )
     monkeypatch.setattr(
-        "framework.chat_runs.agent_chat_runtime.ConversationService.resolve_marker",
+        "agentflow_core.chat_runs.agent_chat_runtime.ConversationService.resolve_marker",
         resolve_marker,
     )
     monkeypatch.setattr(
-        "framework.chat_runs.agent_chat_runtime.get_question_manager",
+        "agentflow_core.chat_runs.agent_chat_runtime.get_question_manager",
         lambda: manager,
     )
 
@@ -132,7 +132,7 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
 
 
 async def test_isolated_question_is_persisted_before_the_card_is_visible(monkeypatch):
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
     saved = []
 

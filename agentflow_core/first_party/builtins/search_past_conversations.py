@@ -9,18 +9,18 @@ from typing import Annotated
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import ToolRuntimeContext
-from framework.conversations import recall
-from framework.conversations.conversation_records import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.conversations import recall
+from agentflow_core.conversations.conversation_records import (
     MAX_CONTEXT_CHARS,
     log_recall_failure,
     render_conversation_recall,
 )
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.validation import validate_iso_datetime_tz
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.validation import validate_iso_datetime_tz
 
 _SEARCH_LIMIT = 6
 _MAX_MATCHES = 3

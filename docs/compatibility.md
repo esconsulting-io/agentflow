@@ -52,10 +52,10 @@ Keep explicit `false` distinct. These fields never authorize a request.
 - **Older Cores cannot load a descriptor that passes this keyword**, even with `None`. Package installation
   may succeed, but importing the descriptor raises `TypeError` for an unexpected keyword. Omit the keyword
   until all target Cores support it. The advisory check runs after import and cannot prevent missing imports.
-- `EXTENSION_API_VERSION` (`framework/extensions/contracts.py`) increases on any breaking change to that contract, and
+- `EXTENSION_API_VERSION` (`agentflow_core/extensions/contracts.py`) increases on any breaking change to that contract, and
   the release notes say what changed.
 - Before the first public release, all of Core's Python code moves under one import name, `agentflow_core`. For
-  example, `framework.extensions` becomes `agentflow_core.extensions`. Both names work while known extensions are
+  example, `agentflow_core.extensions` becomes `agentflow_core.extensions`. Both names work while known extensions are
   updated, and the old names are removed before that release. Until a release includes the move, use today's imports.
   `agentflow` stays the import name of the Python SDK, and Core is still installed as `agentflow-backend`.
 - 1.0 requires a declared extension surface and the `agentflow_core` import name; until then there is no 1.x

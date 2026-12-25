@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from app.endpoints import llm as llm_endpoint, llm_config_models, meta
-from framework.llm.model_registry import (
+from agentflow_core.app.endpoints import llm as llm_endpoint, llm_config_models, meta
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
 )

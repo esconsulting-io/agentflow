@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from framework.knowledge.search_config import get_performance_constant
+from agentflow_core.knowledge.search_config import get_performance_constant
 
 
 @dataclass

@@ -10,11 +10,11 @@ from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_usage_pricing import sum_costs
-from framework.llm.providers.errors import provider_rejection_proves_no_spend
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_usage_pricing import sum_costs
+from agentflow_core.llm.providers.errors import provider_rejection_proves_no_spend
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 
 def attempt_usage_event_key(usage_event_key: str, attempt_number: int) -> str:

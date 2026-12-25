@@ -10,18 +10,18 @@ import uuid
 
 from pydantic import Field
 
-from framework import tool
-from framework.context.tool_context import get_artifacts, get_skills, get_tools, is_goal_mode_active
-from framework.database.connection import get_database
-from framework.database.proposed_assignments import active_proposed_setup
-from framework.exceptions import ToolError
-from framework.first_party.brand.brand_profile_service import render_runtime_brand_skill, scoped_brand_template
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.runtime_resources.artifacts import list_runtime_artifacts
-from framework.runtime_resources.skills import list_runtime_skills
-from framework.security.redaction import redact_value
-from framework.skills import (
+from agentflow_core import tool
+from agentflow_core.context.tool_context import get_artifacts, get_skills, get_tools, is_goal_mode_active
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.proposed_assignments import active_proposed_setup
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.brand.brand_profile_service import render_runtime_brand_skill, scoped_brand_template
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.runtime_resources.artifacts import list_runtime_artifacts
+from agentflow_core.runtime_resources.skills import list_runtime_skills
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.skills import (
     Skill,
     filter_skills_for_runtime,
     get_skill_by_id,
@@ -29,17 +29,17 @@ from framework.skills import (
     list_skill_file_contents,
     list_skill_file_entries,
 )
-from framework.skills.skill import (
+from agentflow_core.skills.skill import (
     filter_skill_file_paths,
     format_skill_body_with_files,
     format_skill_file_list,
     search_skill_files,
 )
-from framework.skills.validation import MAX_SKILL_FILE_PATH_LENGTH, MAX_SKILL_NAME_LENGTH
-from framework.tool_arguments import AppliesWhen
+from agentflow_core.skills.validation import MAX_SKILL_FILE_PATH_LENGTH, MAX_SKILL_NAME_LENGTH
+from agentflow_core.tool_arguments import AppliesWhen
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

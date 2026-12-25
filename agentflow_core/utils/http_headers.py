@@ -6,7 +6,7 @@ from email.utils import parsedate_to_datetime
 import math
 import re
 
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 # RFC 9110 section 10.2.3 delay-seconds is 1*DIGIT. LLM gateways also send a decimal fraction ("2.5"), which is
 # accepted; signs, exponents, "inf"/"nan" and non-ASCII digits are not.

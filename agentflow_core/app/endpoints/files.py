@@ -9,15 +9,15 @@ from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
-from app.api_errors import ApiError
-from app.authorization import CALLER_OWNED, authorize
-from app.endpoints.batch_helpers import submit_async_operation
-from app.middleware.auth import get_current_user
-from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
-from framework.batch.upload_parser import UploadFileFormat, parse_upload_file
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import CALLER_OWNED, authorize
+from agentflow_core.app.endpoints.batch_helpers import submit_async_operation
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
+from agentflow_core.batch.upload_parser import UploadFileFormat, parse_upload_file
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
 
 router = APIRouter(
     prefix="/files",

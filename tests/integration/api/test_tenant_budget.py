@@ -20,31 +20,31 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth import get_current_user
-from config import settings as config
-from config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
-from framework.budget import funder_runtime
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
-from framework.budget.funder_enrollment import enroll_funder
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
-from framework.budget.user_settings import (
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.budget import funder_runtime
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.funder_authority import FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_enrollment import enroll_funder
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import append_budget_policy_version_in_session, ensure_budget_policy_in_session
+from agentflow_core.budget.user_settings import (
     list_user_monthly_budgets,
     set_user_monthly_budget,
 )
-from framework.database import connection
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.config import settings as config
+from agentflow_core.config.settings import LLM_BUDGET_PER_TENANT, LLM_BUDGET_PER_USER
+from agentflow_core.database import connection
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     BudgetPolicyActive,
     BudgetPolicyVersion,
     TenantConfigModel,
     UserBudgetConfig,
 )
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.settings.tenant_web_search import _SINGLETON_ID
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.settings.tenant_web_search import _SINGLETON_ID
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.test_durable_attempt_evidence import isolated_attempts
 

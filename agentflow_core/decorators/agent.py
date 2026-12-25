@@ -4,12 +4,12 @@ from collections.abc import Callable
 import inspect
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from framework.decorators.exceptions import DefinitionKind, InvalidDefinitionError
-from framework.llm.model_registry import validate_model_response_format
-from framework.models.agent_models import AgentAccess, AgentConfig
+from agentflow_core.decorators.exceptions import DefinitionKind, InvalidDefinitionError
+from agentflow_core.llm.model_registry import validate_model_response_format
+from agentflow_core.models.agent_models import AgentAccess, AgentConfig
 
 if TYPE_CHECKING:
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
 AgentClass = TypeVar("AgentClass", bound="type[Agent]")
 
@@ -103,11 +103,11 @@ def agent(
     """
 
     def decorator(cls: AgentClass) -> AgentClass:
-        from framework.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
+        from agentflow_core.agents.agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             Agent,
             AgentDefinition,
         )
-        from framework.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
+        from agentflow_core.agents.sub_agent import (  # noqa: PLC0415  # LAYER-1[provider-runtime]: extension discovery must work before the provider and agent runtime is initialized
             SubAgent,
         )
 

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from framework.context.tool_context import get_artifacts, get_auth_principal, get_runtime_resources
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.skills.skill import Skill
+from agentflow_core.context.tool_context import get_artifacts, get_auth_principal, get_runtime_resources
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.skills.skill import Skill
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 async def list_runtime_skills(

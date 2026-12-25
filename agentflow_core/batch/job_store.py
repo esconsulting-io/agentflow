@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 
-from framework.batch.job_items import (
+from agentflow_core.batch.job_items import (
     JOB_ITEM_WRITE_CHUNK_SIZE,
     PendingJobItem,
     _chunked,
@@ -36,7 +36,7 @@ from framework.batch.job_items import (
     get_results,
     get_status,
 )
-from framework.batch.job_queue import (
+from agentflow_core.batch.job_queue import (
     _ASYNC_JOB_OPERATIONS_SQL,
     ASYNC_JOB_OPERATIONS,
     FAIL_ON_STALE_RECOVERY_POLICY,
@@ -48,37 +48,37 @@ from framework.batch.job_queue import (
     get_pending_jobs,
     recover_stale_batch_jobs,
 )
-from framework.database.connection import get_database
-from framework.database.dml_result import affected_rows
-from framework.database.job_control import root_turn_authority
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.dml_result import affected_rows
+from agentflow_core.database.job_control import root_turn_authority
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     _ownership_params,
     current_job_claim,
     lock_processing_claim_in_session,
 )
-from framework.database.job_control.job_identity import _INTERNAL_WAKE_OPERATIONS
-from framework.database.job_control.root_turn_authority import check_current_root_turn
-from framework.database.queue_claim import skip_locked_claim
-from framework.database.response_write_fences import (
+from agentflow_core.database.job_control.job_identity import _INTERNAL_WAKE_OPERATIONS
+from agentflow_core.database.job_control.root_turn_authority import check_current_root_turn
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.database.response_write_fences import (
     fence_generated_writer_in_session,
     fence_run_admission_in_session,
     seal_job_writer_in_session,
 )
-from framework.execution.completion_callback import enqueue_batch_completion
-from framework.job_admission import _INSERT_JOB_HEADER, _UNSET_MODEL_POLICY_OVERLAY, JobMetadata
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.knowledge.source_job_failure import fail_source_job_in_session
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.utils.async_tasks import cancel_and_drain
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.execution.completion_callback import enqueue_batch_completion
+from agentflow_core.job_admission import _INSERT_JOB_HEADER, _UNSET_MODEL_POLICY_OVERLAY, JobMetadata
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.knowledge.source_job_failure import fail_source_job_in_session
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.base import ConversationPartData
+    from agentflow_core.database.base import ConversationPartData
 
 logger = get_logger()
 ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "submission_unknown"})

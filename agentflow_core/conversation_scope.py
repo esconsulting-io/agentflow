@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.validation import is_exact_str
 
 
 class ConversationScopeSegment(BaseModel):

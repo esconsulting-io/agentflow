@@ -6,12 +6,12 @@ import asyncio
 from collections.abc import Awaitable
 from typing import Any
 
-from framework.database.base import PromptBlockDefinition
-from framework.database.proposed_assignments import active_proposed_setup
-from framework.domain_errors import DomainOperationError
-from framework.prompts.catalog import append_prompt_block_ids, build_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.database.proposed_assignments import active_proposed_setup
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.prompts.catalog import append_prompt_block_ids, build_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
 
 async def load_prompt_configs(user_id: str | None) -> dict[str, Any]:

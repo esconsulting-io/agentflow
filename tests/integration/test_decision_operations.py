@@ -10,20 +10,20 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.batch import job_store
-from framework.context.tool_context import current_auth_principal
-from framework.database.admission_retry import acquire_with_retry
-from framework.database.connection import get_database
-from framework.database.errors import DatabaseBusyError
-from framework.decisions import jobs, service
-from framework.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
-from framework.execution import run_callback_delivery
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-from framework.workers.batch_worker import BatchJobWorker, _request_payload_from_job
+from agentflow_core.batch import job_store
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.database.admission_retry import acquire_with_retry
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.decisions import jobs, service
+from agentflow_core.decisions.models import DecisionRequest, DecisionResponse, DecisionRetry, DecisionSubmission
+from agentflow_core.execution import run_callback_delivery
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+from agentflow_core.workers.batch_worker import BatchJobWorker, _request_payload_from_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -173,7 +173,7 @@ async def test_decision_progress_recount_is_bounded_by_pages(
 
 
 def native_decision_runtime(monkeypatch, tenant, budget):
-    from framework.llm.providers import openrouter
+    from agentflow_core.llm.providers import openrouter
 
     monkeypatch.setenv("ENCRYPTION_KEY", "00" * 32)
     principal = authenticated_principal_fixture(
@@ -235,7 +235,9 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
 ):
     blocking = mode == "blocking"
     capacity = BatchJobBackgroundCapacity(1)
-    monkeypatch.setattr("app.endpoints.llm_decisions.get_batch_job_background_capacity", lambda: capacity)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.llm_decisions.get_batch_job_background_capacity", lambda: capacity
+    )
     occupied = capacity.try_acquire(tenant="other", operation="decision") if mode == "at-capacity" else None
     client_factory = MagicMock()
     post = client_factory.return_value.__aenter__.return_value.post
@@ -260,8 +262,8 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
     try:
         from fastapi import FastAPI
 
-        from app.endpoints.llm_decisions import router
-        from app.middleware.auth import get_current_principal
+        from agentflow_core.app.endpoints.llm_decisions import router
+        from agentflow_core.app.middleware.auth import get_current_principal
 
         app = FastAPI()
         app.include_router(router, prefix="/api/v1")
@@ -356,7 +358,7 @@ async def test_decision_operation_has_one_charge_per_item_across_replay(
 async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncertain_items(
     processing_tenant, funded_processing_tenant, monkeypatch
 ):
-    from framework.context.usage import LLMUsageContext
+    from agentflow_core.context.usage import LLMUsageContext
 
     budget, fence, authority = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)
@@ -423,19 +425,19 @@ async def test_restart_preserves_completed_items_and_refuses_to_redispatch_uncer
 async def test_agent_tool_and_background_tool_share_native_paid_decisions(
     processing_tenant, funded_processing_tenant, monkeypatch, blocking
 ):
-    from framework.agents.agent import Agent
-    from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.models.executable import ExecutionContext
-    from framework.tools.runtime_context import ToolRuntimeSnapshot
-    from framework.utils.service_registry import ServiceRegistry
-    from framework.workers.background_execution import process_tool_job
+    from agentflow_core.agents.agent import Agent
+    from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.bundled.tools.internal.evaluate_decisions import evaluate_decisions
+    from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.models.executable import ExecutionContext
+    from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+    from agentflow_core.utils.service_registry import ServiceRegistry
+    from agentflow_core.workers.background_execution import process_tool_job
     from tests.fixtures.principals import set_full_context_fixture
     from tests.utils.mock_services import MockLLMService
-    from tools.internal.evaluate_decisions import evaluate_decisions
 
     budget, fence, authority = funded_processing_tenant
     principal, dispatches = native_decision_runtime(monkeypatch, processing_tenant, budget)

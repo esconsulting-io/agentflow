@@ -1,4 +1,4 @@
-from framework.artifacts import ProgressPhrase
+from agentflow_core.artifacts import ProgressPhrase
 
 HTML_CANVAS_PROGRESS_UPDATES = (
     ProgressPhrase(phase="brief", status="Starting the canvas..."),

@@ -25,64 +25,67 @@ from pydantic import (
     model_validator,
 )
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_author, resource_writer
-from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
-from app.endpoints.catalog_scope import (
-    cached_catalog_scope_selection,
-    catalog_write_error_boundary,
-    get_catalog_principal,
-)
-from app.endpoints.control_plane_permissions import has_skill_scope_for_machine
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.endpoints.scope_selection import resolve_admin_scope_selection
-from app.endpoints.shared import (
-    REQUEST_ID_LIST_MAX_ITEMS,
-    invalidate_agent_resource_runtime_cache,
-    invalidate_tenant_runtime_caches,
-)
-from app.middleware.auth import get_current_user
-from app.scope_headers import selected_scope_headers_present
-from framework.agent_catalog.access import visible_agent_associations
-from framework.agent_tool_requirements import (
+from agentflow_core.agent_catalog.access import visible_agent_associations
+from agentflow_core.agent_tool_requirements import (
     RequiredResourceError,
     ToolGrantChanges,
     preview_skill_tool_grants,
 )
-from framework.agents.new_agent_template import new_agent_default_skill_ids
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.catalog_draft_service import (
+from agentflow_core.agents.new_agent_template import new_agent_default_skill_ids
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, resource_author, resource_writer
+from agentflow_core.app.endpoints.agent_assignment_routes import AgentAssignmentSpec, AgentIds, agent_assignment_router
+from agentflow_core.app.endpoints.catalog_scope import (
+    cached_catalog_scope_selection,
+    catalog_write_error_boundary,
+    get_catalog_principal,
+)
+from agentflow_core.app.endpoints.control_plane_permissions import has_skill_scope_for_machine
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.endpoints.scope_selection import resolve_admin_scope_selection
+from agentflow_core.app.endpoints.shared import (
+    REQUEST_ID_LIST_MAX_ITEMS,
+    invalidate_agent_resource_runtime_cache,
+    invalidate_tenant_runtime_caches,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.scope_headers import selected_scope_headers_present
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.catalog_draft_service import (
     CatalogDraftAlreadyFinalized,
     assign_saved_catalog_draft,
     lock_catalog_draft,
     mark_catalog_draft_created,
     require_catalog_draft,
 )
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.base import AgentRef
-from framework.database.connection import get_database
-from framework.database.definition_versions import (
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.definition_versions import (
     list_definition_versions,
     read_definition_document,
     set_read_only_snapshot,
     use_repeatable_read,
 )
-from framework.database.errors import AgentsNotFoundError, ConstraintViolation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.session import DbSession
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.first_party.brand.brand_profile_service import is_managed_brand_skill
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.skills import (
+from agentflow_core.database.errors import AgentsNotFoundError, ConstraintViolation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.session import DbSession
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.first_party.brand.brand_profile_service import is_managed_brand_skill
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.skills import (
     Skill,
     SkillFileEntry,
     get_skill_by_id,
@@ -91,9 +94,9 @@ from framework.skills import (
     list_skill_file_entries,
     list_skills,
 )
-from framework.skills.content_review import SkillReviewFlag, skill_review_flags
-from framework.skills.draft import SkillDraftContent, parse_skill_import
-from framework.skills.validation import (
+from agentflow_core.skills.content_review import SkillReviewFlag, skill_review_flags
+from agentflow_core.skills.draft import SkillDraftContent, parse_skill_import
+from agentflow_core.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     SkillDeleteFilePaths,
     SkillDescription,
@@ -108,7 +111,7 @@ from framework.skills.validation import (
     validate_skill_file_path,
     validate_skill_not_self_required,
 )
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 router = APIRouter(
     tags=["skills"], dependencies=[Depends(catalog_write_error_boundary), Depends(get_catalog_principal)]

@@ -25,8 +25,8 @@ from typing import Any
 
 import pytest
 
-from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
-from framework.llm._prompt_cache import (
+from agentflow_core.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from agentflow_core.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
@@ -39,7 +39,7 @@ from framework.llm._prompt_cache import (
     _validate_anthropic_ordered_system_messages,
     resolve_anthropic_cache_ttls,
 )
-from framework.llm.model_registry import get_model_spec
+from agentflow_core.llm.model_registry import get_model_spec
 from tests.fixtures.process_settings import configure_process_settings, reset_process_settings
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")

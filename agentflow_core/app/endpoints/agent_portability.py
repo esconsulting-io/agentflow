@@ -5,22 +5,22 @@ from typing import Annotated, Literal, cast
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, authorize
-from app.endpoints import agents
-from app.endpoints.catalog_scope import bind_catalog_scope
-from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
-from framework.agent_tool_requirements import REQUIREMENT_CONFIG_KEY, USER_DISABLED_CONFIG_KEY
-from framework.catalog.agent_catalog_access import AgentCatalogAccessDenied, require_agent_catalog_read_access
-from framework.catalog.assignment import ASSIGNMENT_OVERRIDE_KEYS
-from framework.database.agent_definition_history import agent_definition_document
-from framework.database.agent_portability import load_agent, read_portable_resources, read_resource_references
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
-from framework.mentions.catalog import list_mention_types
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.security.redaction import is_sensitive_key, redact_text
+from agentflow_core.agent_tool_requirements import REQUIREMENT_CONFIG_KEY, USER_DISABLED_CONFIG_KEY
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize
+from agentflow_core.app.endpoints import agents
+from agentflow_core.app.endpoints.catalog_scope import bind_catalog_scope
+from agentflow_core.app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
+from agentflow_core.catalog.agent_catalog_access import AgentCatalogAccessDenied, require_agent_catalog_read_access
+from agentflow_core.catalog.assignment import ASSIGNMENT_OVERRIDE_KEYS
+from agentflow_core.database.agent_definition_history import agent_definition_document
+from agentflow_core.database.agent_portability import load_agent, read_portable_resources, read_resource_references
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
+from agentflow_core.mentions.catalog import list_mention_types
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.security.redaction import is_sensitive_key, redact_text
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 

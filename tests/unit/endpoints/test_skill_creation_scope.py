@@ -6,8 +6,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import catalog_scope, skills
-from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
+from agentflow_core.app.endpoints import catalog_scope, skills
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.skills import build_skill
 

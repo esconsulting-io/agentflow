@@ -20,7 +20,7 @@ import json
 import secrets
 from threading import Lock
 
-from framework.security.fingerprints import credential_fingerprint
+from agentflow_core.security.fingerprints import credential_fingerprint
 
 # These are immutable derivation results, never authorization decisions or
 # credentials. Key the bounded cache with a process-private digest so neither

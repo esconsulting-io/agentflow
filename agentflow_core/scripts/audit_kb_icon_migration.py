@@ -13,10 +13,10 @@ from alembic.script import ScriptDirectory
 from alembic.script.revision import ResolutionError
 
 from agentflow_core._migration_imports import migration_imports
-from framework.core_paths import MIGRATIONS_ROOT
-from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
-from framework.security.redaction import redact_text
-from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
+from agentflow_core.core_paths import MIGRATIONS_ROOT
+from agentflow_core.knowledge.icon_contract import KB_UI_ICON_KEYS
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tenant_discovery import build_tenant_database_url, resolve_tenants
 
 REQUIRED_MIGRATION = "0128_canonical_ui_icon_keys"
 AUDIT_NAME = "kb_icon_migration"

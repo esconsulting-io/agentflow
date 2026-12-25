@@ -11,11 +11,10 @@ import json
 import time
 from typing import TYPE_CHECKING, Any, cast
 
-from config.settings import DEFAULT_TOOL_TIMEOUT, settings
-from framework import stored_tool_results
-from framework.agents.foreground_continuations import foreground_join_is_eligible
-from framework.agents.hydration_retention import evict_tool_results_for_compaction
-from framework.agents.tool_dispatch import (
+from agentflow_core import stored_tool_results
+from agentflow_core.agents.foreground_continuations import foreground_join_is_eligible
+from agentflow_core.agents.hydration_retention import evict_tool_results_for_compaction
+from agentflow_core.agents.tool_dispatch import (
     SubAgentSetupPersistenceError,
     ToolExecutionPersistenceError,
     _cache_tool_result,
@@ -42,23 +41,24 @@ from framework.agents.tool_dispatch import (
     _with_replay_stable_arguments,
     rebuild_tool_history,
 )
-from framework.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
-from framework.agents.tool_runners import ToolRunnersMixin
-from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-from framework.artifacts.result_preview import get_full_tool_result
-from framework.cancellation import OperationCancelled, cancelled_outcome
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.agents.tool_progress_events import _has_declared_progress, _synthetic_progress_event
+from agentflow_core.agents.tool_runners import ToolRunnersMixin
+from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+from agentflow_core.artifacts.result_preview import get_full_tool_result
+from agentflow_core.cancellation import OperationCancelled, cancelled_outcome
+from agentflow_core.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     require_active_sub_agent_relationships,
 )
-from framework.catalog.agent_tool_assignment_service import require_active_agent_tools
-from framework.catalog.execution_guard import execution_guard, execution_start_guard
-from framework.citations.authority import response_source_hint
-from framework.citations.egress import expand_citation_arguments
-from framework.citations.keys import CITATION_SOURCE_HINT_KEY
-from framework.context.message_roles import MessageRole
-from framework.context.system_context import wrap_system_reminders
-from framework.context.tool_context import (
+from agentflow_core.catalog.agent_tool_assignment_service import require_active_agent_tools
+from agentflow_core.catalog.execution_guard import execution_guard, execution_start_guard
+from agentflow_core.citations.authority import response_source_hint
+from agentflow_core.citations.egress import expand_citation_arguments
+from agentflow_core.citations.keys import CITATION_SOURCE_HINT_KEY
+from agentflow_core.config.settings import DEFAULT_TOOL_TIMEOUT, settings
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.system_context import wrap_system_reminders
+from agentflow_core.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
@@ -66,40 +66,40 @@ from framework.context.tool_context import (
     get_auth_principal,
     get_user_id,
 )
-from framework.context.trace_tags import build_llmobs_context_tags
-from framework.conversations.history_rebuilder import (
+from agentflow_core.context.trace_tags import build_llmobs_context_tags
+from agentflow_core.conversations.history_rebuilder import (
     REASONING_PROVENANCE_KEY,
     reasoning_artifact_for_message,
     serialize_tool_call_arguments,
 )
-from framework.database.connection import get_database
-from framework.database.job_control import job_identity
-from framework.database.job_control.root_turn_authority import check_current_root_turn
-from framework.evals.dispatcher import require_eval_environment_tool_available
-from framework.evals.tool_behavior import find_tool_mock
-from framework.exceptions import ToolNotFoundError
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.delegation_events import DelegationParked
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.job_control.root_turn_authority import check_current_root_turn
+from agentflow_core.evals.dispatcher import require_eval_environment_tool_available
+from agentflow_core.evals.tool_behavior import find_tool_mock
+from agentflow_core.exceptions import ToolNotFoundError
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.delegation_events import DelegationParked
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
-from framework.execution.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
-from framework.execution_contract import (
+from agentflow_core.execution.trace_phases import TracePhase, TracePhaseRecorder, queue_trace_phase_persistence
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     ExecutionType,
     build_execution_part_id,
 )
-from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
-from framework.llm.model_registry import normalize_supported_model_id
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
-from framework.models.executable import (
+from agentflow_core.installation.tool_runtime_policy import require_tool_runtime_enabled
+from agentflow_core.llm.model_registry import normalize_supported_model_id
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.events import USER_INTERACTION_WAIT_TERMINAL_EVENTS
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
@@ -107,33 +107,33 @@ from framework.models.executable import (
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import (
     annotate_llmobs_span,
     mark_llmobs_span_error,
     resolve_ml_app,
     start_llmobs_span,
 )
-from framework.observability.tracing import start_span as _te_start_span
-from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
-from framework.security.redaction import redact_text
-from framework.tools.executable_approval import (
+from agentflow_core.observability.tracing import start_span as _te_start_span
+from agentflow_core.outbox.outbox_latency import record_outbox_enqueue_duration_metric
+from agentflow_core.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
 )
-from framework.tools.result_summarizers import dataset_declaration
-from framework.tools.retired import retired_tool_error
-from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
+from agentflow_core.tools.result_summarizers import dataset_declaration
+from agentflow_core.tools.retired import retired_tool_error
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.tools.tool import TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.agents.conversation_memory import ConversationMemoryManager
-    from framework.tools.runtime_context import ToolRuntimeContext
-    from framework.tools.tool_manager import ToolManager
+    from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+    from agentflow_core.tools.runtime_context import ToolRuntimeContext
+    from agentflow_core.tools.tool_manager import ToolManager
 
 logger = get_logger()
 

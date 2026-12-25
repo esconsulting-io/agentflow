@@ -8,9 +8,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import evaluation_configurations as direct
-from app.middleware.auth import get_current_principal
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import evaluation_configurations as direct
+from agentflow_core.app.middleware.auth import get_current_principal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

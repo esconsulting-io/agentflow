@@ -7,9 +7,9 @@ from typing import Literal
 
 from fastapi import APIRouter
 
-from framework.base_client import BaseClientSingleton
-from framework.exceptions import ExtensionContributionError
-from framework.installation.contributions import (
+from agentflow_core.base_client import BaseClientSingleton
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.installation.contributions import (
     ExtensionApiRouterContribution as ExtensionApiRouterContribution,
     ExtensionApiRouterMount,
     ExtensionContributionRegistry as ExtensionContributionRegistry,
@@ -20,9 +20,9 @@ from framework.installation.contributions import (
     ExtensionShutdownHook,
     extension_contribution_registry,
 )
-from framework.llm.model_pricing import ExtensionModelPricingSource
-from framework.llm.model_registry import ModelSpec
-from framework.plugins.contributed_resources import (
+from agentflow_core.llm.model_pricing import ExtensionModelPricingSource
+from agentflow_core.llm.model_registry import ModelSpec
+from agentflow_core.plugins.contributed_resources import (
     CatalogExposurePolicyContribution as CatalogExposurePolicyContribution,
 )
 

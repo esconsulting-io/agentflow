@@ -4,13 +4,13 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.guardrails.definition import (
+from agentflow_core.guardrails.definition import (
     GuardrailCadence,
     GuardrailExecutionMode,
     GuardrailStage,
     GuardrailViolationAction,
 )
-from framework.guardrails.validation import (
+from agentflow_core.guardrails.validation import (
     GuardrailCheckEveryNMessages,
     GuardrailModelId,
     GuardrailPolicy,

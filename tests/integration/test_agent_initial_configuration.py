@@ -4,17 +4,17 @@ from uuid import uuid4
 
 import pytest
 
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.database.connection import get_database
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.database.connection import get_database
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
 async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_inherited(processing_tenant):
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+    from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
 
     db = await get_database()
     await bootstrap_tenant(db)
@@ -62,7 +62,7 @@ async def test_initial_configuration_is_atomic_excludes_its_receipt_and_is_not_i
 async def test_initial_configuration_failure_rolls_back_the_agent_and_assignments(processing_tenant):
     from sqlalchemy import event, text
 
-    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+    from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
 
     db = await get_database()
     await bootstrap_tenant(db)

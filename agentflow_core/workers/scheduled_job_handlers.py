@@ -27,7 +27,10 @@ from typing import Any
 
 from sqlalchemy import TextClause
 
-from config.settings import (
+from agentflow_core import maintenance_progress
+from agentflow_core.batch import system_kb_reindex_job
+from agentflow_core.billing.usage_summary import handle_usage_summary_daily
+from agentflow_core.config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
     CLIENT_REQUEST_FENCE_RETENTION_DAYS,
     LLM_REQUEST_SNAPSHOT_RETENTION_DAYS,
@@ -37,33 +40,30 @@ from config.settings import (
     SLACK_EVENT_RECEIPT_RETENTION_DAYS,
     settings as config_settings,
 )
-from framework import maintenance_progress
-from framework.batch import system_kb_reindex_job
-from framework.billing.usage_summary import handle_usage_summary_daily
-from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
-from framework.conversation_topics.runner import run as run_conversation_topics
-from framework.database.batched_reaper import ReapResult, reap_in_batches
-from framework.database.connection import get_database, tenant_write_scope
-from framework.database.dml_result import affected_rows
-from framework.database.queue_claim import skip_locked_claim
-from framework.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
-from framework.goal_runs.goal_service import GoalService
-from framework.maintenance_progress import MaintenanceReconciliation
-from framework.memory import sleep_time
-from framework.memory.sleep_time import sleep_time_enabled
-from framework.oauth import flow_states as oauth_flow_states
-from framework.observability.enhanced_logger import get_logger
-from framework.request_capture import BLOB_REAP_SLACK
-from framework.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
-from framework.workers import goal_continuation_reconciliation
-from framework.workers.funder_recovery_worker import register_funder_handlers
-from framework.workers.prompt_composition_service import handle_prompt_composition
-from framework.workers.provider_cost_reconciliation import (
+from agentflow_core.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
+from agentflow_core.conversation_topics.runner import run as run_conversation_topics
+from agentflow_core.database.batched_reaper import ReapResult, reap_in_batches
+from agentflow_core.database.connection import get_database, tenant_write_scope
+from agentflow_core.database.dml_result import affected_rows
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.maintenance_progress import MaintenanceReconciliation
+from agentflow_core.memory import sleep_time
+from agentflow_core.memory.sleep_time import sleep_time_enabled
+from agentflow_core.oauth import flow_states as oauth_flow_states
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.request_capture import BLOB_REAP_SLACK
+from agentflow_core.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
+from agentflow_core.workers import goal_continuation_reconciliation
+from agentflow_core.workers.funder_recovery_worker import register_funder_handlers
+from agentflow_core.workers.prompt_composition_service import handle_prompt_composition
+from agentflow_core.workers.provider_cost_reconciliation import (
     JOB_TYPE as PROVIDER_COST_JOB_TYPE,
     reconcile_daily_provider_costs,
 )
-from framework.workers.scheduled_job_catalog import _extension_scheduled_jobs
-from framework.workers.scheduled_job_registry import register_job_handler
+from agentflow_core.workers.scheduled_job_catalog import _extension_scheduled_jobs
+from agentflow_core.workers.scheduled_job_registry import register_job_handler
 
 logger = get_logger()
 

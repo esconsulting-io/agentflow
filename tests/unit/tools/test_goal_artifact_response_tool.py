@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.exceptions import ToolError
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.goals import artifact_response
-from tools.goals.artifact_response import wait_for_artifact_response
+from agentflow_core.bundled.tools.goals import artifact_response
+from agentflow_core.bundled.tools.goals.artifact_response import wait_for_artifact_response
+from agentflow_core.exceptions import ToolError
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 _RUNTIME = build_tool_runtime_context(call_id="call_1", conversation_id="conv_1")
 

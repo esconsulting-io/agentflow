@@ -6,12 +6,12 @@ import uuid
 
 import pytest
 
-from framework.billing import provider_billing_identity as identities
-from framework.billing.provider_billing_identity import (
+from agentflow_core.billing import provider_billing_identity as identities
+from agentflow_core.billing.provider_billing_identity import (
     byo_billing_identity,
     platform_billing_identity,
 )
-from framework.security.fingerprints import credential_fingerprint
+from agentflow_core.security.fingerprints import credential_fingerprint
 
 
 def test_platform_scope_survives_rotation_while_credential_version_changes() -> None:

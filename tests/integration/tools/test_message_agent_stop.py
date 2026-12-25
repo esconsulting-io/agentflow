@@ -27,25 +27,25 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import (
+from agentflow_core.agents import (
     agent as agent_module,
     message_delivery,
     message_queue,
     root_agent_follow_up_service,
     turn_loop,
 )
-from framework.batch import subtree_cancellation
-from framework.batch.job_cancellation import cancel_processing_sub_agent
-from framework.cancellation import cancel_call
-from framework.database.connection import get_async_session
-from framework.models.executable import EventType
+from agentflow_core.batch import subtree_cancellation
+from agentflow_core.batch.job_cancellation import cancel_processing_sub_agent
+from agentflow_core.bundled.tools.conversations import message_agent as message_tool
+from agentflow_core.cancellation import cancel_call
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.models.executable import EventType
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,
     ProviderCall,
     ToolUse,
 )
-from tools.conversations import message_agent as message_tool
 
 pytestmark = [pytest.mark.integration]
 

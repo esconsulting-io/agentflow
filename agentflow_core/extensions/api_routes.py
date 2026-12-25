@@ -12,14 +12,14 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from starlette.routing import Route
 
-from framework.extensions.contributions import (
+from agentflow_core.extensions.contributions import (
     ExtensionApiRouterContribution,
     ExtensionApiRouterMount,
     ExtensionContributionError,
     ExtensionContributionRegistry,
     extension_contribution_registry,
 )
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

@@ -42,9 +42,9 @@ from tenacity import (
     wait_random_exponential,
 )
 
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.http_headers import parse_retry_after
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.http_headers import parse_retry_after
 
 # Type variable for generic return type
 T = TypeVar("T")

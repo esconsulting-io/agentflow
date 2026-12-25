@@ -10,25 +10,25 @@ from datetime import timedelta
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_catalog.shared_registry import get_agent_registry
-from framework.database.connection import get_database
-from framework.integrations import action_completion
-from framework.integrations.failure_ledger import record_integration_success
-from framework.mcp.client import McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.errors import McpClientError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
-from framework.mcp.service import McpService
-from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
-from framework.mcp_contract import McpServerRecord
-from framework.oauth.flow_states import complete_grant_flows
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.directory import directory_entry_id_for_server
-from framework.security.redaction import redact_text
-from framework.tool_catalog import registered_tools
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.db_session import write_scope
+from agentflow_core.agent_catalog.shared_registry import get_agent_registry
+from agentflow_core.database.connection import get_database
+from agentflow_core.integrations import action_completion
+from agentflow_core.integrations.failure_ledger import record_integration_success
+from agentflow_core.mcp.client import McpDiscoveryResult
+from agentflow_core.mcp.credentials import McpCredentialRecord, headers_for_credential
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.oauth_flow import OAUTH_STATE_TTL_SECONDS
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.oauth.flow_states import complete_grant_flows
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.directory import directory_entry_id_for_server
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tool_catalog import registered_tools
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

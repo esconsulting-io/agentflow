@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.slack.events import normalize_slack_event, slack_message_id, slack_origin_id
+from agentflow_core.slack.events import normalize_slack_event, slack_message_id, slack_origin_id
 
 
 def test_normalizes_message_im_socket_mode_event() -> None:

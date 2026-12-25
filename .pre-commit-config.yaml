@@ -34,7 +34,7 @@ repos:
         exclude: ^(\.venv/|venv/|agentflow_core/migrations/|web/(.*/)?tsconfig[^/]*\.json$|web/wrangler\.jsonc$)
       - id: check-added-large-files
         args: [--maxkb=1000]
-        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|datasets/|knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|framework/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|sandbox/pyodide/packages/.*\.(whl|zip)$)
+        exclude: ^(\.venv/|venv/|agentflow_core/migrations/|datasets/|agentflow_core/bundled/knowledge_bases/|contracts/openapi/agentflow\.openapi\.json$|docs/openapi\.json$|packages/sdk-ts/tests/contract/backend-openapi-contract\.json$|agentflow_core/services/fonts/droid_sans_fallback/DroidSansFallback\.ttf$|agentflow_core/sandbox/pyodide/packages/.*\.(whl|zip)$)
       - id: check-case-conflict
         exclude: ^(\.venv/|venv/|agentflow_core/migrations/)
       - id: check-merge-conflict
@@ -87,14 +87,14 @@ repos:
         entry: uv run --locked python -m scripts.af_rules
         language: system
         pass_filenames: false
-        files: ^((agents|app|artifacts|config|connection_providers|content_packs|examples|framework|rules|tests|toolkits|tools)/.*\.py|(content_packs|examples|knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|prompts/.*|agentflow_core/migrations/.*)$
+        files: ^((agentflow_core|examples|rules|tests|toolkits)/.*\.py|(agentflow_core/bundled/content_packs|examples|agentflow_core/bundled/knowledge_bases)/.*\.ya?ml|main\.py|scripts/(af_rules|check_[a-z_]+|gen_settings_docs)\.py|verification/(rules_baseline|protected_security_tests|extension_api_v1)\.json|docs/.*\.md|[A-Za-z_]+\.md|examples/.*\.md|verification/customer_name_denylist\.txt|\.github/.*|\.env\.sample|pyproject\.toml|agentflow_core/bundled/prompts/.*|agentflow_core/migrations/.*)$
 
       - id: check-table-lifecycle
         name: Every table declares how it stops growing (DATA-7)
         entry: uv run --locked python scripts/check_table_lifecycle.py
         language: system
         pass_filenames: false
-        files: ^(framework/database/(migration_models|sql_managed_schema|table_lifecycle)\.py|framework/workers/scheduled_job_handlers\.py|app/lifespan\.py|scripts/check_table_lifecycle\.py|verification/table_lifecycle_baseline\.json|docs/table-retention\.md)$
+        files: ^(agentflow_core/database/(migration_models|sql_managed_schema|table_lifecycle)\.py|agentflow_core/workers/scheduled_job_handlers\.py|agentflow_core/app/lifespan\.py|scripts/check_table_lifecycle\.py|verification/table_lifecycle_baseline\.json|docs/table-retention\.md)$
 
       - id: check-migration-conflicts
         name: Check for database migration conflicts

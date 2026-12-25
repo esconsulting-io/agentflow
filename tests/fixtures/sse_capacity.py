@@ -7,7 +7,7 @@ import dataclasses
 
 import pytest
 
-from framework.streaming import capacity
+from agentflow_core.streaming import capacity
 
 
 def install_sse_capacity(

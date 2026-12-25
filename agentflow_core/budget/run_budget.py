@@ -18,10 +18,10 @@ import hashlib
 import json
 import uuid
 
-from framework.budget.funder_authority import ReservationDenied
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_redis import MemberRedisCounter
-from framework.plugins.budget_context import RunBudget
+from agentflow_core.budget.funder_authority import ReservationDenied
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_redis import MemberRedisCounter
+from agentflow_core.plugins.budget_context import RunBudget
 
 
 class RunReservationDenied(ReservationDenied):

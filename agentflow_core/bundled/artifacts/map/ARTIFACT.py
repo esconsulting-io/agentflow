@@ -1,17 +1,17 @@
 from copy import deepcopy
 from typing import Any
 
-from framework.artifacts import ArtifactViewDefinition, artifact
-from framework.artifacts.authored_content import (
+from agentflow_core.artifacts import ArtifactViewDefinition, artifact
+from agentflow_core.artifacts.authored_content import (
     AuthoredArtifactContent,
     inline_rows_dataset,
     validate_dataset_ref,
 )
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.inline_visuals import VisualDataset, summarize_visual
-from framework.artifacts.json_contract import canonical_json_bytes, json_values_equal
-from framework.artifacts.map_content import LayeredMapContent
-from framework.artifacts.map_geography import geography_snapshot
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.artifacts.inline_visuals import VisualDataset, summarize_visual
+from agentflow_core.artifacts.json_contract import canonical_json_bytes, json_values_equal
+from agentflow_core.artifacts.map_content import LayeredMapContent
+from agentflow_core.artifacts.map_geography import geography_snapshot
 
 
 async def _prepare_layered_map(

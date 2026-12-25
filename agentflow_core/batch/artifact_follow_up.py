@@ -6,20 +6,20 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.follow_up import (
+from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     artifact_action_follow_up_job_id,
     goal_progress_after_artifact_action_job_id,
 )
-from framework.batch.job_store import create_job
-from framework.database.connection import get_current_tenant
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.job_admission import JobMetadata
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 
 
 async def _enqueue_artifact_goal_job(

@@ -15,10 +15,18 @@ from fastapi import HTTPException, Request
 from pydantic import ValidationError
 import pytest
 
-from app import agent_lab_promotion as promotion, agent_lab_sessions
-from app.agent_lab.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
-from app.endpoints import agent_lab_session_state
-from app.endpoints.agent_lab import (
+from agentflow_core.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+    is_agent_lab_candidate_conversation,
+    is_agent_lab_session_conversation,
+)
+from agentflow_core.app import agent_lab_promotion as promotion, agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
+from agentflow_core.app.endpoints import agent_lab_session_state
+from agentflow_core.app.endpoints.agent_lab import (
     AgentLabExperimentCandidate,
     AgentLabSeed,
     AgentLabUpdateCandidateOverridesRequest,
@@ -27,7 +35,7 @@ from app.endpoints.agent_lab import (
     remove_agent_lab_candidate,
     update_agent_lab_candidate_overrides,
 )
-from app.endpoints.agent_lab_session_state import (
+from agentflow_core.app.endpoints.agent_lab_session_state import (
     AgentLabCandidate,
     AgentLabCreateMessageRequest,
     AgentLabCreateSessionRequest,
@@ -42,29 +50,21 @@ from app.endpoints.agent_lab_session_state import (
     _session_messages,
     require_agent_lab_session,
 )
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.agent_lab.conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-    is_agent_lab_candidate_conversation,
-    is_agent_lab_session_conversation,
-)
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.database.base import (
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     ConversationData,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
 )
-from framework.models.agent_lab_recommendations import AgentLabProposal
-from framework.models.agent_models import AgentConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.system_prompt_provenance import SystemPromptUse
-from framework.models.tool_data import ToolData
+from agentflow_core.models.agent_lab_recommendations import AgentLabProposal
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.models.system_prompt_provenance import SystemPromptUse
+from agentflow_core.models.tool_data import ToolData
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -106,30 +106,35 @@ def message_transaction_boundary(monkeypatch) -> AsyncMock:
 
     enqueue_lane = AsyncMock()
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_database",
+        "agentflow_core.app.endpoints.agent_lab.get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=session_factory)),
     )
-    monkeypatch.setattr("app.endpoints.agent_lab.lock_candidate_configuration", AsyncMock())
-    monkeypatch.setattr("app.endpoints.agent_lab.enqueue_lane_in_session", enqueue_lane)
-    monkeypatch.setattr("app.endpoints.agent_lab.notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.lock_candidate_configuration", AsyncMock())
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.enqueue_lane_in_session", enqueue_lane)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.notify_conversation_stream_changed", AsyncMock())
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.conversation_title_store.reset_auto_title", AsyncMock(return_value=True)
+        "agentflow_core.app.endpoints.agent_lab_session_state.conversation_title_store.reset_auto_title",
+        AsyncMock(return_value=True),
     )
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.generate_title_background", Mock())
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", Mock())
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_session_state.generate_title_background", Mock())
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_session_state.fire_and_forget", Mock())
     return enqueue_lane
 
 
 @pytest.fixture(autouse=True)
 def _canonical_assignment_reader(monkeypatch):
     # The caller may configure every candidate agent, and each dispatched lane records one source configuration.
-    monkeypatch.setattr("app.endpoints.agent_lab.load_configurable_agent_config", AsyncMock())
-    monkeypatch.setattr("app.agent_lab_sessions.configuration_fingerprint", AsyncMock(return_value="a" * 64))
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.get_system_prompt_uses", AsyncMock(return_value={}))
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.load_configurable_agent_config", AsyncMock())
     monkeypatch.setattr(
-        "framework.agents.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
+        "agentflow_core.app.agent_lab_sessions.configuration_fingerprint", AsyncMock(return_value="a" * 64)
     )
-    monkeypatch.setattr("app.endpoints.agent_lab.source_changes_for_session", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.get_system_prompt_uses", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        "agentflow_core.agents.agent_lab_source_changes.source_changes_for_session", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.source_changes_for_session", AsyncMock(return_value=[]))
 
     async def fake_get_database():
         return SimpleNamespace()
@@ -143,24 +148,25 @@ def _canonical_assignment_reader(monkeypatch):
             for agent_id in agent_ids or []
         }
 
-    monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.get_database", fake_get_database)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.get_active_agent_tool_counts",
+        "agentflow_core.app.endpoints.agent_lab.get_active_agent_tool_counts",
         fake_get_active_agent_tool_counts,
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments",
+        "agentflow_core.app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments",
         fake_get_active_agent_tool_assignments,
     )
     monkeypatch.setattr(
-        "app.agent_lab_promotion.get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments
+        "agentflow_core.app.agent_lab_promotion.get_active_agent_tool_assignments",
+        fake_get_active_agent_tool_assignments,
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_first_conversation_part_contents",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_first_conversation_part_contents",
         AsyncMock(return_value={}),
     )
     monkeypatch.setattr(
-        "app.agent_lab_sessions.available_agent_lab_agent_ids",
+        "agentflow_core.app.agent_lab_sessions.available_agent_lab_agent_ids",
         AsyncMock(
             return_value={
                 "agent-main",
@@ -210,9 +216,11 @@ def _is_agent_lab_candidate_metadata(metadata: dict[str, object]) -> bool:
 def test_agent_lab_tool_evidence_uses_registered_definition_for_system_tools(monkeypatch):
     registered = SimpleNamespace(get_tool_definition=lambda: {"type": "function", "function": {"name": "search"}})
     with monkeypatch.context() as patch:
-        patch.setattr("app.endpoints.agent_lab_session_state.tool_registry.get_tool", lambda _name: registered)
         patch.setattr(
-            "app.endpoints.agent_lab_session_state.tool_runtime_from_data",
+            "agentflow_core.app.endpoints.agent_lab_session_state.tool_registry.get_tool", lambda _name: registered
+        )
+        patch.setattr(
+            "agentflow_core.app.endpoints.agent_lab_session_state.tool_runtime_from_data",
             lambda _tool: pytest.fail("system tool rows must not be rehydrated as executable tools"),
         )
 
@@ -536,7 +544,7 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
     sent_part = _seed_message_part([])
     require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[sent_part]),
     )
 
@@ -555,7 +563,7 @@ async def test_candidate_mutations_reject_sent_prompts_and_original_seed_slot(mo
     )
     serve_agent_lab_sessions(monkeypatch, seeded_conversation)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
     )
     with pytest.raises(HTTPException) as baseline_error:
         await remove_agent_lab_candidate(
@@ -674,7 +682,7 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
         seeded=False,
     )
     monkeypatch.setattr(
-        "app.agent_lab_sessions.available_agent_lab_agent_ids",
+        "agentflow_core.app.agent_lab_sessions.available_agent_lab_agent_ids",
         AsyncMock(return_value={"active"}),
     )
 
@@ -691,7 +699,7 @@ async def test_unavailable_candidate_makes_session_read_only_and_blocks_writes(m
 
 
 async def test_update_candidate_overrides_rejects_top_p_against_candidate_default_model(monkeypatch):
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -717,34 +725,36 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
     )
     serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
+        "agentflow_core.app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
     )
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.candidate_config.get_agent_lab_available_resource_ids",
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.resolve_tenant_model",
+        "agentflow_core.app.candidate_config.resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
     update_conversation = AsyncMock()
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.update_conversation",
         update_conversation,
     )
 
@@ -766,7 +776,7 @@ async def test_update_candidate_overrides_rejects_top_p_against_candidate_defaul
 
 
 async def test_update_candidate_overrides_validates_top_p_against_effective_tenant_model(monkeypatch):
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -792,38 +802,40 @@ async def test_update_candidate_overrides_validates_top_p_against_effective_tena
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-mini"}))
     )
     serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
+        "agentflow_core.app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
     )
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.candidate_config.get_agent_lab_available_resource_ids",
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=SimpleNamespace(skills=[], artifacts=[])),
     )
     resolve_model = AsyncMock(
         return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6", policy=SimpleNamespace(mode="platform"))
     )
-    monkeypatch.setattr("app.candidate_config.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.resolve_tenant_model", resolve_model)
     update_conversation = AsyncMock(return_value=conversation)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.commit_candidate_change",
+        "agentflow_core.app.endpoints.agent_lab_session_state.commit_candidate_change",
         update_conversation,
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts", AsyncMock(return_value=[])
     )
 
     await update_agent_lab_candidate_overrides(
@@ -867,7 +879,7 @@ async def test_update_candidate_overrides_rejects_candidate_outside_session(monk
     serve_agent_lab_sessions(monkeypatch, conversation)
     update_conversation = AsyncMock()
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.update_conversation",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.update_conversation",
         update_conversation,
     )
 
@@ -950,7 +962,7 @@ async def test_session_messages_limits_system_event_parts(monkeypatch, lab_attac
         ]
 
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         fake_get_conversation_parts,
     )
 
@@ -994,11 +1006,11 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
         },
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[observed_part]),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
+        "agentflow_core.app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
         AsyncMock(return_value={}),
     )
 
@@ -1020,7 +1032,7 @@ async def test_session_messages_preserves_observed_response_without_a_run(monkey
 async def test_seeded_message_persists_original_lane_as_read_only(monkeypatch):
     add_system_event_part = AsyncMock(return_value=SimpleNamespace(started_at=datetime(2026, 1, 1)))
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part",
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part",
         add_system_event_part,
     )
 
@@ -1138,27 +1150,31 @@ async def test_get_session_exposes_terminal_lane_run_without_assistant_reply(
         },
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
+        "agentflow_core.app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
         AsyncMock(return_value={("conv_lane_main", "labmsg_one_0"): AgentLabRunState(run_status, run_error)}),
     )
     require_access = serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=[message_part]),
     )
     schedule_title_generation = Mock()
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", schedule_title_generation)
-    from framework.evals.evaluation_lab import EvaluationLabRunReference
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.fire_and_forget", schedule_title_generation
+    )
+    from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference
 
     references = [
         EvaluationLabRunReference(
             run_id="eval-validation", status="completed", scope="question_set", candidate_ids=["agent-main"]
         )
     ]
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.tenant_session_scope", _no_created_agents_session)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.tenant_session_scope", _no_created_agents_session
+    )
     saved_runs = AsyncMock(return_value=references)
     monkeypatch.setattr(
-        "framework.evaluation_runs.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs
+        "agentflow_core.evaluation_runs.evaluation_run_service.EvaluationRunService.list_lab_evaluations", saved_runs
     )
 
     session = await get_agent_lab_session("conv_lab", SimpleNamespace(user_id="auth0|user"))
@@ -1208,11 +1224,11 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
         }
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab.ConversationService.get_conversation_parts",
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation_parts",
         AsyncMock(return_value=list(reversed(parts))),
     )
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
+        "agentflow_core.app.endpoints.agent_lab_session_state.get_agent_lab_run_states",
         list_runs,
     )
     receipt = SystemPromptUse(
@@ -1227,7 +1243,7 @@ async def test_session_messages_matches_each_exact_run_and_exposes_missing_dispa
             ]
         }
     )
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.get_system_prompt_uses", read)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_session_state.get_system_prompt_uses", read)
 
     messages, cursor = await _session_messages(
         "conv_lab",
@@ -1287,11 +1303,13 @@ async def test_create_message_returns_timezone_aware_created_at(
 
     require_access = serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
 
     metadata = AsyncMock(return_value={lab_attachment["file_id"]: lab_attachment})
-    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", metadata)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", metadata
+    )
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(attachment_ids=[lab_attachment["file_id"]]),
         "conv_lab",
@@ -1335,7 +1353,7 @@ async def test_create_message_runs_all_configured_lanes(monkeypatch):
 
     serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
 
     response = await create_agent_lab_message(
@@ -1364,7 +1382,7 @@ async def test_create_seeded_message_scope_always_includes_original_lane(monkeyp
 
     serve_agent_lab_sessions(monkeypatch, conversation)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
 
     response = await create_agent_lab_message(
@@ -1430,14 +1448,16 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
 
     require_access = serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.conversation_title_store.reset_auto_title", reset_title)
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.generate_title_background", fake_generate_title_background
+        "agentflow_core.app.endpoints.agent_lab_session_state.conversation_title_store.reset_auto_title", reset_title
     )
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", fake_fire_and_forget)
-    monkeypatch.setattr("app.conversations.conversation_title_generation.logger.warning", warning)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.generate_title_background", fake_generate_title_background
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_session_state.fire_and_forget", fake_fire_and_forget)
+    monkeypatch.setattr("agentflow_core.app.conversations.conversation_title_generation.logger.warning", warning)
 
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
@@ -1513,10 +1533,12 @@ async def test_create_message_keeps_manual_title(monkeypatch):
 
     serve_agent_lab_sessions(monkeypatch, session)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.fire_and_forget", fire_and_forget)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_session_state.fire_and_forget", fire_and_forget)
 
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
@@ -1532,8 +1554,10 @@ async def test_require_agent_lab_session_distinguishes_missing_conversation(monk
     require_access = AsyncMock()
     get_conversation = AsyncMock(return_value=None)
 
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.require_conversation_access", require_access)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.require_conversation_access", require_access
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
         await require_agent_lab_session("conv_missing", "auth0|user")
@@ -1556,8 +1580,10 @@ async def test_require_agent_lab_session_rejects_non_agent_lab_origin(monkeypatc
         )
     )
 
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.require_conversation_access", require_access)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.require_conversation_access", require_access
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
         await require_agent_lab_session("conv_chat", "auth0|user")
@@ -1585,8 +1611,10 @@ async def test_require_agent_lab_session_rejects_agent_lab_child_metadata(monkey
         )
     )
 
-    monkeypatch.setattr("app.endpoints.agent_lab_session_state.require_conversation_access", require_access)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab_session_state.require_conversation_access", require_access
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.ConversationService.get_conversation", get_conversation)
 
     with pytest.raises(HTTPException) as exc_info:
         await require_agent_lab_session("conv_lane", "auth0|user")
@@ -1604,7 +1632,7 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
     )
     invalid = candidate.model_copy(update={"id": "agent-invalid", "name": "Invalid", "llm_config": {"temperature": 25}})
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_session_state.load_agent_lab_candidate_data",
+        "agentflow_core.app.endpoints.agent_lab_session_state.load_agent_lab_candidate_data",
         AsyncMock(
             return_value=AgentLabCandidateData(
                 [candidate, invalid],
@@ -1620,7 +1648,7 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
 
     assert not rejected.is_available and rejected.runtime_defaults is None
     assert rejected.unavailable_reason
-    from app.endpoints.agent_lab_session_state import _resolve_candidates
+    from agentflow_core.app.endpoints.agent_lab_session_state import _resolve_candidates
 
     with pytest.raises(HTTPException, match="invalid runtime settings") as conflict:
         await _resolve_candidates([invalid.id], member)
@@ -1629,9 +1657,9 @@ async def test_candidate_catalog_preserves_runtime_defaults_and_display_override
 
 @pytest.mark.parametrize("summary_location", [None, "response", "effective"])
 async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_settings(monkeypatch, summary_location):
-    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
-    from app.endpoints import agent_lab
+    monkeypatch.setattr("agentflow_core.app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
+    from agentflow_core.app.endpoints import agent_lab
 
     source = AgentConfig(
         id="agent-main",
@@ -1746,39 +1774,43 @@ async def test_promoting_saved_response_preserves_overrides_or_rejects_per_call_
 
 
 def _stub_agent_lab_override_validation(monkeypatch, model: str) -> AsyncMock:
-    from framework.resource_catalog import RuntimeResourceCatalog
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
+        "agentflow_core.app.endpoints.agent_lab_evidence.get_active_agent_tool_assignments", AsyncMock(return_value={})
     )
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        "app.candidate_config.get_agent_lab_available_resource_ids",
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_agent_lab_available_resource_ids",
         AsyncMock(return_value=(set(), set())),
     )
-    monkeypatch.setattr("app.endpoints.agent_lab_evidence.ToolService.list_tools_by_ids", AsyncMock(return_value=[]))
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.agent_lab_evidence.ToolService.list_tools_by_ids", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     resolve_model = AsyncMock(return_value=SimpleNamespace(model=model, policy=SimpleNamespace(mode="platform")))
     monkeypatch.setattr(
-        "app.candidate_config.resolve_tenant_model",
+        "agentflow_core.app.candidate_config.resolve_tenant_model",
         resolve_model,
     )
     return resolve_model
 
 
 async def test_update_candidate_overrides_validates_reasoning_and_preserves_typed_error(monkeypatch):
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
     now = datetime.utcnow()
     conversation = ConversationData(
         id="conv_lab",
@@ -1804,11 +1836,13 @@ async def test_update_candidate_overrides_validates_reasoning_and_preserves_type
         get_agent=AsyncMock(return_value=SimpleNamespace(llm_config={"model": "xai/grok-4-1-fast-non-reasoning"}))
     )
     serve_agent_lab_sessions(monkeypatch, conversation)
-    monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_session", AsyncMock())
-    monkeypatch.setattr("app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
+    monkeypatch.setattr("agentflow_core.app.agent_lab_sessions.require_writable_agent_lab_session", AsyncMock())
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.get_database", AsyncMock(return_value=database))
     _stub_agent_lab_override_validation(monkeypatch, "xai/grok-4-1-fast-non-reasoning")
     update_conversation = AsyncMock(return_value=conversation)
-    monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.agent_lab.ConversationService.update_conversation", update_conversation
+    )
 
     with pytest.raises(ReasoningNotSupportedError, match="cannot prove support for explicit reasoning controls"):
         await update_agent_lab_candidate_overrides(
@@ -1850,10 +1884,12 @@ async def test_lab_attachment_authorization_precedes_prompt_persistence(monkeypa
     authorize = AsyncMock(side_effect=HTTPException(status_code=404, detail="Attachment not found"))
     lock_configuration = AsyncMock()
     add_system_event_part = AsyncMock()
-    monkeypatch.setattr("app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize)
-    monkeypatch.setattr("app.endpoints.agent_lab.lock_candidate_configuration", lock_configuration)
     monkeypatch.setattr(
-        "framework.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
+        "agentflow_core.app.endpoints.agent_lab.gather_authorized_attachment_metadata_by_file_id", authorize
+    )
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab.lock_candidate_configuration", lock_configuration)
+    monkeypatch.setattr(
+        "agentflow_core.conversations.system_events.SystemEventStore.add_system_event_part", add_system_event_part
     )
     with pytest.raises(HTTPException) as error:
         await create_agent_lab_message(
@@ -1875,13 +1911,15 @@ def test_lab_rejects_invalid_attachment_sets(attachment_ids):
 
 async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatch):
 
-    monkeypatch.setattr("app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.agent_lab_promotion.AgentDefinitionStore", lambda db: db)
     source = AgentConfig(id="source", name="Source", knowledge_bases=["restricted-kb"])
     db = SimpleNamespace(get_agent=AsyncMock(return_value=source))
     monkeypatch.setattr(promotion, "AgentAssignmentStore", lambda owner: owner)
     monkeypatch.setattr(promotion, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(promotion, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
     monkeypatch.setattr(
         promotion,
         "get_prompt_config_service",
@@ -1921,7 +1959,7 @@ async def test_promotion_refuses_to_drop_unassignable_knowledge_bases(monkeypatc
 
 @pytest.mark.parametrize("denied", [False, True])
 async def test_owner_can_delete_lab_even_when_source_configuration_is_read_only(monkeypatch, denied):
-    from app.endpoints import conversations
+    from agentflow_core.app.endpoints import conversations
 
     principal = authenticated_principal_fixture(user_id="owner", tenant_name="tenant-a")
     access = AsyncMock(side_effect=HTTPException(403, "Owner access required") if denied else None)
@@ -1952,7 +1990,7 @@ async def test_owner_can_delete_lab_even_when_source_configuration_is_read_only(
 
 @pytest.mark.parametrize("case", ["read_only", "not_owner", "not_lab", "disappeared"])
 async def test_lab_delete_requires_owner_and_lab_identity_but_not_execution_policy(monkeypatch, case):
-    from app.endpoints import agent_lab
+    from agentflow_core.app.endpoints import agent_lab
 
     principal = authenticated_principal_fixture(user_id="owner", tenant_name="tenant-a")
     access = AsyncMock(side_effect=HTTPException(403, "Owner access required") if case == "not_owner" else None)

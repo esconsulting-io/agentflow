@@ -34,16 +34,17 @@ RULE = Rule(
     title="sandbox worker output read outside SugarBun",
     detector=Visitor(check),
     scope=Scope(
-        include=("framework/tools/sandbox/**", "tools/data/**"),
+        include=("agentflow_core/tools/sandbox/**", "agentflow_core/bundled/tools/data/**"),
     ),
     mode="block",
     fix=(
-        "Start sandbox workers with the sugarbun binding (framework.tools.sandbox.sugarbun_pool for tools, "
-        "framework.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns the worker's pipes, caps the "
+        "Start sandbox workers with the sugarbun binding (agentflow_core.tools.sandbox.sugarbun_pool for tools, "
+        "agentflow_core.tools.sandbox.worker_pool for Pyodide): SugarBun's supervisor owns "
+        "the worker's pipes, caps the "
         "result (max_stdout_bytes) and the captured console output (max_stderr_bytes), and kills the worker at its "
         "limits."
     ),
-    example="framework/tools/sandbox/sugarbun_pool.py",
+    example="agentflow_core/tools/sandbox/sugarbun_pool.py",
     rationale=(
         "A worker runs untrusted code. Reading its stdout as the RPC channel lets console output break or forge "
         "calls, an unbounded read lets one tool exhaust host memory, and an undrained pipe blocks a valid result. "

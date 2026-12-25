@@ -6,17 +6,17 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
-from framework.artifacts import Artifact, get_artifact
-from framework.artifacts.summarizers import get_summarizer
-from framework.database.base import (
+from agentflow_core.artifacts import Artifact, get_artifact
+from agentflow_core.artifacts.summarizers import get_summarizer
+from agentflow_core.database.base import (
     ArtifactData,
     ArtifactReviewMarkerProjection,
     ArtifactReviewMarkerProjector,
     ConversationMarkerData,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 

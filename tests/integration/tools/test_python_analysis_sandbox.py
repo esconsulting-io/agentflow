@@ -20,35 +20,35 @@ import uuid
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.bootstrap.resource_catalog import sync_resource_defaults
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.dataset_store import ResolvedDataset
-from framework.datasets import Dataset, DatasetColumn
-from framework.exceptions import ToolError
-from framework.tools.runtime_context import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from agentflow_core.bootstrap.resource_catalog import sync_resource_defaults
+from agentflow_core.bundled.tools.data import python_analysis as python_analysis_module
+from agentflow_core.bundled.tools.data.python_analysis import python_analysis, python_stats
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.dataset_store import ResolvedDataset
+from agentflow_core.datasets import Dataset, DatasetColumn
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.runtime_context import (
     ToolConversationContext,
     ToolExecutionContext,
     ToolPrincipalContext,
     ToolRuntimeContext,
 )
-from framework.tools.sandbox.pyodide_assets import (
+from agentflow_core.tools.sandbox.pyodide_assets import (
     PyodideAssetError,
     require_pyodide_dir,
     resolve_pyodide_dir,
 )
-from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
+from agentflow_core.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
 from tests.fixtures.prerequisites import (
     pyodide_assets,  # noqa: F401 - pytest fixture
     sugarbun_runtime,  # noqa: F401 - pytest fixture
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.process_settings import configure_process_settings
-from tools.data import python_analysis as python_analysis_module
-from tools.data.python_analysis import python_analysis, python_stats
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -376,7 +376,7 @@ result = {"magic_number": importlib.util.MAGIC_NUMBER.hex(), "loaded": loaded, "
 async def test_the_runtime_loads_its_modules_from_the_shipped_bytecode(sandbox_tenant):
     response = await python_analysis(code=_LOAD_WITHOUT_COMPILING, runtime=_runtime(sandbox_tenant))
 
-    manifest = json.loads((REPO_ROOT / "sandbox/pyodide/assets.json").read_text(encoding="utf-8"))
+    manifest = json.loads((REPO_ROOT / "agentflow_core/sandbox/pyodide/assets.json").read_text(encoding="utf-8"))
     assert response["result"]["magic_number"] == manifest["bytecode"]["magic_number"]
     assert response["result"]["compiled"] == []
     assert {"json", "numpy", "pandas", "dateutil", "six"} <= set(response["result"]["loaded"])

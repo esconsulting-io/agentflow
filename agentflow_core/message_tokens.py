@@ -3,17 +3,17 @@
 import json
 from typing import Any
 
-from framework.context.child_notice import render_child_notice_message
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers.reasoning import message_for_local_token_count
-from framework.llm.reasoning import (
+from agentflow_core.context.child_notice import render_child_notice_message
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers.reasoning import message_for_local_token_count
+from agentflow_core.llm.reasoning import (
     ReasoningReplayScope,
     native_compaction_replays_to,
     reasoning_artifacts_replay_to,
 )
-from framework.llm.usage_helpers import count_local_tokens
-from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
-from framework.vision.image_parts import (
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.model_requests.message_metadata import NATIVE_COMPACTION_KEY, REASONING_PROVENANCE_KEY
+from agentflow_core.vision.image_parts import (
     IMAGE_TOKEN_ESTIMATE,
     count_attachment_images,
     without_attachment_images,

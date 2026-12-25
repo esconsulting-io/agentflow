@@ -6,10 +6,10 @@ import os
 import pytest
 from sqlalchemy import delete, event
 
-from framework.database.connection import parse_database_url
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.migration_models import Conversation, ConversationMarker
-from framework.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.migration_models import Conversation, ConversationMarker
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [

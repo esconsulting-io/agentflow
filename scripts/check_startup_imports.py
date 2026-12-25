@@ -1,6 +1,6 @@
 """Startup import budget: core startup loads only the third-party packages ``verification/startup_imports.json`` lists.
 
-Every AgentFlow process runs the same code-definition startup: the app (``framework/bootstrap/startup.py``), the
+Every AgentFlow process runs the same code-definition startup: the app (``agentflow_core/bootstrap/startup.py``), the
 workers, and every pytest process (``tests/conftest.py`` ``pytest_configure``) register the bundled agents, load the
 configured extensions, import every discovered tool module and load the artifact defaults. Whatever those modules
 import at module scope is paid by every process, including each of the mutation gate's pytest runs, before a single
@@ -67,11 +67,11 @@ def _child(root: Path) -> None:
 
     sys.meta_path.insert(0, _ChainRecorder())
 
-    from agents import register_agent_implementations
-    from framework.artifacts.defaults import load_artifact_defaults
-    from framework.extensions.loader import load_configured_extensions
-    from framework.observability.enhanced_logger import get_logger
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.bundled.agents import register_agent_implementations
+    from agentflow_core.extensions.loader import load_configured_extensions
+    from agentflow_core.observability.enhanced_logger import get_logger
+    from agentflow_core.tools.discovery import import_tool_modules
 
     register_agent_implementations()
     load_configured_extensions()

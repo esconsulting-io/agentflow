@@ -13,10 +13,10 @@ import zipfile
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
-from framework.document_parsing.parser_transport import SLIDE_DECODE_HEADER_BYTES
-from framework.document_parsing.pdf_render import RENDER_WIDTH
-from framework.document_parsing.slide_errors import SlidePreparationError
-from framework.utils import pdf_pages
+from agentflow_core.document_parsing.parser_transport import SLIDE_DECODE_HEADER_BYTES
+from agentflow_core.document_parsing.pdf_render import RENDER_WIDTH
+from agentflow_core.document_parsing.slide_errors import SlidePreparationError
+from agentflow_core.utils import pdf_pages
 
 MAX_DECK_BYTES = 128 * 1024 * 1024
 MAX_DECK_SLIDES = 200

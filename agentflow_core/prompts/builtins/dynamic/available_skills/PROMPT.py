@@ -10,19 +10,24 @@ callable in this run.
 
 from __future__ import annotations
 
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     get_artifacts,
     get_runtime_resources,
     get_skills,
     get_tools,
     is_goal_mode_active,
 )
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
-from framework.prompts.errors import PromptBlockEmpty
-from framework.prompts.resource_catalogs import render_skill_catalog
-from framework.runtime_resources.skills import list_runtime_skills
-from framework.skills import filter_skills_for_runtime
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.catalog_block import (
+    make_scope_key,
+    make_tool_scope_key,
+    render_catalog_block,
+    tools_available,
+)
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.prompts.resource_catalogs import render_skill_catalog
+from agentflow_core.runtime_resources.skills import list_runtime_skills
+from agentflow_core.skills import filter_skills_for_runtime
 
 _skills_resource_scope_key = make_scope_key(get_skills, get_tools)
 _artifact_scope_key = make_scope_key(get_artifacts)

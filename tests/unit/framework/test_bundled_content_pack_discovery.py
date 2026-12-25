@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import framework.content_paths as content_paths
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.discovery import discover_prompts
+import agentflow_core.content_paths as content_paths
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.discovery import discover_prompts
 
 pytestmark = pytest.mark.usefixtures("isolated_prompt_block_registry")
 

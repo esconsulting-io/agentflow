@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-from framework.artifacts.catalog import (
+from agentflow_core.artifacts.catalog import (
     Artifact,
     derive_status,
     get_artifact,
@@ -194,7 +194,7 @@ class TestListArtifacts:
         assert "a.available = true" in session.executed[0].statement
 
     async def test_without_agent_id_queries_active_catalog(self) -> None:
-        from framework.context.tool_context import get_auth_principal, set_auth_principal
+        from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal
         from tests.fixtures.principals import authenticated_principal_fixture
 
         row = _artifact_row(artifact_id="id-calendar", name="calendar", label="Calendar")

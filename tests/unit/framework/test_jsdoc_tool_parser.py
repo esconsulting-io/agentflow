@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.tools.jsdoc_tool_parser import (
+from agentflow_core.tools.jsdoc_tool_parser import (
     JSDocTag,
     JSDocToolParserError,
     infer_single_export_from_source,
@@ -11,7 +11,7 @@ from framework.tools.jsdoc_tool_parser import (
     parsed_tool_from_preview,
     validate_module_name,
 )
-from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
+from agentflow_core.tools.sandbox.discovery_errors import SandboxValidationUnavailable
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 requires_sugarbun = pytest.mark.usefixtures("sugarbun_runtime")

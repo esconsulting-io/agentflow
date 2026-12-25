@@ -46,7 +46,7 @@ def _database_for(session: _RecordingSession) -> Any:
 
 
 async def test_brand_profile_update_uses_allowlisted_set_clauses_and_binds_values():
-    from framework.first_party.brand import brand_profile_service as profile
+    from agentflow_core.first_party.brand import brand_profile_service as profile
 
     session = _RecordingSession()
     with (
@@ -71,7 +71,7 @@ async def test_brand_profile_update_uses_allowlisted_set_clauses_and_binds_value
 
 
 async def test_brand_profile_update_rejects_unknown_column_before_any_sql():
-    from framework.first_party.brand import brand_profile_service as profile
+    from agentflow_core.first_party.brand import brand_profile_service as profile
 
     database = AsyncMock()
     with (
@@ -84,7 +84,7 @@ async def test_brand_profile_update_rejects_unknown_column_before_any_sql():
 
 
 async def test_brand_profile_reset_writes_every_column_from_fixed_clauses():
-    from framework.first_party.brand import brand_profile_service as profile
+    from agentflow_core.first_party.brand import brand_profile_service as profile
 
     session = _RecordingSession()
     with (
@@ -124,7 +124,7 @@ class _CatalogSession(_RecordingSession):
 
 
 async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_dependencies_under_share():
-    from framework.catalog import agent_resource_tool_requirements as requirements
+    from agentflow_core.catalog import agent_resource_tool_requirements as requirements
 
     session = _CatalogSession(
         {
@@ -176,7 +176,7 @@ async def test_lock_catalog_resource_assignments_reads_each_kind_and_its_depende
     ],
 )
 async def test_get_tool_statement_is_fixed_per_lock_mode(for_update: bool, expected: str):
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     session = _RecordingSession(result=Mock(fetchone=Mock(return_value=None)))
     tool_id = "00000000-0000-0000-0000-000000000001"
@@ -192,7 +192,7 @@ async def test_get_tool_statement_is_fixed_per_lock_mode(for_update: bool, expec
     ],
 )
 async def test_get_tool_by_name_statement_is_fixed_per_mode(include_archived: bool, expected: str):
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     session = _RecordingSession(result=Mock(fetchone=Mock(return_value=None)))
     assert await ToolService._get_tool_by_name_in_session(session, "x", include_archived=include_archived) is None
@@ -207,7 +207,7 @@ async def test_get_tool_by_name_statement_is_fixed_per_mode(include_archived: bo
     ],
 )
 async def test_list_tools_statement_is_fixed_per_mode(include_system: bool, where: str):
-    from framework.tools import tool_service
+    from agentflow_core.tools import tool_service
 
     session = _RecordingSession(result=Mock(fetchall=Mock(return_value=[])))
     with patch.object(tool_service, "get_database", AsyncMock()):
@@ -223,7 +223,7 @@ async def test_list_tools_statement_is_fixed_per_mode(include_system: bool, wher
 
 @pytest.mark.parametrize(("kind", "table"), [("skill", "skills"), ("artifact_type", "artifacts")])
 async def test_guard_owned_catalog_write_probes_the_kind_table(kind: str, table: str):
-    from framework.catalog_authoring import catalog_ownership_activation as activation
+    from agentflow_core.catalog_authoring import catalog_ownership_activation as activation
 
     session = _RecordingSession(result=Mock(first=Mock(return_value=None)))
     with (

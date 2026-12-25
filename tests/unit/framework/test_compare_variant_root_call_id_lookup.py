@@ -13,8 +13,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 _BASE_HANDLE = "agent_397500f5"

@@ -8,17 +8,20 @@ from typing import NoReturn
 from fastapi import FastAPI
 from psycopg import Error as PsycopgError
 
-from app.endpoints.shared import set_agent_registry
-from app.eval_improvement import register_eval_improvement
-from app.job_runtimes import register_app_job_runtimes
-from app.mcp_server.oauth.config import report_deprecated_login_settings
-from app.mcp_server.server import agent_mcp_lifespan
-from app.middleware.auth import get_current_principal, get_current_user
-from app.middleware.auth.startup import report_auth_configuration
-from app.resource_authoring import register_resource_authoring_runtime
-from app.slack_http_dispatcher import register_app_slack_turn_handler_factory
-from config import environment as envvars
-from config.settings import (
+from agentflow_core.agent_mcp.run_service import maintain_runs
+from agentflow_core.app.endpoints.shared import set_agent_registry
+from agentflow_core.app.eval_improvement import register_eval_improvement
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.app.mcp_server.oauth.config import report_deprecated_login_settings
+from agentflow_core.app.mcp_server.server import agent_mcp_lifespan
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.app.middleware.auth.startup import report_auth_configuration
+from agentflow_core.app.resource_authoring import register_resource_authoring_runtime
+from agentflow_core.app.slack_http_dispatcher import register_app_slack_turn_handler_factory
+from agentflow_core.bootstrap.startup import database_configured, get_application
+from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import (
     DB_MAX_CONNECTIONS_PER_PROCESS,
     LOCAL_DEVELOPMENT_ENVIRONMENTS,
     MCP_TOKEN_REFRESH_WORKER_ENABLED,
@@ -28,46 +31,51 @@ from config.settings import (
     REDIS_URL,
     settings,
 )
-from framework.agent_mcp.run_service import maintain_runs
-from framework.bootstrap.startup import database_configured, get_application
-from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-from framework.database.connection import get_initialized_tenants
-from framework.database.connection_budget import check_connection_ceiling, configured_connection_footprint
-from framework.extensions.api_routes import mount_extension_api_routers
-from framework.extensions.loader import load_configured_extensions
-from framework.extensions.shutdown import run_extension_shutdown_hooks
-from framework.knowledge import kb_registry
-from framework.llm.counter_redis import close_llm_counter_redis
-from framework.llm.http_client import close_shared_http_client, get_shared_http_client, prewarm_provider_connections
-from framework.llm.provider_metadata_http import close_provider_metadata_client
-from framework.mcp.session_pool import close_mcp_sessions
-from framework.observability.backend import start_observability
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import OutboxQueue
-from framework.security.redaction import exception_log_data
-from framework.streaming.capacity import mark_sse_shutting_down
-from framework.tenant_discovery import resolve_business_tenants
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.result_cache import get_result_cache
-from framework.tools.sandbox.probe import customer_sandbox_required, customer_toolkits_enabled, probe_sandbox_runner
-from framework.tools.tool_pool import init_tool_pools, shutdown_tool_pools
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.client_registry import client_pool_closers
-from framework.utils.executors import configure_default_executor, shutdown_executors
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers import (
+from agentflow_core.database.connection import get_initialized_tenants
+from agentflow_core.database.connection_budget import check_connection_ceiling, configured_connection_footprint
+from agentflow_core.extensions.api_routes import mount_extension_api_routers
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.extensions.shutdown import run_extension_shutdown_hooks
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.llm.counter_redis import close_llm_counter_redis
+from agentflow_core.llm.http_client import (
+    close_shared_http_client,
+    get_shared_http_client,
+    prewarm_provider_connections,
+)
+from agentflow_core.llm.provider_metadata_http import close_provider_metadata_client
+from agentflow_core.mcp.session_pool import close_mcp_sessions
+from agentflow_core.observability.backend import start_observability
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import OutboxQueue
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.streaming.capacity import mark_sse_shutting_down
+from agentflow_core.tenant_discovery import resolve_business_tenants
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.result_cache import get_result_cache
+from agentflow_core.tools.sandbox.probe import (
+    customer_sandbox_required,
+    customer_toolkits_enabled,
+    probe_sandbox_runner,
+)
+from agentflow_core.tools.tool_pool import init_tool_pools, shutdown_tool_pools
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.client_registry import client_pool_closers
+from agentflow_core.utils.executors import configure_default_executor, shutdown_executors
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers import (
     conversation_run_reaper,
     mcp_projection_refresh_worker,
     mcp_token_refresh_worker,
     outbox_worker,
 )
-from framework.workers.batch_capacity import get_batch_job_background_capacity
-from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
-from framework.workers.funder_recovery_worker import run_funder_recovery_worker
-from framework.workers.outbox_worker import run_financial_projection_worker
-from framework.workers.scheduled_job_handlers import register_all_handlers
-from framework.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
-from framework.workers.supervision import (
+from agentflow_core.workers.batch_capacity import get_batch_job_background_capacity
+from agentflow_core.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
+from agentflow_core.workers.funder_recovery_worker import run_funder_recovery_worker
+from agentflow_core.workers.outbox_worker import run_financial_projection_worker
+from agentflow_core.workers.scheduled_job_handlers import register_all_handlers
+from agentflow_core.workers.scheduled_job_worker import POLL_TENANT_TIMEOUT_SECONDS, poll_tenant
+from agentflow_core.workers.supervision import (
     PerTenantPoller,
     report_heartbeats,
     run_per_tenant_poller,
@@ -75,7 +83,7 @@ from framework.workers.supervision import (
     stop_supervised,
     supervise,
 )
-from framework.workers.tenant_provisioning_worker import run_tenant_provisioning_worker
+from agentflow_core.workers.tenant_provisioning_worker import run_tenant_provisioning_worker
 
 logger = get_logger()
 

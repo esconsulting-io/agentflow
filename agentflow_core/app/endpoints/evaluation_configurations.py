@@ -10,41 +10,44 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.requests import Request
 
-from app import agent_lab_promotion as promotion
-from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
-from app.candidate_setup import ResolvedSetup, SavedOn, require_promotable_setup
-from app.endpoints import agent_lab as lab, eval_run_responses, evals
-from app.endpoints.agent_assignment_routes import load_configurable_agent_config
-from app.endpoints.execution_principal import get_execution_principal
-from app.middleware.auth import get_current_principal
-from framework.agents.agent_lab_source_changes import SourceChangeConflict, source_change_replay
-from framework.catalog.agent_catalog_access import AgentResourceNotVisible
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import (
+from agentflow_core.agents.agent_lab_source_changes import SourceChangeConflict, source_change_replay
+from agentflow_core.app import agent_lab_promotion as promotion
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
+from agentflow_core.app.candidate_setup import ResolvedSetup, SavedOn, require_promotable_setup
+from agentflow_core.app.endpoints import agent_lab as lab, eval_run_responses, evals
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent_config
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog.agent_catalog_access import AgentResourceNotVisible
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import (
     EvaluationConfigurationConflict,
     require_person_editable_configuration,
 )
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
-from framework.evals.environments import EvalEnvironmentError
-from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
-from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetNotFoundError, EvaluationRunService
-from framework.evaluation_runs.reports import latest_candidate_attempts
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.models.candidate_config_overrides import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import AgentLabSourceApplyIntent
+from agentflow_core.evals.environments import EvalEnvironmentError
+from agentflow_core.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationRunCreateRequest, exact_question_set_ids
+from agentflow_core.evaluation_runs.evaluation_run_service import (
+    EvaluationQuestionSetNotFoundError,
+    EvaluationRunService,
+)
+from agentflow_core.evaluation_runs.reports import latest_candidate_attempts
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.models.candidate_config_overrides import (
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
 )
-from framework.utils.canonical_json import sorted_json_sha256
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.canonical_json import sorted_json_sha256
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_unpadded_str
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
 

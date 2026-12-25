@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 UsageRange = Literal["7d", "30d", "90d", "all"]

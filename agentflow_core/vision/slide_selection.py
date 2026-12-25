@@ -8,11 +8,11 @@ from pathlib import Path
 import re
 from typing import Any
 
-from framework.document_parsing.slide_archive import SlideEvidence
-from framework.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
-from framework.models.message_turns import counts_as_user_turn
-from framework.vision.content_parts import extract_text_from_content
-from framework.vision.slide_context import MAX_AUTOMATIC_SOURCES, AutomaticSlideContext
+from agentflow_core.document_parsing.slide_archive import SlideEvidence
+from agentflow_core.execution_contract import TRUNCATED_TOOL_RESULT_TYPE
+from agentflow_core.models.message_turns import counts_as_user_turn
+from agentflow_core.vision.content_parts import extract_text_from_content
+from agentflow_core.vision.slide_context import MAX_AUTOMATIC_SOURCES, AutomaticSlideContext
 
 
 def _terms(text: str) -> Counter[str]:

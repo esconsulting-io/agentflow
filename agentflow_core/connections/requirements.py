@@ -23,8 +23,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from framework.exceptions import ToolError
-from framework.provider_catalog.integrations import INTEGRATION_MANIFESTS, get_connection_provider
+from agentflow_core.exceptions import ToolError
+from agentflow_core.provider_catalog.integrations import INTEGRATION_MANIFESTS, get_connection_provider
 
 ConnectionRequirementOwner = Literal["user", "workspace"]
 MissingConnectionOwner = Literal["user"]

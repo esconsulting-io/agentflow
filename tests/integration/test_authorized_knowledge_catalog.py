@@ -5,8 +5,8 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from tests.fixtures.knowledge_bases import stored_config
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -14,11 +14,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 async def test_live_prompt_catalog_matches_run_access_under_selection_and_execution_ceiling(processing_tool_catalog):
     """The advertised catalog and retrieval share assignment, privacy, availability and execution ceilings."""
-    from framework.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
-    from framework.database.connection import get_current_tenant
-    from framework.knowledge.run_access import readable_run_knowledge_bases
-    from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-    from framework.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import _list_readable_knowledge_bases
+    from agentflow_core.context.tool_context import clear_context, set_knowledge_base_scope, set_knowledge_bases
+    from agentflow_core.database.connection import get_current_tenant
+    from agentflow_core.knowledge.run_access import readable_run_knowledge_bases
+    from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+    from agentflow_core.prompts.builtins.dynamic.available_knowledge_bases.PROMPT import _list_readable_knowledge_bases
     from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
     db = await get_database()

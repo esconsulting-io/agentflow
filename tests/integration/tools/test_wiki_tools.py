@@ -10,20 +10,20 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context
-from framework.conversations import history_rebuilder
-from framework.conversations.history_rebuilder import serialize_tool_call_arguments
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import Conversation, ConversationPart
-from framework.execution import runtime_partition
-from framework.execution.runtime_partition import PERSONAL_SCOPE_REQUIRED_DETAIL
-from framework.models.approval_models import ApprovalStatus
-from framework.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
-from framework.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
-from framework.wiki import MAX_WIKI_PAGE_CHARS
-from framework.wiki.wiki_service import wiki_version_token
+from agentflow_core.bundled.tools.wiki.wiki_tools import delete_wiki, edit_wiki, load_wiki, move_wiki, write_wiki
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.conversations.history_rebuilder import serialize_tool_call_arguments
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import Conversation, ConversationPart
+from agentflow_core.execution import runtime_partition
+from agentflow_core.execution.runtime_partition import PERSONAL_SCOPE_REQUIRED_DETAIL
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.stored_tool_results import tool_result_storage_metadata, tool_result_to_storage
+from agentflow_core.tools.runtime_context import ToolExecutionContext, ToolRuntimeContext
+from agentflow_core.wiki import MAX_WIKI_PAGE_CHARS
+from agentflow_core.wiki.wiki_service import wiki_version_token
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
-from tools.wiki.wiki_tools import delete_wiki, edit_wiki, load_wiki, move_wiki, write_wiki
 
 pytestmark = [
     pytest.mark.integration,

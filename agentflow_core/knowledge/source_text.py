@@ -9,10 +9,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
-from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
-from framework.storage.s3_service import get_s3_service
-from framework.storage.source_keys import validate_kb_source_object_key
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.knowledge.kb_source_objects import KBSourceObjectIntegrityError
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 class SourceTextReference(BaseModel):

@@ -7,13 +7,13 @@ from typing import Any
 
 import pytest
 
-from app.endpoints import prompts, shared
-from app.endpoints.shared import RenderedPromptBlock
-from app.mcp_server import tools
-from app.mcp_server.context import AgentMcpRequestContext
-from framework.settings import run_preferences
-from framework.skills import skill as skill_module
-from framework.skills.skill import SkillFileEntry
+from agentflow_core.app.endpoints import prompts, shared
+from agentflow_core.app.endpoints.shared import RenderedPromptBlock
+from agentflow_core.app.mcp_server import tools
+from agentflow_core.app.mcp_server.context import AgentMcpRequestContext
+from agentflow_core.settings import run_preferences
+from agentflow_core.skills import skill as skill_module
+from agentflow_core.skills.skill import SkillFileEntry
 from tests.utils.principal_fakes import principal_namespace
 
 
@@ -55,13 +55,13 @@ async def test_get_prompt_renders_with_the_callers_authority(monkeypatch, is_ten
         return {"capabilities": {"memoryEnabled": True}}
 
     monkeypatch.setattr(prompts, "preview_system_prompt_for_agent", preview)
-    monkeypatch.setattr("app.mcp_server.tools.preview_system_prompt_for_agent", preview)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.preview_system_prompt_for_agent", preview)
     monkeypatch.setattr(shared, "get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.tools.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
-    monkeypatch.setattr("app.mcp_server.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.oauth.routes.get_agent_by_id", get_agent)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.routes.get_agent_by_id", get_agent)
     monkeypatch.setattr(run_preferences, "load_user_settings", user_settings)
-    monkeypatch.setattr("app.mcp_server.tools.load_user_settings", user_settings)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.load_user_settings", user_settings)
 
     result = await tools._get_prompt(_context(is_tenant_admin=is_tenant_admin), {})
 
@@ -96,9 +96,9 @@ async def test_list_skills_lists_each_skills_support_file_paths(monkeypatch) -> 
 
     monkeypatch.setattr(tools, "available_skills", available)
     monkeypatch.setattr(skill_module, "list_skill_file_entries", file_entries)
-    monkeypatch.setattr("app.mcp_server.tools.list_skill_file_entries", file_entries)
-    monkeypatch.setattr("framework.database.connection.get_database", database)
-    monkeypatch.setattr("app.mcp_server.tools.get_database", database)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.list_skill_file_entries", file_entries)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", database)
+    monkeypatch.setattr("agentflow_core.app.mcp_server.tools.get_database", database)
 
     result = await tools._list_skills(_context(is_tenant_admin=False), {})
 

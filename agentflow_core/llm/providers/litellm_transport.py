@@ -7,16 +7,16 @@ import litellm
 from litellm.exceptions import APIConnectionError, MidStreamFallbackError
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 
-from config.settings import LITELLM_DEBUG, LITELLM_TIMEOUT
-from framework.llm.http_client import (
+from agentflow_core.config.settings import LITELLM_DEBUG, LITELLM_TIMEOUT
+from agentflow_core.llm.http_client import (
     install_shared_http_client,
     install_shared_responses_client,
 )
-from framework.llm.model_registry import extract_provider
-from framework.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, project_chat_output
-from framework.llm.providers.gemini import normalize_litellm_gemini_output
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.llm.model_registry import extract_provider
+from agentflow_core.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, project_chat_output
+from agentflow_core.llm.providers.gemini import normalize_litellm_gemini_output
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 logger = get_logger()
 _SHARED_CHAT_HTTP_HANDLER_PROVIDERS = frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})

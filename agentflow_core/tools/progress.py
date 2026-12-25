@@ -6,21 +6,21 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.artifacts.progress import (
+from agentflow_core.artifacts.progress import (
     ARTIFACT_DRAFT_CONTENT_TYPE as _ARTIFACT_DRAFT_CONTENT_TYPE,
     ARTIFACT_PROGRESS_CONTENT_TYPE as _ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE as _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
 )
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import build_execution_part_id
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import every
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE, TOOL_RESULT_DELTA_CONTENT_TYPE
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import every
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from framework.artifacts.defaults import ProgressPhrase
+    from agentflow_core.artifacts.defaults import ProgressPhrase
 
 logger = get_logger()
 

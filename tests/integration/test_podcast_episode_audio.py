@@ -12,13 +12,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.database.connection import tenant_context
-from framework.exceptions import ToolError
-from framework.first_party import podcast_audio
-from framework.streaming.artifact_parsers import parse_artifact_xml
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party import podcast_audio
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 from tests.integration import test_html_canvas_persistence as canvas_persistence
 from tests.integration.test_html_canvas_persistence import _artifacts, _canvas_writer
 
@@ -47,7 +47,7 @@ def tts(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return b"segment"
 
     storage = SimpleNamespace(upload_file=AsyncMock(return_value="attachments/podcast"), delete_file=AsyncMock())
-    monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("agentflow_core.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(
         podcast_audio, "resolve_xai_tts_execution_plan", AsyncMock(return_value=SimpleNamespace(api_key="xai-test-key"))
     )
@@ -181,8 +181,8 @@ def _old_tool_episode(*, script: list[dict[str, Any]], hosts: list[str]) -> dict
 
 
 async def _regenerate(canvas_tenant: str, artifact_id: str, body: Any) -> Any:
-    from app.endpoints import _artifact_podcast_episode as podcast_actions
-    from app.endpoints.artifacts import require_artifact
+    from agentflow_core.app.endpoints import _artifact_podcast_episode as podcast_actions
+    from agentflow_core.app.endpoints.artifacts import require_artifact
     from tests.fixtures.principals import authenticated_principal_fixture
 
     async with tenant_context(canvas_tenant):
@@ -197,7 +197,7 @@ async def _regenerate(canvas_tenant: str, artifact_id: str, body: Any) -> Any:
 async def test_regenerating_an_episode_the_retired_tool_wrote_records_new_audio(
     canvas_tenant: str, canvas_conversation: tuple[str, str], tts: SimpleNamespace
 ) -> None:
-    from app.endpoints._artifact_podcast_episode import RegeneratePodcastEpisodeAudioRequest
+    from agentflow_core.app.endpoints._artifact_podcast_episode import RegeneratePodcastEpisodeAudioRequest
 
     conversation_id, message_id = canvas_conversation
     stored = _old_tool_episode(
@@ -234,7 +234,7 @@ async def test_regenerating_a_failed_retired_tool_episode_without_a_transcript_i
 ) -> None:
     from fastapi import HTTPException
 
-    from app.endpoints._artifact_podcast_episode import RegeneratePodcastEpisodeAudioRequest
+    from agentflow_core.app.endpoints._artifact_podcast_episode import RegeneratePodcastEpisodeAudioRequest
 
     conversation_id, message_id = canvas_conversation
     async with _canvas_writer(canvas_tenant, canvas_conversation):

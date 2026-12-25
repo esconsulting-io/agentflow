@@ -8,8 +8,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from framework.llm.model_pricing import ExtensionModelPricingProvenance
-    from framework.llm.model_registry import ModelSpec
+    from agentflow_core.llm.model_pricing import ExtensionModelPricingProvenance
+    from agentflow_core.llm.model_registry import ModelSpec
 
 
 @dataclass(frozen=True, slots=True)

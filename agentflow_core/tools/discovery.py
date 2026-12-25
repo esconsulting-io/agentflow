@@ -12,9 +12,9 @@ import importlib
 import pkgutil
 from types import ModuleType
 
-from config.settings import AGENTFLOW_TOOL_PACKAGES
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.connection_providers import load_enabled_connection_providers
+from agentflow_core.config.settings import AGENTFLOW_TOOL_PACKAGES
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.connection_providers import load_enabled_connection_providers
 
 logger = get_logger()
 
@@ -67,7 +67,7 @@ def _load_tool_registration_hooks() -> None:
     # Import for registration side effects: cached-result descriptions are
     # attached before code tools register during discovery. Enabled connection
     # providers then register their manifests and tools.
-    from framework.tools import (  # noqa: F401, PLC0415  # LAYER-1[registration]: install result summarizers only during tool discovery, before registering code tools
+    from agentflow_core.tools import (  # noqa: F401, PLC0415  # LAYER-1[registration]: install result summarizers only during tool discovery, before registering code tools
         result_summarizers as _result_summarizers,
     )
 
@@ -101,7 +101,7 @@ def import_tool_modules(package: str | None = None, *, raise_on_failure: bool = 
     _load_tool_registration_hooks()
     result = ToolDiscoveryResult()
     if package is None:
-        _scan_package("framework.first_party.builtins", result)
+        _scan_package("agentflow_core.first_party.builtins", result)
     for package_name in AGENTFLOW_TOOL_PACKAGES if package is None else (package,):
         _scan_package(package_name, result)
 

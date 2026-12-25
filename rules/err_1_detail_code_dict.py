@@ -3,7 +3,7 @@
 - ERR-1/detail-code-dict: ``detail={"code": ...}`` / ``detail={"error_code": ...}`` dict literals hand-build a second
   envelope inside ``HTTPException.detail``. Blocks: there are none left.
 - ERR-1/error-code-header-read: reading ``X-AgentFlow-Error-Code`` as input. The header is an output copy of the
-  envelope code; only the HTTPException adapter in app/asgi.py reads it, to build that envelope.
+  envelope code; only the HTTPException adapter in agentflow_core/app/asgi.py reads it, to build that envelope.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ RULES = [
         mode="block",
         waivers="none",
         fix="Raise `ApiError(status_code, code, message, details)` from app.api_errors instead of a coded `detail=`.",
-        example="app/api_errors.py",
+        example="agentflow_core/app/api_errors.py",
         rationale="Clients parse one envelope; a second shape inside `detail` breaks them and splits the code space.",
     ),
     Rule(
@@ -65,9 +65,10 @@ RULES = [
         fixtures="err_1_error_code_header_read",
         mode="block",
         waivers="none",
-        scope=PRODUCTION.but(exclude=["app/asgi.py"]),
-        fix="Read the envelope `code` instead; the header is an output copy that only app/asgi.py builds from.",
-        example="app/asgi.py",
+        scope=PRODUCTION.but(exclude=["agentflow_core/app/asgi.py"]),
+        fix="Read the envelope `code` instead; the header is an output copy that only "
+        "agentflow_core/app/asgi.py builds from.",
+        example="agentflow_core/app/asgi.py",
         rationale="Treating an output header as input lets any upstream response forge the error code.",
     ),
 ]

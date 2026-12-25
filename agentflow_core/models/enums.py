@@ -2,7 +2,7 @@
 
 from enum import Enum
 
-from framework.image_formats import VISION_FILE_TYPES
+from agentflow_core.image_formats import VISION_FILE_TYPES
 
 
 class VisualTreatment(str, Enum):

@@ -33,23 +33,24 @@ import uuid
 
 from pydantic import ValidationError
 
-from framework.artifacts.a2mdx_contract import A2MdxLocation
-from framework.artifacts.custom_renderer import CustomArtifactDefinition
-from framework.content_layout import is_bytecode_only_directory
-from framework.content_paths import content_sources
-from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.content_sources.registry import PackagedViewError, content_report, extension_registry
-from framework.core_paths import BUNDLED_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contributed_resources import contributed_resources
-from framework.security.redaction import redact_text
+from agentflow_core._legacy_names import old_name
+from agentflow_core.artifacts.a2mdx_contract import A2MdxLocation
+from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition
+from agentflow_core.content_layout import is_bytecode_only_directory
+from agentflow_core.content_paths import content_sources
+from agentflow_core.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from agentflow_core.content_sources.registry import PackagedViewError, content_report, extension_registry
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.security.redaction import redact_text
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
-    from framework.artifacts.authored_content import AuthoredArtifactContent
-    from framework.artifacts.catalog import Artifact
-    from framework.database.base import ArtifactData
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+    from agentflow_core.artifacts.catalog import Artifact
+    from agentflow_core.database.base import ArtifactData
 
 logger = get_logger()
 
@@ -267,7 +268,7 @@ discovering_artifact_name: ContextVar[str | None] = ContextVar("discovering_arti
 
 
 def _artifact_module_name(name: str) -> str:
-    return f"framework.artifacts._discovered.{name}"
+    return f"agentflow_core.artifacts._discovered.{name}"
 
 
 def _artifact_module_loaded_from(name: str, path: Path) -> bool:
@@ -285,18 +286,22 @@ def _artifact_module_loaded_from(name: str, path: Path) -> bool:
 def _import_artifact_module(name: str, path: Path) -> None:
     """Import one ``ARTIFACT.py`` so its ``@artifact`` side-effect fires.
 
-    Uses a stable ``framework.artifacts._discovered.<type>`` module name so
+    Uses a stable ``agentflow_core.artifacts._discovered.<type>`` module name so
     sys.modules caches the import; subsequent scans short-circuit and do not
     re-fire the decorator.
     """
     module_name = _artifact_module_name(name)
-    if module_name in sys.modules:
+    legacy = old_name(module_name)
+    # Older extensions evict the legacy cache entry when resetting a registration.
+    if module_name in sys.modules and legacy in sys.modules:
         return
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not build module spec for {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
+    # Synthetic modules are read directly from sys.modules by older extensions.
+    sys.modules[legacy] = module
     token = discovering_artifact_name.set(name)
     try:
         spec.loader.exec_module(module)
@@ -306,6 +311,7 @@ def _import_artifact_module(name: str, path: Path) -> None:
         # Roll back the sys.modules entry so a later retry can surface the
         # import error cleanly instead of silently short-circuiting.
         sys.modules.pop(module_name, None)
+        sys.modules.pop(legacy, None)
         raise
     finally:
         discovering_artifact_name.reset(token)

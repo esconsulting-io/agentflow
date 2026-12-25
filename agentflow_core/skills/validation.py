@@ -15,8 +15,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, StrictStr, TypeAdapter
 
-from framework.artifacts.type_names import validate_required_artifact_types
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.artifacts.type_names import validate_required_artifact_types
+from agentflow_core.utils.validation import is_unpadded_str
 
 MAX_SKILL_NAME_LENGTH = 64
 MAX_SKILL_DESCRIPTION_LENGTH = 1024

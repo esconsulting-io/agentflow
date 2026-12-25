@@ -5,13 +5,16 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 import pytest
 
-from app.asgi import app
-from app.endpoints.knowledge_bases import create_from_url as create_from_url_module, preview as preview_module
-from app.middleware.auth import get_current_user
-from framework.database.connection import set_current_tenant
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.base import Document
-from framework.knowledge.sources.website import WebsiteIngestionError
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints.knowledge_bases import (
+    create_from_url as create_from_url_module,
+    preview as preview_module,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import set_current_tenant
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -323,7 +326,9 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
             )
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FakeWebsiteSource)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FakeWebsiteSource
+    )
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",
@@ -378,7 +383,9 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
             yield  # pragma: no cover
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
-    monkeypatch.setattr("app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FailingWebsiteSource)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.knowledge_bases.preview.WebsiteKnowledgeSource", _FailingWebsiteSource
+    )
 
     response = client.post(
         "/api/v1/knowledge-bases/website-preview",

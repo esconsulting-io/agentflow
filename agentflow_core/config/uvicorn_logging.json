@@ -3,7 +3,7 @@
   "disable_existing_loggers": false,
   "formatters": {
     "structured": {
-      "()": "framework.observability.enhanced_logger.EnhancedJSONFormatter"
+      "()": "agentflow_core.observability.enhanced_logger.EnhancedJSONFormatter"
     }
   },
   "handlers": {

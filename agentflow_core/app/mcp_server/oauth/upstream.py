@@ -28,20 +28,20 @@ from fastapi import HTTPException
 import httpx
 import jwt
 
-from app.chat_only_access import require_full_member
-from app.mcp_server.oauth.config import OAuthServerConfig, UpstreamEndpoints, UpstreamLogin
-from app.middleware.auth.claims import _extract_token_scopes
-from app.middleware.auth.principals import build_user_principal
-from app.middleware.auth.routing import verify_token_for_request
-from app.middleware.auth.trust import oidc_discovery
-from config.auth_issuers import issuer_key
-from config.settings import local_development_features_enabled
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.oidc_discovery import OidcDiscoveryError, check_discovered_url
-from framework.security.redaction import redact_text
-from framework.utils.http_client import create_http_client
-from framework.utils.validation import is_utf8_encodable, trimmed_str_or_none
+from agentflow_core.app.chat_only_access import require_full_member
+from agentflow_core.app.mcp_server.oauth.config import OAuthServerConfig, UpstreamEndpoints, UpstreamLogin
+from agentflow_core.app.middleware.auth.claims import _extract_token_scopes
+from agentflow_core.app.middleware.auth.principals import build_user_principal
+from agentflow_core.app.middleware.auth.routing import verify_token_for_request
+from agentflow_core.app.middleware.auth.trust import oidc_discovery
+from agentflow_core.config.auth_issuers import issuer_key
+from agentflow_core.config.settings import local_development_features_enabled
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.oidc_discovery import OidcDiscoveryError, check_discovered_url
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.validation import is_utf8_encodable, trimmed_str_or_none
 
 logger = get_logger()
 

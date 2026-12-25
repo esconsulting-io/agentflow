@@ -5,16 +5,16 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Literal
 
-from framework.llm import tenant_resolution
-from framework.llm.model_registry import get_model_provider
-from framework.llm.provider_model_access import PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS, ProviderModelAccess
-from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
-from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.model_registry import get_model_provider
+from agentflow_core.llm.provider_model_access import PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS, ProviderModelAccess
+from agentflow_core.llm.providers.bedrock_access import BedrockModelDiscoveryError
+from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
 
 if TYPE_CHECKING:
-    from framework.llm.tenant_resolver import TenantModelResolver
+    from agentflow_core.llm.tenant_resolver import TenantModelResolver
 
 
 async def resolve_scope_provider_access(

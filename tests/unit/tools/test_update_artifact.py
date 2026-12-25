@@ -6,21 +6,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.context.tool_context import clear_context
-from framework.database.base import ArtifactContentConflict, ArtifactData
-from framework.exceptions import ToolError
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.bundled.tools.internal.update_artifact import update_artifact
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.base import ArtifactContentConflict, ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
-from tools.internal.update_artifact import update_artifact
 
 
 @pytest.fixture
 def revision(monkeypatch):
     clear_context()
-    import tools.internal.update_artifact as module
+    import agentflow_core.bundled.tools.internal.update_artifact as module
 
     current = ArtifactData(
         id="art_revision",
@@ -46,7 +46,7 @@ def revision(monkeypatch):
     monkeypatch.setattr(module.ArtifactService, "update_artifact_content_state_with_context", storage.save)
     monkeypatch.setattr(module, "ConversationGrantStore", lambda owner: owner)
     monkeypatch.setattr(module, "get_database", AsyncMock(return_value=storage))
-    monkeypatch.setattr("framework.runtime_resources.artifacts.list_runtime_artifacts", storage.catalog)
+    monkeypatch.setattr("agentflow_core.runtime_resources.artifacts.list_runtime_artifacts", storage.catalog)
     runtime = build_tool_runtime_context(
         call_id="call_revision",
         conversation_id="conv_revision",
@@ -195,8 +195,8 @@ async def test_forecast_without_bands_returns_repair_feedback_before_save_then_a
     revision, anchor, grouped
 ):
     """A browser-invalid forecast must not return saved=true to the agent (Micron chart regression)."""
-    from framework.artifacts.authored_content import AuthoredArtifactContent
-    from framework.models.executable import EventType
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+    from agentflow_core.models.executable import EventType
 
     current, storage, runtime = revision
     current.artifact_type = "chart"
@@ -274,9 +274,9 @@ async def test_generated_revision_prepares_attachments_only_for_current_snapshot
         "size": 3,
     }
     export = AsyncMock(return_value=file)
-    monkeypatch.setattr("framework.attachments.artifact_export.materialize_artifact_attachment", export)
+    monkeypatch.setattr("agentflow_core.attachments.artifact_export.materialize_artifact_attachment", export)
     monkeypatch.setattr(
-        "framework.artifacts.authored_content.search_attachment_files",
+        "agentflow_core.artifacts.authored_content.search_attachment_files",
         AsyncMock(
             return_value=[
                 {"file_id": file["file_id"], "original_name": file["name"], "file_size": 3, "file_type": ".pdf"}
@@ -299,7 +299,7 @@ async def test_generated_revision_prepares_attachments_only_for_current_snapshot
         event
         async for event in update_artifact(current.id, canonical_json_hash(current.content), content, runtime=runtime)
     ]
-    from framework.artifacts.specs import normalize_artifact_content
+    from agentflow_core.artifacts.specs import normalize_artifact_content
 
     persisted = storage.save.await_args.args[1]
     assert normalize_artifact_content("draft_email", persisted)["attachments"] == [{**file, "type": ".pdf"}]
@@ -321,7 +321,7 @@ async def test_generated_revision_prepares_attachments_only_for_current_snapshot
     ],
 )
 async def test_targeted_edit_through_registered_tool_saves_one_candidate_and_same_id(revision, patch):
-    from framework.models.executable import EventType
+    from agentflow_core.models.executable import EventType
 
     current, storage, runtime = revision
     events = [
@@ -343,7 +343,7 @@ async def test_targeted_edit_through_registered_tool_saves_one_candidate_and_sam
 
 
 async def test_failed_batch_through_registered_tool_cannot_save_partial_candidate(revision):
-    from framework.models.executable import EventType
+    from agentflow_core.models.executable import EventType
 
     current, storage, runtime = revision
     events = [
@@ -370,8 +370,8 @@ async def test_failed_batch_through_registered_tool_cannot_save_partial_candidat
 
 
 async def test_tool_validation_outage_is_retryable_and_preserves_saved_draft(revision, monkeypatch):
-    from framework.tools.draft import ToolDraftValidationUnavailableError
-    import tools.internal.update_artifact as module
+    import agentflow_core.bundled.tools.internal.update_artifact as module
+    from agentflow_core.tools.draft import ToolDraftValidationUnavailableError
 
     current, storage, runtime = revision
     monkeypatch.setattr(

@@ -14,9 +14,9 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.requirements import Connection, MissingConnectionOwner, MissingConnectionReason
-from framework.connections.store import ConnectionRecord, default_user_connections
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
+from agentflow_core.connections.requirements import Connection, MissingConnectionOwner, MissingConnectionReason
+from agentflow_core.connections.store import ConnectionRecord, default_user_connections
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, connection_provider_display_name
 
 
 class _ConnectionTool(Protocol):

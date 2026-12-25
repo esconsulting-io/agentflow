@@ -4,14 +4,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY
-from framework.execution.runtime_context import RuntimeContext
-from framework.model_requests.message_seq import message_seq, strip_seq_keys
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
+from agentflow_core.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.model_requests.message_seq import message_seq, strip_seq_keys
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 
 
@@ -67,7 +67,7 @@ def reserved_seq_blocks(monkeypatch):
         return start
 
     monkeypatch.setattr(
-        "framework.conversation_part_store.reserve_conversation_part_seq_block",
+        "agentflow_core.conversation_part_store.reserve_conversation_part_seq_block",
         _reserve_conversation_part_seq_block,
     )
     return blocks
@@ -118,7 +118,7 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
         raise AssertionError("initial pending-injection DB query should be skipped")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -148,7 +148,7 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
         raise AssertionError("blocking sub-agent must not query pending injections")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -173,7 +173,7 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -195,7 +195,7 @@ async def test_final_response_is_trace_phased(monkeypatch):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -235,10 +235,10 @@ async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
-    monkeypatch.setattr("framework.agents.agent.asyncio.sleep", sleep)
+    monkeypatch.setattr("agentflow_core.agents.agent.asyncio.sleep", sleep)
 
     events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
     phase_starts = [
@@ -265,7 +265,7 @@ async def test_parent_message_reply_finishes_an_ordinary_turn(monkeypatch):
         return [injected_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -314,7 +314,7 @@ async def test_parent_message_reply_uses_the_normal_response_format(monkeypatch)
         return [injected_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -331,7 +331,7 @@ async def test_pending_injection_failure_prevents_a_model_call_and_completion(mo
     context = _sub_agent_context()
     run_state = _run_state()
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
     events = []
@@ -380,7 +380,7 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
         return [legacy_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -448,7 +448,7 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     run_state = _run_state(max_turns=1)
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -486,7 +486,7 @@ async def test_completion_seam_requires_a_successful_empty_inbox_read(monkeypatc
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 

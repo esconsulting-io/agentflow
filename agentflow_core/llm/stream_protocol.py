@@ -11,19 +11,19 @@ import json
 import re
 from typing import Any
 
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_model_provider,
     get_model_spec,
 )
-from framework.llm.providers.errors import LLMProtocolError
-from framework.llm.usage_helpers import (
+from agentflow_core.llm.providers.errors import LLMProtocolError
+from agentflow_core.llm.usage_helpers import (
     usage_field,
     usage_int,
 )
-from framework.observability import tracing
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
-from framework.security.redaction import redact_text
+from agentflow_core.observability import tracing
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

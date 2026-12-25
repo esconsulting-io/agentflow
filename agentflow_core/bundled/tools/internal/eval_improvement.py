@@ -10,10 +10,10 @@ from uuid import NAMESPACE_OID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationError
 
-from framework import ToolRuntimeContext, tool
-from framework.catalog.evaluation_config_integrity import agent_in_use
-from framework.datasets import parse_dataset
-from framework.evals.improvement import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.catalog.evaluation_config_integrity import agent_in_use
+from agentflow_core.datasets import parse_dataset
+from agentflow_core.evals.improvement import (
     LAUNCH_TOOL_NAME,
     TERMINAL_RUN_STATUSES,
     ApplyMode,
@@ -23,21 +23,21 @@ from framework.evals.improvement import (
     launch_idempotency_key,
     run_progress,
 )
-from framework.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
-from framework.exceptions import ToolError
-from framework.execution.request_lock import RequestLockUnavailable, try_acquire_request_lock
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import SupportedModelId
-from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
-from framework.models.approval_models import RequiredApproval
-from framework.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
-from framework.security.redaction import redact_text
-from framework.tool_catalog import LOCKED_ARGUMENTS_KEY
-from framework.tools.content_trust import untrusted_content_label
-from framework.tools.datasets import profile_dataset
-from framework.tools.result_summarizers import register_cached_tool
-from framework.tools.tool_service import ToolService
-from framework.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.request_lock import RequestLockUnavailable, try_acquire_request_lock
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import SupportedModelId
+from agentflow_core.llm.reasoning import ReasoningConfig, agent_turn_reasoning
+from agentflow_core.models.approval_models import RequiredApproval
+from agentflow_core.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tool_catalog import LOCKED_ARGUMENTS_KEY
+from agentflow_core.tools.content_trust import untrusted_content_label
+from agentflow_core.tools.datasets import profile_dataset
+from agentflow_core.tools.result_summarizers import register_cached_tool
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
 ApiPath = Annotated[str, Field(min_length=9, max_length=512, pattern=r"^/api/v1/\S+$")]
 Query = dict[str, QueryValue]

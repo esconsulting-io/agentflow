@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, Any, cast
 import sqlalchemy as sa
 from sqlalchemy.engine import CursorResult
 
-from config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
-from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import RuntimeSessionSnapshot
-from framework.database.queue_claim import skip_locked_claim
-from framework.utils.db_session import write_scope
+from agentflow_core.config.settings import RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.migration_models import RuntimeSessionSnapshot
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

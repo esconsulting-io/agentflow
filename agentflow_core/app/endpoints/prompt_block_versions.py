@@ -10,21 +10,21 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints import prompt_blocks as blocks
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.database.base import PromptBlockData
-from framework.database.connection import get_database
-from framework.database.definition_versions import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints import prompt_blocks as blocks
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.database.base import PromptBlockData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.definition_versions import (
     list_definition_versions,
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
-from framework.database.prompt_store import PromptStore
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_block_history import PROMPT_DEFINITION_FIELDS, prompt_definition_document
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
 
 router = APIRouter(prefix="/prompt-blocks", tags=["prompt-blocks"])
 Revision = Annotated[int, Path(ge=1, le=2_147_483_647)]

@@ -4,8 +4,8 @@ from aiohttp import web
 import litellm
 import pytest
 
-from framework.llm.http_client import capture_request_timing, close_shared_http_client
-from framework.llm.providers.litellm_transport import shared_request_client
+from agentflow_core.llm.http_client import capture_request_timing, close_shared_http_client
+from agentflow_core.llm.providers.litellm_transport import shared_request_client
 
 pytestmark = [pytest.mark.asyncio]
 

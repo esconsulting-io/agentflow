@@ -4,10 +4,10 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
-from framework.agents import agent_factory
-from framework.agents.agent_factory import AgentFactory
-from framework.batch.job_store import run_with_processing_lease, run_with_provider_poll_lease
-from framework.database.connection import get_async_session
+from agentflow_core.agents import agent_factory
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.batch.job_store import run_with_processing_lease, run_with_provider_poll_lease
+from agentflow_core.database.connection import get_async_session
 from tests.fixtures.batch_jobs import make_batch_job_ownership, make_provider_poll_ownership
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]

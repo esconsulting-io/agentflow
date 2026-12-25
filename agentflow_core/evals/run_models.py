@@ -8,8 +8,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from framework.evals.run_status import EvaluationRunStatus
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.evals.run_status import EvaluationRunStatus
+from agentflow_core.llm.reasoning import ReasoningConfig
 
 
 @dataclass(frozen=True)

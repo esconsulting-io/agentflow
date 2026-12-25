@@ -12,34 +12,34 @@ import copy
 from dataclasses import dataclass, replace
 from typing import Any
 
-from app.endpoints.detached_stream import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_chat_error_classifier import (
+    enrich_error_info,
+)
+from agentflow_core.app.endpoints.detached_stream import (
     _detached_stream_error_payload,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     BaseAgentRequest,
     ChatResponseVariant,
     logger,
 )
-from app.runtime_call_ids import ensure_runtime_call_id_available
-from framework import conversation_part_store
-from framework.agent_chat_error_classifier import (
-    enrich_error_info,
-)
-from framework.cancellation import cancel_call, deregister_call
-from framework.chat_runs import agent_chat_runtime
-from framework.context.call_registration import register_call
-from framework.database.base import (
+from agentflow_core.app.runtime_call_ids import ensure_runtime_call_id_available
+from agentflow_core.cancellation import cancel_call, deregister_call
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.database.base import (
     COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR,
     compare_variant_group,
 )
-from framework.database.connection import tenant_write_scope
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.response_write_fences import register_response_roots_in_session
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.models.executable import Event, EventMetadata
-from framework.security.redaction import error_payload_from_exception, redact_text
-from framework.utils.kwargs_utils import (
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.response_write_fences import register_response_roots_in_session
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.models.executable import Event, EventMetadata
+from agentflow_core.security.redaction import error_payload_from_exception, redact_text
+from agentflow_core.utils.kwargs_utils import (
     build_call_id,
 )
 

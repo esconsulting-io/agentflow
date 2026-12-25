@@ -9,23 +9,23 @@ from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     defer_processing_job,
     mark_completed_in_session,
     mark_processing,
     run_with_processing_lease,
 )
-from framework.batch.kb_purge import KBPurgePending
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.database.job_control.job_claim_fence import fence_active_job_claim_in_session
-from framework.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
-from framework.knowledge.kb_identity import lock_kb_identity
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
-from framework.storage.s3_service import get_s3_service
-from framework.storage.slide_asset_keys import slide_asset_original_key
-from framework.utils.db_session import write_scope
+from agentflow_core.batch.kb_purge import KBPurgePending
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.database.job_control.job_claim_fence import fence_active_job_claim_in_session
+from agentflow_core.database.migration_models import KnowledgeBaseObjectDeletion, KnowledgeBaseStorageWrite
+from agentflow_core.knowledge.kb_identity import lock_kb_identity
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.kb_storage_writes import KBStorageWrite, _process_identity, execute_purge_with_intent
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.storage.slide_asset_keys import slide_asset_original_key
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

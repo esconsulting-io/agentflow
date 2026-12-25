@@ -8,22 +8,22 @@ from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.guardrails.execution import (
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailRuntime,
     evaluate_guardrails,
     record_guardrail_run_evaluation,
 )
-from framework.guardrails.review import guardrail_replacement_metadata
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.db_session import write_scope
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.guardrails.review import guardrail_replacement_metadata
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

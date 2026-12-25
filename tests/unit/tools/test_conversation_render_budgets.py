@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from framework.conversations import history_rebuilder
-from framework.conversations.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
-from framework.database.base import ConversationData, ConversationRecallMatch
-from framework.model_requests.message_seq import SEQ_KEY
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.conversations.conversation_records import RECALL_RECORDS_PREFACE, render_conversation_recall
+from agentflow_core.database.base import ConversationData, ConversationRecallMatch
+from agentflow_core.model_requests.message_seq import SEQ_KEY
 
 
 @pytest.mark.parametrize("title", ["Renewal", "Long title " * 40])

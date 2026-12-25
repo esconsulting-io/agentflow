@@ -9,9 +9,9 @@ from fastapi import HTTPException
 import pytest
 from sqlalchemy import delete, update
 
-from app.endpoints.eval_run_again import run_again_configurations, run_again_questions
-from framework.database.connection import get_async_session
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints.eval_run_again import run_again_configurations, run_again_questions
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import (
     BatchJob,
     Conversation,
     ConversationPart,
@@ -20,13 +20,13 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationRunCreateRequest
-from framework.evals.tool_behavior import EvaluationToolMock
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationRunCreateRequest
+from agentflow_core.evals.tool_behavior import EvaluationToolMock
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.reasoning import ReasoningConfig
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -217,8 +217,8 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
 
 
 async def test_created_agent_handoff_is_read_back_by_origin_without_crossing_experiments(requires_database):
-    from app.endpoints.agent_lab_session_state import _created_agents_for_session
-    from framework.database.migration_models import Agent
+    from agentflow_core.app.endpoints.agent_lab_session_state import _created_agents_for_session
+    from agentflow_core.database.migration_models import Agent
 
     agent_id, experiment_id = str(uuid4()), f"lab-{uuid4().hex}"
     try:

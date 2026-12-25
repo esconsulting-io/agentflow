@@ -31,23 +31,23 @@ from slack_sdk.web.async_client import AsyncWebClient
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.entity_resolvers import EntityResolverResult, UnresolvedContextRef, build_unresolved_ref
-from framework.context.tool_context import get_conversation_id, get_user_id
-from framework.database.connection import get_current_tenant, tenant_session_scope
-from framework.database.migration_models import Conversation, ConversationGrant, SlackThreadBinding
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.slack.events import (
+from agentflow_core.context.entity_resolvers import EntityResolverResult, UnresolvedContextRef, build_unresolved_ref
+from agentflow_core.context.tool_context import get_conversation_id, get_user_id
+from agentflow_core.database.connection import get_current_tenant, tenant_session_scope
+from agentflow_core.database.migration_models import Conversation, ConversationGrant, SlackThreadBinding
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.events import (
     SLACK_THREAD_GRANT_SOURCE,
     SLACK_THREAD_REF_SYSTEM,
     SLACK_THREAD_REF_TYPE,
     SlackThreadRef,
     parse_slack_thread_ref_id,
 )
-from framework.slack.slack_integration_service import SlackIntegrationError, get_slack_integration_service
-from framework.slack.stream_sink import SlackStreamError, SlackStreamUnsupported, _call_slack_api, _ensure_ok
-from framework.tools.content_trust import UNTRUSTED_EXTERNAL
-from framework.utils.async_tasks import bounded_gather
+from agentflow_core.slack.slack_integration_service import SlackIntegrationError, get_slack_integration_service
+from agentflow_core.slack.stream_sink import SlackStreamError, SlackStreamUnsupported, _call_slack_api, _ensure_ok
+from agentflow_core.tools.content_trust import UNTRUSTED_EXTERNAL
+from agentflow_core.utils.async_tasks import bounded_gather
 
 logger = get_logger()
 

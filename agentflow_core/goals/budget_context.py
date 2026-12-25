@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.goals.models import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.goals.models import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from agentflow_core.plugins.budget_context import BudgetContext
 
 
 def goal_budget_context_payload(context: BudgetContext) -> dict[str, Any]:

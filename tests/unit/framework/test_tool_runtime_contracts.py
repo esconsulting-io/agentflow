@@ -3,16 +3,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.artifacts import result_preview
-from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
-from framework.exceptions import MalformedSchemaError, ToolValidationError
-from framework.integrations.dependency_metadata import ToolIntegrationDependency
-from framework.models.executable import EventType
-from framework.models.tool_data import ToolData
-from framework.tools import _execution
-from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.tools.tool_service import tool_runtime_from_data
+from agentflow_core.artifacts import result_preview
+from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
+from agentflow_core.exceptions import MalformedSchemaError, ToolValidationError
+from agentflow_core.integrations.dependency_metadata import ToolIntegrationDependency
+from agentflow_core.models.executable import EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools import _execution
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import tool_runtime_from_data
 
 
 async def test_failed_runtime_tool_reports_public_inputs_without_serializing_private_runtime():
@@ -130,7 +130,7 @@ def test_persisted_tool_runtime_restores_sandbox_mode():
 
 
 async def test_concurrent_sandbox_assignments_keep_their_own_execution_timeouts(monkeypatch):
-    from framework.tools.sandbox import sugarbun_executor
+    from agentflow_core.tools.sandbox import sugarbun_executor
 
     tool = tool_runtime_from_data(
         ToolData(
@@ -289,7 +289,7 @@ def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
 
 
 def test_framework_agents_public_import_exports_subagent():
-    from framework.agents import Agent, SubAgent
+    from agentflow_core.agents import Agent, SubAgent
 
     assert Agent.__name__ == "Agent"
     assert SubAgent.__name__ == "SubAgent"

@@ -2,19 +2,22 @@ from typing import Annotated
 
 from fastapi import Depends, Query, Request
 
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseContentPage
-from app.endpoints.knowledge_bases.serialization import document_to_chunk
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseContentPage
+from agentflow_core.app.endpoints.knowledge_bases.serialization import document_to_chunk
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
 
 _ORDER = "source_file:asc,chunk_index:asc,id:asc"
 

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.integrations import manifests as manifests_module
-from framework.integrations.native_provisioners import (
+from agentflow_core.integrations import manifests as manifests_module
+from agentflow_core.integrations.native_provisioners import (
     DuplicateNativeIntegrationProvisionerError,
     NativeIntegrationAvailability,
     NativeIntegrationInstallResult,
@@ -13,8 +13,8 @@ from framework.integrations.native_provisioners import (
     NativeIntegrationTestResult,
     NativeProvisioningState,
 )
-from framework.integrations.native_provisioning import NativeIntegrationProvisioningService
-from framework.provider_catalog.integrations import IntegrationManifest
+from agentflow_core.integrations.native_provisioning import NativeIntegrationProvisioningService
+from agentflow_core.provider_catalog.integrations import IntegrationManifest
 
 
 @pytest.fixture(autouse=True)

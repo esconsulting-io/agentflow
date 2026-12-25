@@ -27,20 +27,20 @@ from uuid import UUID
 from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 
-from config import environment as envvars
-from config.settings import settings
-from framework.database.connection import validate_tenant_name
-from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.observability.enhanced_logger import get_logger
-from framework.storage.errors import S3PurgeIncomplete
-from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
-from framework.storage.slide_asset_keys import slide_asset_original_key
-from framework.storage.source_keys import validate_kb_source_object_key
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.executors import get_s3_executor, run_in_executor_with_context
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
-from framework.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.llm.providers.bedrock_identity import create_aws_client
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage.errors import S3PurgeIncomplete
+from agentflow_core.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+from agentflow_core.storage.slide_asset_keys import slide_asset_original_key
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.executors import get_s3_executor, run_in_executor_with_context
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
+from agentflow_core.utils.timeout_utils import DEFAULT_TIMEOUTS, run_with_timeout
 
 logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")

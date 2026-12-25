@@ -15,19 +15,19 @@ from typing import Any
 from pydantic import ValidationError
 import pytest
 
-from app.agent_start_service import build_runtime_kwargs
-from app.compare_variant_turns import (
+from agentflow_core.app.agent_start_service import build_runtime_kwargs
+from agentflow_core.app.compare_variant_turns import (
     _compare_group_id,
     _merged_compare_variant_stream,
     _variant_runtime_kwargs,
     compare_variant_root_call_id,
 )
-from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
-from framework.chat_runs.agent_chat_runtime import is_root_error_event
-from framework.database.base import compare_variant_group, compare_variant_index
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.streaming.event_json import event_to_public_dict
+from agentflow_core.app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
+from agentflow_core.chat_runs.agent_chat_runtime import is_root_error_event
+from agentflow_core.database.base import compare_variant_group, compare_variant_index
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.streaming.event_json import event_to_public_dict
 
 AGENT_DEFAULT_MODEL = "openai/gpt-5.5"
 TURN_ROOT_CALL_ID = "call_root"

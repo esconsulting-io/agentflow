@@ -11,27 +11,27 @@ import warnings
 from pydantic import Field, create_model as create_pydantic_model
 import pytest
 
-from framework.context.tool_context import clear_context, ensure_request_cache
-from framework.decorators.tool import parse_tool_docstring
-from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
-from framework.execution_contract import (
+from agentflow_core.context.tool_context import clear_context, ensure_request_cache
+from agentflow_core.decorators.tool import parse_tool_docstring
+from agentflow_core.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tool_arguments import (
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.tool_arguments import (
     _inline_local_refs,
     create_model_from_openai_schema,
     create_model_from_signature,
     get_parameter_schema_clean,
     parse_tool_input_to_args,
 )
-from framework.tools import result_summarizers
-from framework.tools.discovery import import_tool_modules
-from framework.tools.registry import tool_registry
-from framework.tools.result_cache import CachedResultRef
-from framework.tools.result_summarizers import cache_large_result, register_cached_tool
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
+from agentflow_core.tools import result_summarizers
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.result_cache import CachedResultRef
+from agentflow_core.tools.result_summarizers import cache_large_result, register_cached_tool
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 
 
 @pytest.mark.parametrize("concurrency", ["unbounded", None, False])
@@ -405,11 +405,11 @@ def test_parse_tool_input_invalid_json_raises_tool_validation_error():
 
 
 def test_ask_question_tool_is_scoped_to_user_facing_agents():
-    from agents import register_agent_implementations
-    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-    from config.agent_identity import MAIN_AGENT_NAME
-    from framework.agents.agent_factory import AgentFactory
-    from tools.internal import ask_question as ask_question_module
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.bundled.agents import register_agent_implementations
+    from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+    from agentflow_core.bundled.tools.internal import ask_question as ask_question_module
+    from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
 
     register_agent_implementations()
     tool_name = ask_question_module.ask_question.get().name
@@ -451,7 +451,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
         summarizer=lambda r: {"count": len(r["items"])},
     )
     try:
-        monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
+        monkeypatch.setattr("agentflow_core.tools.result_summarizers.get_result_cache", lambda: _Cache())
 
         real_dumps = json.dumps
         payload_dumps_calls = 0
@@ -462,7 +462,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
                 payload_dumps_calls += 1
             return real_dumps(obj, *args, **kwargs)
 
-        monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _counting_dumps)
+        monkeypatch.setattr("agentflow_core.tools.result_summarizers.json.dumps", _counting_dumps)
 
         to_thread_calls: list[object] = []
         real_to_thread = asyncio.to_thread
@@ -471,7 +471,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
             to_thread_calls.append(func)
             return await real_to_thread(func, *args, **kwargs)
 
-        monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
+        monkeypatch.setattr("agentflow_core.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
 
         cached = await cache_large_result(result, tool_name, "conv-1", tool_call_id="call_test", mode="always")
 

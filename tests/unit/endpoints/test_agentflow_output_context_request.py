@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
 
 def test_bare_agentflow_artifact_id_is_rejected_at_the_request_boundary() -> None:

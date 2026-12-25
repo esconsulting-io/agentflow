@@ -6,11 +6,19 @@ import contextlib
 from fastapi import Depends, Path, Request
 from fastapi.responses import StreamingResponse
 
-from app import agent_lab_sessions
-from app.agent_start_service import MANUAL_COMPRESSION_MAX_WAIT_SECONDS, MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.conversation_access import require_conversation_access
-from app.endpoints.conversation_compression_jobs import (
+from agentflow_core.agents.conversation_system_prompts import (
+    core_memory_withdrawal_revision,
+    load_latest_root_system_prompt,
+)
+from agentflow_core.agents.memory_checkpoint import SummaryRequest
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_start_service import (
+    MANUAL_COMPRESSION_MAX_WAIT_SECONDS,
+    MANUAL_COMPRESSION_PROGRESS_INTERVAL_SECONDS,
+)
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.conversation_compression_jobs import (
     ConversationCompressionResult,
     conversation_compression_result,
     fail_manual_compression_job,
@@ -20,30 +28,25 @@ from app.endpoints.conversation_compression_jobs import (
     manual_compression_job_payload,
     prepare_manual_compression_job,
 )
-from app.endpoints.execution import router
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth import get_current_user
-from app.sse_admission import acquire_sse_slot_or_503
-from framework.agents.conversation_system_prompts import (
-    core_memory_withdrawal_revision,
-    load_latest_root_system_prompt,
-)
-from framework.agents.memory_checkpoint import SummaryRequest
-from framework.batch.job_store import run_with_processing_lease
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay, effective_memory_policy
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.models.executable import Event, EventMetadata, ExecutionContext
-from framework.security.redaction import exception_log_data, redact_text
-from framework.settings.run_preferences import load_run_memory_capabilities
-from framework.streaming.response import SSE_RESPONSE, create_sse_response
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.app.endpoints.execution import router
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.shared import get_agent_by_id, logger
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.batch.job_store import run_with_processing_lease
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.execution.model_policy_snapshot import runtime_model_policy_overlay_scope
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay, effective_memory_policy
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.models.executable import Event, EventMetadata, ExecutionContext
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.settings.run_preferences import load_run_memory_capabilities
+from agentflow_core.streaming.response import SSE_RESPONSE, create_sse_response
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 
 @router.post(

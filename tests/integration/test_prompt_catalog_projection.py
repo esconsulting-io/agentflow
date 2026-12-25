@@ -6,10 +6,10 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-import app.endpoints.prompt_blocks as endpoint
-from framework.database.base import DatabaseConfig
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptStore
+import agentflow_core.app.endpoints.prompt_blocks as endpoint
+from agentflow_core.database.base import DatabaseConfig
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptStore
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

@@ -11,10 +11,10 @@ from botocore.exceptions import ClientError
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import document_viewer
-from framework.database.connection import get_async_session
-from framework.knowledge.base import Document
-from framework.knowledge.source_files import read_source_file_page
+from agentflow_core.app.endpoints import document_viewer
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.source_files import read_source_file_page
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_kb_source_custody import _register, _source, _write
@@ -103,7 +103,7 @@ async def test_retained_native_original_is_viewable_without_chunks_or_index_init
     source_kb, original_owner, original_store, monkeypatch, state
 ):
     """Empty/failed extraction cannot hide the original or turn PDF bytes into UTF-8 text."""
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 
     kb, database = source_kb
     await _set_access(kb, original_owner)

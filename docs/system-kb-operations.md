@@ -7,11 +7,11 @@ System KB work has two separate operational phases.
 Deploy migration paths should run:
 
 ```bash
-uv run python scripts/migrate_tenants.py
+uv run python agentflow_core/scripts/migrate_tenants.py
 ```
 
-Per tenant, this runs Alembic, then `scripts/db_migrate.py`, then
-`scripts/sync_system_catalog.py`. This phase is limited to schema migration,
+Per tenant, this runs Alembic, then `agentflow_core/scripts/db_migrate.py`, then
+`agentflow_core/scripts/sync_system_catalog.py`. This phase is limited to schema migration,
 tenant database creation/discovery, deterministic system catalog convergence,
 and bounded database readiness checks. It upserts system KB rows and agent
 assignments, but it must not crawl websites, read KB source files, initialize
@@ -42,7 +42,7 @@ explicit operator run performs the next attempt.
 For an operator-initiated reindex, the CLI remains available:
 
 ```bash
-uv run python scripts/reindex_system_kbs.py
+uv run python agentflow_core/scripts/reindex_system_kbs.py
 ```
 
 Use `--tenant <name>` to target specific tenants, `--force-rebuild` to bypass
@@ -68,10 +68,10 @@ Before declaring migration `0128_canonical_ui_icon_keys` covered in every
 active tenant, run the read-only operational audit:
 
 ```bash
-uv run python scripts/audit_kb_icon_migration.py
+uv run python agentflow_core/scripts/audit_kb_icon_migration.py
 ```
 
-Tenant selection uses the same precedence as `scripts/migrate_tenants.py`:
+Tenant selection uses the same precedence as `agentflow_core/scripts/migrate_tenants.py`:
 `TENANT`, then `TENANT_NAMES`/`TENANT_DATABASES`, then PostgreSQL database
 discovery. Run without those overrides to audit all active tenant databases;
 use `TENANT=acme` or an explicit tenant list for a scoped check.

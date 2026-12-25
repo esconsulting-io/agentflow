@@ -7,8 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.candidate_config_overrides import CandidateConfigOverrides, ResourceChanges, prompt_block_value
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.candidate_config_overrides import (
+    CandidateConfigOverrides,
+    ResourceChanges,
+    prompt_block_value,
+)
 
 
 class AgentLabChangePath(StrEnum):

@@ -21,8 +21,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.endpoints import detached_stream as exec_mod
-from app.endpoints.detached_stream import (
+from agentflow_core import cancellation as cancellation_module
+from agentflow_core.app.endpoints import detached_stream as exec_mod
+from agentflow_core.app.endpoints.detached_stream import (
     _DetachedSseRelay,
     _idle_watchdogs,
     detached_run_note_progress,
@@ -31,10 +32,9 @@ from app.endpoints.detached_stream import (
     finish_detached_run_watchdog,
     register_detached_run_watchdog,
 )
-from framework import cancellation as cancellation_module
-from framework.cancellation import active_calls, deregister_call, is_call_active
-from framework.context.call_registration import register_call
-from framework.execution import detached_run_state
+from agentflow_core.cancellation import active_calls, deregister_call, is_call_active
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.execution import detached_run_state
 
 # Sub-second so abandoned-run paths expire inside the test without slowing
 # the suite; the production default is 120s.

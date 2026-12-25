@@ -8,7 +8,7 @@ import json
 import os
 from typing import Any
 
-from framework.tenant_discovery import build_tenant_database_url, discover_tenants_from_postgres
+from agentflow_core.tenant_discovery import build_tenant_database_url, discover_tenants_from_postgres
 
 _PARTIAL_TENANT_ENV = ("TENANT", "TENANT_NAMES", "TENANT_DATABASES")
 

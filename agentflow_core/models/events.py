@@ -8,15 +8,15 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from framework.artifact_authoring import current_artifact_authoring_scope
-from framework.execution_contract import (
+from agentflow_core.artifact_authoring import current_artifact_authoring_scope
+from agentflow_core.execution_contract import (
     ExecutionType,
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
 
 if TYPE_CHECKING:
-    from framework.models.executable import ExecutionMetrics
+    from agentflow_core.models.executable import ExecutionMetrics
 
 
 class EventType(str, Enum):

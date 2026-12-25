@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image, UnidentifiedImageError
 import resvg_py
 
-from framework.icons.contracts import MAX_ICON_PNG_BYTES, MAX_ICON_UPLOAD_BYTES
+from agentflow_core.icons.contracts import MAX_ICON_PNG_BYTES, MAX_ICON_UPLOAD_BYTES
 
 _SVG_TAGS = {"svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "title", "desc"}
 _SVG_ATTRIBUTES = {

@@ -7,8 +7,8 @@ from typing import Literal
 from fastapi import HTTPException, Request, status
 from pydantic import ValidationError
 
-from app.api_errors import ApiError
-from app.middleware.auth.claims import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth.claims import (
     _extract_account_context_claims,
     _extract_auth_service_claim,
     _extract_delegated_actor_claim,
@@ -17,38 +17,38 @@ from app.middleware.auth.claims import (
     configured_token_tenant,
     parse_special_keys,
 )
-from app.middleware.auth.headers import (
+from agentflow_core.app.middleware.auth.headers import (
     TENANT_HEADER,
     USER_ID_HEADER,
     _require_unpadded_identity_header,
     read_identity_header,
 )
-from app.middleware.auth.tenant import (
+from agentflow_core.app.middleware.auth.tenant import (
     _apply_tenant_context,
     _apply_tenant_service_tier_context,
     _resolve_verified_user_tenant_override,
 )
-from app.middleware.auth.trust import (
+from agentflow_core.app.middleware.auth.trust import (
     TrustedIssuers,
     _verified_issuer,
     credential_provider,
     m2m_trusted_issuers,
     user_principal_issuers,
 )
-from app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL, _verify_machine_token
-from config.settings import AUTH_CLAIM_KEY, settings
-from framework.budget import tenant_budget_context
-from framework.budget.contributed_context import attach_budget_actor, attach_budget_guardrail_identity
-from framework.context.tool_context import set_auth_principal
-from framework.database.connection import validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.identity.display import extract_standard_profile_name
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_token_use
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal
-from framework.utils.principal_ref import PrincipalRef
-from framework.utils.validation import is_exact_str, is_utf8_encodable
+from agentflow_core.app.middleware.auth.verifiers import MACHINE_TOKEN_ON_USER_PATH_DETAIL, _verify_machine_token
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.budget.contributed_context import attach_budget_actor, attach_budget_guardrail_identity
+from agentflow_core.config.settings import AUTH_CLAIM_KEY, settings
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.display import extract_standard_profile_name
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor, parse_token_use
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import AuthPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.validation import is_exact_str, is_utf8_encodable
 
 logger = get_logger()
 

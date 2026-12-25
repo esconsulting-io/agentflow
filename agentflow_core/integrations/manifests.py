@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import replace
 
-from framework.provider_catalog.integrations import (
+from agentflow_core.provider_catalog.integrations import (
     CONNECTION_PROVIDERS,
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_KEY_LOCATIONS,

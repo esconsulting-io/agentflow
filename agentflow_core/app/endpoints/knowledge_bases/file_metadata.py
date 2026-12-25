@@ -1,10 +1,10 @@
 from pathlib import Path as PathLibPath
 
-from framework.citations.document_source import (
+from agentflow_core.citations.document_source import (
     WEB_SOURCE_TYPES,
     resolve_document_source_type,
 )
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 _SOURCE_TYPE_FILE_TYPES = {
     "docx": "DOCX",

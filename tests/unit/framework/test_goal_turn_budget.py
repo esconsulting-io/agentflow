@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.agents.goal_background_run_guard import enforce_goal_background_turn_budget
-from framework.agents.goal_continuation_runner import (
+from agentflow_core.agents.goal_background_run_guard import enforce_goal_background_turn_budget
+from agentflow_core.agents.goal_continuation_runner import (
     run_goal_wake_follow_up,
 )
-from framework.agents.goal_progress_follow_up import run_goal_progress_follow_up
-from framework.agents.goal_start_follow_up import run_goal_start_follow_up
-from framework.database import clock as database_clock
-from framework.database.base import GoalBackgroundTurnCountsData
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.agents.goal_progress_follow_up import run_goal_progress_follow_up
+from agentflow_core.agents.goal_start_follow_up import run_goal_start_follow_up
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.base import GoalBackgroundTurnCountsData
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -82,8 +82,8 @@ def _continuation_record(
 
 
 async def test_turn_below_both_limits_proceeds_without_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
-    from config import settings
-    from framework.agents import goal_background_run_guard
+    from agentflow_core.agents import goal_background_run_guard
+    from agentflow_core.config import settings
 
     record_checkpoint = AsyncMock()
     monkeypatch.setattr(settings.settings, "GOAL_MAX_BACKGROUND_TURNS_PER_DAY", 2)
@@ -107,8 +107,8 @@ async def test_turn_below_both_limits_proceeds_without_checkpoint(monkeypatch: p
 async def test_daily_budget_records_needs_reply_waiting_checkpoint_and_uses_rolling_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from config import settings
-    from framework.agents import goal_background_run_guard
+    from agentflow_core.agents import goal_background_run_guard
+    from agentflow_core.config import settings
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
@@ -157,8 +157,8 @@ async def test_daily_budget_records_needs_reply_waiting_checkpoint_and_uses_roll
 async def test_total_budget_records_waiting_checkpoint_before_another_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from config import settings
-    from framework.agents import goal_background_run_guard
+    from agentflow_core.agents import goal_background_run_guard
+    from agentflow_core.config import settings
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
@@ -192,7 +192,7 @@ async def test_total_budget_records_waiting_checkpoint_before_another_turn(
 
 
 async def test_queued_goal_start_rechecks_budget_before_triggering_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_start_follow_up
+    from agentflow_core.agents import goal_start_follow_up
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
@@ -228,7 +228,7 @@ async def test_queued_goal_start_rechecks_budget_before_triggering_turn(monkeypa
 
 
 async def test_goal_progress_budget_breach_stops_before_run_creation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.agents import goal_progress_follow_up
+    from agentflow_core.agents import goal_progress_follow_up
 
     snapshot = _snapshot()
     waiting = _waiting_snapshot(snapshot)
@@ -258,7 +258,7 @@ async def test_goal_progress_budget_breach_stops_before_run_creation(monkeypatch
 async def test_continuation_callback_preserves_payload_and_open_wait_when_budget_is_exhausted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.agents import goal_continuation_runner
+    from agentflow_core.agents import goal_continuation_runner
 
     snapshot = _snapshot(status="waiting")
     waiting = _waiting_snapshot(snapshot)

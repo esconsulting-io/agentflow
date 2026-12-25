@@ -11,8 +11,8 @@ from httpx import AsyncClient
 import pytest
 import sqlalchemy as sa
 
-import app.endpoints.usage as usage_endpoint
-from framework.database.connection import get_database
+import agentflow_core.app.endpoints.usage as usage_endpoint
+from agentflow_core.database.connection import get_database
 
 TENANT = os.getenv("TENANT", "")
 
@@ -150,8 +150,8 @@ async def test_latency_stage_polls_share_metrics_gate_and_return_connections_aft
 ) -> None:
     import asyncio
 
-    from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.base import DatabaseConfig
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
     db = PostgreSQLSessionPool(DatabaseConfig(database_type="postgresql", connection_string=os.environ["DATABASE_URL"]))
     await db.initialize()
@@ -260,8 +260,8 @@ async def test_latency_stages_deadline_cancels_real_postgres_lock_wait_and_retur
 ) -> None:
     import asyncio
 
-    from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.base import DatabaseConfig
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
     db = PostgreSQLSessionPool(
         DatabaseConfig(
@@ -301,8 +301,8 @@ async def test_shared_latency_stage_read_caller_cancellation_drains_only_the_las
 ) -> None:
     import asyncio
 
-    from framework.database.base import DatabaseConfig
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.base import DatabaseConfig
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
     db = PostgreSQLSessionPool(
         DatabaseConfig(

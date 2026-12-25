@@ -1,6 +1,6 @@
 """Reject reissued calls to retired tools without executing them and keep stored read_file results evictable."""
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 # Stored results of these tools stay evictable from history although the tools are no longer in the catalog.
 RETIRED_EVICTABLE_TOOLS = frozenset({"read_file"})

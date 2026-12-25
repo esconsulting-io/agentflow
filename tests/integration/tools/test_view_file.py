@@ -30,29 +30,30 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from config import settings as config
-from framework import file_views
-from framework.agents.hydration_retention import (
+from agentflow_core import file_views
+from agentflow_core.agents.hydration_retention import (
     EVICTION_SIZE_THRESHOLD,
     HYDRATION_TTL_USER_TURNS,
     replay_tool_result_evictions,
 )
-from framework.attachments.ingestion import ingest_file
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.citations.citation_locator import build_kb_document_locator
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database, tenant_context
-from framework.document_parsing import slide_archive
-from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge import kb_registry
-from framework.knowledge.sources import slide_deck
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.tools.result_serialization import tool_result_to_json_string
+from agentflow_core.attachments.ingestion import ingest_file
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from agentflow_core.bundled.tools.attachments.view_file import view_file
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.citations.citation_locator import build_kb_document_locator
+from agentflow_core.config import settings as config
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.document_parsing import slide_archive
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.knowledge import kb_registry
+from agentflow_core.knowledge.sources import slide_deck
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.tools.result_serialization import tool_result_to_json_string
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -69,7 +70,6 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
-from tools.attachments.view_file import view_file
 
 pytestmark = [
     pytest.mark.integration,
@@ -304,7 +304,7 @@ async def view_file_world(
     monkeypatch.setattr(config.settings, "REDIS_URL", _REDIS_URL)
     previous_session = litellm.aclient_session
     client = httpx.AsyncClient(transport=httpx.MockTransport(_Provider().handle))
-    from framework.llm import http_client as provider_http
+    from agentflow_core.llm import http_client as provider_http
 
     monkeypatch.setattr(provider_http, "get_shared_http_client", lambda: client)
     litellm.aclient_session = client

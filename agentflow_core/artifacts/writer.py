@@ -17,45 +17,45 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, TimeoutError as SQLAlchemyTimeoutError
 
-from framework.artifact_authoring import (
+from agentflow_core.artifact_authoring import (
     ArtifactAuthoringScope,
     artifact_authoring_scope,
     current_artifact_authoring_scope,
 )
-from framework.artifacts import Artifact, derive_status, get_artifact, plans
-from framework.artifacts.artifact_review_markers import (
+from agentflow_core.artifacts import Artifact, derive_status, get_artifact, plans
+from agentflow_core.artifacts.artifact_review_markers import (
     artifact_review_marker_projection,
     build_review_marker_projection,
 )
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.assets import validate_a2mdx_assets
-from framework.artifacts.catalog import get_artifact_labels
-from framework.artifacts.context_writer import (
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.assets import validate_a2mdx_assets
+from agentflow_core.artifacts.catalog import get_artifact_labels
+from agentflow_core.artifacts.context_writer import (
     artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     a2mdx_asset_references,
     a2mdx_map_artifact_references,
     is_generated_custom_artifact_type,
     validate_custom_artifact_runtime_data,
 )
-from framework.artifacts.dataset_views import dataset_view_name
-from framework.artifacts.defaults import (
+from agentflow_core.artifacts.dataset_views import dataset_view_name
+from agentflow_core.artifacts.defaults import (
     ArtifactAfterCreate,
     ArtifactDefault,
     artifact_server_managed_content_keys,
     get_artifact_default,
     is_llm_authored_artifact_type,
 )
-from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.plans import PLAN_ARTIFACT_TYPE
-from framework.artifacts.progress import terminal_artifact_state
-from framework.artifacts.reader import ArtifactReader
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.artifacts.plans import PLAN_ARTIFACT_TYPE
+from agentflow_core.artifacts.progress import terminal_artifact_state
+from agentflow_core.artifacts.reader import ArtifactReader
+from agentflow_core.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
     artifact_tool_action_config_for_completed_state,
@@ -65,10 +65,10 @@ from framework.artifacts.specs import (
     normalize_artifact_content,
     normalize_artifact_state,
 )
-from framework.artifacts.summarizers import artifact_title, get_summarizer
-from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import (
+from agentflow_core.artifacts.summarizers import artifact_title, get_summarizer
+from agentflow_core.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import (
     ArtifactCatalogChangedError,
     ArtifactContentConflict,
     ArtifactData,
@@ -78,13 +78,13 @@ from framework.database.base import (
     ConversationMarkerData,
     InternalArtifactPersistenceProjection,
 )
-from framework.database.connection import get_database, tenant_session_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import iso_or_none
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.connection import get_database, tenant_session_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.datetime_utils import iso_or_none
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

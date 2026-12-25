@@ -8,20 +8,20 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError
-from app.authorization import HUMAN_MEMBER, authorize, resource_writer
-from app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
-from app.middleware.auth import get_current_user
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_requests import dismiss_integration_action
-from framework.integrations.request_status import load_integration_request_snapshots
-from framework.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
-from framework.mcp.directory_store import set_mcp_directory_topic
-from framework.prompts.block_registry import invalidate_prompt_block_cache
-from framework.provider_catalog.mcp_catalog import get_mcp_catalog_manifest
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import HUMAN_MEMBER, authorize, resource_writer
+from agentflow_core.app.endpoints.mcp_server_contracts import _MCP_ADMIN_MACHINE_SCOPES
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_requests import dismiss_integration_action
+from agentflow_core.integrations.request_status import load_integration_request_snapshots
+from agentflow_core.integrations.states import IntegrationActionKind, IntegrationState, resolve_integration_states
+from agentflow_core.mcp.directory_store import set_mcp_directory_topic
+from agentflow_core.prompts.block_registry import invalidate_prompt_block_cache
+from agentflow_core.provider_catalog.mcp_catalog import get_mcp_catalog_manifest
 
 router = APIRouter(tags=["integration-actions"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

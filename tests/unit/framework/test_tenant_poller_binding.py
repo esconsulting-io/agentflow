@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE_ROOTS = ("app", "framework")
+SOURCE_ROOTS = ("agentflow_core",)
 
 
 @dataclass(frozen=True)

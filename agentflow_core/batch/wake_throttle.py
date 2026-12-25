@@ -12,8 +12,8 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.utils.loop_local import LoopLocal
+from agentflow_core.config.settings import settings
+from agentflow_core.utils.loop_local import LoopLocal
 
 _WAKE_COUNT_TTL_SECONDS = 960
 

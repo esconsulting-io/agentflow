@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from framework.observability.datadog_monitors import (
+from agentflow_core.observability.datadog_monitors import (
     ALERT_ROUTE_ENV_VAR,
     GUARDRAIL_ROUTE_ENV_VAR,
     MANAGED_TAG,
@@ -21,7 +21,7 @@ from framework.observability.datadog_monitors import (
     background_maintenance_monitors,
     guardrail_monitors,
 )
-from framework.security.redaction import redact_text
+from agentflow_core.security.redaction import redact_text
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 SEARCH_PAGE_SIZE = 100

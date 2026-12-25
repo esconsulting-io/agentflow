@@ -26,17 +26,17 @@ import time
 from typing import TypeVar
 import uuid
 
-from config.settings import settings, settings as config_settings
-from framework.execution_contract import (
+from agentflow_core.config.settings import settings, settings as config_settings
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
     validate_terminal_outcome,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils import redis_pool
-from framework.utils.redis_pool import redis_key_segment
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils import redis_pool
+from agentflow_core.utils.redis_pool import redis_key_segment
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 

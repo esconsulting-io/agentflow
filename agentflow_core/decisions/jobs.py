@@ -12,16 +12,16 @@ from uuid import NAMESPACE_URL, uuid5
 
 import sqlalchemy as sa
 
-from framework import cancellation
-from framework.batch import job_cancellation, job_store as store
-from framework.budget import budget_context_scope
-from framework.cancellation import deregister_call
-from framework.context.call_registration import register_call
-from framework.context.tool_context import current_auth_principal
-from framework.context.usage import LLMUsageContext
-from framework.database.admission_retry import interactive_admission_retry
-from framework.database.connection import get_database, tenant_context
-from framework.decisions.models import (
+from agentflow_core import cancellation
+from agentflow_core.batch import job_cancellation, job_store as store
+from agentflow_core.budget import budget_context_scope
+from agentflow_core.cancellation import deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.admission_retry import interactive_admission_retry
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.decisions.models import (
     DecisionProgress,
     DecisionRequest,
     DecisionResponse,
@@ -29,27 +29,27 @@ from framework.decisions.models import (
     DecisionRetry,
     DecisionSubmission,
 )
-from framework.decisions.service import (
+from agentflow_core.decisions.service import (
     DecisionNotDispatched,
     PreparedDecision,
     evaluate_decision_item,
     prepare_decision,
 )
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import RunBudget
-from framework.security.redaction import redact_text
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.encryption import get_encryption_service
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import RunBudget
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

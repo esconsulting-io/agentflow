@@ -9,21 +9,21 @@ from urllib.parse import quote, urljoin
 
 import aiohttp
 
-from framework.approval_config import ApprovalConfig
-from framework.cancellation import await_with_cancellation
-from framework.evals.context import guard_business_egress
-from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.integrations import custom_api_catalog
-from framework.integrations.custom_api_connection import custom_api_auth, resolve_custom_api_key
-from framework.integrations.custom_api_models import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.cancellation import await_with_cancellation
+from agentflow_core.evals.context import guard_business_egress
+from agentflow_core.exceptions import ToolExecutionError, ToolValidationError
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.integrations import custom_api_catalog
+from agentflow_core.integrations.custom_api_connection import custom_api_auth, resolve_custom_api_key
+from agentflow_core.integrations.custom_api_models import (
     CustomApiToolConfiguration,
 )
-from framework.models.executable import ExecutionContext
-from framework.security.redaction import redact_text, redact_value
-from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
-from framework.tools.tool import Tool
-from framework.utils.http_client import create_http_session
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.http_client import create_http_session
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 

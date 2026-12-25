@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from framework.agents.goal_background_run_guard import ensure_goal_background_run_slot
-from framework.batch.goal_progress_jobs import goal_progress_follow_up_call_id
-from framework.batch.job_store import ASYNC_JOB_RUNNING_STATUSES, create_job
-from framework.batch.payloads import GoalVersionPayload
-from framework.database.connection import get_current_tenant
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.goals.models import GoalSnapshot
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.agents.goal_background_run_guard import ensure_goal_background_run_slot
+from agentflow_core.batch.goal_progress_jobs import goal_progress_follow_up_call_id
+from agentflow_core.batch.job_store import ASYNC_JOB_RUNNING_STATUSES, create_job
+from agentflow_core.batch.payloads import GoalVersionPayload
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.goals.models import GoalSnapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
 
 GOAL_CHECK_NOW_OPERATION = "goal_check_now"
 GOAL_CHECK_NOW_REASON_KEY = "user_check_now"

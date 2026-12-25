@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.catalog import Artifact
-from framework.context.tool_context import clear_context, set_runtime_resources
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.tools import artifact_action_input as module
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.context.tool_context import clear_context, set_runtime_resources
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.tools import artifact_action_input as module
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 
 @pytest.fixture

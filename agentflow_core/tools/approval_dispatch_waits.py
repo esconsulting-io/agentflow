@@ -6,31 +6,31 @@ from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.json_contract import json_values_equal
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.job_control.job_claim import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.job_control.job_claim import (
     BatchJobOwnership,
     current_job_claim,
     lock_processing_claim_in_session,
 )
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import (
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ForegroundApprovalCheckpoint,
 )
-from framework.database.response_write_fences import seal_job_writer_in_session
-from framework.models.approval_models import ApprovalRequest
-from framework.models.executable import ExecutionContext
-from framework.tools.approval_manager import (
+from agentflow_core.database.response_write_fences import seal_job_writer_in_session
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.tools.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.tools.foreground_approvals import prepare_foreground_approval
+from agentflow_core.tools.foreground_approvals import prepare_foreground_approval
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -3,15 +3,15 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.api_errors import ApiError
-from app.endpoints.shared import IntegrationDependencyRequest
-from app.endpoints.tools import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import IntegrationDependencyRequest
+from agentflow_core.app.endpoints.tools import (
     ToolCreateRequest,
     _integration_dependencies_payload,
     _sandbox_runtime_arguments,
     resolve_sandbox_runtime,
 )
-from framework.tools.sandbox.registration import (
+from agentflow_core.tools.sandbox.registration import (
     SandboxToolRegistrationError,
     resolve_sandbox_tool_registration,
 )

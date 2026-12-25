@@ -15,18 +15,18 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from config.settings import settings
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.json_contract import json_values_equal
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.context.tool_context import approval_can_reach_approver, get_user_id
-from framework.database.connection import get_current_tenant
-from framework.database.job_control import job_claim
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.exceptions import ToolExecutionError
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import approval_can_reach_approver, get_user_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
@@ -35,24 +35,24 @@ from framework.execution_contract import (
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
-from framework.models.approval_models import (
+from agentflow_core.models.approval_models import (
     ApprovalOrphanedError,
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStatus,
     ToolApprovalEvidence,
 )
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_name
-from framework.security.redaction import exception_log_data, redact_text, redact_value
-from framework.tools.approval_dispatch_waits import prepare_dispatch_approval
-from framework.tools.approval_manager import DurableDispatchApproval, get_approval_manager
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_name
+from agentflow_core.security.redaction import exception_log_data, redact_text, redact_value
+from agentflow_core.tools.approval_dispatch_waits import prepare_dispatch_approval
+from agentflow_core.tools.approval_manager import DurableDispatchApproval, get_approval_manager
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.tools.execution_safety import ConfirmationOutcome
+    from agentflow_core.tools.execution_safety import ConfirmationOutcome
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25

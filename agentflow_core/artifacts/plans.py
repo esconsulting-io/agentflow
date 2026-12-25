@@ -8,11 +8,11 @@ from typing import Annotated, Any, Literal, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_validator
 
-from framework.database.base import ArtifactData
-from framework.exceptions import OptimisticLockError
-from framework.models.agent_models import PlanOperation, StepStatus
-from framework.observability.enhanced_logger import get_logger
-from framework.tool_arguments import AppliesWhen, ToolArgumentModel
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import OptimisticLockError
+from agentflow_core.models.agent_models import PlanOperation, StepStatus
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tool_arguments import AppliesWhen, ToolArgumentModel
 
 logger = get_logger()
 

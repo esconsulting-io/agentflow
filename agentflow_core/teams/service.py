@@ -8,13 +8,13 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
-from framework.agents.catalog import get_active_agent_catalog_entry
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, TeamsBot, TeamsUserLink
-from framework.domain_errors import DomainOperationError
-from framework.teams.models import TeamsBotSettings, TeamsBotView
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.agents.catalog import get_active_agent_catalog_entry
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, TeamsBot, TeamsUserLink
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.teams.models import TeamsBotSettings, TeamsBotView
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.encryption import get_encryption_service
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

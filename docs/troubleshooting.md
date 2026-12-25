@@ -8,7 +8,7 @@ Check `DATABASE_URL`, Postgres reachability, and migrations:
 ```bash
 make doctor
 make db-migrate-docker
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python scripts/db_migrate.py
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run python agentflow_core/scripts/db_migrate.py
 ```
 
 ## Migrations Fail Before Startup

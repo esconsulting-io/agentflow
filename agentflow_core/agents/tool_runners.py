@@ -10,60 +10,60 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ValidationError
 
-from config.settings import SUB_AGENT_MAX_DEPTH
-from framework import conversation_part_store
-from framework.agents.tool_dispatch import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.tool_dispatch import (
     _is_well_formed_tool_call,
     _normalize_background_status,
     _record_context_error,
     _tool_call_function_name,
     _ToolCallBatch,
 )
-from framework.batch.job_store import create_job, get_status
-from framework.batch.payloads import AsyncJobTarget
-from framework.content_sources.registry import extension_registry
-from framework.context.message_roles import MessageRole
-from framework.context.system_context import named_context_block
-from framework.context.tool_context import (
+from agentflow_core.batch.job_store import create_job, get_status
+from agentflow_core.batch.payloads import AsyncJobTarget
+from agentflow_core.config.settings import SUB_AGENT_MAX_DEPTH
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.system_context import named_context_block
+from agentflow_core.context.tool_context import (
     apply_tool_approval_policy,
     get_auth_principal,
     get_tenant_id,
     get_tool_approval_policy,
     get_user_id,
 )
-from framework.conversations.conversation_records import format_conversation_recall_best_effort
-from framework.conversations.history_rebuilder import (
+from agentflow_core.conversations.conversation_records import format_conversation_recall_best_effort
+from agentflow_core.conversations.history_rebuilder import (
     get_sub_agent_scoped_history_cached,
 )
-from framework.database.job_control import job_identity
-from framework.database.proposed_assignments import proposed_setup_payload
-from framework.evals.reference import eval_environment_now
-from framework.exceptions import ToolExecutionError
-from framework.execution.admitted_runtime_identity import capture_admitted_runtime_identity
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import (
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.proposed_assignments import proposed_setup_payload
+from agentflow_core.evals.reference import eval_environment_now
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.admitted_runtime_identity import capture_admitted_runtime_identity
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import (
     capture_runtime_model_policy_overlay,
     effective_memory_policy,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     ExecutionType,
     build_execution_part_id,
 )
-from framework.job_admission import JobMetadata, background_display_config
-from framework.memory.auto_recall import (
+from agentflow_core.job_admission import JobMetadata, background_display_config
+from agentflow_core.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import (
+from agentflow_core.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.model_requests.message_seq import message_seq
-from framework.models.call_overrides import resolve_sub_agent_tool_overrides
-from framework.models.executable import (
+from agentflow_core.model_requests.message_seq import message_seq
+from agentflow_core.models.call_overrides import resolve_sub_agent_tool_overrides
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
@@ -71,23 +71,23 @@ from framework.models.executable import (
     adopt_owned_seq_block,
     reserve_owned_seq_block,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.tool_arguments import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tool_arguments import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
-from framework.tool_auth import require_tool_runtime_policy
-from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.argument_locks import framework_filled_arguments
-from framework.tools.foreground_approvals import (
+from agentflow_core.tool_auth import require_tool_runtime_policy
+from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+from agentflow_core.tools.argument_locks import framework_filled_arguments
+from agentflow_core.tools.foreground_approvals import (
     captured_agent_approval_continuation,
     foreground_tool_approval_scope,
     scoped_foreground_approval_events,
 )
-from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 

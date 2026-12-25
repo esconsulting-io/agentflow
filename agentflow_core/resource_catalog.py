@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 
-from framework.artifacts.catalog import Artifact
-from framework.skills.skill import Skill
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.skills.skill import Skill
 
 
 @dataclass(frozen=True)

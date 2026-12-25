@@ -2,7 +2,7 @@
 
 import pytest
 
-from framework.utils.sql_identifiers import require_sql_identifiers
+from agentflow_core.utils.sql_identifiers import require_sql_identifiers
 
 
 def test_accepts_plain_identifiers_and_preserves_order() -> None:

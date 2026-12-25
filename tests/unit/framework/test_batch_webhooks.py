@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.batch import webhooks
-from framework.batch.models import CompletionRequest, OperationItemModel
+from agentflow_core.batch import webhooks
+from agentflow_core.batch.models import CompletionRequest, OperationItemModel
 
 
 class _Response:

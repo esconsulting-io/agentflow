@@ -7,13 +7,13 @@ from uuid import uuid4
 
 import pytest
 
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.catalog.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
     get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
     require_active_agent_tools,

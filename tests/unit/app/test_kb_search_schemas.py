@@ -1,7 +1,7 @@
 import pytest
 
-from app.schemas.knowledge_bases import KBSearchRequest
-from framework.knowledge.kb_retrieval_options import (
+from agentflow_core.app.schemas.knowledge_bases import KBSearchRequest
+from agentflow_core.knowledge.kb_retrieval_options import (
     KBRetrievalOptions,
 )
 

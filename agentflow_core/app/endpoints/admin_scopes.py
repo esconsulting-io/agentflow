@@ -10,23 +10,23 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.budget import budget_mutation_metadata
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth import get_current_principal
-from config.settings import settings as config_settings
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.catalog_ownership import CatalogOwnershipError
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import verified_scope_path
-from framework.extension_settings import TENANT, sections
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_lookup import load_knowledge_base_without_initialization
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.budget import budget_mutation_metadata
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.catalog_ownership import CatalogOwnershipError
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import verified_scope_path
+from agentflow_core.extension_settings import TENANT, sections
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_lookup import load_knowledge_base_without_initialization
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopeOption,
@@ -35,36 +35,36 @@ from framework.plugins.contracts import (
     TenantMapping as PluginTenantMapping,
     ValidatedScopePathResolver,
 )
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
-from framework.plugins.registry import (
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
+from agentflow_core.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     PluginProviderNotFoundError,
     is_builtin_provider,
     plugin_registry,
 )
-from framework.plugins.scope_levels import (
+from agentflow_core.plugins.scope_levels import (
     ScopeLevelResponse,
     provider_levels,
     provider_metadata,
     string_value,
     titleize,
 )
-from framework.scoping._scoped_storage_common import validate_key, validate_required_string
-from framework.scoping.extension_settings import InvalidSettings, describe_settings, save_settings
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.scoping._scoped_storage_common import validate_key, validate_required_string
+from agentflow_core.scoping.extension_settings import InvalidSettings, describe_settings, save_settings
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceDecision,
     EffectiveScopedConfig,
     ScopedConfigEffectiveService,
 )
-from framework.scoping.scoped_config_override_service import (
+from agentflow_core.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
     ScopedConfigOverrideService,
 )
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.scoping.tenant_mapping_service import TenantMapping, TenantMappingService
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.scoping.tenant_mapping_service import TenantMapping, TenantMappingService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])

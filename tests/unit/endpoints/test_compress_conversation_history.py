@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, Mock, create_autospec
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
-from framework.agents import conversation_system_prompts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.executable import EventType
+from agentflow_core.agents import conversation_system_prompts
+from agentflow_core.app.endpoints import conversation_compression as exec_mod, conversation_compression_jobs as jobs_mod
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.executable import EventType
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -256,7 +256,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
@@ -334,7 +334,7 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _unexpected_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _unexpected_sse_slot)
 
     current_user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
@@ -374,7 +374,7 @@ async def test_compress_endpoint_rejects_historical_agent_lab_lane_before_job_cr
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod.ConversationService, "get_conversation", AsyncMock(return_value=lane))
-    monkeypatch.setattr("app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
+    monkeypatch.setattr("agentflow_core.app.agent_lab_sessions.require_writable_agent_lab_conversation", guard)
     monkeypatch.setattr(exec_mod, "prepare_manual_compression_job", prepare_job)
 
     current_user = authenticated_principal_fixture(
@@ -425,7 +425,7 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
         raise AssertionError("Failed setup must not complete the background job")
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
@@ -521,7 +521,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "fail_manual_compression_job", _fail_manual_compression_job)
@@ -591,7 +591,7 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "save_batch_job_results", _save_results)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
 
@@ -786,7 +786,7 @@ async def test_manual_compaction_loads_the_stored_prompt_under_the_runs_memory_p
         "resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4-mini", policy=SimpleNamespace(mode="platform"))),
     )
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=Mock()))
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=Mock()))
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", AsyncMock(return_value=None))
     monkeypatch.setattr(
         jobs_mod,

@@ -20,9 +20,9 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.skills import get_skill_by_id, list_skills
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.skills import get_skill_by_id, list_skills
 
 pytestmark = [
     pytest.mark.usefixtures("requires_database", "fresh_database_instance"),

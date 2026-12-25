@@ -51,7 +51,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import EventAction, ProgressPhrase, StateAction, artifact
+from agentflow_core.artifacts import EventAction, ProgressPhrase, StateAction, artifact
 
 
 class MyTypeContent(BaseModel):

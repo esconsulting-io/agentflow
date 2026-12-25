@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context
-from framework.knowledge import knowledge_base as knowledge_base_module
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.knowledge import knowledge_base as knowledge_base_module
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 

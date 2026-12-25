@@ -7,22 +7,26 @@ from uuid import UUID
 from fastapi import HTTPException, Request, Response
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from app.api_errors import ApiError
-from app.endpoints import agents, artifact_types, guardrails, prompt_blocks, skills, tools
-from app.endpoints.knowledge_bases import delete as kb_delete, list_get as kb_read, update as kb_update
-from app.endpoints.knowledge_bases.refresh import refresh_knowledge_base, reindex_knowledge_base
-from app.knowledge_base_authoring import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import agents, artifact_types, guardrails, prompt_blocks, skills, tools
+from agentflow_core.app.endpoints.knowledge_bases import delete as kb_delete, list_get as kb_read, update as kb_update
+from agentflow_core.app.endpoints.knowledge_bases.refresh import refresh_knowledge_base, reindex_knowledge_base
+from agentflow_core.app.knowledge_base_authoring import (
     KnowledgeBaseCreateDefinition,
     KnowledgeBaseUpdateDefinition,
     create_knowledge_base_definition,
 )
-from framework.catalog.resource_authoring import ResourceOperation, ResourceType, register_resource_authoring_handler
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.security.redaction import redact_text
-from framework.utils.db_session import session_scope
+from agentflow_core.catalog.resource_authoring import (
+    ResourceOperation,
+    ResourceType,
+    register_resource_authoring_handler,
+)
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import session_scope
 
 _MODELS: dict[ResourceType, tuple[type[BaseModel], type[BaseModel]]] = {
     "skill": (skills.SkillCreateRequest, skills.SkillUpdateRequest),

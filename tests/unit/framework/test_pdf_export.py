@@ -26,8 +26,8 @@ from PIL import Image
 from pypdf import PdfReader
 import pytest
 
-from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT
-from framework.attachments.pdf_export import (
+from agentflow_core.attachments.markdown_render import CHART_PLACEHOLDER_TEXT
+from agentflow_core.attachments.pdf_export import (
     _block_external_pdf_resources,
     _detect_image_mime,
     markdown_to_pdf,

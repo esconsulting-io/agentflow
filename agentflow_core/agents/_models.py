@@ -7,19 +7,19 @@ from datetime import datetime
 import enum
 from typing import TYPE_CHECKING, Any
 
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget, parse_turn_budget_checkpoint
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.turn_budget import _TURN_CHECKPOINT_STATE_FIELDS, TurnBudget, parse_turn_budget_checkpoint
 
 if TYPE_CHECKING:
-    from framework.agents.tool_executor import ToolExecutor
-    from framework.citations.egress import CitationInvocation
-    from framework.database.base import ArtifactData
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.execution.trace_phases import TracePhase
-    from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.models.executable import Event
-    from framework.observability.llmobs import LLMObsSpanHandle
+    from agentflow_core.agents.tool_executor import ToolExecutor
+    from agentflow_core.citations.egress import CitationInvocation
+    from agentflow_core.database.base import ArtifactData
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.trace_phases import TracePhase
+    from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+    from agentflow_core.models.executable import Event
+    from agentflow_core.observability.llmobs import LLMObsSpanHandle
 
 
 @dataclasses.dataclass

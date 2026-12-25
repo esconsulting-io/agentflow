@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import bindparam, text as sa_text
 
-from framework.budget.audit import audit_budget_change
-from framework.database.connection import get_database
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.budget.audit import audit_budget_change
+from agentflow_core.database.connection import get_database
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

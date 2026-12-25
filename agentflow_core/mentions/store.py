@@ -12,17 +12,17 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import AgentRef
-from framework.database.errors import AgentsNotFoundError
-from framework.mentions.assignments import (
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.errors import AgentsNotFoundError
+from agentflow_core.mentions.assignments import (
     AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
     mention_type_keys_from_metadata,
     selection_with,
 )
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:

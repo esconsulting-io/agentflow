@@ -1,11 +1,10 @@
 """Public agent authoring contracts."""
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agent_catalog.shared_registry import get_agent_registry
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.agents.turn_steps import (
+from agentflow_core.agent_catalog.shared_registry import get_agent_registry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.turn_steps import (
     ChatTurnResult,
     FinalTranscriptRequest,
     LLMCallOverrides,
@@ -15,10 +14,11 @@ from framework.agents.turn_steps import (
     ToolCallsRequest,
     TurnSteps,
 )
-from framework.decorators import agent, sub_agent
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.events import EventType, get_end_event_result
-from framework.models.executable import reserve_owned_seq_block
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.decorators import agent, sub_agent
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.models.events import EventType, get_end_event_result
+from agentflow_core.models.executable import reserve_owned_seq_block
 
 
 async def get_agent(name: str) -> Agent | None:

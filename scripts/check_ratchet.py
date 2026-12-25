@@ -5,7 +5,7 @@ Every rule this script used to define is a file in ``rules/`` and its counts liv
 
     python -m scripts.check_ratchet                  -> python -m scripts.af_rules --rule <the ratchet rules>
     python -m scripts.check_ratchet --update         -> python -m scripts.af_rules --update
-    python -m scripts.check_ratchet --report --rule QRY-5/S608 --paths framework/services
+    python -m scripts.check_ratchet --report --rule QRY-5/S608 --paths agentflow_core/services
     python -m scripts.check_ratchet --hook           -> python -m scripts.af_rules --hook
 
 Use ``make rules`` / ``make rules-update`` / ``python -m scripts.af_rules --explain <ID>`` instead.

@@ -2,8 +2,8 @@
 
 from typing import Any
 
-from framework.artifacts import artifact
-from framework.attachments.saved_file import SavedFileResult
+from agentflow_core.artifacts import artifact
+from agentflow_core.attachments.saved_file import SavedFileResult
 
 
 @artifact(

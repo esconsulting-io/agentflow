@@ -60,8 +60,8 @@ EXCLUDE = (
     "*/agentflow_core/migrations/*",
     "*/tests/*",
     "*/__pycache__/*",
-    "framework/extensions/alembic/*",
-    "framework/database/migration_models.py",
+    "agentflow_core/extensions/alembic/*",
+    "agentflow_core/database/migration_models.py",
 )
 IGNORE_DECORATORS = (
     "@*router.*",

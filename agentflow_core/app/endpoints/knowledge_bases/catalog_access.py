@@ -4,13 +4,16 @@ from dataclasses import dataclass
 
 from fastapi import Request
 
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied
-from app.endpoints.knowledge_bases.authorization import knowledge_base_owner_scope_path, resolve_knowledge_base_scope
-from app.endpoints.principal_guards import is_tenant_admin_principal, is_tenant_admin_user_principal
-from framework.execution.scoped_runtime import runtime_resource_decisions
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.access_policy import read_policy_sql_predicate
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    knowledge_base_owner_scope_path,
+    resolve_knowledge_base_scope,
+)
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal, is_tenant_admin_user_principal
+from agentflow_core.execution.scoped_runtime import runtime_resource_decisions
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.access_policy import read_policy_sql_predicate
+from agentflow_core.plugins.contracts import ScopeRef
 
 _LIST_UNAVAILABLE_DETAIL = "Tenant admin permission required to list unavailable knowledge bases."
 

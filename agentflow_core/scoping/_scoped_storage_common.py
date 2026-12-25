@@ -6,10 +6,10 @@ from collections.abc import Awaitable, Callable, Sequence
 import copy
 from typing import Any
 
-from framework.database.connection import get_database
-from framework.plugins.contracts import ScopeRef
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_exact_str
+from agentflow_core.database.connection import get_database
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_exact_str
 
 DatabaseProvider = Callable[[], Awaitable[Any]]
 

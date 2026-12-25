@@ -2,11 +2,11 @@ import json
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")
 

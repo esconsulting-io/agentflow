@@ -16,8 +16,8 @@ from pydantic import (
     model_validator,
 )
 
-from framework.content_sources import ContentSource
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.content_sources import ContentSource
+from agentflow_core.utils.validation import is_unpadded_str
 
 MENTION_KEY_PATTERN = r"^[a-z0-9_]+$"
 MentionTrigger = Literal["@", "#", "/"]

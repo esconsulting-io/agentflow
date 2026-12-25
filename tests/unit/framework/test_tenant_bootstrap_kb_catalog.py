@@ -8,14 +8,14 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import (
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.tenant_bootstrap import (
     RESERVED_NAME_REPORT_STEP,
     BootstrapStep,
     TenantBootstrapDeferred,
     bootstrap_tenant,
 )
-from framework.knowledge.system_kbs import SystemKBSpec
+from agentflow_core.knowledge.system_kbs import SystemKBSpec
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 
@@ -134,7 +134,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
         raise AssertionError("bootstrap_tenant must not reindex system KB sources")
 
     monkeypatch.setattr(tenant_bootstrap, "sync_system_kb_catalog", sync_catalog)
-    monkeypatch.setattr("framework.knowledge.system_kbs.reindex_system_kb_sources", fail_reindex)
+    monkeypatch.setattr("agentflow_core.knowledge.system_kbs.reindex_system_kb_sources", fail_reindex)
 
     result = await bootstrap_tenant(db, step_overrides=_stub_bootstrap_steps())
 
@@ -206,7 +206,7 @@ async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared
     db = _GuardrailCatalogDatabase()
     monkeypatch.setattr(tenant_bootstrap, "GuardrailCatalogStore", lambda owner: owner)
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
 
     await tenant_bootstrap._sync_guardrail_catalog(db, "tenant-a")
 
@@ -220,7 +220,7 @@ async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evalu
     db = _GuardrailCatalogDatabase()
     monkeypatch.setattr(tenant_bootstrap, "GuardrailCatalogStore", lambda owner: owner)
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()))
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
     warning = Mock()
     monkeypatch.setattr(tenant_bootstrap.logger, "warning", warning)
 
@@ -237,9 +237,9 @@ async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pyte
         {"job_type": "extension_job", "schedule": "0 2 * * *", "timezone": "Asia/Dubai"},
     )
 
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda _tenant: specs)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda _tenant: specs)
     monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.calculate_next_run",
+        "agentflow_core.bootstrap.tenant_bootstrap.calculate_next_run",
         lambda schedule, _timezone_name: datetime(2026, 8, 10, int(schedule.split()[1]), tzinfo=timezone.utc),
     )
 

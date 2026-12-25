@@ -9,15 +9,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from framework.credential_binding import secret_associated_data
-from framework.database.connection import tenant_context
-from framework.mcp.credentials import (
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     decrypt_mcp_credential_payload,
     decrypt_mcp_server_secret,
 )
-from framework.tenant_models.tenant_llm_service import TenantLLMService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 PREVIOUS = "0505_drop_retired_tables"
@@ -201,7 +201,7 @@ async def test_populated_secret_cutover_is_atomic_and_reversible(secret_binding_
 
 @pytest.mark.usefixtures("secret_binding_cipher")
 async def test_runtime_credential_owner_and_upsert_binding(processing_tenant):
-    from framework.mcp.service import McpService
+    from agentflow_core.mcp.service import McpService
 
     server = await McpService.create_server(
         name="bound-secret",
@@ -221,7 +221,7 @@ async def test_runtime_credential_owner_and_upsert_binding(processing_tenant):
     with pytest.raises(ValueError, match="Decryption failed: invalid or tampered data"):
         replace(second, server_id=str(uuid4())).plaintext_payload()
     # Validate user ownership independently of catalog policy.
-    from framework.mcp.credentials import encrypt_mcp_credential_payload
+    from agentflow_core.mcp.credentials import encrypt_mcp_credential_payload
 
     encrypted = encrypt_mcp_credential_payload(
         payload, associated_data=secret_associated_data("mcp_credential", server.id, "user", "owner", "oauth")
@@ -246,9 +246,9 @@ async def test_pending_oauth_exchange_survives_secret_cutover_without_reviving_s
     """Ciphertext changes preserve live consent, but must never authorize superseded client setup."""
     import httpx2 as httpx
 
-    from framework.mcp import oauth_flow
-    from framework.mcp.service import McpService
-    from framework.oauth.flow_states import state_hash
+    from agentflow_core.mcp import oauth_flow
+    from agentflow_core.mcp.service import McpService
+    from agentflow_core.oauth.flow_states import state_hash
 
     encryption = secret_binding_cipher
     old_secret = SERVER_PREFIX + encryption.encrypt("synthetic-client-secret")

@@ -6,25 +6,25 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_comparisons import (
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_comparisons import (
     ComparisonInput,
     compare_answers,
     completed_answer_texts,
     list_receipts,
 )
-from app.api_errors import ApiError
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints import agent_lab_session_state
-from app.endpoints.execution_principal import get_execution_principal
-from app.middleware.auth import get_current_principal
-from framework.budget.contributed_context import resolve_budget_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.error_codes import ErrorCode
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.agent_lab_comparisons import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints import agent_lab_session_state
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.budget.contributed_context import resolve_budget_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.agent_lab_comparisons import (
     AgentLabComparisonList,
     AgentLabComparisonReceipt,
     AgentLabComparisonRequest,

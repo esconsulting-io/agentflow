@@ -9,14 +9,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, Field
 
-from app.api_errors import ApiError
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.middleware.auth import get_current_user
-from framework.agents.nonblocking_questions import answer_nonblocking_question
-from framework.chat_runs.question_manager import get_question_manager
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.question_models import QuestionPermissionError
+from agentflow_core.agents.nonblocking_questions import answer_nonblocking_question
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.chat_runs.question_manager import get_question_manager
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.question_models import QuestionPermissionError
 
 router = APIRouter(
     prefix="/questions",

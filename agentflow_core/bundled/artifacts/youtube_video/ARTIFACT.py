@@ -1,7 +1,7 @@
 from typing import Any
 
-from framework.artifacts import artifact
-from framework.artifacts.inline_visuals import YouTubeVideoContent, summarize_visual
+from agentflow_core.artifacts import artifact
+from agentflow_core.artifacts.inline_visuals import YouTubeVideoContent, summarize_visual
 
 
 @artifact(

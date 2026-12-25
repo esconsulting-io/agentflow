@@ -49,26 +49,26 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from config.master_key import master_key_bytes
-from framework.credential_binding import secret_associated_data
-from framework.database.connection import get_database, validate_tenant_name
-from framework.database.migration_models import McpCredential, McpRegisteredOauthClient
-from framework.mcp.credentials import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.master_key import master_key_bytes
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.connection import get_database, validate_tenant_name
+from agentflow_core.database.migration_models import McpCredential, McpRegisteredOauthClient
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     decrypt_mcp_credential_payload,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
-from framework.mcp.service import McpService
-from framework.mcp_contract import (
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.server_updates import OAUTH_FLOW_FAILURE_CLIENT_SETUP_CHANGED
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import (
     CredentialScope,
     McpServerRecord,
     parse_oauth_expires_at,
     validate_oauth_scopes_string,
 )
-from framework.oauth.flow_states import (
+from agentflow_core.oauth.flow_states import (
     complete_consumed_flow,
     fail_pending_flow,
     load_flow_state,
@@ -76,7 +76,7 @@ from framework.oauth.flow_states import (
     required,
     state_hash,
 )
-from framework.oauth.protocol import (
+from agentflow_core.oauth.protocol import (
     OAuthClient,
     OAuthOriginError,
     build_authorization_url,
@@ -86,12 +86,12 @@ from framework.oauth.protocol import (
     validate_issuer,
     validate_url_in_origin_allowlist,
 )
-from framework.oauth.state import derive_signing_key, sign_state, verify_state
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.oauth.state import derive_signing_key, sign_state, verify_state
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 

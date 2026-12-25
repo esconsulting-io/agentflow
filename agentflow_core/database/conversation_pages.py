@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from framework.database.base import ConversationData
+from agentflow_core.database.base import ConversationData
 
 
 @dataclass(frozen=True, slots=True)

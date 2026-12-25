@@ -1,6 +1,6 @@
-from app.api_errors import ApiError
-from app.endpoints.evaluation_chat_wait import evaluation_attempt_error
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.evaluation_chat_wait import evaluation_attempt_error
+from agentflow_core.error_codes import ErrorCode
 
 
 def test_chat_failure_correlates_attempt_without_disclosing_private_cause():

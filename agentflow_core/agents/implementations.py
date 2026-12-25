@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from config.settings import AGENTFLOW_AGENT_PACKAGES
-from framework.agent_catalog.definitions import agent_definitions
-import framework.agents as agent_types
-from framework.agents.discovery import register_agent_package
-from framework.content_sources.registry import registering_report
-from framework.installation import loader
-from framework.models.agent_models import AgentAccess
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.agent_catalog.definitions import agent_definitions
+import agentflow_core.agents as agent_types
+from agentflow_core.agents.discovery import register_agent_package
+from agentflow_core.config.settings import AGENTFLOW_AGENT_PACKAGES
+from agentflow_core.content_sources.registry import registering_report
+from agentflow_core.installation import loader
+from agentflow_core.models.agent_models import AgentAccess
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger(__name__)
 

@@ -13,9 +13,9 @@ from psycopg import sql
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.billing.usage_rows import USAGE_ROWS_CTE
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import tenant_write_scope
+from agentflow_core.billing.usage_rows import USAGE_ROWS_CTE
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import tenant_write_scope
 
 USAGE_SUMMARY_PROJECTION_VERSION = 3
 

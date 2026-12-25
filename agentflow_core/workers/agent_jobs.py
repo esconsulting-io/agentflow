@@ -8,37 +8,36 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import settings
-from framework.agent_catalog import shared_registry
-from framework.agent_registry_errors import AgentRegistryUnavailable
-from framework.agent_request_options import validate_selected_tools
-from framework.agents import (
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
+from agentflow_core.agent_request_options import validate_selected_tools
+from agentflow_core.agents import (
     artifact_follow_up,
     goal_background_run_guard,
     goal_continuation_runner,
     goal_progress_follow_up,
     goal_start_follow_up,
 )
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.background_delivery import process_background_follow_up_job
-from framework.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
-from framework.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
-import framework.agents.goal_wake as goal_wake
-from framework.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
-from framework.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
-from framework.agents.question_answer_follow_up import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.background_delivery import process_background_follow_up_job
+from agentflow_core.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
+from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+from agentflow_core.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
+import agentflow_core.agents.goal_wake as goal_wake
+from agentflow_core.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
+from agentflow_core.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
+from agentflow_core.agents.question_answer_follow_up import (
     QUESTION_ANSWER_FOLLOW_UP_OPERATION,
     trigger_question_answer_follow_up,
 )
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.follow_up import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
-from framework.batch import internal_wake_jobs
-from framework.batch.async_job_payloads import (
+from agentflow_core.batch import internal_wake_jobs
+from agentflow_core.batch.async_job_payloads import (
     _delegated_started_at_from_payload,
     _normalize_async_job_raw_args,
     _normalize_background_timeout_seconds,
@@ -49,9 +48,9 @@ from framework.batch.async_job_payloads import (
     _require_async_tool_policy,
     _runtime_context_payload,
 )
-from framework.batch.checkpoint_results import _single_result
-from framework.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION, goal_progress_follow_up_call_id
-from framework.batch.job_store import (
+from agentflow_core.batch.checkpoint_results import _single_result
+from agentflow_core.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION, goal_progress_follow_up_call_id
+from agentflow_core.batch.job_store import (
     RetryProcessingOutcome,
     get_status,
     mark_completed,
@@ -60,49 +59,53 @@ from framework.batch.job_store import (
     retry_processing_job,
     save_results,
 )
-from framework.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
-from framework.batch.subtree_cancellation_job import process_subtree_cancellation_job
-from framework.context.tool_context import (
+from agentflow_core.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
+from agentflow_core.batch.subtree_cancellation_job import process_subtree_cancellation_job
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import (
     apply_tool_approval_policy,
     build_internal_proxy_principal,
     clear_context,
     set_full_context,
 )
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationData
-from framework.database.connection import (
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import (
     get_current_tenant,
     validate_tenant_name,
 )
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
 )
-from framework.database.job_control.job_identity import BACKGROUND_FOLLOW_UP_OPERATION, SUBTREE_CANCELLATION_OPERATION
-from framework.evals.context import job_setup_scope, optional_eval_environment_scope
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.database.job_control.job_identity import (
+    BACKGROUND_FOLLOW_UP_OPERATION,
+    SUBTREE_CANCELLATION_OPERATION,
+)
+from agentflow_core.evals.context import job_setup_scope, optional_eval_environment_scope
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.execution.tool_runtime import ToolRuntimeSnapshot
-from framework.execution_contract import (
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot
+from agentflow_core.execution_contract import (
     ExecutionType,
 )
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.wake_types import WakeReason
-from framework.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import set_agent_name
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.utils.validation import require_trimmed_str
-from framework.workers.background_execution import process_sub_agent_job, process_tool_job
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import set_agent_name
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.utils.validation import require_trimmed_str
+from agentflow_core.workers.background_execution import process_sub_agent_job, process_tool_job
 
 logger = get_logger()
 _GOAL_CHECK_NOW_DEFER_SECONDS = 10.0

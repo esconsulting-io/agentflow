@@ -8,12 +8,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.connections.workspace_keys import IntegrationFieldStatus, IntegrationStatus
-from framework.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
-from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope, guard_business_egress
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations import availability, shared_provider
-from framework.integrations.availability import (
+from agentflow_core.connections.workspace_keys import IntegrationFieldStatus, IntegrationStatus
+from agentflow_core.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
+from agentflow_core.evals.context import (
+    eval_environment_scope,
+    eval_environment_tool_catalog_scope,
+    guard_business_egress,
+)
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations import availability, shared_provider
+from agentflow_core.integrations.availability import (
     agent_available_for_integrations,
     build_tool_integration_availability_snapshot,
     clear_integration_availability_resolvers,
@@ -22,8 +26,11 @@ from framework.integrations.availability import (
     get_required_integration_ids_for_agent,
     register_integration_availability_resolver,
 )
-from framework.integrations.dependency_metadata import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
-from framework.integrations.shared_provider import (
+from agentflow_core.integrations.dependency_metadata import (
+    ToolIntegrationDependency,
+    ToolIntegrationDependencyAvailability,
+)
+from agentflow_core.integrations.shared_provider import (
     SharedIntegrationCapabilityGrant,
     SharedIntegrationGrant,
     SharedIntegrationGrantReason,
@@ -31,9 +38,9 @@ from framework.integrations.shared_provider import (
     SharedIntegrationGrantResult,
     SharedIntegrationProviderRegistry,
 )
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import INTEGRATION_MANIFESTS, INTEGRATION_SPECS
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import INTEGRATION_MANIFESTS, INTEGRATION_SPECS
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
@@ -115,7 +122,7 @@ def _install_shared_slack_availability(
     )
     slack_service.list_installations = AsyncMock(return_value=[])
     monkeypatch.setattr(
-        "framework.slack.slack_integration_service.get_slack_integration_service",
+        "agentflow_core.slack.slack_integration_service.get_slack_integration_service",
         lambda: slack_service,
     )
     requested_capabilities: list[tuple[str, ...]] = []
@@ -657,7 +664,7 @@ async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, con
             else None
         )
     )
-    monkeypatch.setattr("framework.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
+    monkeypatch.setattr("agentflow_core.integrations.custom_api_catalog.get_custom_api_catalog", lambda: service)
     tool = SimpleNamespace(name="call_api", integration_dependencies=[{"provider_id": integration_id}])
     result = (await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")).for_tool(tool.name)
     assert result.dependencies[0].configured is (configured and active and exists)

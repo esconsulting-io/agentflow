@@ -4,8 +4,8 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 
-from framework.utils.client_registry import ClientRegistry
-from framework.utils.http_client import create_http_client
+from agentflow_core.utils.client_registry import ClientRegistry
+from agentflow_core.utils.http_client import create_http_client
 
 
 def _new_client(_origin: bytes) -> httpx.AsyncClient:

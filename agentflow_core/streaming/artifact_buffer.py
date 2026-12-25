@@ -5,20 +5,20 @@ import contextlib
 import re
 from typing import Any
 
-from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
-from framework.artifacts.authored_content import AuthoredArtifactContent
-from framework.artifacts.child_drafts import child_scope_live_payload
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.markers import (
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.child_drafts import child_scope_live_payload
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.markers import (
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
     ARTIFACT_MARKER_TAG_NAME,
     scan_markdown_code_state,
 )
-from framework.artifacts.progress import artifact_result_delta_payload
-from framework.citations.egress import CitationInvocation
-from framework.database.base import ArtifactData
-from framework.dataset_store import PublicCachedSource
-from framework.streaming.artifact_parsers import (
+from agentflow_core.artifacts.progress import artifact_result_delta_payload
+from agentflow_core.citations.egress import CitationInvocation
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.dataset_store import PublicCachedSource
+from agentflow_core.streaming.artifact_parsers import (
     SELF_CLOSING_TAGS,
     artifact_vocabulary,
     get_all_buffered_tags,

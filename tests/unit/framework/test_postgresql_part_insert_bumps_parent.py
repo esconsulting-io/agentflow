@@ -27,10 +27,10 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from framework.conversation_part_store import ConversationPartStore
-from framework.database import row_mapping
-from framework.database.base import ConversationPartData
-from framework.database.conversation_call_store import ConversationCallStore
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database import row_mapping
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.conversation_call_store import ConversationCallStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -42,7 +42,7 @@ def _observe_stream_wakes(monkeypatch: pytest.MonkeyPatch, notify: Callable[[str
             await notify(conversation_id)
 
     monkeypatch.setattr(
-        "framework.database.conversation_stream_notifications.notify_conversation_streams_changed",
+        "agentflow_core.database.conversation_stream_notifications.notify_conversation_streams_changed",
         _wake,
     )
 
@@ -54,8 +54,8 @@ pytestmark = pytest.mark.usefixtures("tenant_a_environment")
 def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # These sessions record SQL shape, not writer admission. Actual PG ownership
     # and parent timestamp behavior have their own integration flows.
-    monkeypatch.setattr("framework.database.response_write_fences.fence_part_writer_in_session", AsyncMock())
-    monkeypatch.setattr("framework.job_control.settlements.fence_execution_completion_in_session", AsyncMock())
+    monkeypatch.setattr("agentflow_core.database.response_write_fences.fence_part_writer_in_session", AsyncMock())
+    monkeypatch.setattr("agentflow_core.job_control.settlements.fence_execution_completion_in_session", AsyncMock())
 
 
 class _FakePartRow:

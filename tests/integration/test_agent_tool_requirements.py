@@ -6,8 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints.tools import _assignment
-from framework.agent_tool_requirements import (
+from agentflow_core.agent_tool_requirements import (
     REQUIREMENT_CONFIG_KEY,
     USER_DISABLED_CONFIG_KEY,
     RequiredResourceError,
@@ -16,19 +15,23 @@ from framework.agent_tool_requirements import (
     preview_skill_tool_grants,
     sync_agent_tool_requirements,
 )
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore, attach_agent_resource_with_required_tools
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.tools.tool_service import ToolService
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.endpoints.tools import _assignment
+from agentflow_core.bundled.tools.internal.planning import planning
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import (
+    AgentCatalogStore,
+    attach_agent_resource_with_required_tools,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Agent, ArtifactModel, SkillModel
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.agent_assignments import replace_agent_tools, update_agent_configuration
 from tests.utils.catalog_writes import CatalogWrites
-from tools.internal.planning import planning
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -94,8 +97,8 @@ async def state(monkeypatch):
     async def database():
         return db
 
-    monkeypatch.setattr("framework.agents.configuration_service.get_database", database)
-    monkeypatch.setattr("framework.tools.tool_service.get_database", database)
+    monkeypatch.setattr("agentflow_core.agents.configuration_service.get_database", database)
+    monkeypatch.setattr("agentflow_core.tools.tool_service.get_database", database)
     try:
         yield db, root, child
     finally:
@@ -782,7 +785,7 @@ async def test_requirement_edits_serialize_new_indirect_consumer_before_dependen
     """An edit introducing a producer is itself a new consumer of its playbook."""
     import asyncio
 
-    import framework.catalog_authoring.content_catalog_store as catalog
+    import agentflow_core.catalog_authoring.content_catalog_store as catalog
 
     db, root, _ = state
     custom = await ContentCatalogStore(db).create_db_skill(
@@ -898,7 +901,7 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
     """A partial settings edit and an existing producer's playbook edit converge without deadlock."""
     import asyncio
 
-    import framework.catalog_authoring.content_catalog_store as catalog
+    import agentflow_core.catalog_authoring.content_catalog_store as catalog
 
     db, root, _ = state
     skill = await ContentCatalogStore(db).create_db_skill(
@@ -942,9 +945,9 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
 
 
 async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_conflicts(state, monkeypatch):
-    from framework.exceptions import ToolError
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from tools.settings import edit_settings as settings
+    from agentflow_core.bundled.tools.settings import edit_settings as settings
+    from agentflow_core.exceptions import ToolError
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     db, root, _ = state
 
@@ -952,7 +955,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         return db
 
     monkeypatch.setattr(settings, "get_database", database)
-    monkeypatch.setattr("framework.database.admin_audit_store.get_database", database)
+    monkeypatch.setattr("agentflow_core.database.admin_audit_store.get_database", database)
     monkeypatch.setattr(settings, "get_is_tenant_admin", lambda: True)
     runtime = build_tool_runtime_context(
         call_id="resource-settings", tenant_id=os.environ["TENANT"], user_id=str(uuid4()), agent_id=root
@@ -1049,9 +1052,9 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import agent_assignment_routes, skills
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import agent_assignment_routes, skills
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, root, _ = state

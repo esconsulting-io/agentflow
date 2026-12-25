@@ -6,9 +6,9 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TypeVar, cast
 
-from framework.context.tool_context import ensure_request_cache
-from framework.evals.context import active_eval_attempt
-from framework.utils.shared_read import SharedRead
+from agentflow_core.context.tool_context import ensure_request_cache
+from agentflow_core.evals.context import active_eval_attempt
+from agentflow_core.utils.shared_read import SharedRead
 
 _AvailabilityT = TypeVar("_AvailabilityT")
 

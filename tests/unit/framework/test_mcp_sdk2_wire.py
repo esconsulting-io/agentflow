@@ -7,8 +7,8 @@ import httpx2
 import mcp_types as types
 import pytest
 
-from framework.mcp import client as client_module
-from framework.mcp.errors import McpClientError, McpRequestTimeoutError
+from agentflow_core.mcp import client as client_module
+from agentflow_core.mcp.errors import McpClientError, McpRequestTimeoutError
 from tests.fixtures.mcp_wire import SCHEMA, RecordingTransport, wire
 
 
@@ -378,7 +378,7 @@ async def test_unsupported_negotiation_versions_are_typed_remote_failures(monkey
 
 
 async def test_idle_session_eviction_respects_capacity_deadline_when_remote_delete_hangs(monkeypatch):
-    from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
+    from agentflow_core.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 
     deleting = asyncio.Event()
     release = asyncio.Event()

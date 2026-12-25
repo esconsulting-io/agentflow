@@ -2,7 +2,7 @@
 
 `models.json` is AgentFlow's reviewed, code-owned model catalog: one entry per
 chat or image-generation model AgentFlow can describe, price, and dispatch.
-`framework/llm/model_registry.py` loads it at import, with no database or
+`agentflow_core/llm/model_registry.py` loads it at import, with no database or
 network access, validates every entry, and turns each `spec` into a
 `ModelSpec`. Changing the catalog is a normal reviewed code change and release;
 nothing refreshes it at runtime.
@@ -26,7 +26,7 @@ Other files here:
 The loader validates each JSON entry with `CatalogEntry`. To export its JSON Schema for an editor or CI tool, run:
 
 ```bash
-uv run python -c 'import json; from framework.llm.model_registry import CatalogEntry; print(json.dumps(CatalogEntry.model_json_schema(), indent=2))'
+uv run python -c 'import json; from agentflow_core.llm.model_registry import CatalogEntry; print(json.dumps(CatalogEntry.model_json_schema(), indent=2))'
 ```
 
 Each key under `models` is a canonical provider-qualified id
@@ -131,7 +131,7 @@ Routed Claude chat entries declare their accepted cache-control TTLs in the cata
 The same entries govern context marking and TTL validation. [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching#cache-ttl-options)
 
 
-Embedding vector and request capabilities live in `framework/llm/embedding_dimensions.py`, independently from
+Embedding vector and request capabilities live in `agentflow_core/llm/embedding_dimensions.py`, independently from
 transport metadata. `embedding_compatibility.json` freezes the native widths from the `litellm==1.111.0` wheel's
 bundled backup map, including the source file SHA256 and exact source-key/provider attribution. The recorded wheel
 RECORD checksum was verified. It preserves 78 source width entries under 101 attributable qualified routes;
@@ -147,7 +147,7 @@ to both catalogs must declare its capabilities rather than borrowing another rou
 
 An extension declares its own model using `ModelSpec(embedding=EmbeddingCapabilities(native_dimension=768,
 document_input_type="passage", query_input_type="question"), ...)`, importing `EmbeddingCapabilities` from
-`framework.llm.embedding_dimensions`. The existing contribution registry validates provider/route ownership.
+`agentflow_core.llm.embedding_dimensions`. The existing contribution registry validates provider/route ownership.
 A declaration with `accepts_dimensions=True` promises support for the requested width, including the framework's
 1536-wide storage request. Fixed-width vectors at or below 1536 remain zero-padded; wider fixed-width vectors are
 still refused. Capability entries do not add selectable models, grant access, alter pricing or change saved indexes.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

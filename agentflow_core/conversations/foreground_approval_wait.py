@@ -5,8 +5,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
-from framework.database.connection import tenant_session_scope
+from agentflow_core.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
+from agentflow_core.database.connection import tenant_session_scope
 
 
 def is_foreground_approval_event(event: Any) -> bool:

@@ -1,4 +1,4 @@
-# path: framework/teams/example_client.py
+# path: agentflow_core/teams/example_client.py
 import asyncio
 
 

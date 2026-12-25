@@ -13,21 +13,21 @@ import uuid
 
 import sqlalchemy as sa
 
-from config.settings import settings as config
-from framework.budget.contributed_context import resolve_budget_primary_context
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
-from framework.budget.funder_enrollment import reconcile_missing_funder
-from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
-from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
-from framework.budget.recovery_role import require_recovery_role
-from framework.database.connection import get_current_tenant
-from framework.database.queue_claim import skip_locked_claim
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
-from framework.plugins.registry import DEFAULT_PROVIDER_ID
-from framework.security.redaction import redact_text
+from agentflow_core.budget.contributed_context import resolve_budget_primary_context
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
+from agentflow_core.budget.funder_enrollment import reconcile_missing_funder
+from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from agentflow_core.budget.identity import TenantShardIdentity, canonical_budget_subject_key
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.config.settings import settings as config
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
+from agentflow_core.plugins.registry import DEFAULT_PROVIDER_ID
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

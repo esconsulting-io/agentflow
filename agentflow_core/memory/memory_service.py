@@ -9,25 +9,25 @@ from uuid import UUID
 from pydantic import AwareDatetime, BeforeValidator, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.cancellation import OperationCancelled
-from framework.database.base import (
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.database.base import (
     MemoryContentConflict,
     MemoryCreateResult,
     MemoryData,
     MemoryMutationData,
     validate_memory_reviewed_version,
 )
-from framework.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
-from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
-from framework.memory.listing import MemoryListPosition
-from framework.memory.prompt_memory import MemoryScopePartition, _resolved_partition_kwargs, get_memory_store
-from framework.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_user_prompt_block_cache
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.prompt_read_budget import prompt_database_read
-from framework.utils.validation import is_exact_str, require_iso_datetime_tz
+from agentflow_core.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from agentflow_core.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
+from agentflow_core.memory.listing import MemoryListPosition
+from agentflow_core.memory.prompt_memory import MemoryScopePartition, _resolved_partition_kwargs, get_memory_store
+from agentflow_core.memory.recall import ArchivalRecall, CoreRecall, MemoryListingPage, MemorySearchUnavailable
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_user_prompt_block_cache
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.utils.validation import is_exact_str, require_iso_datetime_tz
 
 logger = get_logger()
 

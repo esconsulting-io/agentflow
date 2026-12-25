@@ -14,8 +14,8 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from framework.agents.delegation_events import bind_current_delegation_event_target
-    from framework.budget.contributions import (
+    from agentflow_core.agents.delegation_events import bind_current_delegation_event_target
+    from agentflow_core.budget.contributions import (
         BudgetGuardrailIdentityContributor,
         BudgetPrimaryContextProvider,
         BudgetReportingEntitlement,
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         register_scoped_budget_funding_resolver,
         register_scoped_cache_coverage,
     )
-    from framework.evals.environments import (
+    from agentflow_core.evals.environments import (
         EvalEnvironmentArgumentPhase,
         EvalEnvironmentArgumentRequest,
         EvalEnvironmentAttemptPhase,
@@ -54,17 +54,17 @@ if TYPE_CHECKING:
         EvalEnvironmentReferenceGuidance,
         EvalEnvironmentReferenceGuidanceProvider,
     )
-    from framework.execution.delegation_event_contract import DelegatedExecutionTarget, DelegationEventConflict
-    from framework.execution.runtime_session_tokens import RuntimeSessionError
-    from framework.extension_settings import SettingsField, SettingsSection, register_settings_section
-    from framework.extensions.contracts import (
+    from agentflow_core.execution.delegation_event_contract import DelegatedExecutionTarget, DelegationEventConflict
+    from agentflow_core.execution.runtime_session_tokens import RuntimeSessionError
+    from agentflow_core.extension_settings import SettingsField, SettingsSection, register_settings_section
+    from agentflow_core.extensions.contracts import (
         EXTENSION_API_VERSION,
         AgentFlowExtension,
         EvaluationQuestionSetContribution,
         ExtensionMigrationSet,
         InvalidExtensionError,
     )
-    from framework.extensions.contributions import (
+    from agentflow_core.extensions.contributions import (
         ExtensionApiRouterMount,
         ExtensionContributionError,
         ExtensionModelPricingSource,
@@ -85,19 +85,19 @@ if TYPE_CHECKING:
         register_streaming_tags,
         register_tool_runtime_policy,
     )
-    from framework.extensions.eval_environment_registry import register_eval_environment
-    from framework.extensions.request_profiles import (
+    from agentflow_core.extensions.eval_environment_registry import register_eval_environment
+    from agentflow_core.extensions.request_profiles import (
         RequestUserProfile,
         RequestUserProfileProvider,
         register_request_user_profile_provider,
     )
-    from framework.extensions.runtime_session_service import (
+    from agentflow_core.extensions.runtime_session_service import (
         MachineRuntimeSessionRequest,
         RuntimeSessionResult,
         issue_machine_runtime_session,
     )
-    from framework.extensions.setup import AgentFlowAPI
-    from framework.extensions.workflow_events import (
+    from agentflow_core.extensions.setup import AgentFlowAPI
+    from agentflow_core.extensions.workflow_events import (
         DuplicateWorkflowEventProviderError,
         DurableWorkflowEventProvider,
         GoalWorkflowPrimitiveType,
@@ -110,9 +110,12 @@ if TYPE_CHECKING:
         durable_workflow_event_provider,
         register_workflow_event_provider,
     )
-    from framework.integration_subject import SharedIntegrationSubject
-    from framework.integrations.manifests import register_integration_manifest, register_integration_manifest_bindings
-    from framework.integrations.native_provisioners import (
+    from agentflow_core.integration_subject import SharedIntegrationSubject
+    from agentflow_core.integrations.manifests import (
+        register_integration_manifest,
+        register_integration_manifest_bindings,
+    )
+    from agentflow_core.integrations.native_provisioners import (
         NativeAgentBindingState,
         NativeIntegrationAvailability,
         NativeIntegrationInstallResult,
@@ -125,8 +128,8 @@ if TYPE_CHECKING:
         register_native_integration_provisioner,
         require_native_integration_manifest,
     )
-    from framework.integrations.probes import ProbeResult, register_integration_probe
-    from framework.integrations.shared_provider import (
+    from agentflow_core.integrations.probes import ProbeResult, register_integration_probe
+    from agentflow_core.integrations.shared_provider import (
         DuplicateSharedIntegrationProviderError,
         SharedIntegrationActionRequest,
         SharedIntegrationActionResult,
@@ -142,7 +145,7 @@ if TYPE_CHECKING:
         parse_shared_integration_grant_result,
         register_shared_integration_provider,
     )
-    from framework.plugins.contracts import (
+    from agentflow_core.plugins.contracts import (
         AdminAuthProvider,
         AuthPrincipal,
         AuthProvider,
@@ -166,7 +169,7 @@ if TYPE_CHECKING:
         TransactionalScopeWriteValidator,
         ValidatedScopePathResolver,
     )
-    from framework.plugins.registry import (
+    from agentflow_core.plugins.registry import (
         DuplicatePluginProviderError,
         InvalidPluginProviderError,
         PluginRegistryError,
@@ -177,8 +180,8 @@ if TYPE_CHECKING:
         register_scope_resolver,
         register_tenant_mapping_provider,
     )
-    from framework.plugins.scope_levels import ScopeLevel
-    from framework.plugins.scope_management import (
+    from agentflow_core.plugins.scope_levels import ScopeLevel
+    from agentflow_core.plugins.scope_management import (
         ManagedScope,
         ScopeCreate,
         ScopeGrantChange,
@@ -190,16 +193,16 @@ if TYPE_CHECKING:
         ScopeManagementDenied,
         ScopeRename,
     )
-    from framework.provider_catalog.integrations import (
+    from agentflow_core.provider_catalog.integrations import (
         IntegrationAgentBinding,
         IntegrationField,
         IntegrationManifest,
         IntegrationProbeBinding,
         IntegrationToolBinding,
     )
-    from framework.scoping.extension_settings import read_settings
-    from framework.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
-    from framework.utils.principal_ref import PrincipalRef
+    from agentflow_core.scoping.extension_settings import read_settings
+    from agentflow_core.security.public_fetch_policy import PublicFetchPolicyError, register_public_fetch_policy
+    from agentflow_core.utils.principal_ref import PrincipalRef
 
 __all__ = [
     # Extension descriptor
@@ -387,7 +390,7 @@ __all__ = [
 ]
 
 _EXPORT_MODULES: dict[str, str] = {
-    "AgentFlowAPI": "framework.extensions.setup",
+    "AgentFlowAPI": "agentflow_core.extensions.setup",
     **dict.fromkeys(
         [
             "ScopeCreate",
@@ -401,12 +404,14 @@ _EXPORT_MODULES: dict[str, str] = {
             "ScopeManagementDenied",
             "ScopeManagement",
         ],
-        "framework.plugins.scope_management",
+        "agentflow_core.plugins.scope_management",
     ),
-    "ScopeLevel": "framework.plugins.scope_levels",
-    **dict.fromkeys(["SettingsField", "SettingsSection", "register_settings_section"], "framework.extension_settings"),
-    "read_settings": "framework.scoping.extension_settings",
-    **dict.fromkeys(["RuntimeSessionError"], "framework.execution.runtime_session_tokens"),
+    "ScopeLevel": "agentflow_core.plugins.scope_levels",
+    **dict.fromkeys(
+        ["SettingsField", "SettingsSection", "register_settings_section"], "agentflow_core.extension_settings"
+    ),
+    "read_settings": "agentflow_core.scoping.extension_settings",
+    **dict.fromkeys(["RuntimeSessionError"], "agentflow_core.execution.runtime_session_tokens"),
     **dict.fromkeys(
         [
             "BudgetGuardrailIdentityContributor",
@@ -426,7 +431,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_scoped_budget_funding_resolver",
             "register_scoped_cache_coverage",
         ],
-        "framework.budget.contributions",
+        "agentflow_core.budget.contributions",
     ),
     **dict.fromkeys(
         [
@@ -436,7 +441,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "ExtensionMigrationSet",
             "InvalidExtensionError",
         ],
-        "framework.extensions.contracts",
+        "agentflow_core.extensions.contracts",
     ),
     **dict.fromkeys(
         [
@@ -460,10 +465,10 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_streaming_tags",
             "register_tool_runtime_policy",
         ],
-        "framework.extensions.contributions",
+        "agentflow_core.extensions.contributions",
     ),
     **dict.fromkeys(
-        ["DelegatedExecutionTarget", "DelegationEventConflict"], "framework.execution.delegation_event_contract"
+        ["DelegatedExecutionTarget", "DelegationEventConflict"], "agentflow_core.execution.delegation_event_contract"
     ),
     **dict.fromkeys(
         [
@@ -487,13 +492,13 @@ _EXPORT_MODULES: dict[str, str] = {
             "EvalEnvironmentReferenceGuidance",
             "EvalEnvironmentReferenceGuidanceProvider",
         ],
-        "framework.evals.environments",
+        "agentflow_core.evals.environments",
     ),
-    "SharedIntegrationSubject": "framework.integration_subject",
-    **dict.fromkeys(["register_eval_environment"], "framework.extensions.eval_environment_registry"),
+    "SharedIntegrationSubject": "agentflow_core.integration_subject",
+    **dict.fromkeys(["register_eval_environment"], "agentflow_core.extensions.eval_environment_registry"),
     **dict.fromkeys(
         ["RequestUserProfile", "RequestUserProfileProvider", "register_request_user_profile_provider"],
-        "framework.extensions.request_profiles",
+        "agentflow_core.extensions.request_profiles",
     ),
     **dict.fromkeys(
         [
@@ -509,9 +514,9 @@ _EXPORT_MODULES: dict[str, str] = {
             "durable_workflow_event_provider",
             "register_workflow_event_provider",
         ],
-        "framework.extensions.workflow_events",
+        "agentflow_core.extensions.workflow_events",
     ),
-    **dict.fromkeys(["PrincipalRef"], "framework.utils.principal_ref"),
+    **dict.fromkeys(["PrincipalRef"], "agentflow_core.utils.principal_ref"),
     **dict.fromkeys(
         [
             "IntegrationAgentBinding",
@@ -520,14 +525,14 @@ _EXPORT_MODULES: dict[str, str] = {
             "IntegrationProbeBinding",
             "IntegrationToolBinding",
         ],
-        "framework.provider_catalog.integrations",
+        "agentflow_core.provider_catalog.integrations",
     ),
     **dict.fromkeys(
         [
             "register_integration_manifest",
             "register_integration_manifest_bindings",
         ],
-        "framework.integrations.manifests",
+        "agentflow_core.integrations.manifests",
     ),
     **dict.fromkeys(
         [
@@ -543,9 +548,9 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_native_integration_provisioner",
             "require_native_integration_manifest",
         ],
-        "framework.integrations.native_provisioners",
+        "agentflow_core.integrations.native_provisioners",
     ),
-    **dict.fromkeys(["ProbeResult", "register_integration_probe"], "framework.integrations.probes"),
+    **dict.fromkeys(["ProbeResult", "register_integration_probe"], "agentflow_core.integrations.probes"),
     **dict.fromkeys(
         [
             "DuplicateSharedIntegrationProviderError",
@@ -563,7 +568,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "parse_shared_integration_grant_result",
             "register_shared_integration_provider",
         ],
-        "framework.integrations.shared_provider",
+        "agentflow_core.integrations.shared_provider",
     ),
     **dict.fromkeys(
         [
@@ -590,7 +595,7 @@ _EXPORT_MODULES: dict[str, str] = {
             "TransactionalScopeWriteValidator",
             "ValidatedScopePathResolver",
         ],
-        "framework.plugins.contracts",
+        "agentflow_core.plugins.contracts",
     ),
     **dict.fromkeys(
         [
@@ -604,15 +609,15 @@ _EXPORT_MODULES: dict[str, str] = {
             "register_scope_resolver",
             "register_tenant_mapping_provider",
         ],
-        "framework.plugins.registry",
+        "agentflow_core.plugins.registry",
     ),
     **dict.fromkeys(
-        ["PublicFetchPolicyError", "register_public_fetch_policy"], "framework.security.public_fetch_policy"
+        ["PublicFetchPolicyError", "register_public_fetch_policy"], "agentflow_core.security.public_fetch_policy"
     ),
-    **dict.fromkeys(["bind_current_delegation_event_target"], "framework.agents.delegation_events"),
+    **dict.fromkeys(["bind_current_delegation_event_target"], "agentflow_core.agents.delegation_events"),
     **dict.fromkeys(
         ["MachineRuntimeSessionRequest", "RuntimeSessionResult", "issue_machine_runtime_session"],
-        "framework.extensions.runtime_session_service",
+        "agentflow_core.extensions.runtime_session_service",
     ),
 }
 

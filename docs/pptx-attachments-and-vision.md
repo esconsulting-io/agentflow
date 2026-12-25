@@ -1,7 +1,7 @@
 # PowerPoint attachment and knowledge-base processing
 
 PowerPoint uploads and file knowledge bases share the native reader in
-`framework/knowledge/sources/pptx.py`. It retains physical slide numbers, text
+`agentflow_core/knowledge/sources/pptx.py`. It retains physical slide numbers, text
 (including groups), tables, native chart series/values, speaker notes and blank
 slides. Pictures and diagrams are explicitly marked as unextracted in native
 text. Stored chart values precede display formatting; XY/bubble X coordinates

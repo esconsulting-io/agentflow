@@ -21,22 +21,22 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import connections as connections_endpoints
-from framework.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
-from framework.connections.providers import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import connections as connections_endpoints
+from agentflow_core.connections.oauth_broker import ConnectionReauthRequiredError, fresh_connection_secret
+from agentflow_core.connections.providers import (
     BUNDLED_CONNECTION_PROVIDERS_PACKAGE,
     ConnectionProviderConfigurationError,
     bundled_connection_provider,
     bundled_connection_provider_ids,
 )
-from framework.connections.store import get_connection
-from framework.database.connection import get_database
-from framework.models.executable import EventType
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.tools.connection_providers import load_connection_providers
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.connections.store import get_connection
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.executable import EventType
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
+from agentflow_core.tools.connection_providers import load_connection_providers
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.connections import CALLBACK_URL, COMPLETION_URL
 from tests.fixtures.prerequisites import session_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
@@ -128,10 +128,10 @@ def fake_provider_api(providers: None, monkeypatch: pytest.MonkeyPatch) -> Provi
     provider_api = ProviderApi()
     transport = httpx.MockTransport(provider_api.handle)
     monkeypatch.setattr(
-        "framework.connections.oauth_broker.oauth_http_client",
+        "agentflow_core.connections.oauth_broker.oauth_http_client",
         lambda: httpx.AsyncClient(transport=transport, follow_redirects=False),
     )
-    monkeypatch.setattr("framework.connections.runtime.connection_http_transport", lambda: transport)
+    monkeypatch.setattr("agentflow_core.connections.runtime.connection_http_transport", lambda: transport)
     return provider_api
 
 

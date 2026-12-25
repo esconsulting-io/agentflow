@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachment_policy import validate_attachment_file_id
-from framework.attachments import get_attachment_content
-from framework.context.tool_context import get_tenant_id
-from framework.file_inputs.attachment_images import ImageDetail, attachment_image_part
-from framework.utils.async_tasks import bounded_gather
-from framework.vision.file_status import is_ready_vision_file
+from agentflow_core.attachment_policy import validate_attachment_file_id
+from agentflow_core.attachments import get_attachment_content
+from agentflow_core.config.settings import DEFAULT_CONCURRENCY_LIMIT
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.file_inputs.attachment_images import ImageDetail, attachment_image_part
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.vision.file_status import is_ready_vision_file
 
 
 async def gather_attachment_contents(

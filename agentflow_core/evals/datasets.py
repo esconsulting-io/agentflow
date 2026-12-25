@@ -10,9 +10,9 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, field_validator, model_validator
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.evals.tool_behavior import EvaluationToolMock
-from framework.utils.validation import is_exact_str
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.evals.tool_behavior import EvaluationToolMock
+from agentflow_core.utils.validation import is_exact_str
 
 
 def _exact_identifier(value: str) -> str:

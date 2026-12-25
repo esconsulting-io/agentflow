@@ -3,7 +3,7 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
 
 
 def test_agent_request_preserves_substantive_source_text() -> None:

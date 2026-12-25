@@ -8,29 +8,29 @@ from typing import TYPE_CHECKING, Annotated, Awaitable, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import ToolRuntimeContext, tool
-from framework.agent_catalog.access import agent_is_accessible
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.knowledge.knowledge_base_assignments import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.bundled.tools.settings._agent_values import agent_base_values
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.context.tool_context import get_auth_principal, get_is_tenant_admin
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.knowledge_base_assignments import (
     knowledge_base_assignment_selection,
     runtime_visible_knowledge_base_ids,
 )
-from framework.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
-from framework.models.settings_patch import SETTINGS_SECTION_MODELS
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.settings.reader import SettingsDocument
-from framework.settings.settings_service import get_settings_service
-from framework.tool_arguments import AppliesWhen
-from framework.utils.validation import is_exact_str
-from tools.settings._agent_values import agent_base_values
+from agentflow_core.knowledge.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
+from agentflow_core.models.settings_patch import SETTINGS_SECTION_MODELS
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.settings.reader import SettingsDocument
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.tool_arguments import AppliesWhen
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 _TOOL_NAME = "read_settings"

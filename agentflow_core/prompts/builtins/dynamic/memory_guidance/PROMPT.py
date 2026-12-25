@@ -6,10 +6,10 @@ stored memories (``user_memory`` is omitted for them, so it cannot carry this).
 
 from __future__ import annotations
 
-from framework.context.tool_context import get_memory_enabled
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import tools_available
-from framework.prompts.errors import PromptBlockEmpty
+from agentflow_core.context.tool_context import get_memory_enabled
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.catalog_block import tools_available
+from agentflow_core.prompts.errors import PromptBlockEmpty
 
 MEMORY_GUIDANCE = """\
 - `Shorthand:` rows in your memory are the user's own definitions of their acronyms, nicknames, codenames, and \

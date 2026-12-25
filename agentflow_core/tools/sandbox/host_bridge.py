@@ -8,21 +8,21 @@ import json
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-from config.settings import settings
-from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
-from framework.exceptions import ToolError
-from framework.integrations import custom_api_catalog, custom_api_connection
-from framework.integrations.availability import get_integration_availability
-from framework.integrations.custom_api_connection import CustomApiScopeDeniedError
-from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import INTEGRATION_SPECS, integration_error_details
-from framework.security.redaction import redact_known_secrets
-from framework.tools.sandbox import http_requests
-from framework.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
-from framework.tools.sandbox.http_requests import MAX_SANDBOX_HTTP_BYTES
-from framework.utils.validation import trimmed_str_or_none
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations import custom_api_catalog, custom_api_connection
+from agentflow_core.integrations.availability import get_integration_availability
+from agentflow_core.integrations.custom_api_connection import CustomApiScopeDeniedError
+from agentflow_core.integrations.custom_api_identity import is_custom_api_reference
+from agentflow_core.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS, integration_error_details
+from agentflow_core.security.redaction import redact_known_secrets
+from agentflow_core.tools.sandbox import http_requests
+from agentflow_core.tools.sandbox.credential_policy import SandboxSourceIdentity, raw_credential_admission
+from agentflow_core.tools.sandbox.http_requests import MAX_SANDBOX_HTTP_BYTES
+from agentflow_core.utils.validation import trimmed_str_or_none
 
 
 @dataclass(frozen=True)

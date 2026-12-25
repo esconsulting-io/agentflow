@@ -9,18 +9,18 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import sqlalchemy as sa
 from sqlalchemy.orm import aliased
 
-from framework.citations.egress import expand_visible_citation_parts
-from framework.context.prompt_text import sanitize_assistant_artifacts
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import tenant_session_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution_contract import EXECUTION_REQUEST_PART_TYPES
-from framework.security.redaction import redact_text, redact_value
-from framework.streaming.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.context.prompt_text import sanitize_assistant_artifacts
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution_contract import EXECUTION_REQUEST_PART_TYPES
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.streaming.artifact_draft_projection import load_artifact_privacy_context, withhold_drafts_from_parts
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

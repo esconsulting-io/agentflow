@@ -20,15 +20,15 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
-from config.settings import settings
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_gauge, safe_increment
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.background_retry import (
+from agentflow_core.config.settings import settings
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_gauge, safe_increment
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.background_retry import (
     BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
     MAX_NO_PROGRESS_STREAK,
     NO_PROGRESS_BACKOFF_BASE_SECONDS,
@@ -38,7 +38,7 @@ from framework.utils.background_retry import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.context.usage import LLMUsageContext
+    from agentflow_core.context.usage import LLMUsageContext
 
 Operation = Literal["memory", "wiki"]
 logger = get_logger()

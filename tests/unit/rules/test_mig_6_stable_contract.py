@@ -21,7 +21,7 @@ from rules.engine import core
 from rules.engine.repo import ROOT, Repo
 
 RULES = list(mig6.RULES)
-MODELS = "framework/database/migration_models.py"
+MODELS = "agentflow_core/database/migration_models.py"
 
 _MODELS_V1 = """
 from sqlalchemy import Boolean, Column, Integer, String

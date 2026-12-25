@@ -1,7 +1,7 @@
 """Tenant bucket lifecycle and the storage entry point used by installed extensions."""
 
-from framework.database.connection import validate_tenant_name
-from framework.storage.s3_service import S3Service, get_s3_service
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.storage.s3_service import S3Service, get_s3_service
 
 __all__ = ["S3Service", "get_s3_service", "provision_s3_bucket", "deprovision_s3_bucket"]
 

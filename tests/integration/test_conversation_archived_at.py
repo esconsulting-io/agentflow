@@ -11,9 +11,9 @@ import pytest
 from sqlalchemy import text
 
 from agentflow_core._migration_imports import migration_imports
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.conversation_read_store import ConversationReadStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_read_store import ConversationReadStore
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

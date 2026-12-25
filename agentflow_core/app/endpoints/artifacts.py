@@ -11,71 +11,71 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.conversation_access import require_conversation_access
-from app.endpoints.artifact_action_helpers import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.artifact_action_helpers import (
     queue_goal_progress_for_artifact_state_actions,
     require_artifact,
     try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
-from app.endpoints.artifact_action_routes import register_artifact_action_routes
-from app.endpoints.artifact_response import (
+from agentflow_core.app.endpoints.artifact_action_routes import register_artifact_action_routes
+from agentflow_core.app.endpoints.artifact_response import (
     ArtifactResponse,
     artifact_to_response,
     artifacts_to_responses,
 )
-from app.endpoints.download_headers import download_responses
-from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
-from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.request_context import (
+from agentflow_core.app.endpoints.download_headers import download_responses
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.request_context import (
     set_request_tool_context,
 )
-from app.middleware.auth import get_current_user, security
-from framework.artifacts import get_artifact as lookup_artifact
-from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
-from framework.artifacts.artifact_service import (
+from agentflow_core.app.middleware.auth import get_current_user, security
+from agentflow_core.artifacts import get_artifact as lookup_artifact
+from agentflow_core.artifacts.artifact_review_markers import artifact_review_marker_projection
+from agentflow_core.artifacts.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
-from framework.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
-from framework.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
-from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
-from framework.artifacts.plans import (
+from agentflow_core.artifacts.context_writer import artifact_action_part_id, write_artifact_action_part
+from agentflow_core.artifacts.custom_forms import FORM_SUBMITTED_ACTION, prepare_form_submission
+from agentflow_core.artifacts.custom_requests import BUTTON_CLICKED_ACTION, ArtifactComponentCall, prepare_agent_call
+from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
+from agentflow_core.artifacts.plans import (
     MAX_PLAN_UPDATES,
     PlanStepNotFoundError,
     UserPlanOpError,
     UserStepUpdate,
 )
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
     get_event_action_triggers_follow_up,
     get_event_actions,
     get_event_schema,
 )
-from framework.artifacts.writer import ArtifactContentPermissionError
-from framework.attachments.docx_export import markdown_to_docx
-from framework.attachments.pdf_export import markdown_to_pdf
-from framework.context.tool_context import get_knowledge_base_scope
-from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
-from framework.error_codes import ErrorCode
-from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
-from framework.models.legacy_paging import DeprecatedOffset
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
-from framework.security.redaction import exception_log_data, redact_text
-from framework.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
+from agentflow_core.artifacts.writer import ArtifactContentPermissionError
+from agentflow_core.attachments.docx_export import markdown_to_docx
+from agentflow_core.attachments.pdf_export import markdown_to_pdf
+from agentflow_core.context.tool_context import get_knowledge_base_scope
+from agentflow_core.database.base import ArtifactCatalogChangedError, ArtifactContentConflict
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.outbox_contract import HANDLER_ARTIFACT_ACTION_FOLLOW_UP
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_timestamp_cursor, encode_timestamp_cursor, listing_context
+from agentflow_core.models.legacy_paging import DeprecatedOffset
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.spreadsheets.export import CSV_CONTENT_TYPE, XLSX_CONTENT_TYPE, workbook_csv, workbook_xlsx
 
 logger = get_logger()
 

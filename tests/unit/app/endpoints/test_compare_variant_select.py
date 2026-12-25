@@ -18,10 +18,10 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.compare_variant_turns import compare_variant_root_call_id
-from app.endpoints import conversation_views, conversations
-from framework.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.app.compare_variant_turns import compare_variant_root_call_id
+from agentflow_core.app.endpoints import conversation_views, conversations
+from agentflow_core.database.base import COMPARE_VARIANT_ROOT_CALL_ID_SEPARATOR
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 

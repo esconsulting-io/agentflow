@@ -12,43 +12,43 @@ import time
 from typing import Any
 import uuid
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.context.tool_context import get_tenant_id
-from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
-from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
-from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
-from framework.llm.billing.usage_recording import (
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan, capture_provider_charge_plan
+from agentflow_core.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
+from agentflow_core.llm.billing.provider_usage_recording import record_raw_embedding_usage
+from agentflow_core.llm.billing.usage_recording import (
     record_llm_usage_event,
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
-from framework.llm.embedding_dimensions import (
+from agentflow_core.llm.embedding_dimensions import (
     embedding_model_accepts_dimensions,
     embedding_model_capabilities,
     embedding_model_dimension,
 )
-from framework.llm.litellm_errors import is_litellm_exception
-from framework.llm.litellm_service import (
+from agentflow_core.llm.litellm_errors import is_litellm_exception
+from agentflow_core.llm.litellm_service import (
     admit_llm_request,
     attach_provider_request_correlation,
 )
-from framework.llm.providers.embeddings import aembedding_with_exact_provider_receipt
-from framework.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend
-from framework.llm.retry_manager import RetryManager, RetryStrategy
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import (
+from agentflow_core.llm.providers.embeddings import aembedding_with_exact_provider_receipt
+from agentflow_core.llm.providers.errors import interactive_retryable_errors, provider_rejection_proves_no_spend
+from agentflow_core.llm.retry_manager import RetryManager, RetryStrategy
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import (
     ResolvedTenantModel,
     resolve_tenant_litellm_credentials,
     validate_tenant_embedding_model,
 )
-from framework.llm.usage_helpers import embedding_input_cost_per_token
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.security.redaction import exception_log_data
-from framework.utils.async_tasks import await_cancellation_safe, bounded_gather
+from agentflow_core.llm.usage_helpers import embedding_input_cost_per_token
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.async_tasks import await_cancellation_safe, bounded_gather
 
 logger = get_logger()
 

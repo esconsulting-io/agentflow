@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.first_party.model_council.personas import (
+from agentflow_core.first_party.model_council.personas import (
     COUNCIL_ROSTER,
     COURT_JUDGMENT_TYPES,
     DELIBERATION_STYLE_GUIDANCE,
@@ -24,7 +24,7 @@ from framework.first_party.model_council.personas import (
     JUDGMENT_TYPE_LABELS,
     POV_EXAMPLES,
 )
-from framework.model_requests.response_formats import strict_json_schema
+from agentflow_core.model_requests.response_formats import strict_json_schema
 
 # ---------------------------------------------------------------------------
 # Casting

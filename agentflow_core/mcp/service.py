@@ -12,23 +12,23 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.catalog.mcp_tools import ToolPersistence
-from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.credential_binding import secret_associated_data
-from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.database.mcp_tool_access import (
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.catalog.mcp_tools import ToolPersistence
+from agentflow_core.catalog.reserved_parameters import reject_reserved_tool_parameters
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.config.settings import MCP_CATALOG_MAX_CACHE_SECONDS, MCP_TOOL_PROJECTION_MAX_STALE_SECONDS
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from agentflow_core.database.mcp_tool_access import (
     TOOL_ACCESS_IS_CURRENT,
     UNSETTLED_MARKER_STEP,
     UNSETTLED_TOOL_ACCESS_SECONDS,
     answers_notification,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp import initial_assignment
-from framework.mcp.client import McpDiscoveryResult, StreamableHttpMcpClient
-from framework.mcp.credentials import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp import initial_assignment
+from agentflow_core.mcp.client import McpDiscoveryResult, StreamableHttpMcpClient
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     McpCredentialSummaryRecord,
     decrypt_mcp_server_secret,
@@ -36,7 +36,7 @@ from framework.mcp.credentials import (
     encrypt_mcp_server_secret,
     validate_mcp_credential_payload,
 )
-from framework.mcp.imported_catalog import (
+from agentflow_core.mcp.imported_catalog import (
     ImportedCatalogStore,
     _bulk_update_imported_tool_configurations,
     _discovered_tool_from_catalog,
@@ -44,13 +44,13 @@ from framework.mcp.imported_catalog import (
     _row_to_server,
     _validated_catalog_tools,
 )
-from framework.mcp.notifications import McpServiceError, _mcp_session, _require_uuid
-from framework.mcp.server_updates import (
+from agentflow_core.mcp.notifications import McpServiceError, _mcp_session, _require_uuid
+from agentflow_core.mcp.server_updates import (
     require_reconnect_after_oauth_client_change,
     retire_credentials_after_server_update,
     write_server_update,
 )
-from framework.mcp_contract import (
+from agentflow_core.mcp_contract import (
     AUTH_TYPES,
     CATALOG_STATUSES,
     CREDENTIAL_SCOPES,
@@ -67,10 +67,10 @@ from framework.mcp_contract import (
     validate_mcp_name_segment,
     validate_oauth_scopes_string,
 )
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.mcp_catalog import mcp_tool_requires_approval
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.mcp_catalog import mcp_tool_requires_approval
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 class McpToolAlreadyImportedError(McpServiceError):

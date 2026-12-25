@@ -3,11 +3,11 @@
 from collections.abc import Callable
 from typing import Protocol
 
-from framework.database.connection import get_current_tenant
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-from framework.security.redaction import redact_text
-from framework.tools.registry import GlobalToolRegistry
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.registry import GlobalToolRegistry
 
 logger = get_logger()
 

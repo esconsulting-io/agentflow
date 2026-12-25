@@ -17,30 +17,30 @@ from pydantic import Field
 import regex as regex_engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.attachment_metadata import metadata_conversation_id
-from framework.attachments import get_attachment_metadata, search_attachment_page
-from framework.attachments.parsers import PARSER_REGISTRY, ImageParser, MediaParser
-from framework.attachments.reader import (
+from agentflow_core.attachment_metadata import metadata_conversation_id
+from agentflow_core.attachments import get_attachment_metadata, search_attachment_page
+from agentflow_core.attachments.parsers import PARSER_REGISTRY, ImageParser, MediaParser
+from agentflow_core.attachments.reader import (
     ATTACHMENT_READER_TOOL_NAME,
     TEXT_FILE_EXTENSIONS,
     load_attachment_text,
     read_attachment_page,
 )
-from framework.attachments.resolve import has_attachment_admin_access
-from framework.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
-from framework.context.tool_context import (
+from agentflow_core.attachments.resolve import has_attachment_admin_access
+from agentflow_core.content_provenance import UNTRUSTED_DOCUMENT, content_trust_header
+from agentflow_core.context.tool_context import (
     get_conversation_id,
     get_tenant_id,
     get_user_id,
 )
-from framework.conversations.access_control_service import ConversationAccessDenied, require_conversation_access
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.line_pages import LINE_PAGE_CONTRACT, MAX_PAGE_LINE_CHARS, MaxLines, StartLine, split_page_lines
-from framework.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
-from framework.models.enums import FileType
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied, require_conversation_access
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.line_pages import LINE_PAGE_CONTRACT, MAX_PAGE_LINE_CHARS, MaxLines, StartLine, split_page_lines
+from agentflow_core.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
+from agentflow_core.models.enums import FileType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 logger = get_logger()
 

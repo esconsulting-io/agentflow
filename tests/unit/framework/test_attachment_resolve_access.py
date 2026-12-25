@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from framework.attachments import resolve as resolve_module
-from framework.exceptions import ToolError
+from agentflow_core.attachments import resolve as resolve_module
+from agentflow_core.exceptions import ToolError
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -155,7 +155,7 @@ async def test_resolve_file_attachments_does_not_trim_padded_metadata_conversati
 async def test_attachment_admin_authority_uses_signed_scope_and_bound_tenant(
     monkeypatch, signed_scopes, principal_tenant, ambient_admin, expected
 ):
-    from framework.identity.principal import current_is_tenant_admin
+    from agentflow_core.identity.principal import current_is_tenant_admin
     from tests.fixtures.principals import authenticated_principal_fixture
 
     principal = authenticated_principal_fixture(

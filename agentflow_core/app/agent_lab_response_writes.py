@@ -6,23 +6,23 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
-from app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
-from app.api_errors import ApiError
-from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
-from app.endpoints.shared import RecordedAgentRuntimeOverrides
-from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.agent_lab.tool_behavior import stored_tool_behavior
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import ConversationData
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.migration_models import BatchJob, ConversationPart, ConversationRun
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.db_session import write_scope
-from framework.workers.agent_lab_dispatch_jobs import RequestLaneClaim
+from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+from agentflow_core.agent_lab.tool_behavior import stored_tool_behavior
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_candidate_writes import lock_candidate_child, lock_candidate_configuration
+from agentflow_core.app.agent_lab_job_admission import claim_lane_in_session, enqueue_lane_in_session
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
+from agentflow_core.app.endpoints.shared import RecordedAgentRuntimeOverrides
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.migration_models import BatchJob, ConversationPart, ConversationRun
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.workers.agent_lab_dispatch_jobs import RequestLaneClaim
 
 
 async def write_response(

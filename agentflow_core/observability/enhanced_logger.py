@@ -15,8 +15,8 @@ from typing import Any, TypeGuard
 import pydantic
 import requests
 
-from config import environment as envvars
-from framework.logging.enhanced_logger import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.logging.enhanced_logger import (
     agent_var,
     call_id_var,
     configure_root,
@@ -26,9 +26,9 @@ from framework.logging.enhanced_logger import (
     request_id_var,
     tool_var,
 )
-from framework.observability.backend import observability_backend
-from framework.security.redaction import redact_text, redact_value
-from framework.tenant_scope import CURRENT_TENANT
+from agentflow_core.observability.backend import observability_backend
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tenant_scope import CURRENT_TENANT
 
 
 # Define log event types for filtering
@@ -332,7 +332,7 @@ class DatadogHandler(logging.Handler):
     def _count_dropped(count: int, *, reason: str) -> None:
         # A logging handler cannot report its own delivery failures through the logger.
         with contextlib.suppress(Exception):
-            from framework.observability.metrics import (  # noqa: PLC0415  # LAYER-1[optional-telemetry]: only a dropped Datadog batch needs the metrics client and its tenant and budget context
+            from agentflow_core.observability.metrics import (  # noqa: PLC0415  # LAYER-1[optional-telemetry]: only a dropped Datadog batch needs the metrics client and its tenant and budget context
                 MetricsClient,
             )
 

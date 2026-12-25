@@ -30,9 +30,9 @@ import time
 from dotenv import load_dotenv
 
 # Framework imports
-from framework.agents.agent import Agent
-from framework.decorators.tool import tool
-from framework.models.executable import EventType
+from agentflow_core.agents.agent import Agent
+from agentflow_core.decorators.tool import tool
+from agentflow_core.models.executable import EventType
 
 load_dotenv()
 
@@ -96,13 +96,13 @@ class ProductionReadinessValidator:
     def cleanup_test_agents(self):
         """Clean up agents created during testing to prevent interference with other tests."""
         try:
-            from main import agent_registry
+            from agentflow_core.main import agent_registry
 
             # Clear the entire registry to ensure clean state
             agent_registry.clear()
 
             # Also clear any services that might have been registered
-            from framework.utils.service_registry import ServiceRegistry
+            from agentflow_core.utils.service_registry import ServiceRegistry
 
             ServiceRegistry.clear()
 

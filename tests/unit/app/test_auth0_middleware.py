@@ -11,9 +11,9 @@ from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
     principals as auth_principals,
@@ -23,16 +23,16 @@ from app.middleware.auth import (
     trust as auth_trust,
     verifiers as auth_verifiers,
 )
-import config.settings as config_settings
-from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
-from framework.llm.billing import usage_recording
-from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
-from framework.plugins.contracts import ScopeOption, ScopePath
-from framework.plugins.registry import ProviderKind, plugin_registry
-from framework.security.jwks import AsyncJwksCache
-from framework.security.jwks_clients import jwks_clients
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.budget.providers import tenant_budget_context
+import agentflow_core.config.settings as config_settings
+from agentflow_core.identity.principal import AuthenticatedPrincipal, local_dev_principal_ref
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.plugins import AuthPrincipal, ScopeRef, TenantMapping
+from agentflow_core.plugins.contracts import ScopeOption, ScopePath
+from agentflow_core.plugins.registry import ProviderKind, plugin_registry
+from agentflow_core.security.jwks import AsyncJwksCache
+from agentflow_core.security.jwks_clients import jwks_clients
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -456,9 +456,9 @@ async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(
 
 @pytest.mark.protected_behavior("security-0169")
 async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
-    from config.settings import settings
-    from framework.context.tool_context import clear_context, get_tenant_context
-    from framework.database import connection
+    from agentflow_core.config.settings import settings
+    from agentflow_core.context.tool_context import clear_context, get_tenant_context
+    from agentflow_core.database import connection
 
     monkeypatch.setattr(settings, "AGENTFLOW_TENANT_ROUTING_MODE", "context")
     previous_tenant = connection.get_current_tenant()
@@ -519,7 +519,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
 
 @pytest.mark.protected_behavior("security-0159")
 async def test_get_current_principal_accepts_auth_service_machine_without_snc_headers(monkeypatch):
-    from framework.context.tool_context import clear_context, get_tenant_context
+    from agentflow_core.context.tool_context import clear_context, get_tenant_context
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -719,8 +719,8 @@ async def test_get_current_user_authorizes_from_primary_permissions_with_a_legac
 async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(
     legacy_auth0, monkeypatch, _reset_usage_context
 ):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|subject-user"),
@@ -1261,8 +1261,8 @@ async def test_get_optional_user_returns_dev_user_when_bypass_enabled_without_cr
 
 @pytest.mark.protected_behavior("security-0188")
 async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(dev_auth_bypass, monkeypatch):
-    from framework.context.service_tier import clear_tenant_service_tier
-    from framework.settings import tenant_config_service
+    from agentflow_core.context.service_tier import clear_tenant_service_tier
+    from agentflow_core.settings import tenant_config_service
 
     async def _get_tenant_service_tier() -> str | None:
         raise RuntimeError("tenant context unavailable")
@@ -1270,7 +1270,7 @@ async def test_get_optional_user_dev_bypass_ignores_service_tier_lookup_failure(
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _tenant_name: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", _get_tenant_service_tier)
-    monkeypatch.setattr("app.middleware.auth.tenant.get_tenant_service_tier", _get_tenant_service_tier)
+    monkeypatch.setattr("agentflow_core.app.middleware.auth.tenant.get_tenant_service_tier", _get_tenant_service_tier)
 
     try:
         user = await auth_dependencies.get_optional_user(_request(), None)
@@ -1486,7 +1486,7 @@ def test_extract_machine_token_tenant_accepts_namespace_without_trailing_slash(m
 @pytest.fixture
 def _reset_usage_context():
     """Clear the single authenticated-principal context around each test."""
-    from framework.context.tool_context import clear_context
+    from agentflow_core.context.tool_context import clear_context
 
     clear_context()
     try:
@@ -1497,7 +1497,7 @@ def _reset_usage_context():
 
 @pytest.fixture
 def _reset_service_tier_context():
-    from framework.context.service_tier import clear_tenant_service_tier
+    from agentflow_core.context.service_tier import clear_tenant_service_tier
 
     clear_tenant_service_tier()
     try:
@@ -1509,7 +1509,7 @@ def _reset_service_tier_context():
 @pytest.mark.protected_behavior("security-0222")
 async def test_user_token_sets_usage_context_to_human(legacy_auth0, monkeypatch, _reset_usage_context):
     """A real user Auth0 token populates ContextVars as ``(user_id, "human")``."""
-    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
+    from agentflow_core.context.usage import get_usage_principal_id, get_usage_principal_type
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|user-1"),
@@ -1528,8 +1528,8 @@ async def test_user_token_sets_usage_context_to_human(legacy_auth0, monkeypatch,
 
 @pytest.mark.protected_behavior("security-0150")
 async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(monkeypatch, _reset_usage_context):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1565,8 +1565,8 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
 
 @pytest.mark.protected_behavior("security-0220")
 async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch, _reset_usage_context):
-    from framework.context.usage import get_usage_principal_id
-    from framework.llm import litellm_service
+    from agentflow_core.context.usage import get_usage_principal_id
+    from agentflow_core.llm import litellm_service
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1681,7 +1681,7 @@ async def test_delegated_user_exchange_requires_an_explicit_matching_endpoint_sc
 async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owner(
     monkeypatch, _reset_usage_context, can_cancel
 ):
-    from app.endpoints import cancellation
+    from agentflow_core.app.endpoints import cancellation
 
     issuer, audience = "https://tenant.auth0.test/", "https://agentflow-runtime.test"
     monkeypatch.setattr(config_settings.settings, "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES", f"{issuer}|{audience}")
@@ -1721,8 +1721,8 @@ async def test_cancellation_route_accepts_only_the_scoped_signed_automation_owne
 
 @pytest.mark.protected_behavior("security-0151")
 async def test_auth_service_user_exchange_without_actor_uses_authenticated_subject(monkeypatch, _reset_usage_context):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     claims = {
         "iss": "https://auth.example.com/",
@@ -1749,8 +1749,8 @@ async def test_auth_service_user_exchange_without_actor_uses_authenticated_subje
 
 @pytest.mark.protected_behavior("security-0148")
 async def test_auth_service_machine_uses_authenticated_service_subject(monkeypatch, _reset_usage_context):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
@@ -1800,8 +1800,8 @@ async def test_auth_service_machine_rejects_actor_user_id_claim():
 
 @pytest.mark.protected_behavior("security-0219")
 async def test_runtime_session_uses_signed_canonical_user_id(runtime_session_signer, monkeypatch, _reset_usage_context):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     runtime_claims = {
         "sub": "runtime-provider|credential-subject",
@@ -1893,8 +1893,8 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
     monkeypatch,
     _reset_usage_context,
 ):
-    from framework.context.tool_context import get_tenant_context
-    from framework.context.usage import get_usage_principal_id
+    from agentflow_core.context.tool_context import get_tenant_context
+    from agentflow_core.context.usage import get_usage_principal_id
 
     claims = {
         "iss": "agentflow://runtime",
@@ -1972,7 +1972,7 @@ async def test_runtime_session_rejects_legacy_embedded_context_without_snapshot(
 
 @pytest.mark.protected_behavior("security-0217")
 async def test_runtime_session_rejects_stale_opaque_snapshot(monkeypatch, _reset_usage_context):
-    from framework.execution.runtime_sessions import RuntimeSessionReplayError
+    from agentflow_core.execution.runtime_sessions import RuntimeSessionReplayError
 
     async def stale_snapshot(**_kwargs):
         raise RuntimeSessionReplayError("generation changed")
@@ -2130,7 +2130,7 @@ async def test_runtime_session_rejects_invalid_canonical_user_id(
 @pytest.mark.protected_behavior("security-0199")
 async def test_machine_token_sets_usage_context_to_service(legacy_auth0, monkeypatch, _reset_usage_context):
     """A verified M2M token uses its authenticated subject as the service ID."""
-    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
+    from agentflow_core.context.usage import get_usage_principal_id, get_usage_principal_type
 
     machine_claims = {
         "sub": "svc-client@clients",
@@ -2190,8 +2190,8 @@ async def test_machine_token_rejects_padded_user_header(legacy_auth0, monkeypatc
 
 @pytest.mark.protected_behavior("security-0183")
 async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
-    from framework.llm.service_tier import get_chat_service_tier
-    from framework.settings import tenant_config_service
+    from agentflow_core.llm.service_tier import get_chat_service_tier
+    from agentflow_core.settings import tenant_config_service
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|user-1"),
@@ -2203,7 +2203,9 @@ async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypat
 
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
-    monkeypatch.setattr("app.middleware.auth.tenant.get_tenant_service_tier", fake_get_tenant_service_tier)
+    monkeypatch.setattr(
+        "agentflow_core.app.middleware.auth.tenant.get_tenant_service_tier", fake_get_tenant_service_tier
+    )
 
     await auth_dependencies.get_current_user(_request(), _bearer(legacy_auth0.token(user_claims)))
 
@@ -2212,8 +2214,8 @@ async def test_get_current_user_sets_tenant_service_tier(legacy_auth0, monkeypat
 
 @pytest.mark.protected_behavior("security-0194")
 async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypatch, _reset_service_tier_context):
-    from framework.llm.service_tier import get_chat_service_tier
-    from framework.settings import tenant_config_service
+    from agentflow_core.llm.service_tier import get_chat_service_tier
+    from agentflow_core.settings import tenant_config_service
 
     machine_claims = {
         "sub": "svc-client@clients",
@@ -2226,7 +2228,9 @@ async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypa
 
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _: None)
     monkeypatch.setattr(tenant_config_service, "get_tenant_service_tier", fake_get_tenant_service_tier)
-    monkeypatch.setattr("app.middleware.auth.tenant.get_tenant_service_tier", fake_get_tenant_service_tier)
+    monkeypatch.setattr(
+        "agentflow_core.app.middleware.auth.tenant.get_tenant_service_tier", fake_get_tenant_service_tier
+    )
 
     await auth_dependencies.get_current_principal(
         _request({"snc-tenant": "tenant-good", "snc-userid": "svc-client@clients"}),
@@ -2239,7 +2243,7 @@ async def test_machine_principal_sets_tenant_service_tier(legacy_auth0, monkeypa
 @pytest.mark.protected_behavior("security-0154")
 async def test_dev_auth_bypass_sets_usage_context_to_human(dev_auth_bypass, monkeypatch, _reset_usage_context):
     """Dev-mode bypass is still a human user — not a background "system" task."""
-    from framework.context.usage import get_usage_principal_id, get_usage_principal_type
+    from agentflow_core.context.usage import get_usage_principal_id, get_usage_principal_type
 
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _: None)
@@ -2284,7 +2288,7 @@ async def test_user_token_binds_tool_context_tenant(legacy_auth0, monkeypatch):
     resolve the principal, never ``set_request_tool_context``) leave the
     tool-context tenant unset and ``ResultCache`` fails closed → SPA 404.
     """
-    from framework.context.tool_context import get_tenant_context, get_tenant_id
+    from agentflow_core.context.tool_context import get_tenant_context, get_tenant_id
 
     user_claims = {
         "sub": canonical_test_user_id("auth0|user-1"),
@@ -2308,7 +2312,7 @@ async def test_machine_principal_binds_tool_context_tenant(legacy_auth0, monkeyp
     The scheduled background paths a machine principal drives must be able to
     write/serve ``cached_results`` rather than silently skipping the cache.
     """
-    from framework.context.tool_context import get_tenant_context, get_tenant_id
+    from agentflow_core.context.tool_context import get_tenant_context, get_tenant_id
 
     machine_claims = {
         "sub": "svc-client@clients",
@@ -2332,7 +2336,7 @@ async def test_machine_principal_binds_tool_context_tenant(legacy_auth0, monkeyp
 async def test_dev_bypass_binds_tool_context_tenant(dev_auth_bypass, monkeypatch):
     """Dev-bypass routes through ``_apply_tenant_context`` and binds the
     tool-context tenant just like real principals."""
-    from framework.context.tool_context import get_tenant_id
+    from agentflow_core.context.tool_context import get_tenant_id
 
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda _: None)
@@ -2346,7 +2350,7 @@ async def test_dev_bypass_binds_tool_context_tenant(dev_auth_bypass, monkeypatch
 async def test_apply_tenant_context_binds_both_tenant_vars(monkeypatch):
     """``_apply_tenant_context`` is the single point that binds *both* the
     DB-routing and tool-context tenant vars, keeping them consistent."""
-    from framework.context.tool_context import get_tenant_id
+    from agentflow_core.context.tool_context import get_tenant_id
 
     seen: list[str | None] = []
     monkeypatch.setattr(auth_tenant, "set_current_tenant", lambda name: seen.append(name))

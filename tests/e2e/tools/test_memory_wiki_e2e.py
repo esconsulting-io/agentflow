@@ -20,8 +20,8 @@ import uuid
 import httpx
 import pytest
 
-from tools.memory.memory_tools import forget_memory, recall_memory
-from tools.wiki.wiki_tools import edit_wiki, load_wiki, move_wiki, write_wiki
+from agentflow_core.bundled.tools.memory.memory_tools import forget_memory, recall_memory
+from agentflow_core.bundled.tools.wiki.wiki_tools import edit_wiki, load_wiki, move_wiki, write_wiki
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

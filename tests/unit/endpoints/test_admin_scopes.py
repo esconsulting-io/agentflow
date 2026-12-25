@@ -9,13 +9,13 @@ from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.api_errors import ApiError
-from app.asgi import app
-from app.endpoints import admin_scopes, budget, scope_management
-from app.middleware.auth import get_current_principal
-from app.middleware.auth.runtime_session import _validate_runtime_snapshot_scope
-from config import settings as config_settings
-from framework.extensions import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.asgi import app
+from agentflow_core.app.endpoints import admin_scopes, budget, scope_management
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.app.middleware.auth.runtime_session import _validate_runtime_snapshot_scope
+from agentflow_core.config import settings as config_settings
+from agentflow_core.extensions import (
     ManagedScope,
     ScopeGrantChange,
     ScopeGrantList,
@@ -25,8 +25,8 @@ from framework.extensions import (
     ScopeManagementDenied,
     register_scope_directory_provider,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopeDirectoryError,
@@ -36,13 +36,13 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping as PluginTenantMapping,
 )
-from framework.plugins.registry import DEFAULT_PROVIDER_ID, ProviderKind, plugin_registry
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_override_service import (
+from agentflow_core.plugins.registry import DEFAULT_PROVIDER_ID, ProviderKind, plugin_registry
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
 )
-from framework.scoping.tenant_mapping_service import TenantMapping
+from agentflow_core.scoping.tenant_mapping_service import TenantMapping
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -1476,7 +1476,7 @@ async def test_tenant_mapping_crud_and_provider_resolution(scope_api_client: Sim
 @pytest.mark.parametrize("method", ["put", "delete"])
 @pytest.mark.parametrize("inactive", [True, False])
 async def test_binding_ownership_barrier_returns_exact_error(scope_api_client, monkeypatch, method, inactive):
-    from framework.catalog_authoring.catalog_ownership_activation import (
+    from agentflow_core.catalog_authoring.catalog_ownership_activation import (
         CatalogOwnershipActivationUnavailable,
         CatalogOwnershipInactive,
     )

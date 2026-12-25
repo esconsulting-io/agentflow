@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-from framework.database.migration_models import BatchJob, ScheduledJob
+from agentflow_core.database.migration_models import BatchJob, ScheduledJob
 
 JOBS = "SELECT id FROM scheduled_jobs WHERE tenant_id = :tenant_id AND active"  # expect: DATA-4/tenant-filter
 

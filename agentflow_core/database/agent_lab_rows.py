@@ -8,8 +8,8 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import JsonObjectBag
-from framework.database.migration_models import Agent, Conversation, ConversationPart
+from agentflow_core.database.base import JsonObjectBag
+from agentflow_core.database.migration_models import Agent, Conversation, ConversationPart
 
 
 async def list_lab_created_agents(session: AsyncSession, lab_session_id: str) -> list[Agent]:

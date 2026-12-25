@@ -8,11 +8,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.conversation_topics import runner, store
-from framework.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
-from framework.database.connection import get_async_session
-from framework.llm import litellm_service as llm, model_dispatch
-from framework.llm.providers import litellm_transport
+from agentflow_core.conversation_topics import runner, store
+from agentflow_core.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.llm import litellm_service as llm, model_dispatch
+from agentflow_core.llm.providers import litellm_transport
 from tests.fixtures.principals import canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
@@ -347,7 +347,7 @@ async def test_run_deadline_cancels_stalled_preflight_without_dispatch(
 
 
 async def test_topic_filter_matches_count_pagination_and_archived_assignments(topic_conversation):
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.conversation_management.conversation_service import ConversationService
 
     await store.save_topic(TopicWrite(name="Archived topic", description="Historical support", active=False))
     topic = (await sql("SELECT id FROM conversation_topics WHERE name='Archived topic'"))[0]["id"]
@@ -383,9 +383,9 @@ async def test_color_edit_preserves_inflight_classification_and_completed_progre
 
 async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation, processing_tenant, monkeypatch):
     """A supported helper must fit the output cap before financial admission."""
-    from framework.llm.helper_models import AgentFlowLLMHelper
-    from framework.llm.tenant_model_policy import TenantModelPolicy
-    from framework.tenant_models.tenant_llm_service import TenantLLMService
+    from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 
     name = "anthropic/claude-haiku-4-5-20251001"
     helpers = helper_assignments("openai/gpt-5.4-mini")
@@ -398,7 +398,9 @@ async def test_haiku_preflight_preserves_unpaid_conversation(topic_conversation,
     )
     model = TenantLLMService.helper_model_for_policy(policy, helpers, AgentFlowLLMHelper.CONVERSATION_TOPICS)
     assert model is not None
-    monkeypatch.setattr("framework.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_: None)
+    monkeypatch.setattr(
+        "agentflow_core.llm.billing.usage_recording.require_provider_execution_accounting", lambda **_: None
+    )
     admission = AsyncMock(side_effect=runner.BudgetLimitReached())
     monkeypatch.setattr(model_dispatch, "resolve_tenant_litellm_credentials", admission)
     provider = AsyncMock()
@@ -484,7 +486,7 @@ async def test_interrupted_claim_acquisition_releases_only_unpaid_claim(topic_co
 
 @pytest.mark.parametrize("enabled", [False, True])
 async def test_topic_schedule_is_owned_by_settings(topic_conversation, processing_tenant, enabled):
-    from framework.workers.scheduled_job_service import (
+    from agentflow_core.workers.scheduled_job_service import (
         UnknownScheduledJobTypeError,
         activate_scheduled_job,
         find_catalog_drift,
@@ -506,7 +508,7 @@ async def test_topic_schedule_is_owned_by_settings(topic_conversation, processin
 async def test_incompatible_reasoning_blocks_run_before_claiming(topic_conversation, processing_tenant, monkeypatch):
     from dataclasses import replace
 
-    from framework.llm.model_registry import get_model_spec
+    from agentflow_core.llm.model_registry import get_model_spec
 
     name = "anthropic/claude-haiku-4-5-20251001"
     spec = get_model_spec(name)
@@ -605,7 +607,7 @@ async def test_forward_migration_preserves_assignments_and_disables_unsafe_rollb
     from alembic.operations import Operations
     from sqlalchemy import create_engine
 
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
     token, rows, revision = await prepared(topic_conversation)
     await store.apply_result(

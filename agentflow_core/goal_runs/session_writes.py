@@ -7,24 +7,24 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.conversations.system_events import write_system_event_in_session
-from framework.database import clock as database_clock, goal_vocabulary
-from framework.database.base import GOAL_MARKER_SOURCE_TYPE
-from framework.goals.conversation_markers import (
+from agentflow_core.conversations.system_events import write_system_event_in_session
+from agentflow_core.database import clock as database_clock, goal_vocabulary
+from agentflow_core.database.base import GOAL_MARKER_SOURCE_TYPE
+from agentflow_core.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
     goal_attention_marker_id,
     goal_user_attention_marker_kind,
 )
-from framework.goals.conversation_parts import (
+from agentflow_core.goals.conversation_parts import (
     goal_transition_part_id,
 )
-from framework.goals.errors import (
+from agentflow_core.goals.errors import (
     GoalAttentionEpisodeConflictError,
     GoalNotFoundError,
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.goals.models import (
+from agentflow_core.goals.models import (
     GOAL_ACTIVE_STATUSES,
     GoalCheckpoint,
     GoalContinuationCreate,
@@ -36,8 +36,8 @@ from framework.goals.models import (
     validate_completed_checkpoint,
     validate_goal_transition,
 )
-from framework.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
-from framework.goals.service_support import (
+from agentflow_core.goals.outbound_actions import reject_reserved_goal_autonomy_metadata
+from agentflow_core.goals.service_support import (
     GoalCheckpointMutation as _GoalCheckpointMutation,
     GoalContinuationMutation as _GoalContinuationMutation,
     GoalContinuationRequestMutation as _GoalContinuationRequestMutation,
@@ -49,14 +49,14 @@ from framework.goals.service_support import (
     reject_attention_reminder_metadata,
     validate_continuation_actor,
 )
-from framework.goals.store import (
+from agentflow_core.goals.store import (
     GOAL_STATE_DIGEST_METADATA_KEY,
     GoalStore,
 )
-from framework.goals.transition_events import GoalTransitionState, render_goal_transition
-from framework.goals.wake_types import WakeReason, continuation_wake_event_type
-from framework.models.system_events import SystemEventKind
-from framework.utils.datetime_utils import as_utc_aware
+from agentflow_core.goals.transition_events import GoalTransitionState, render_goal_transition
+from agentflow_core.goals.wake_types import WakeReason, continuation_wake_event_type
+from agentflow_core.models.system_events import SystemEventKind
+from agentflow_core.utils.datetime_utils import as_utc_aware
 
 _CONTINUATION_ID_PREFIX = "gcont"
 

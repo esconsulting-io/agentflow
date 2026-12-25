@@ -22,9 +22,9 @@ from sqlalchemy import (
     union_all,
 )
 
-from framework.database.connection import get_database
-from framework.database.conversation_spend import conversation_spend_select
-from framework.database.migration_models import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_spend import conversation_spend_select
+from agentflow_core.database.migration_models import (
     ConversationPart,
     ConversationRun,
     EvaluationCandidateAttempt,
@@ -32,9 +32,9 @@ from framework.database.migration_models import (
     EvaluationQuestion,
     EvaluationRun,
 )
-from framework.evals.candidate_verdicts import latest_slot_attempts, scoring_verdict
-from framework.evals.execution_metrics import execution_metrics_select
-from framework.evals.run_models import (
+from agentflow_core.evals.candidate_verdicts import latest_slot_attempts, scoring_verdict
+from agentflow_core.evals.execution_metrics import execution_metrics_select
+from agentflow_core.evals.run_models import (
     EvaluationAttemptMetrics,
     EvaluationAttemptTokens,
     EvaluationCandidateReport,
@@ -48,9 +48,9 @@ from framework.evals.run_models import (
     EvaluationRunReport,
     EvaluationVerdict,
 )
-from framework.evals.run_status import stored_run_status
-from framework.llm.reasoning import ReasoningConfig
-from framework.utils.db_session import session_scope
+from agentflow_core.evals.run_status import stored_run_status
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

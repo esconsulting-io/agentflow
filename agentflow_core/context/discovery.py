@@ -14,8 +14,8 @@ from pathlib import Path
 import pkgutil
 import sys
 
-from framework.content_paths import content_sources
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.content_paths import content_sources
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 
@@ -99,7 +99,7 @@ def _loaded_module_for_path(path: Path) -> str | None:
 def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
-    _scan_package("framework.mention_resolvers", result)
+    _scan_package("agentflow_core.mention_resolvers", result)
     for source in content_sources("entity_resolvers", framework_root=None):
         if source.root is not None:
             _scan_path(source.root, result)

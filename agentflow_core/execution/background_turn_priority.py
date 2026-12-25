@@ -7,9 +7,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from framework.database.connection import get_database
-from framework.database.conversation_read_store import ConversationReadStore
-from framework.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_read_store import ConversationReadStore
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
 
 
 @dataclass(frozen=True)

@@ -6,8 +6,8 @@ from typing import TypedDict
 
 from fastapi.encoders import jsonable_encoder
 
-from framework.plugins.contracts import ScopePath, ScopeRef
-from framework.utils.json_types import JsonObject
+from agentflow_core.plugins.contracts import ScopePath, ScopeRef
+from agentflow_core.utils.json_types import JsonObject
 
 
 class ScopeRefPayload(TypedDict):

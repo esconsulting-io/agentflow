@@ -11,18 +11,18 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import sqlalchemy as sa
 
-from framework.conversations import history_rebuilder
-from framework.database.connection import get_database
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.connection import get_database
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
-from framework.request_capture import (
+from agentflow_core.request_capture import (
     CaptureReason,
     _reconstructed_hash,
     _replay_form_hash,

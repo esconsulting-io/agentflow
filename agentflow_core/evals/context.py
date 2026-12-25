@@ -7,15 +7,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterator, Literal
 
-from framework.database.proposed_assignments import proposed_setup_scope
-from framework.evals import dispatcher
-from framework.evals.environments import (
+from agentflow_core.database.proposed_assignments import proposed_setup_scope
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.environments import (
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
 )
-from framework.exceptions import ToolError
-from framework.models.proposed_setup import ProposedSetup
-from framework.utils.json_types import JsonObject
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.proposed_setup import ProposedSetup
+from agentflow_core.utils.json_types import JsonObject
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

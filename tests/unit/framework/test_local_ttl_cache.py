@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.utils import local_ttl_cache as local_ttl_cache_module
-from framework.utils.local_ttl_cache import MISSING, TtlLruCache
+from agentflow_core.utils import local_ttl_cache as local_ttl_cache_module
+from agentflow_core.utils.local_ttl_cache import MISSING, TtlLruCache
 
 
 @pytest.fixture()

@@ -23,8 +23,8 @@ from typing import Generic, TypeVar
 
 import sqlalchemy as sa
 
-from framework.database.connection import _tenant_database_registry, get_async_session, tenant_context
-from framework.storage.s3_service import get_tenant_s3_bucket_name
+from agentflow_core.database.connection import _tenant_database_registry, get_async_session, tenant_context
+from agentflow_core.storage.s3_service import get_tenant_s3_bucket_name
 from tests.fixtures.session_database import _drop_database, prepared_template
 
 SeedT = TypeVar("SeedT")

@@ -8,17 +8,17 @@ from uuid import uuid4
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.approval_config import ApprovalConfig
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import EventType
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import EventType
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.mock_services import MockLLMService
@@ -42,7 +42,7 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
             ),
         )
 
-    monkeypatch.setattr("framework.agents.agent_run.resolve_tenant_model", resolve_model)
+    monkeypatch.setattr("agentflow_core.agents.agent_run.resolve_tenant_model", resolve_model)
     tool_name = "restricted_lookup"
     tool_call = SimpleNamespace(
         id=str(uuid4()),

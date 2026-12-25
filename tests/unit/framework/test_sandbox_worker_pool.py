@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.tools.sandbox.worker_pool import SandboxWorkerPool
+from agentflow_core.tools.sandbox.worker_pool import SandboxWorkerPool
 
 
 def test_shutdown_stops_background_eviction_thread() -> None:

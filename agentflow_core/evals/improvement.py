@@ -13,10 +13,10 @@ from pydantic import JsonValue
 from sqlalchemy import CTE, Select, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_current_tenant, tenant_session_scope
-from framework.database.conversation_spend import conversation_spend_select
-from framework.database.migration_models import (
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_current_tenant, tenant_session_scope
+from agentflow_core.database.conversation_spend import conversation_spend_select
+from agentflow_core.database.migration_models import (
     ConversationUntrustedContent,
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
@@ -25,13 +25,13 @@ from framework.database.migration_models import (
     EvaluationRequestReceipt,
     EvaluationRun,
 )
-from framework.evals.run_requests import EvaluationRunCreateRequest
-from framework.exceptions import ToolError
-from framework.identity.authorization import principal_can_author_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
-from framework.models.approval_models import RequiredApproval
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.evals.run_requests import EvaluationRunCreateRequest
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.authorization import principal_can_author_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.reasoning import ReasoningConfig, reasoning_in_use
+from agentflow_core.models.approval_models import RequiredApproval
+from agentflow_core.utils.startup_slot import StartupSlot
 
 QueryValue = str | int | bool | list[str]
 LaunchAdmission = Literal["auto", "asked"]

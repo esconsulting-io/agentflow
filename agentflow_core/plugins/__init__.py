@@ -5,7 +5,7 @@ extension root that ``python -m framework.extensions.check_imports`` accepts. Ho
 from ``framework.plugins.registry``.
 """
 
-from framework.plugins.contracts import (
+from agentflow_core.plugins.contracts import (
     AdminAuthProvider,
     AuthPrincipal,
     AuthProvider,
@@ -31,7 +31,7 @@ from framework.plugins.contracts import (
     TransactionalScopeWriteValidator,
     ValidatedScopePathResolver,
 )
-from framework.plugins.registry import (
+from agentflow_core.plugins.registry import (
     DEFAULT_PROVIDER_ID,
     DuplicatePluginProviderError,
     InvalidPluginProviderError,
@@ -43,7 +43,7 @@ from framework.plugins.registry import (
     register_scope_resolver,
     register_tenant_mapping_provider,
 )
-from framework.plugins.scope_levels import ScopeLevel
+from agentflow_core.plugins.scope_levels import ScopeLevel
 
 __all__ = [
     "DEFAULT_PROVIDER_ID",

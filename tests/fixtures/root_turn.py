@@ -9,11 +9,11 @@ from types import SimpleNamespace
 from typing import Any
 import uuid
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant
-from framework.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.job_control.root_turn_authority import RootTurnAuthority, RootTurnLease
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
 
 
 @contextlib.asynccontextmanager
@@ -94,7 +94,7 @@ def patch_root_turn_ownership(monkeypatch: Any, exec_mod: Any, *, direct_mod: An
             resolved[result.conversation.id] = result.conversation
             return result
 
-        from app import sub_agent_start_service
+        from agentflow_core.app import sub_agent_start_service
 
         monkeypatch.setattr(sub_agent_start_service, "hold_root_turn", owned_root_turn)
         monkeypatch.setattr(sub_agent_start_service, "bind_root_turn", unbound_root_turn)

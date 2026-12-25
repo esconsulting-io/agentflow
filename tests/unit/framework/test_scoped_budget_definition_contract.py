@@ -2,9 +2,9 @@
 
 import pytest
 
-from framework.budget import contributions as budget_context
-from framework.budget.contributed_context import validate_scoped_budget_definition
-from framework.extensions.contributions import ExtensionContributionError
+from agentflow_core.budget import contributions as budget_context
+from agentflow_core.budget.contributed_context import validate_scoped_budget_definition
+from agentflow_core.extensions.contributions import ExtensionContributionError
 
 
 def test_scoped_budget_validation_requires_owner_and_preserves_snapshot():

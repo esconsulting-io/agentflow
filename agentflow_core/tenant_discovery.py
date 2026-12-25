@@ -9,23 +9,23 @@ from typing import Any
 
 import psycopg
 
-from framework.database import tenant_names, tenant_registration
-from framework.database.tenant_catalog import (
+from agentflow_core.database import tenant_names, tenant_registration
+from agentflow_core.database.tenant_catalog import (
     CATALOG_QUERY,
     read_catalog,
 )
-from framework.database.tenant_names import (
+from agentflow_core.database.tenant_names import (
     dedupe_tenants,
     excluded_tenant_database_names,
     parse_tenant_list,
     reject_control_database_tenants,
 )
-from framework.database_endpoint import (
+from agentflow_core.database_endpoint import (
     DatabaseEndpoint,
     validate_tenant_name as normalize_tenant_name,
 )
-from framework.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.extensions.tenant_discovery import TENANT_DISCOVERY_PROVIDER_ENV, discover_extension_tenants
+from agentflow_core.observability.enhanced_logger import get_logger
 
 TENANT_LIST_ENV_VARS = ("TENANT_NAMES", "TENANT_DATABASES")
 DEFAULT_ADMIN_DATABASE = "postgres"

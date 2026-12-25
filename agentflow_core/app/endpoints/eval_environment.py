@@ -1,13 +1,13 @@
 """Validate evaluation environment selection for internal requests and goal seeds."""
 
-from app.api_errors import ApiError
-from app.endpoints.principal_guards import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from framework.error_codes import ErrorCode
-from framework.evals.environment_registry import eval_environment_registry
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 def validate_eval_environment_header(eval_environment: str | None) -> str | None:

@@ -41,11 +41,17 @@ RULES = [
         detector=Script(run_snapshot),
         mode="block",
         waivers="none",
-        scope=Scope(include=("framework/extensions/**", "app/extension_api.py", "app/extension_artifacts.py")),
+        scope=Scope(
+            include=(
+                "agentflow_core/extensions/**",
+                "agentflow_core/app/extension_api.py",
+                "agentflow_core/app/extension_artifacts.py",
+            )
+        ),
         fix=(
             f"{api.SNAPSHOT_FIX[0].upper()}{api.SNAPSHOT_FIX[1:]} A breaking change (removed name, changed kind, "
             "removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in "
-            "framework/extensions/contracts.py and a consumer migration in docs/extending.md."
+            "agentflow_core/extensions/contracts.py and a consumer migration in docs/extending.md."
         ),
         example=SNAPSHOT,
         rationale=(
@@ -73,9 +79,15 @@ RULES = [
         detector=Script(run_private_reexports),
         mode="block",
         waivers="none",
-        scope=Scope(include=("framework/extensions/**", "app/extension_api.py", "app/extension_artifacts.py")),
+        scope=Scope(
+            include=(
+                "agentflow_core/extensions/**",
+                "agentflow_core/app/extension_api.py",
+                "agentflow_core/app/extension_artifacts.py",
+            )
+        ),
         fix=api.PRIVATE_REEXPORT_FIX,
-        example="framework/extensions/__init__.py",
+        example="agentflow_core/extensions/__init__.py",
         rationale=(
             "Whatever a public root exports is a contract. A name defined in a `_`-prefixed module looks free to "
             "change, so a later rename there silently breaks installed extensions."

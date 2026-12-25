@@ -8,20 +8,20 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.endpoints import conversations, runs
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from app.endpoints.detached_stream import _DetachedSseRelay
-from app.endpoints.sse_event_shapes import stream_run_started_event
-from config import settings
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationGrantData
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.execution.detached_run_state import subscriber_count
-from framework.execution.trace_phases import TracePhase
-from framework.models.executable import Event, ExecutionContext
-from framework.streaming.run_event_journal import RunEventJournal
-from framework.utils.redis_pool import close_shared_redis, get_shared_redis
+from agentflow_core.app.endpoints import conversations, runs
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.app.endpoints.detached_stream import _DetachedSseRelay
+from agentflow_core.app.endpoints.sse_event_shapes import stream_run_started_event
+from agentflow_core.config import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.execution.detached_run_state import subscriber_count
+from agentflow_core.execution.trace_phases import TracePhase
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.streaming.run_event_journal import RunEventJournal
+from agentflow_core.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -106,7 +106,7 @@ async def test_http_reconnect_tails_live_frames_and_reports_trimmed_history(proc
                 [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
                 for response in responses
             ]
-            from framework.streaming.run_contract import RunStreamEvent
+            from agentflow_core.streaming.run_contract import RunStreamEvent
 
             for frame in frames[0]:
                 assert RunStreamEvent.model_validate(frame).model_dump(mode="json", exclude_unset=True) == frame

@@ -4,26 +4,26 @@ from __future__ import annotations
 
 from fastapi import status
 
-from app.api_errors import ApiError
-from app.endpoints.shared import get_agent_registry
-from framework.database.connection import require_resolved_tenant_name
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.errors import McpClientError, McpReauthRequiredError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService
-from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
-from framework.mcp_contract import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import get_agent_registry
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.credentials import McpCredentialRecord, headers_for_credential
+from agentflow_core.mcp.errors import McpClientError, McpReauthRequiredError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from agentflow_core.mcp_contract import (
     CredentialScope,
     McpServerRecord,
     credential_scope_for_auth_type,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_prompt_block_cache
-from framework.security.redaction import exception_log_data, redact_text
-from framework.tools.registry import tool_registry
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_prompt_block_cache
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.tools.registry import tool_registry
 
 logger = get_logger()
 

@@ -8,14 +8,14 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import create_job
-from framework.batch.system_kb_reindex_job import (
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.batch.system_kb_reindex_job import (
     SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY,
     SYSTEM_KB_REINDEX_OPERATION,
     enqueue_system_kb_reindex,
 )
-from framework.database.connection import get_database
-from framework.job_admission import JobMetadata
+from agentflow_core.database.connection import get_database
+from agentflow_core.job_admission import JobMetadata
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

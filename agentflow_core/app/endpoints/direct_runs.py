@@ -10,7 +10,9 @@ import uuid
 from fastapi import Depends, Header, HTTPException, Path, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.agent_start_service import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.agent_start_service import (
     _acquire_request_lock_and_slot,
     _conversation_creation_payload_from_request,
     _error_info,
@@ -20,19 +22,19 @@ from app.agent_start_service import (
     execute_prepared_run,
     resolve_or_create_conversation,
 )
-from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import authorize, user_or_machine_scope
-from app.endpoints.agent_lab_dispatch import require_agent_lab_dispatch
-from app.endpoints.chat_preparation import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.authorization import authorize, user_or_machine_scope
+from agentflow_core.app.endpoints.agent_lab_dispatch import require_agent_lab_dispatch
+from agentflow_core.app.endpoints.chat_preparation import (
     _resolve_automated_turn,
 )
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.execution import router
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.execution import router
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+from agentflow_core.app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
+from agentflow_core.app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
     SubAgentCallRequest,
     ToolCallRequest,
@@ -40,58 +42,56 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
 )
-from app.middleware.auth import get_current_principal, security
-from app.runtime_call_ids import ensure_runtime_call_id_available
-from app.sub_agent_start_service import adopt_direct_root, start_sub_agent
-from framework import conversation_part_store
-from framework.agents.sub_agent import SubAgent
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.app.runtime_call_ids import ensure_runtime_call_id_available
+from agentflow_core.app.sub_agent_start_service import adopt_direct_root, start_sub_agent
+from agentflow_core.catalog.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     require_active_agent_tools,
 )
-from framework.catalog.execution_guard import execution_guard
-from framework.chat_runs import agent_chat_runtime
-from framework.context.tool_context import get_knowledge_base_scope, get_user_id, set_knowledge_bases
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolExecutionError
-from framework.execution.recording import ExecutionService
-from framework.execution.request_lock import RequestLockUnavailable
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.scoped_runtime import (
+from agentflow_core.catalog.execution_guard import execution_guard
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.context.tool_context import get_knowledge_base_scope, get_user_id, set_knowledge_bases
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.request_lock import RequestLockUnavailable
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.scoped_runtime import (
     effective_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     FILLED_ARGUMENTS_KEY,
     HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_part_id,
     terminal_outcome_from_metadata,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.installation.tool_runtime_policy import require_tool_runtime_enabled
-from framework.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
-from framework.models.executable import Event, EventType
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
-from framework.security.redaction import exception_log_data
-from framework.settings.run_preferences import load_run_memory_capabilities
-from framework.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
-from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
-from framework.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
-from framework.tool_auth import require_tool_runtime_policy
-from framework.tools.argument_locks import framework_filled_arguments
-from framework.tools.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.serialization import safe_json_serialize
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.installation.tool_runtime_policy import require_tool_runtime_enabled
+from agentflow_core.memory_policy import MEMORY_TOOL_NAMES, MemoryPolicy
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings.run_preferences import load_run_memory_capabilities
+from agentflow_core.stored_tool_results import sub_agent_result_for_parent, tool_result_to_storage
+from agentflow_core.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
+from agentflow_core.streaming.run_contract import RUN_SSE_MEDIA, DirectRunReceipt
+from agentflow_core.tool_auth import require_tool_runtime_policy
+from agentflow_core.tools.argument_locks import framework_filled_arguments
+from agentflow_core.tools.foreground_approvals import foreground_tool_approval_events, foreground_tool_approval_scope
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.serialization import safe_json_serialize
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:

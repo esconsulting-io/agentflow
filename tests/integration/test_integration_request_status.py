@@ -7,17 +7,17 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.integration_action_completion import router as completion_router
-from app.endpoints.integration_actions import router
-from app.middleware.auth import get_current_user
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.base import ConversationGrantData
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
-from framework.integrations.action_requests import parse_action_request_id
-from framework.mcp.service import McpService
-from framework.models.agent_models import AgentConfig
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.integration_action_completion import router as completion_router
+from agentflow_core.app.endpoints.integration_actions import router
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.integrations.action_completion import complete_integration_action, integration_follow_up_call_id
+from agentflow_core.integrations.action_requests import parse_action_request_id
+from agentflow_core.mcp.service import McpService
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_integration_action_completion import card as card
 
@@ -165,7 +165,7 @@ async def test_request_reload_projects_queued_continuation_then_terminal_state(c
 
 
 async def test_request_reload_reports_first_discovery_as_connecting_and_bounds_json_batch(card, monkeypatch):
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.utils.encryption import get_encryption_service
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
     get_encryption_service.cache_clear()
@@ -230,7 +230,7 @@ async def test_bulk_status_scans_pending_outbox_once_and_ignores_parked_intents(
         if statement.startswith("WITH integration_request_source"):
             captured.append((statement, params))
 
-    from framework.integrations.request_status import load_integration_request_snapshots
+    from agentflow_core.integrations.request_status import load_integration_request_snapshots
 
     sa.event.listen(card.db.engine.sync_engine, "before_cursor_execute", capture)
     try:

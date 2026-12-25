@@ -6,8 +6,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from framework.extensions import AgentFlowAPI
-from framework.extensions.api.agents import AgentFactory
+from agentflow_core.extensions import AgentFlowAPI
+from agentflow_core.extensions.api.agents import AgentFactory
 from scripts import check_extension_api as api
 
 
@@ -58,7 +58,8 @@ def test_removals_and_tightening_are_breaking() -> None:
 def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> None:
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "guide.md").write_text(
-        "text\n\n```python\nfrom framework.extensions.api.tools import tool\nfrom config.settings import X\n```\n"
+        "text\n\n```python\nfrom agentflow_core.extensions.api.tools import tool\nfrom "
+        "agentflow_core.config.settings import X\n```\n"
         "```python\n... not python ...\n```\n",
         encoding="utf-8",
     )
@@ -71,7 +72,7 @@ def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> Non
     )
 
     assert sorted(api.private_imports(tmp_path)) == [
-        ("docs/guide.md", 5, "config.settings"),
+        ("docs/guide.md", 5, "agentflow_core.config.settings"),
         ("examples/demo/demo/agent.py", 3, "agentflow_core.plugins"),
     ]
 
@@ -79,20 +80,20 @@ def test_examples_and_doc_blocks_must_import_public_roots(tmp_path: Path) -> Non
 def test_public_roots_may_not_import_private_modules_or_names() -> None:
     source = (
         "from __future__ import annotations\n"
-        "from app.endpoints.artifact_response import ArtifactResponse\n"
-        "from app.endpoints._artifact_response import artifact_to_response\n"
-        "from app.endpoints import _podcast_voice_catalog, artifacts\n"
+        "from agentflow_core.app.endpoints.artifact_response import ArtifactResponse\n"
+        "from agentflow_core.app.endpoints._artifact_response import artifact_to_response\n"
+        "from agentflow_core.app.endpoints import _podcast_voice_catalog, artifacts\n"
         "from ._internal import helper\n"
         "from ..core import _hidden\n"
-        "import framework._private.thing\n"
+        "import agentflow_core._private.thing\n"
     )
 
-    assert api.imported_private_modules(source, "framework.extensions.api") == [
-        (3, "app.endpoints._artifact_response"),
-        (4, "app.endpoints._podcast_voice_catalog"),
-        (5, "framework.extensions.api._internal"),
-        (6, "framework.extensions.core._hidden"),
-        (7, "framework._private.thing"),
+    assert api.imported_private_modules(source, "agentflow_core.extensions.api") == [
+        (3, "agentflow_core.app.endpoints._artifact_response"),
+        (4, "agentflow_core.app.endpoints._podcast_voice_catalog"),
+        (5, "agentflow_core.extensions.api._internal"),
+        (6, "agentflow_core.extensions.core._hidden"),
+        (7, "agentflow_core._private.thing"),
     ]
 
 

@@ -14,15 +14,19 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job, get_status
-from framework.batch.kb_purge import process_kb_purge_job
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import KnowledgeBaseDeletion, KnowledgeBaseModel, KnowledgeBaseStorageWrite
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
-from framework.knowledge_bases.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity
-from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import BatchJobDeletionConflict, delete_job, get_status
+from agentflow_core.batch.kb_purge import process_kb_purge_job
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import (
+    KnowledgeBaseDeletion,
+    KnowledgeBaseModel,
+    KnowledgeBaseStorageWrite,
+)
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
+from agentflow_core.knowledge_bases.kb_lifecycle import _delete_kb_database_state, delete_kb_resources_by_identity
+from agentflow_core.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -30,11 +34,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 @pytest.fixture
 def physical_store(monkeypatch):
     store = SimpleNamespace(purge_kb_files=AsyncMock())
-    monkeypatch.setattr("framework.storage.s3_service.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.batch.kb_purge.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.batch.kb_object_purge.get_s3_service", lambda _tenant: store)
-    monkeypatch.setattr("framework.batch.kb_purge.cleanup_kb_data", AsyncMock())
-    monkeypatch.setattr("framework.batch.kb_purge.cleanup_legacy_kb_source_paths", lambda **_kwargs: True)
+    monkeypatch.setattr("agentflow_core.storage.s3_service.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("agentflow_core.batch.kb_purge.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("agentflow_core.batch.kb_object_purge.get_s3_service", lambda _tenant: store)
+    monkeypatch.setattr("agentflow_core.batch.kb_purge.cleanup_kb_data", AsyncMock())
+    monkeypatch.setattr("agentflow_core.batch.kb_purge.cleanup_legacy_kb_source_paths", lambda **_kwargs: True)
     return store
 
 
@@ -108,7 +112,7 @@ async def test_logical_delete_waits_for_write_then_purges_without_holding_a_conn
 async def test_logical_delete_rolls_back_receipt_and_job_when_access_cleanup_fails(source_kb, monkeypatch):
     kb, _ = source_kb
     monkeypatch.setattr(
-        "framework.knowledge_bases.kb_lifecycle.sync_agent_tool_requirements",
+        "agentflow_core.knowledge_bases.kb_lifecycle.sync_agent_tool_requirements",
         AsyncMock(side_effect=RuntimeError("capability write failed")),
     )
     with pytest.raises(RuntimeError, match="capability write failed"):
@@ -207,7 +211,7 @@ async def test_cancelled_sdk_upload_settles_only_after_its_thread_cannot_write(
 ):
     import threading
 
-    from framework.storage.s3_service import S3Service
+    from agentflow_core.storage.s3_service import S3Service
 
     kb, _ = source_kb
     entered, release = threading.Event(), threading.Event()
@@ -248,9 +252,9 @@ async def test_deletion_status_is_tenant_bound_and_exposes_only_requester_or_sig
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints.knowledge_bases import router
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints.knowledge_bases import router
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
     kb, _ = source_kb

@@ -6,8 +6,8 @@ from collections.abc import Generator
 import contextlib
 from typing import Any
 
-from framework.observability._noop import NOOP_SPAN
-from framework.observability.backend import Span, Tracer, observability_backend
+from agentflow_core.observability._noop import NOOP_SPAN
+from agentflow_core.observability.backend import Span, Tracer, observability_backend
 
 
 def _tracer() -> Tracer | None:

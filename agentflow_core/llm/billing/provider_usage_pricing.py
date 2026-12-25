@@ -7,9 +7,9 @@ from decimal import Decimal
 import re
 from typing import Any
 
-from framework.llm._prompt_cache import _cache_write_quantities_for_pricing
-from framework.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
-from framework.llm.billing.errors import (
+from agentflow_core.llm._prompt_cache import _cache_write_quantities_for_pricing
+from agentflow_core.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
+from agentflow_core.llm.billing.errors import (
     LLMUsageAccountingError,
     ModelPricingMissingError,
     ProviderBillableUsageMissingError,
@@ -17,9 +17,9 @@ from framework.llm.billing.errors import (
     ProviderCostReceiptMissingError,
     ProviderServiceTierMissingError,
 )
-from framework.llm.billing.pricing import CostBreakdown, apply_provider_reported_total_cost
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.pricing import CostBreakdown, apply_provider_reported_total_cost
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateCardModelResolutionError,
@@ -27,7 +27,7 @@ from framework.llm.billing.provider_rate_cards import (
     canonical_provider_rate_card_model_id,
     price_provider_rate_card,
 )
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.provider_receipts import (
     InvalidProviderCostReceiptError,
     ProviderCostReceipt,
     pricing_basis_for_usage,
@@ -36,14 +36,14 @@ from framework.llm.billing.provider_receipts import (
     requires_exact_provider_cost_receipt,
     with_openrouter_receipt,
 )
-from framework.llm.billing.usage_recording import CostAmount, _decimal_cost
-from framework.llm.model_registry import get_canonical_model_id
-from framework.llm.usage_helpers import TokenUsage, usage_field
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
-from framework.usage_contracts.cache_rates import CacheBucket, conservative_cache_rate
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.llm.billing.usage_recording import CostAmount, _decimal_cost
+from agentflow_core.llm.model_registry import get_canonical_model_id
+from agentflow_core.llm.usage_helpers import TokenUsage, usage_field
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.provider_ids import BEDROCK_PROVIDER_ID
+from agentflow_core.usage_contracts.cache_rates import CacheBucket, conservative_cache_rate
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 logger = get_logger()
 

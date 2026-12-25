@@ -4,9 +4,9 @@ Image Processing Utilities
 Provides utilities for image processing, encoding, and analysis for vision models.
 """
 
-from framework.document_parsing.image_reader import ImageMetadata
-from framework.document_parsing.native_parser import run_native_parser
-from framework.image_formats import IMAGE_PROCESSING_TIMEOUT_SECONDS, MAX_IMAGE_SIZE
+from agentflow_core.document_parsing.image_reader import ImageMetadata
+from agentflow_core.document_parsing.native_parser import run_native_parser
+from agentflow_core.image_formats import IMAGE_PROCESSING_TIMEOUT_SECONDS, MAX_IMAGE_SIZE
 
 
 async def inspect_image_file_async(file_path: str, *, max_file_size: int = MAX_IMAGE_SIZE) -> ImageMetadata:

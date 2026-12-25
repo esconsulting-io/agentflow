@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from framework.artifacts.defaults import get_artifact_defaults
-from framework.artifacts.markers import artifact_marker_ids
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.artifacts.writer import _validate_custom_content
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.artifacts.defaults import get_artifact_defaults
+from agentflow_core.artifacts.markers import artifact_marker_ids
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.artifacts.writer import _validate_custom_content
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
 
 
 async def test_layout_children_are_artifacts_but_owning_document_children_and_code_are_not(persisted):

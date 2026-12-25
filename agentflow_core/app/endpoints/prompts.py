@@ -19,31 +19,40 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, authorize
-from app.endpoints.agent_assignment_routes import (
+from agentflow_core.agents._turn_tools_mixin import TurnTools
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.catalog import (
+    AgentCatalogEntry,
+    agent_catalog_entry,
+)
+from agentflow_core.agents.new_agent_template import new_agent_prompt_catalog
+from agentflow_core.agents.prompt_composition import load_prompt_configs
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import (
     AgentIdPath,
     load_configurable_agent_config,
     load_visible_agent_config,
     require_agent_configuration_access,
 )
-from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.chat_preparation import (
+from agentflow_core.app.endpoints.attachment_access import gather_authorized_attachment_contents
+from agentflow_core.app.endpoints.chat_preparation import (
     auto_recall_warnings,
     context_loading_warning_block,
 )
-from app.endpoints.knowledge_base_scope import (
+from agentflow_core.app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
 )
-from app.endpoints.knowledge_bases.authorization import visible_knowledge_base_ids
-from app.endpoints.prompt_block_scope import (
+from agentflow_core.app.endpoints.knowledge_bases.authorization import visible_knowledge_base_ids
+from agentflow_core.app.endpoints.prompt_block_scope import (
     bind_prompt_block_scope,
     prompt_block_scope_invalid,
     prompt_block_scope_unavailable,
 )
-from app.endpoints.request_context import set_resolved_request_tool_context
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.request_context import set_resolved_request_tool_context
+from agentflow_core.app.endpoints.shared import (
     AgentPromptBlocksResponse,
     AgentPromptBlocksUpdateRequest,
     AgentPromptPreviewDefinition,
@@ -60,23 +69,14 @@ from app.endpoints.shared import (
     logger,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth import get_current_user, security
-from framework.agents._turn_tools_mixin import TurnTools
-from framework.agents.agent import Agent
-from framework.agents.catalog import (
-    AgentCatalogEntry,
-    agent_catalog_entry,
-)
-from framework.agents.new_agent_template import new_agent_prompt_catalog
-from framework.agents.prompt_composition import load_prompt_configs
-from framework.agents.sub_agent import SubAgent
-from framework.artifacts import list_artifacts
-from framework.catalog.agent_catalog_service import agent_metadata_read_session
-from framework.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.context.attached_document import attached_document
-from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
-from framework.context.system_context import PromptPart
-from framework.context.tool_context import (
+from agentflow_core.app.middleware.auth import get_current_user, security
+from agentflow_core.artifacts import list_artifacts
+from agentflow_core.catalog.agent_catalog_service import agent_metadata_read_session
+from agentflow_core.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context.entity_resolvers import ContextRefResolution, resolve_entities
+from agentflow_core.context.system_context import PromptPart
+from agentflow_core.context.tool_context import (
     set_artifacts,
     set_conversation_id,
     set_knowledge_bases,
@@ -86,86 +86,95 @@ from framework.context.tool_context import (
     set_skills,
     set_tools,
 )
-from framework.context_aggregation import build_llm_input_with_context_tags
-from framework.conversations.conversation_records import format_conversation_recall_best_effort
-from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
-from framework.database.connection import get_database
-from framework.database.prompt_block_ownership import PromptBlockOwnershipError
-from framework.database.prompt_store import PromptStore
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.execution.request_preparation import _extract_personalization, build_request_context, fetch_user_profile
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.scoped_runtime import (
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.conversations.conversation_records import format_conversation_recall_best_effort
+from agentflow_core.database.base import (
+    ConversationRecallMatch,
+    PromptBlockData,
+    PromptBlockDefinition,
+    PromptConfigData,
+)
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.prompt_block_ownership import PromptBlockOwnershipError
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.request_preparation import (
+    _extract_personalization,
+    build_request_context,
+    fetch_user_profile,
+)
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.scoped_runtime import (
     effective_memory_policy,
     merge_runtime_effective_settings,
     runtime_resource_is_enabled,
 )
-from framework.extensions import RequestUserProfile
-from framework.file_inputs.attachment_images import resolve_attachment_images
-from framework.file_inputs.user_content import build_user_content
-from framework.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.catalog import list_knowledge_bases
-from framework.knowledge.runtime_scope import runtime_principal_can_read_owner
-from framework.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
-from framework.llm.providers.chat import InputTokenCounter
-from framework.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
-from framework.llm.providers.selection import chat_adapter_for_model
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model, resolve_vision_model
-from framework.llm.usage_helpers import count_local_tokens
-from framework.memory.auto_recall import (
+from agentflow_core.extensions import RequestUserProfile
+from agentflow_core.file_inputs.attachment_images import resolve_attachment_images
+from agentflow_core.file_inputs.user_content import build_user_content
+from agentflow_core.identity.authorization import principal_can_see_tool, principal_is_tenant_admin
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.catalog import list_knowledge_bases
+from agentflow_core.knowledge.runtime_scope import runtime_principal_can_read_owner
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded, get_llm_service
+from agentflow_core.llm.providers.chat import InputTokenCounter
+from agentflow_core.llm.providers.errors import ProviderRequestNotSent, ProviderTransportError
+from agentflow_core.llm.providers.selection import chat_adapter_for_model
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model, resolve_vision_model
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import MemoryRecallMatch
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.prompts.agent_targets import validate_agent_execution_role
-from framework.prompts.block_registry import prompt_block_registry, wrap_prompt_block
-from framework.prompts.block_selection import registered_prompt_block_overrides
-from framework.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.context_snapshots import build_context_snapshot_map
-from framework.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
-from framework.prompts.errors import PromptBlockEmpty
-from framework.prompts.prompt_config_service import (
+from agentflow_core.memory.recall import MemoryRecallMatch
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.prompts.agent_targets import validate_agent_execution_role
+from agentflow_core.prompts.block_registry import prompt_block_registry, wrap_prompt_block
+from agentflow_core.prompts.block_selection import registered_prompt_block_overrides
+from agentflow_core.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.context_snapshots import build_context_snapshot_map
+from agentflow_core.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.prompts.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
     get_prompt_config_service,
 )
-from framework.prompts.resource_catalogs import (
+from agentflow_core.prompts.resource_catalogs import (
     render_artifact_catalog,
     render_knowledge_base_catalog,
     render_skill_catalog,
 )
-from framework.prompts.runtime_blocks import (
+from agentflow_core.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     merge_prompt_block_groups,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
-from framework.prompts.user_templates import (
+from agentflow_core.prompts.user_templates import (
     USER_PROMPT_TEMPLATE_INPUTS,
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.runtime_resources.composition import runtime_resource_catalog
-from framework.security.redaction import exception_log_data
-from framework.settings.run_preferences import load_user_settings
-from framework.settings.settings_service import get_settings_service
-from framework.skills import filter_skills_for_runtime, list_skills
-from framework.tools.assigned_catalog import resolve_assigned_tools
-from framework.tools.tool_service import ToolService
-from framework.utils.async_tasks import cancel_and_drain
-from framework.utils.inline_prompt_block import InlinePromptBlock
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.utils.prompt_validation import validate_prompt_block_ids
-from framework.vision.file_status import is_ready_vision_file
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings.run_preferences import load_user_settings
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.skills import filter_skills_for_runtime, list_skills
+from agentflow_core.tools.assigned_catalog import resolve_assigned_tools
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.vision.file_status import is_ready_vision_file
 
 router = APIRouter(tags=["prompt-blocks"])
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")

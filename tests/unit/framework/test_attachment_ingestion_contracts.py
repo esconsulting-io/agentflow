@@ -12,17 +12,17 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.attachment_policy import (
+from agentflow_core.attachment_policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     MAX_ATTACHMENT_CONTEXT_TOKENS,
 )
-from framework.attachments import (
+from agentflow_core.attachments import (
     extracted_text as extracted_text_module,
     ingestion as ingestion_module,
     slide_deck_queue,
 )
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.image_formats import MAX_IMAGE_SIZE
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.image_formats import MAX_IMAGE_SIZE
 
 
 @pytest.fixture(autouse=True)
@@ -153,8 +153,8 @@ async def test_ingest_file_persists_the_bounded_excerpt_used_by_hover_reads(monk
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -226,8 +226,8 @@ async def test_ingest_file_keeps_large_parsed_content_ready_for_bounded_prompt_u
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -299,8 +299,8 @@ async def test_ingest_file_marks_large_image_unavailable_but_keeps_original(monk
     monkeypatch.setattr(ingestion_module.os.path, "getsize", lambda _path: MAX_IMAGE_SIZE + 1)
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -364,8 +364,8 @@ async def test_ingest_file_keeps_parsed_content_ready_when_token_counting_fails(
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -421,8 +421,8 @@ async def test_ingest_file_marks_cancelled_processing_unavailable(monkeypatch, t
 
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(asyncio.CancelledError):
         await ingestion_module.ingest_file(
@@ -474,8 +474,8 @@ async def test_ingest_file_cancellation_rolls_back_before_metadata_is_durable(mo
         yield
 
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(asyncio.CancelledError):
         await ingestion_module.ingest_file(
@@ -579,8 +579,8 @@ async def test_ingest_file_marks_attachment_unavailable_when_final_metadata_upda
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(RuntimeError, match="metadata update unavailable"):
         await ingestion_module.ingest_file(
@@ -645,8 +645,8 @@ async def test_ingest_file_cancellation_during_final_update_marks_unavailable(mo
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(asyncio.CancelledError):
         await ingestion_module.ingest_file(
@@ -702,8 +702,8 @@ async def test_ingest_file_rolls_back_original_when_metadata_persistence_fails(m
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         await ingestion_module.ingest_file(
@@ -757,8 +757,8 @@ async def test_ingest_file_preserves_database_error_when_s3_rollback_fails(monke
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         await ingestion_module.ingest_file(
@@ -837,7 +837,7 @@ async def test_get_attachment_metadata_restores_outer_tenant_context(monkeypatch
     async def _fake_get_database():
         return _FakeDb()
 
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
 
     set_current_tenant("outer-tenant")
     try:
@@ -854,7 +854,7 @@ async def test_get_attachment_metadata_rejects_padded_file_id_before_database(mo
     async def _fake_get_database():
         raise AssertionError("database lookup should not run for padded file_id")
 
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
 
     with pytest.raises(ValueError, match="file_id cannot contain surrounding whitespace"):
         await ingestion_module.get_attachment_metadata(" file-1 ", tenant="tenant-a")
@@ -883,7 +883,7 @@ async def test_get_attachment_metadata_includes_content_type(monkeypatch):
     async def _fake_get_database():
         return _FakeDb()
 
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
 
     result = await ingestion_module.get_attachment_metadata("file-1", tenant="tenant-a")
 
@@ -1025,7 +1025,7 @@ async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
 
     monkeypatch.setattr(ingestion_module, "get_attachment_metadata", _fake_get_attachment_metadata)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3Service())
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
 
     with pytest.raises(RuntimeError, match="Failed to delete S3 object for attachment file-1"):
         await ingestion_module.delete_attachment("file-1")
@@ -1087,8 +1087,8 @@ async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
     async def _tenant_context(_tenant: str):
         yield
 
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.find_existing_attachment_by_hash(
         conversation_id="conv-1",
@@ -1173,8 +1173,8 @@ async def test_ingest_file_estimates_instead_of_tokenizing_an_unbounded_preview(
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -1240,8 +1240,8 @@ async def test_ingest_file_still_tokenizes_a_preview_within_the_guard(monkeypatc
     monkeypatch.setattr(extracted_text_module, "get_parser", lambda _path: _FakeParser())
     monkeypatch.setattr(ingestion_module, "count_attachment_tokens", _count_tokens)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_file(
         file_path=str(source_path),
@@ -1303,8 +1303,8 @@ async def test_ingest_bytes_stages_a_traversal_name_inside_its_temp_dir_and_keep
         yield
 
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _tenant_context)
 
     result = await ingestion_module.ingest_bytes(
         content_bytes=b"payload",

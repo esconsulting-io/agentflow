@@ -7,31 +7,31 @@ from typing import Annotated, Any
 
 from pydantic import Field, JsonValue
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts import is_llm_authored_artifact_type
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
-from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.content_edits import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts import is_llm_authored_artifact_type
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, ArtifactService
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+from agentflow_core.artifacts.content_edits import (
     ArtifactContentPatch,
     apply_artifact_content_patch,
     editable_artifact_content,
     edited_artifact_content,
 )
-from framework.artifacts.defaults import artifact_read_only_content_keys
-from framework.artifacts.generation_errors import artifact_content_error_message
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.progress import artifact_result_delta_payload
-from framework.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
-from framework.artifacts.writer import ArtifactContentPermissionError
-from framework.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
-from framework.database.base import ArtifactContentConflict
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.domain_errors import ToolDraftGenerationError
-from framework.exceptions import ToolError
-from framework.runtime_resources.artifacts import tool_artifact_spec
-from framework.tools.draft import ToolDraftValidationUnavailableError
+from agentflow_core.artifacts.defaults import artifact_read_only_content_keys
+from agentflow_core.artifacts.generation_errors import artifact_content_error_message
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
+from agentflow_core.artifacts.progress import artifact_result_delta_payload
+from agentflow_core.artifacts.specs import ArtifactContentValidationError, get_content_edit_action
+from agentflow_core.artifacts.writer import ArtifactContentPermissionError
+from agentflow_core.attachments import artifact_export  # noqa: F401  # Install draft file lookup and materialization.
+from agentflow_core.database.base import ArtifactContentConflict
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.domain_errors import ToolDraftGenerationError
+from agentflow_core.exceptions import ToolError
+from agentflow_core.runtime_resources.artifacts import tool_artifact_spec
+from agentflow_core.tools.draft import ToolDraftValidationUnavailableError
 
 
 @tool(

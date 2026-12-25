@@ -4,7 +4,7 @@ from collections.abc import Iterable
 import re
 from typing import Literal
 
-from framework.security.redaction import SENSITIVE_VALUE_PATTERNS
+from agentflow_core.security.redaction import SENSITIVE_VALUE_PATTERNS
 
 SkillReviewFlag = Literal["external_url", "credential", "hidden_unicode", "instruction_override", "side_effect_tool"]
 

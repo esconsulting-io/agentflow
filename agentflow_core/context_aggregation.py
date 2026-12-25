@@ -17,22 +17,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.document_rendering import (
+from agentflow_core.context.document_rendering import (
     DOCUMENT_HEAD_CHARS,
     DOCUMENT_TAIL_CHARS,
     MAX_DOCUMENT_CHARS,
     AttachedDocument,
     render_attached_document,
 )
-from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
-from framework.context.prompt_text import xml_attr
-from framework.context.system_context import (
+from agentflow_core.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from agentflow_core.context.prompt_text import xml_attr
+from agentflow_core.context.system_context import (
     data_provenance_disclosure,
     escape_context_body,
     named_context_block,
     wrap_turn_context,
 )
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

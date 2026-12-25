@@ -25,13 +25,13 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from framework.agents._models import ChatTurnResult, RuntimeContextInvariants
-from framework.models.call_overrides import LLMCallOverrides
+from agentflow_core.agents._models import ChatTurnResult, RuntimeContextInvariants
+from agentflow_core.models.call_overrides import LLMCallOverrides
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import RuntimeContext
-    from framework.llm.tenant_resolution import ResolvedTenantModel
-    from framework.models.executable import Event, ExecutionContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
+    from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+    from agentflow_core.models.executable import Event, ExecutionContext
 
 __all__ = [
     "ChatTurnResult",

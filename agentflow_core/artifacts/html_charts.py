@@ -7,7 +7,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from framework.artifacts.chart_specs import validate_structured_chart_spec
+from agentflow_core.artifacts.chart_specs import validate_structured_chart_spec
 
 # Versioned with browser renderers so corrected drawings replace older captures.
 HTML_CHART_RENDERER_VERSION = 5

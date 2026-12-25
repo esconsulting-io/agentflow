@@ -34,6 +34,6 @@ RULE = Rule(
         "ERROR means a request failed because of us or an operator must act. Log tolerated missing rows and bad model "
         'or client input at WARNING, and count recurring ones: `safe_increment("tool.parameter_validation_failed")`.'
     ),
-    example="framework/tools/tool.py (validate_parameters)",
+    example="agentflow_core/tools/tool.py (validate_parameters)",
     rationale="Model retries and tolerated missing rows at ERROR dilute error-rate alerting, so real outages hide.",
 )

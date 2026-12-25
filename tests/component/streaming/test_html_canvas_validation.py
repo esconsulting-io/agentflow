@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
-from framework.artifacts.writer import ArtifactWriter, _normalize_content_for_persistence
-from framework.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.html_safety import HTML_SANDBOX_CONTRACT
+from agentflow_core.artifacts.writer import ArtifactWriter, _normalize_content_for_persistence
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
 
 _SVG = (
     "<!DOCTYPE html><html><head><title>Locations</title></head><body>"
@@ -65,7 +65,7 @@ async def test_rejected_canvas_records_only_the_violation_and_emits_nothing(
     canvas_artifact_store, monkeypatch, chunk_size, content, reason
 ):
     warning = Mock()
-    monkeypatch.setattr("framework.streaming.artifact_middleware.logger.warning", warning)
+    monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.logger.warning", warning)
 
     output, middleware = await emit(content, chunk_size=chunk_size)
 

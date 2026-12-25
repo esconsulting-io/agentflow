@@ -8,7 +8,7 @@ import pytest
 @pytest.fixture(scope="module")
 def asgi_routes() -> set[str]:
     """Collect every registered route path once per module."""
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     return {route.path for route in app.routes if hasattr(route, "path")}
 

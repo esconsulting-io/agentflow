@@ -77,37 +77,43 @@ CONTRACTS = (
         rule="LAYER-1",
         description="Settings and the import bootstrap form a leaf that loads without the framework.",
         fix="Move the constant config needs into config/ (or a dependency-free leaf it re-exports), and resolve "
-        "framework objects where they are used instead of in config/.",
-        sources=("config",),
+        "framework objects where they are used instead of in agentflow_core/config/.",
+        sources=("agentflow_core.config",),
         exact_sources=("agentflow_core", "agentflow_core._legacy_names"),
         forbidden=(),
-        forbid_all_first_party_except=("config",),
+        forbid_all_first_party_except=(
+            "agentflow_core.config",
+            "agentflow_core._legacy_names",
+            "agentflow_core._exports",
+        ),
     ),
     ImportContract(
         name="foundation-leaves",
         rule="LAYER-1",
-        description="framework.logging, framework.security and framework.utils never import framework.database, "
+        description="agentflow_core.logging, agentflow_core.security and agentflow_core.utils "
+        "never import agentflow_core.database, "
         "directly, lazily or through a module that loads it at import time.",
         fix="Pass the value in (e.g. the tenant id) or read it from a ContextVar owned by the foundation package; "
         "the database layer sets it, the foundation reads it.",
-        sources=("framework.logging", "framework.security", "framework.utils"),
-        forbidden=("framework.database",),
+        sources=("agentflow_core.logging", "agentflow_core.security", "agentflow_core.utils"),
+        forbidden=("agentflow_core.database",),
         transitive=True,
     ),
     ImportContract(
         name="endpoints-no-sqlalchemy",
         rule="LAYER-2",
-        description="app/endpoints never imports SQLAlchemy or framework.database.migration_models; SQL and "
+        description="agentflow_core/app/endpoints never imports SQLAlchemy or "
+        "agentflow_core.database.migration_models; SQL and "
         "transactions live in stores and services.",
         fix="Move the query or transaction into the aggregate's store (or a service) and call it from the endpoint.",
-        sources=("app.endpoints",),
-        forbidden=("sqlalchemy", "framework.database.migration_models"),
+        sources=("agentflow_core.app.endpoints",),
+        forbidden=("sqlalchemy", "agentflow_core.database.migration_models"),
     ),
     ImportContract(
         name="observability-vendor-confinement",
         rule="OBS-3",
-        description="Only framework.observability imports the Datadog SDKs (ddtrace, datadog).",
-        fix="Call the vendor-neutral interface in framework.observability (tracing, metrics, llm_observability); "
+        description="Only agentflow_core.observability imports the Datadog SDKs (ddtrace, datadog).",
+        fix="Call the vendor-neutral interface in agentflow_core.observability (tracing, metrics, llm_observability); "
         "add the capability there if it is missing.",
         sources=(
             "agentflow_core",
@@ -120,7 +126,7 @@ CONTRACTS = (
             "main",
             "tools",
         ),
-        source_excludes=("framework.observability",),
+        source_excludes=("agentflow_core.observability",),
         forbidden=("ddtrace", "datadog"),
     ),
 )
@@ -241,7 +247,7 @@ def check_core_paths(modules: dict[str, Path]) -> bool:
     """Keep package layout knowledge in the one module that moves with Core."""
     valid = True
     for path in modules.values():
-        if path == _ROOT / "framework" / "core_paths.py":
+        if path == _ROOT / "agentflow_core" / "core_paths.py":
             continue
         source = path.read_text(encoding="utf-8")
         if ".parent" not in source:
@@ -253,7 +259,7 @@ def check_core_paths(modules: dict[str, Path]) -> bool:
                 node.attr == "parent" and isinstance(node.value, ast.Attribute) and node.value.attr == "parent"
             )
             if climbs and any(isinstance(part, ast.Name) and part.id == "__file__" for part in ast.walk(node)):
-                print(f"{path}:{node.lineno} Resolve Core folders through framework.core_paths")
+                print(f"{path}:{node.lineno} Resolve Core folders through agentflow_core.core_paths")
                 valid = False
     return valid
 

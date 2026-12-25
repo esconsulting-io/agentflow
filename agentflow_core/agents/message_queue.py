@@ -5,25 +5,25 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Literal, TypedDict
 
-from framework.agents.message_delivery import AgentMessageDelivery, _require_recipient
-from framework.batch.dispatch import process_async_job
-from framework.batch.job_store import create_job_in_session, parse_job_metadata
-from framework.batch.wake_throttle import (
+from agentflow_core.agents.message_delivery import AgentMessageDelivery, _require_recipient
+from agentflow_core.batch.dispatch import process_async_job
+from agentflow_core.batch.job_store import create_job_in_session, parse_job_metadata
+from agentflow_core.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
 )
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import tenant_write_scope
-from framework.database.response_write_fences import fence_generated_writer_in_session
-from framework.exceptions import ToolError
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.observability.usage_context import get_agent_name
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.response_write_fences import fence_generated_writer_in_session
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.usage_context import get_agent_name
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

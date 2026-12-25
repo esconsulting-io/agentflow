@@ -24,10 +24,11 @@ RULE = Rule(
     title='hand-built {"type": "error"} stream frame',
     mode="block",
     detector=Visitor(check),
-    scope=PRODUCTION.but(exclude=["framework/streaming/event_json.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/streaming/event_json.py"]),
     fix=(
-        "Build error frames with `create_error_event(...)` in framework/streaming/event_json.py so live, replayed and "
+        "Build error frames with `create_error_event(...)` in "
+        "agentflow_core/streaming/event_json.py so live, replayed and "
         "saved frames share one redacted, public shape."
     ),
-    example="framework/streaming/event_json.py:230",
+    example="agentflow_core/streaming/event_json.py:230",
 )

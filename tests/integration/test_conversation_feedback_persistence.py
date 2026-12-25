@@ -7,17 +7,17 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.conversations.timeline_service import is_visible_feedback_assistant_part
-from app.endpoints import conversations
-from framework.agents.response_write_fences import standalone_conversation_writer
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import Conversation, ConversationPart
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import RootTurnAuthorityLost
+from agentflow_core.agents.response_write_fences import standalone_conversation_writer
+from agentflow_core.app.conversations.timeline_service import is_visible_feedback_assistant_part
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import Conversation, ConversationPart
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import RootTurnAuthorityLost
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
@@ -116,8 +116,8 @@ async def test_feedback_save_reload_and_clear_do_not_grant_generated_write_autho
 async def test_feedback_visibility_reads_only_turn_metadata_and_preserves_timeline_representatives(historical_turns):
     from sqlalchemy import event
 
-    from app.conversations.timeline_service import TimelineBuilder
-    from framework.database.base import ConversationPartData
+    from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+    from agentflow_core.database.base import ConversationPartData
 
     db = await get_database()
     conversation = await ConversationService.create_conversation(

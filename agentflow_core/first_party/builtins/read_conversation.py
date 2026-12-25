@@ -22,20 +22,20 @@ from typing import Annotated, Any, NoReturn
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import ToolRuntimeContext
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.conversation_records import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.conversation_records import (
     MAX_CONTEXT_CHARS,
     RECALL_RECORDS_PREFACE,
     ConversationRecord,
     log_recall_failure,
     part_record,
 )
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
 
 _MIN_LIMIT = 1
 _MAX_LIMIT = 200

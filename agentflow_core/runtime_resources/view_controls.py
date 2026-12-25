@@ -3,17 +3,17 @@
 import hashlib
 from typing import Any
 
-from framework.artifacts import ArtifactViewDefinition
-from framework.artifacts.artifact_view_service import get_viewer
-from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.inspection import VisualControls
-from framework.artifacts.map_controls import MapControls
-from framework.artifacts.view_models import ViewRegistration, ViewTarget
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.runtime_resources.artifacts import tool_artifact_spec
+from agentflow_core.artifacts import ArtifactViewDefinition
+from agentflow_core.artifacts.artifact_view_service import get_viewer
+from agentflow_core.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.inspection import VisualControls
+from agentflow_core.artifacts.map_controls import MapControls
+from agentflow_core.artifacts.view_models import ViewRegistration, ViewTarget
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.runtime_resources.artifacts import tool_artifact_spec
 
 VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
 

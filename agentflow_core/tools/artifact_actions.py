@@ -5,11 +5,11 @@ from __future__ import annotations
 from contextlib import aclosing
 from typing import Any
 
-from framework.artifacts.action_metadata import (
+from agentflow_core.artifacts.action_metadata import (
     ARTIFACT_REVIEW_APPROVAL_SOURCE,
 )
-from framework.artifacts.specs import get_artifact_tool_action_config
-from framework.artifacts.tool_action_execution import (
+from agentflow_core.artifacts.specs import get_artifact_tool_action_config
+from agentflow_core.artifacts.tool_action_execution import (
     ArtifactToolActionConfigurationError,
     ArtifactToolActionError,
     ArtifactToolExecutionError,
@@ -18,22 +18,22 @@ from framework.artifacts.tool_action_execution import (
     ArtifactToolUnavailableError,
     renew_artifact_tool_action_lease,
 )
-from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
-from framework.execution.tool_runtime import build_tool_runtime_context
-from framework.memory_policy import MEMORY_TOOL_NAMES
-from framework.models.events import USER_INTERACTION_EVENT_TYPES
-from framework.models.executable import EventMetadata, EventType
-from framework.security.redaction import redact_text
-from framework.settings.run_preferences import load_run_memory_capabilities
-from framework.tool_auth import require_tool_runtime_policy
-from framework.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.context.tool_context import get_auth_principal, get_knowledge_base_scope
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext, ToolRuntimeContext
+from agentflow_core.execution.tool_runtime import build_tool_runtime_context
+from agentflow_core.memory_policy import MEMORY_TOOL_NAMES
+from agentflow_core.models.events import USER_INTERACTION_EVENT_TYPES
+from agentflow_core.models.executable import EventMetadata, EventType
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.settings.run_preferences import load_run_memory_capabilities
+from agentflow_core.tool_auth import require_tool_runtime_policy
+from agentflow_core.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 _MIN_LEASE_TIMEOUT_MARGIN_SECONDS = 60
 

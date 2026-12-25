@@ -31,7 +31,7 @@ import pytest
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-    from framework.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 # The root conftest loads this module as a plugin before ``pytest_configure`` provisions the session database,
 # so application modules (and the settings they read at import) are imported inside the fixtures only.
@@ -44,7 +44,7 @@ _client_caller: ContextVar[tuple[AuthenticatedPrincipal | None, bool] | None] = 
 
 
 def _global_app() -> FastAPI:
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     return app
 
@@ -74,7 +74,7 @@ class _PrincipalOverride:
         principal, bind_tenant = self._caller()
         if principal is not None and bind_tenant and principal.tenant_name:
             # The real dependency binds the principal's tenant before the endpoint runs.
-            from framework.database.connection import set_current_tenant
+            from agentflow_core.database.connection import set_current_tenant
 
             set_current_tenant(principal.tenant_name)
         return principal
@@ -107,7 +107,7 @@ class _PrincipalClient(AsyncClient):
 
 @contextmanager
 def _authenticated_app(app: FastAPI) -> Iterator[_PrincipalOverride]:
-    from app.middleware.auth import get_current_principal, get_current_user, get_optional_user
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user, get_optional_user
 
     override = _PrincipalOverride()
     with restored_dependency_overrides(app) as overrides:
@@ -118,7 +118,7 @@ def _authenticated_app(app: FastAPI) -> Iterator[_PrincipalOverride]:
 
 
 def _tenant_principal(subject: str, email: str, *, admin: bool) -> AuthenticatedPrincipal:
-    from framework.identity.authorization import TENANT_ADMIN_SCOPE
+    from agentflow_core.identity.authorization import TENANT_ADMIN_SCOPE
     from tests.fixtures.principals import authenticated_principal_fixture
 
     return authenticated_principal_fixture(

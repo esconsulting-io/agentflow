@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from framework.goals.store import goal_transition_part_id_prefix
+from agentflow_core.goals.store import goal_transition_part_id_prefix
 
 
 def goal_completed_part_id(goal_id: str) -> str:

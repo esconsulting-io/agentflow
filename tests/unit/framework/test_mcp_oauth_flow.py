@@ -22,14 +22,14 @@ import httpx
 from mcp.shared.auth import OAuthClientInformationFull
 import pytest
 
-from framework.credential_binding import secret_associated_data
-from framework.mcp import oauth_flow
-from framework.mcp.credentials import (
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.mcp import oauth_flow
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     decrypt_mcp_credential_payload,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.oauth_flow import (
+from agentflow_core.mcp.oauth_flow import (
     McpOauthFlowError,
     build_direct_callback_state,
     discover_authorization_server,
@@ -40,12 +40,12 @@ from framework.mcp.oauth_flow import (
     tenant_from_direct_callback_state,
     validate_redirect_uri,
 )
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.oauth.flow_states import state_hash
-from framework.oauth.protocol import apply_client_authentication
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.oauth.flow_states import state_hash
+from agentflow_core.oauth.protocol import apply_client_authentication
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 
 REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
@@ -491,7 +491,7 @@ async def test_discovery_ssrf_guard_blocks_private_metadata(monkeypatch: pytest.
 
     async def _blocking_guard(url: str) -> str:
         calls.append(url)
-        from framework.security.url_safety import UnsafeUrlError
+        from agentflow_core.security.url_safety import UnsafeUrlError
 
         raise UnsafeUrlError("URL host resolves to a non-public address")
 

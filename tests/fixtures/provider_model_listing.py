@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from framework.llm import provider_model_access
+from agentflow_core.llm import provider_model_access
 
 ListingAnswer = set[str] | None | Literal["rejected"] | BaseException | Callable[[], Awaitable[Any]]
 

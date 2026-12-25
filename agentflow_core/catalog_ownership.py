@@ -9,9 +9,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
-from framework.error_codes import ErrorCode
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.plugins.contracts import ScopeRef
 
 CatalogKind = Literal["skill", "artifact_type"]
 _TABLES = {"skill": "skills", "artifact_type": "artifacts"}

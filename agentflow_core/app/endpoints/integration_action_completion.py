@@ -5,15 +5,15 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Path
 from pydantic import BaseModel, ConfigDict
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import HUMAN_MEMBER, authorize
-from app.middleware.auth import get_current_user
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import HUMAN_MEMBER, authorize
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     _owned_request,
@@ -21,8 +21,8 @@ from framework.integrations.action_completion import (
     complete_integration_action,
     stop_integration_action,
 )
-from framework.integrations.retry import retry_integration_entry
-from framework.mcp.errors import McpClientError, McpTokenRefreshError
+from agentflow_core.integrations.retry import retry_integration_entry
+from agentflow_core.mcp.errors import McpClientError, McpTokenRefreshError
 
 router = APIRouter(tags=["integrations"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]

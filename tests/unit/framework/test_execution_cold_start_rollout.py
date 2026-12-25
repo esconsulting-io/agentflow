@@ -5,29 +5,29 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app import agent_chat_execution
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.agent import Agent
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.endpoints import (
     chat_preparation as prep_mod,
     detached_stream as det_mod,
     direct_runs as direct_run_mod,
 )
-from framework import conversation_part_store
-from framework.agents.agent import Agent
-from framework.context.tool_context import set_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import tenant_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution_contract import ExecutionType, build_execution_part_id
-from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.memory.auto_recall import AutoRecallOutcome
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import SEQ_KEY
-from framework.models.agent_models import AgentConfig
-from framework.models.executable import Event, EventType
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.tools.tool_manager import ToolManager
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution_contract import ExecutionType, build_execution_part_id
+from agentflow_core.guardrails.execution import GuardrailExecutionPlan
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.memory.auto_recall import AutoRecallOutcome
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import SEQ_KEY
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
@@ -145,7 +145,7 @@ def _assert_non_stream_response(response: dict, *, conversation_id: str, message
 
 
 def test_workflow_updated_context_uses_public_tool_result_events():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -210,7 +210,7 @@ def test_workflow_updated_context_uses_public_tool_result_events():
 
 
 def test_workflow_updated_context_requires_explicit_action_handle():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -232,7 +232,7 @@ def test_workflow_updated_context_requires_explicit_action_handle():
 
 
 def test_workflow_updated_context_accepts_email_action_handle_without_thread_id():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -276,7 +276,7 @@ def test_workflow_updated_context_accepts_email_action_handle_without_thread_id(
 
 
 def test_workflow_updated_context_preserves_optional_email_provider_and_strips_unknown_fields():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -342,7 +342,7 @@ def test_workflow_updated_context_preserves_optional_email_provider_and_strips_u
     ],
 )
 def test_workflow_updated_context_rejects_malformed_action_handle_ids(action_handle):
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[{"type": "delta", "content": {"action_handle": action_handle}}],
@@ -354,7 +354,7 @@ def test_workflow_updated_context_rejects_malformed_action_handle_ids(action_han
 
 
 def test_workflow_updated_context_accepts_scheduled_slack_action_handle():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -413,7 +413,7 @@ def test_workflow_updated_context_accepts_scheduled_slack_action_handle():
 
 
 def test_workflow_updated_context_keeps_distinct_scheduled_slack_handles():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -457,7 +457,7 @@ def test_workflow_updated_context_keeps_distinct_scheduled_slack_handles():
 
 
 def test_workflow_updated_context_keeps_distinct_slack_messages_without_integration_uuid():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -526,7 +526,7 @@ def test_workflow_updated_context_keeps_distinct_slack_messages_without_integrat
 
 
 def test_workflow_updated_context_rejects_padded_node_key():
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     updated_context = exec_mod._workflow_updated_context_from_events(
         events=[
@@ -573,7 +573,7 @@ async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
 
 
 async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     # This prompt-ownership test has no persisted root system-event deliveries.
     monkeypatch.setattr(
@@ -594,9 +594,9 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         turn_steps=ScriptedTurnSteps(model_turn=answering("Final answer.")),
     )
     agent._db_agent_id = "agent-db-id"
-    monkeypatch.setattr("framework.agents.agent.get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr("agentflow_core.agents.agent.get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     prompt_context = RuntimeContext(
@@ -653,7 +653,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     built_prompt_block_messages: list[str | None] = []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **kwargs):  # noqa: ARG001
-        from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent
+        from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent
 
         built_prompt_block_messages.append(kwargs["message"])
         return {}, filter_db_prompt_blocks_for_agent(
@@ -684,15 +684,17 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 7
 
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request
+    )
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(prep_mod, "rebuild_root_history", _fake_rebuild_history)
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.log_execution_metrics",
+        "agentflow_core.execution.recording.ExecutionService.log_execution_metrics",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "framework.execution.recording.ExecutionService.record_agent_text_segment",
+        "agentflow_core.execution.recording.ExecutionService.record_agent_text_segment",
         AsyncMock(return_value=None),
     )
     # No persisted message to replay and no in-flight run on the conversation.
@@ -701,7 +703,7 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     # The completed turn persisted no root text for the response payload.
     monkeypatch.setattr(ConversationService, "get_conversation_parts", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -709,10 +711,11 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(
-        "app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None)
+        "agentflow_core.app.agent_chat_execution.resolve_requested_agent_knowledge_base_scope",
+        AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        "app.agent_chat_execution.prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None)
+        "agentflow_core.app.agent_chat_execution.prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     record_request_lock_releases(monkeypatch, _fake_release_request_lock)
@@ -722,9 +725,9 @@ async def test_chat_endpoint_preserves_agent_owned_prompt_blocks(monkeypatch):
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prepare_prompt_guardrails",
+        "agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", lambda **_kwargs: prompt_context)
@@ -776,7 +779,7 @@ async def chat_tenant():
 
 
 async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypatch, chat_tenant):
-    from app import agent_start_service as exec_mod
+    from agentflow_core.app import agent_start_service as exec_mod
 
     class _FakeStreamingAgent:
         name = "TestAgent"
@@ -878,15 +881,17 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         sse_kwargs.update(kwargs)
         return event_generator
 
-    monkeypatch.setattr("app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(
+        "agentflow_core.app.agent_chat_execution.init_authenticated_request", _fake_init_authenticated_request
+    )
     bind_kb_scope = AsyncMock()
-    monkeypatch.setattr("app.agent_chat_execution.bind_knowledge_base_scope_authority", bind_kb_scope)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.bind_knowledge_base_scope_authority", bind_kb_scope)
     monkeypatch.setattr(exec_mod, "resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     # No persisted message to replay and no in-flight run on the conversation.
     monkeypatch.setattr(ConversationService, "get_conversation_part", AsyncMock(return_value=None))
     monkeypatch.setattr(ConversationService, "list_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "fetch_user_profile", _fake_fetch_user_profile)
-    monkeypatch.setattr("framework.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr("agentflow_core.agents.prompt_composition.load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
@@ -900,9 +905,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "reserve_conversation_part_seq_block",
         _fake_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr("app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(
-        "app.agent_chat_execution.prepare_prompt_guardrails",
+        "agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails",
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "build_request_context", _empty_request_context)
@@ -920,7 +925,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "settle_conversation_run",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
     monkeypatch.setattr(det_mod, "create_sse_response", _identity_sse_response)
 
     request = exec_mod.BaseAgentRequest(
@@ -999,8 +1004,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
 
 async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monkeypatch):
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
-    from framework.models.executable import Event
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from agentflow_core.models.executable import Event
 
     payloads: list[tuple[str, dict]] = []
 
@@ -1043,8 +1048,8 @@ async def test_direct_tool_persisting_stream_marks_end_error_result_failed(monke
 
 
 async def test_direct_tool_persisting_stream_preserves_error_message_success_payload(monkeypatch):
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
-    from framework.models.executable import Event
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from agentflow_core.models.executable import Event
 
     payloads: list[tuple[str, dict]] = []
     result = {"data": [1], "error_message": "2 of 10 fetches failed", "error_type": "PartialFetchWarning"}
@@ -1088,8 +1093,8 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
 
 
 async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_terminal_metadata(monkeypatch):
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
-    from framework.models.executable import Event, EventMetadata
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART
+    from agentflow_core.models.executable import Event, EventMetadata
 
     payloads: list[tuple[str, dict]] = []
 
@@ -1138,7 +1143,7 @@ async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_te
 
 
 async def test_direct_tool_persisting_stream_records_cancellation_terminal_metadata(monkeypatch):
-    from framework.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, TERMINAL_OUTCOME_USER_STOPPED
+    from agentflow_core.execution_contract import HANDLER_COMPLETE_EXECUTION_PART, TERMINAL_OUTCOME_USER_STOPPED
 
     payloads: list[tuple[str, dict]] = []
 
@@ -1183,7 +1188,7 @@ async def test_direct_tool_persisting_stream_records_cancellation_terminal_metad
 async def test_direct_tool_persisting_stream_does_not_yield_terminal_event_when_completion_is_not_durable(
     monkeypatch,
 ):
-    from framework.models.executable import Event
+    from agentflow_core.models.executable import Event
 
     async def _failing_enqueue(_handler_name, _payload):
         raise RuntimeError("database unavailable")

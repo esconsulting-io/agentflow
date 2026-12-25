@@ -5,11 +5,11 @@ from dataclasses import dataclass, field
 import json
 from typing import Any
 
-from framework.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
-from framework.llm.providers.chat import FunctionCall, ToolCall
-from framework.llm.providers.errors import LLMProtocolError
-from framework.model_requests.message_metadata import NATIVE_COMPACTION_KEY
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from agentflow_core.llm.providers.chat import FunctionCall, ToolCall
+from agentflow_core.llm.providers.errors import LLMProtocolError
+from agentflow_core.model_requests.message_metadata import NATIVE_COMPACTION_KEY
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

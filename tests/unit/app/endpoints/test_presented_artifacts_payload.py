@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import chat_replay
+from agentflow_core.app.endpoints import chat_replay
 
 pytestmark = [pytest.mark.asyncio]
 

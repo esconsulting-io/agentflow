@@ -7,43 +7,43 @@ from datetime import datetime
 import json
 from typing import Any
 
-from app import agent_lab_sessions
-from app.api_errors import ApiError
-from app.conversation_access import require_conversation_access
-from app.conversations.conversation_trace_service import (
+from agentflow_core.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.conversation_trace_service import (
     RequestSnapshotWithheld,
     get_conversation_trace,
     get_public_request_snapshot,
 )
-from app.endpoints.agent_lab_models import AgentLabSeedAudit
-from app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
-from app.endpoints.meta import tenant_model_payloads
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import (
+from agentflow_core.app.endpoints.agent_lab_models import AgentLabSeedAudit
+from agentflow_core.app.endpoints.agent_lab_session_state import _agent_lab_tool_definition
+from agentflow_core.app.endpoints.meta import tenant_model_payloads
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationData,
 )
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import supported_reasoning_efforts_payload
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import supported_reasoning_efforts_payload
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
 )
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.tools.tool_service import ToolService
-from framework.utils.invariants import present
-from framework.workers.agent_lab_recommendations import (
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.invariants import present
+from agentflow_core.workers.agent_lab_recommendations import (
     AgentLabEvidenceTooLarge,
     build_evidence_snapshot,
 )

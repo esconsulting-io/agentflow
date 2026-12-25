@@ -8,12 +8,12 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from framework.content_paths import content_sources
-from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.content_sources.registry import content_report
-from framework.mentions import providers
-from framework.mentions.models import MentionDefinition, MentionTrigger
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.content_paths import content_sources
+from agentflow_core.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from agentflow_core.content_sources.registry import content_report
+from agentflow_core.mentions import providers
+from agentflow_core.mentions.models import MentionDefinition, MentionTrigger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 _current_definition_source: ContextVar[ContentSource | None] = ContextVar("mention_definition_source", default=None)
@@ -230,7 +230,7 @@ def load_mention_definitions() -> MentionDiscoveryResult:
     for source in content_sources("mentions", framework_root=None):
         if source.layer == "framework":
             register_mention_definitions(
-                CORE_MENTION_DEFINITIONS, layer="framework", source="framework.mentions.defaults"
+                CORE_MENTION_DEFINITIONS, layer="framework", source="agentflow_core.mentions.defaults"
             )
         elif source.root is not None:
             _scan_mention_root(source.root, result, layer=source.layer)

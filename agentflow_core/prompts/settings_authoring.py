@@ -1,7 +1,7 @@
 """Select Settings authoring instructions from the conversation's recorded origin."""
 
-from framework.database.base import ConversationData
-from framework.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.database.base import ConversationData
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
 
 _SETTINGS_MODES = {
     "skills_settings": ("skills_settings_authoring", "skill-authoring", "draft_skill"),

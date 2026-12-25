@@ -1,10 +1,10 @@
 """Artifact visibility for the current execution and conversation readers."""
 
-from framework.artifact_authoring import current_artifact_authoring_scope
-from framework.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
+from agentflow_core.artifact_authoring import current_artifact_authoring_scope
+from agentflow_core.artifacts.type_names import INTERNAL_ARTIFACT_TYPES
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_database
 
 
 class ArtifactReader:

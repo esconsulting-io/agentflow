@@ -32,8 +32,8 @@ from PIL import Image
 from xhtml2pdf import pisa
 from xhtml2pdf.context import pisaContext
 
-from framework.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
-from framework.attachments.markdown_render import (
+from agentflow_core.artifacts.report_markdown import CHART_SENTINEL_TAG, render_markdown_to_html
+from agentflow_core.attachments.markdown_render import (
     CHART_PLACEHOLDER_TEXT,
     collect_referenced_file_ids,
     extract_attachment_file_id,
@@ -41,10 +41,10 @@ from framework.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
-from framework.core_paths import PACKAGE_ROOT
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.json_types import JsonObject
+from agentflow_core.core_paths import PACKAGE_ROOT
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

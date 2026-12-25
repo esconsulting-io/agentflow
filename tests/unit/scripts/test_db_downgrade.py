@@ -1,7 +1,7 @@
 import pytest
 
+from agentflow_core.scripts import db_downgrade
 from rules.mig_migration_lint import WATERMARK
-from scripts import db_downgrade
 
 
 def test_frozen_heads_are_revisions_at_or_below_the_watermark() -> None:

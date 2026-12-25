@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from redis.exceptions import NoPermissionError
 
-from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
-from framework.utils.usd import MAX_UNITS, usd_units
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
+from agentflow_core.utils.usd import MAX_UNITS, usd_units
 
 
 @pytest.mark.parametrize(
@@ -58,7 +58,7 @@ async def test_startup_rejects_unsupported_policy_before_loading_scripts(monkeyp
         script_load=AsyncMock(),
         aclose=AsyncMock(),
     )
-    monkeypatch.setattr("framework.budget.funder_authority.build_redis_client", lambda *_args: client)
+    monkeypatch.setattr("agentflow_core.budget.funder_authority.build_redis_client", lambda *_args: client)
 
     with pytest.raises(AuthorityUnavailable, match="Budget Redis startup failed") as error:
         async with FunderRedisAuthority.connect("redis://unused:6379"):
@@ -76,7 +76,7 @@ async def test_startup_info_permission_failure_is_not_a_policy_bypass(monkeypatc
         script_load=AsyncMock(),
         aclose=AsyncMock(),
     )
-    monkeypatch.setattr("framework.budget.funder_authority.build_redis_client", lambda *_args: client)
+    monkeypatch.setattr("agentflow_core.budget.funder_authority.build_redis_client", lambda *_args: client)
 
     with pytest.raises(AuthorityUnavailable, match="Budget Redis startup failed") as error:
         async with FunderRedisAuthority.connect("redis://unused:6379"):

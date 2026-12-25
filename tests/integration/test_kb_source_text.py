@@ -12,30 +12,30 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session, get_current_tenant, tenant_context
-from framework.database.migration_models import Agent, AgentKnowledgeBases
-from framework.exceptions import ToolError
-from framework.knowledge import kb_document_reader
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
-from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import (
+from agentflow_core.bundled.tools.knowledge.read_kb_document import read_kb_document
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_async_session, get_current_tenant, tenant_context
+from agentflow_core.database.migration_models import Agent, AgentKnowledgeBases
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge import kb_document_reader
+from agentflow_core.knowledge.kb_document_lookup import lookup_kb_document_reference
+from agentflow_core.knowledge.kb_persistence import build_kb_cache_fingerprint
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.source_files import (
     SourceVersion,
     advance_source_generations_in_session,
     begin_source_processing,
     read_source_file_page,
 )
-from framework.knowledge.source_text import SourceTextReference
-from framework.knowledge_errors import IndexingError
-from framework.plugins.contracts import ScopeRef
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.knowledge.source_text import SourceTextReference
+from agentflow_core.knowledge_errors import IndexingError
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.knowledge_base_rows import write_kb_row
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.test_kb_source_creation import _stage, create_from_staged, pipeline as pipeline
 from tests.unit.knowledge.test_pdf_image_ingestion import IMAGE_TEXT, _model, _pdf
-from tools.knowledge.read_kb_document import read_kb_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -292,7 +292,7 @@ async def test_failed_extracted_text_upload_preserves_the_previous_complete_proj
                 return str(path)
 
             monkeypatch.setattr(
-                "framework.knowledge.knowledge_base.get_s3_service",
+                "agentflow_core.knowledge.knowledge_base.get_s3_service",
                 lambda _tenant: SimpleNamespace(download_kb_file=download),
             )
             await kb.process_file_incrementally(original.object_key, force_reprocess=True, source_record=records[0])
@@ -330,7 +330,8 @@ async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_e
         return str(path)
 
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: SimpleNamespace(download_kb_file=download)
+        "agentflow_core.knowledge.knowledge_base.get_s3_service",
+        lambda _tenant: SimpleNamespace(download_kb_file=download),
     )
     model = _model(monkeypatch, finish="length")
     embedding_count = len(pipeline.embeddings)

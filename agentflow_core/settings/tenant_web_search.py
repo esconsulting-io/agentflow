@@ -5,15 +5,15 @@ from __future__ import annotations
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.connection import (
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     require_matching_tenant_identity,
 )
-from framework.provider_catalog.web_search import validate_web_search_provider
-from framework.settings.tenant_config_store import TENANT_CONFIG_ID
-from framework.utils.db_session import session_scope
-from framework.utils.local_ttl_cache import MISSING, TtlLruCache
+from agentflow_core.provider_catalog.web_search import validate_web_search_provider
+from agentflow_core.settings.tenant_config_store import TENANT_CONFIG_ID
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.local_ttl_cache import MISSING, TtlLruCache
 
 _SINGLETON_ID = TENANT_CONFIG_ID
 

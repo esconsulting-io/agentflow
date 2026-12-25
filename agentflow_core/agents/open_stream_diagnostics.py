@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from typing import Any
 
-from framework.llm.litellm_service import DiagnosticPhaseChannel
+from agentflow_core.llm.litellm_service import DiagnosticPhaseChannel
 
 
 async def _stream_live_open_diagnostics(

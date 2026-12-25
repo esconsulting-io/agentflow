@@ -10,13 +10,13 @@ from typing import Annotated, Any
 from pydantic import Field, ValidationError
 from typing_extensions import NotRequired, TypedDict
 
-from framework import ToolRuntimeContext, tool
-from framework.agents.nonblocking_questions import create_nonblocking_question
-from framework.exceptions import ToolError
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.models.question_models import QuestionItem, QuestionRequest
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.agents.nonblocking_questions import create_nonblocking_question
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.models.question_models import QuestionItem, QuestionRequest
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

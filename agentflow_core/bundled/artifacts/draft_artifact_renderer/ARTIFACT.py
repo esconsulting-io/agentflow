@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.custom_renderer import (
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
     CustomArtifactDefinition,
     CustomArtifactDraftState,

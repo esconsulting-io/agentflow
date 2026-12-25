@@ -2,10 +2,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.first_party.podcast_audio import (
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.bundled.artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
+from agentflow_core.first_party.podcast_audio import (
     DEFAULT_LANGUAGE,
     DEFAULT_VOICE_A,
     DEFAULT_VOICE_B,

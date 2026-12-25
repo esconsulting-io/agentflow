@@ -18,47 +18,47 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
-from framework.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
-from framework.batch.child_notice_receipts import (
+from agentflow_core.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from agentflow_core.batch.child_notice_receipts import (
     consume_turn_receipts,
     note_turn_receipts_consumed,
     turn_input_receipts,
 )
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.question_manager import get_question_manager
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
-from framework.conversations.foreground_approval_wait import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.question_manager import get_question_manager
+from agentflow_core.config.settings import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.chat_event_fields import event_call_ids, event_metadata, event_type_value
+from agentflow_core.conversations.foreground_approval_wait import (
     is_foreground_approval_event,
     require_parked_foreground_approval,
 )
-from framework.database.admission_retry import interactive_admission_retry
-from framework.database.connection import get_database
-from framework.database.errors import DatabaseBusyError
-from framework.database.job_control.root_turn_authority import current_root_turn, stopped_by_claim_cancellation
-from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
-from framework.execution.request_lock import RequestLockLease
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution_contract import (
+from agentflow_core.database.admission_retry import interactive_admission_retry
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn, stopped_by_claim_cancellation
+from agentflow_core.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
+from agentflow_core.execution.request_lock import RequestLockLease
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     RootTurnAuthorityLost,
     terminal_outcome_from_metadata,
 )
-from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.events import USER_INTERACTION_EVENT_TYPES, is_nonblocking_question_content
-from framework.models.executable import Event, EventType
-from framework.models.question_models import QuestionPermissionError
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
-from framework.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
-from framework.security.redaction import error_payload_from_exception, exception_log_data, redact_text
-from framework.streaming.run_contract import run_cancelled_event
-from framework.utils.async_tasks import await_cancellation_safe, every
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_exact_str
+from agentflow_core.memory.sleep_time import schedule_memory_creation
+from agentflow_core.models.events import USER_INTERACTION_EVENT_TYPES, is_nonblocking_question_content
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.models.question_models import QuestionPermissionError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llm_stream_diagnostics import summarize_llm_stream_diagnostics
+from agentflow_core.observability.llmobs import mark_llmobs_span_error, resolve_ml_app, start_llmobs_span
+from agentflow_core.security.redaction import error_payload_from_exception, exception_log_data, redact_text
+from agentflow_core.streaming.run_contract import run_cancelled_event
+from agentflow_core.utils.async_tasks import await_cancellation_safe, every
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

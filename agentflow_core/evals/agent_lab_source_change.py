@@ -6,8 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from framework.evals.evaluation_lab import SourceChangeEvidence
-from framework.memory_policy import MemoryPolicy
+from agentflow_core.evals.evaluation_lab import SourceChangeEvidence
+from agentflow_core.memory_policy import MemoryPolicy
 
 
 class RetainedSourceSettings(BaseModel):

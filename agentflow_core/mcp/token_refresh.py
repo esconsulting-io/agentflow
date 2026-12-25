@@ -10,28 +10,28 @@ import httpx
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.catalog_locks import acquire_locks
-from framework.database.connection import get_database
-from framework.mcp.credentials import McpCredentialRecord
-from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.oauth_flow import (
+from agentflow_core.database.catalog_locks import acquire_locks
+from agentflow_core.database.connection import get_database
+from agentflow_core.mcp.credentials import McpCredentialRecord
+from agentflow_core.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.oauth_flow import (
     McpOauthFlowError,
     discover_authorization_server,
     invalidate_registered_oauth_client,
 )
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord, parse_oauth_expires_at
-from framework.oauth.protocol import (
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord, parse_oauth_expires_at
+from agentflow_core.oauth.protocol import (
     OAuthClient,
     is_definitive_invalid_grant,
     oauth_http_client,
     safe_oauth_error_code,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 logger = get_logger()
 

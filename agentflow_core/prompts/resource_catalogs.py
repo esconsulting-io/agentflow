@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.artifacts import Artifact, is_llm_authored_artifact_type
-from framework.content_paths import builtin_prompt_root
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.prompts.errors import PromptBlockEmpty
-from framework.skills import Skill
+from agentflow_core.artifacts import Artifact, is_llm_authored_artifact_type
+from agentflow_core.content_paths import builtin_prompt_root
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.skills import Skill
 
 
 def _guidance(block: str, filename: str) -> str:

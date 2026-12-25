@@ -7,26 +7,26 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.batch.background_follow_up import owned_background_source
-from framework.cancellation import OperationCancelled
-from framework.conversations.agent_message_service import send_task_message
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core import conversation_part_store
+from agentflow_core.batch.background_follow_up import owned_background_source
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.conversations.agent_message_service import send_task_message
+from agentflow_core.conversations.sub_agent_messaging_service import (
     TASK_NOT_RUNNING,
     RuntimeScope,
     delegated_conversation_is_stopped,
 )
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.migration_models import ConversationPart
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution.tool_runtime import build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope
-from framework.utils.validation import require_trimmed_str
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution.tool_runtime import build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.validation import require_trimmed_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

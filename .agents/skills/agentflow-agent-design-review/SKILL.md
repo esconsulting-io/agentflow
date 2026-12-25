@@ -40,10 +40,10 @@ Prevent architectural drift in AgentFlow core primitives before or during implem
 
 ## AgentFlow-Specific Checks
 
-- Register bundled agents through `AgentFactory.register_implementation()` in `agents/__init__.py`; register extension agents explicitly from the configured `AgentFlowExtension.register()` callback.
+- Register bundled agents through `AgentFactory.register_implementation()` in `agentflow_core/bundled/agents/__init__.py`; register extension agents explicitly from the configured `AgentFlowExtension.register()` callback.
 - Use `@sub_agent(..., parents=[...])`; inherit from `SubAgent`, not `Agent`.
 - Define tools with explicit `auth`, `supports_async`, and cache policy. Do not use `**kwargs`; request a required keyword-only `runtime: ToolRuntimeContext` only when runtime capabilities are needed.
-- Keep tool ownership separate from consumption. Bundled defaults live in `agents/tool_defaults.py`; extensions contribute defaults through public registries; persisted user choices remain authoritative.
+- Keep tool ownership separate from consumption. Bundled defaults live in `agentflow_core/bundled/agents/tool_defaults.py`; extensions contribute defaults through public registries; persisted user choices remain authoritative.
 - Make decorator/import registration part of a deterministic discovery path. Extension callbacks explicitly import code-defined tool modules; migration discovery must not invoke runtime registration.
 - Register exactly one domain summarizer for every cached tool. Keep retrieval and cache-read tools at `cache="never"`.
 - Keep extension descriptors thin: explicit configured module, stable identity/version, registration callback, additive content root, and optional isolated migration lineage. Core retains startup, validation, migration orchestration, bootstrap, worker, and readiness ownership.

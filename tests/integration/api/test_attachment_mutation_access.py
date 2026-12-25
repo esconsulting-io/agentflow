@@ -17,18 +17,18 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import select
 
-from app.endpoints import attachments
-from app.middleware.auth import get_current_user
-from framework.attachments import ingestion, save_attachment_metadata
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints import attachments
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.attachments import ingestion, save_attachment_metadata
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     Agent,
     Attachment,
     Conversation,
     ConversationGrant,
     ConversationMarker,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.database]

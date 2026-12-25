@@ -73,26 +73,26 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ARRAY, BYTEA, insert as pg_insert
 
-from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, settings
-from framework.artifacts.json_contract import canonical_json_bytes
-from framework.context.message_roles import MessageRole, normalize_role
-from framework.context.turn_input import replay_turn_content
-from framework.conversations import history_rebuilder
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_database, tenant_context
-from framework.database.job_control.job_claim import current_job_claim
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import LLMRequestBlob
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-from framework.file_inputs.attachment_images import image_parts_as_references, image_references_digest
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.model_requests.parameters import record_parameters, retain_parameters
-from framework.model_requests.provider_request import provider_request_snapshot, scrubbed_provider_value
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import enqueue_outbox, schedule_outbox_apply
-from framework.security.redaction import exception_log_data, redact_value
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.artifacts.json_contract import canonical_json_bytes
+from agentflow_core.config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, settings
+from agentflow_core.context.message_roles import MessageRole, normalize_role
+from agentflow_core.context.turn_input import replay_turn_content
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.job_control.job_claim import current_job_claim
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import LLMRequestBlob
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+from agentflow_core.file_inputs.attachment_images import image_parts_as_references, image_references_digest
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.model_requests.parameters import record_parameters, retain_parameters
+from agentflow_core.model_requests.provider_request import provider_request_snapshot, scrubbed_provider_value
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import enqueue_outbox, schedule_outbox_apply
+from agentflow_core.security.redaction import exception_log_data, redact_value
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

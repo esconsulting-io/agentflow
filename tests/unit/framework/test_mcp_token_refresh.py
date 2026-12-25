@@ -21,21 +21,21 @@ import uuid
 import httpx
 import pytest
 
-from framework.context import tool_context
-from framework.credential_binding import secret_associated_data
-from framework.database import connection
-from framework.mcp import token_refresh
-from framework.mcp.credentials import (
+from agentflow_core.context import tool_context
+from agentflow_core.credential_binding import secret_associated_data
+from agentflow_core.database import connection
+from agentflow_core.mcp import token_refresh
+from agentflow_core.mcp.credentials import (
     McpCredentialRecord,
     encrypt_mcp_credential_payload,
 )
-from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
-from framework.mcp.service import McpService
-from framework.mcp.token_refresh import oauth_refresh_lock_key, oauth_token_needs_refresh, refresh_oauth_credential
-from framework.mcp_contract import McpServerRecord
-from framework.tenant_scope import CURRENT_TENANT
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.token_refresh import oauth_refresh_lock_key, oauth_token_needs_refresh, refresh_oauth_credential
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.tenant_scope import CURRENT_TENANT
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_secret_tenant import mcp_secret_tenant  # noqa: F401
 
 TOKEN_ENDPOINT = "https://auth.example.com/token"
@@ -244,7 +244,7 @@ class _FakeStore:
             expires_at = None
             tokens = kwargs["payload"]["tokens"]
             if "expires_at" in tokens:
-                from framework.mcp_contract import parse_oauth_expires_at
+                from agentflow_core.mcp_contract import parse_oauth_expires_at
 
                 expires_at = parse_oauth_expires_at(tokens["expires_at"])
             record = McpCredentialRecord(
@@ -524,7 +524,7 @@ async def test_legacy_grant_resolves_metadata_once_before_refresh(monkeypatch, g
     store = _FakeStore()
     store.put(credential)
     store.install(monkeypatch)
-    from framework.mcp import oauth_flow
+    from agentflow_core.mcp import oauth_flow
 
     async def guard(url):
         return url

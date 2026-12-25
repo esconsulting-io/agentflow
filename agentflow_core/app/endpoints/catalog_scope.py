@@ -5,16 +5,16 @@ from typing import Annotated
 
 from fastapi import Depends, Request, status
 
-from app.api_errors import ApiError
-from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.agent_tool_requirements import RequiredToolError
-from framework.catalog_ownership import CatalogOwnershipError
-from framework.context.tool_context import set_auth_principal
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath
-from framework.plugins.scope_lifecycle import ScopeWriteValidationError
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.catalog_ownership import CatalogOwnershipError
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError, ScopePath
+from agentflow_core.plugins.scope_lifecycle import ScopeWriteValidationError
 
 
 def cached_catalog_scope_selection(

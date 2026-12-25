@@ -7,8 +7,8 @@ import inspect
 import pkgutil
 import sys
 
-from config.agent_identity import is_main_agent_name
-import framework.agents as agent_types
+import agentflow_core.agents as agent_types
+from agentflow_core.config.agent_identity import is_main_agent_name
 
 
 def discover_agent_implementations(package_name: str) -> dict[str, type[agent_types.Agent]]:

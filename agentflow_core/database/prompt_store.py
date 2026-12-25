@@ -18,7 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     PromptBlockData,
     PromptBlockReferenced,
     PromptBlockShadowMutation,
@@ -26,24 +26,24 @@ from framework.database.base import (
     PromptConfigData,
     PromptRevisionConflict,
 )
-from framework.database.connection import resolved_tenant_name
-from framework.database.migration_models import (
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.migration_models import (
     Agent,
     PromptBlock,
     PromptConfig,
 )
-from framework.database.prompt_block_history import (
+from agentflow_core.database.prompt_block_history import (
     PriorPromptBlockVersionValues,
     PromptBlockVersionValues,
     capture_prompt_block_history,
     persist_prompt_block_history,
 )
-from framework.database.prompt_block_ownership import validate_prompt_block_owners_in_session
-from framework.database.session_host import SessionHost
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.prompt_block_ownership import validate_prompt_block_owners_in_session
+from agentflow_core.database.session_host import SessionHost
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 
 class PromptBlockSnapshot(TypedDict):

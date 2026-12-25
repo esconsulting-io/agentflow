@@ -11,9 +11,9 @@ from functools import cache
 import itertools
 import time
 
-from config.settings import settings
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
+from agentflow_core.config.settings import settings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_gauge, safe_histogram, safe_increment
 
 logger = get_logger()
 

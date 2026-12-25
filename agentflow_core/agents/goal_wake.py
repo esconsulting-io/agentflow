@@ -7,16 +7,16 @@ import hashlib
 import json
 from typing import Any, Mapping
 
-from framework.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
-from framework.batch.goal_timer_jobs import goal_timer_job_id
-from framework.database.connection import get_current_tenant
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalNotFoundError, GoalServiceError
-from framework.goals.feature_policy import is_goal_feature_enabled
-from framework.goals.models import GoalContinuationRequest, GoalSnapshot
-from framework.goals.service_support import GoalContinuationRequestRecord
-from framework.goals.wake_types import CONTINUATION_WAKE_REASONS, PROGRESS_WAKE_REASONS, WakeReason
-from framework.utils.json_types import JsonObject
+from agentflow_core.batch.goal_progress_jobs import enqueue_goal_progress_follow_up
+from agentflow_core.batch.goal_timer_jobs import goal_timer_job_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalNotFoundError, GoalServiceError
+from agentflow_core.goals.feature_policy import is_goal_feature_enabled
+from agentflow_core.goals.models import GoalContinuationRequest, GoalSnapshot
+from agentflow_core.goals.service_support import GoalContinuationRequestRecord
+from agentflow_core.goals.wake_types import CONTINUATION_WAKE_REASONS, PROGRESS_WAKE_REASONS, WakeReason
+from agentflow_core.utils.json_types import JsonObject
 
 
 @dataclass(frozen=True, slots=True)

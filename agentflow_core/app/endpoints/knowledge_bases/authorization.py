@@ -17,33 +17,36 @@ import uuid
 
 from fastapi import Path, Request, status
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
-from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
-from app.middleware.auth.headers import selected_scope_from_headers
-from framework.budget.contributed_context import resolve_budget_context
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
-from framework.knowledge.kb_lookup import load_knowledge_base_for_runtime, load_knowledge_base_without_initialization
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
-from framework.knowledge.knowledge_base_scope_service import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import KnowledgeBaseAccessDenied, KnowledgeBaseNotFound
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_user_principal
+from agentflow_core.app.endpoints.scope_selection import principal_with_verified_scope, resolve_admin_scope_selection
+from agentflow_core.app.middleware.auth.headers import selected_scope_from_headers
+from agentflow_core.budget.contributed_context import resolve_budget_context
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.access_policy import can_read_knowledge_base, can_write_knowledge_base
+from agentflow_core.knowledge.kb_lookup import (
+    load_knowledge_base_for_runtime,
+    load_knowledge_base_without_initialization,
+)
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
+from agentflow_core.knowledge.knowledge_base_scope_service import (
     knowledge_base_scope_allows,
     knowledge_base_scope_authorizer,
     runtime_session_knowledge_base_projection,
 )
-from framework.knowledge.search_models import ConversationHistoryMessage
-from framework.plugins.catalog_scope import scope_refs_from_runtime_path
-from framework.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.plugins.registry import PluginProviderNotFoundError
-from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
+from agentflow_core.knowledge.search_models import ConversationHistoryMessage
+from agentflow_core.plugins.catalog_scope import scope_refs_from_runtime_path
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError, ScopePath, ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.plugins.registry import PluginProviderNotFoundError
+from agentflow_core.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 
 KnowledgeBaseIdPath = Annotated[uuid.UUID, Path(description="The knowledge base id")]
 

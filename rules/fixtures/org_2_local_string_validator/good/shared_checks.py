@@ -1,4 +1,4 @@
-from framework.utils.validation import is_exact_str, require_exact_str
+from agentflow_core.utils.validation import is_exact_str, require_exact_str
 
 
 def require_agent_id(value: object) -> str:

@@ -6,31 +6,31 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.subtree_cancellation import (
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.batch.internal_wake_jobs import run_internal_wake_job
+from agentflow_core.batch.subtree_cancellation import (
     cancel_delivery_from_stopped_sender_in_session,
     require_background_source_not_stopped,
 )
-from framework.batch.wake_throttle import (
+from agentflow_core.batch.wake_throttle import (
     interim_wake_slot,
 )
-from framework.context.system_context import data_provenance_disclosure, named_context_block
-from framework.conversation_access import verify_conversation_access
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.sub_agent_messaging_service import (
     AgentMessage,
 )
-from framework.database.connection import tenant_write_scope
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     lock_processing_claim_in_session,
 )
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.security.redaction import redact_text
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -9,17 +9,17 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.errors import BudgetLimitReached, RunBudgetReached
-from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.funder_delivery import deliver_funder_events
-from framework.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt
-from framework.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.llm.billing import dispatch_admission
-from framework.llm.providers import litellm_transport
-from framework.plugins.budget_context import RunBudget
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.errors import BudgetLimitReached, RunBudgetReached
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+from agentflow_core.budget.funder_delivery import deliver_funder_events
+from agentflow_core.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt
+from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.plugins.budget_context import RunBudget
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot
 from tests.integration.test_durable_attempt_evidence import mark_historical_dispatch
 from tests.integration.test_funder_recovery import recovery_stack
 
@@ -82,7 +82,7 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
 
 
 async def test_admission_grants_dispatch_once_and_never_holds_sql_across_redis(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         attempt = await prepared(context)
@@ -104,7 +104,7 @@ async def test_admission_grants_dispatch_once_and_never_holds_sql_across_redis(m
 
 
 async def test_denied_attempt_never_dispatches_or_leaves_phantom_exposure(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await prepared(context, ceiling=Decimal("1001"))
@@ -123,7 +123,7 @@ async def test_denied_attempt_never_dispatches_or_leaves_phantom_exposure(monkey
 
 
 async def test_estimate_without_captured_inputs_is_rejected_before_redis_reservation(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await prepared(context, conservative=False)
@@ -135,7 +135,7 @@ async def test_estimate_without_captured_inputs_is_rejected_before_redis_reserva
 
 
 async def test_lost_reserve_reply_retains_no_dispatch_and_releases_exactly_once(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempt = await prepared(context)
@@ -158,8 +158,8 @@ async def test_lost_reserve_reply_retains_no_dispatch_and_releases_exactly_once(
 
 
 async def test_missing_redis_requests_next_poll_recovery_even_after_recent_audit(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.funder_reconciliation import reconcile_due_funders
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_reconciliation import reconcile_due_funders
     from tests.integration.test_funder_recovery import expire_operator_lease
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -179,7 +179,7 @@ async def test_missing_redis_requests_next_poll_recovery_even_after_recent_audit
 
 
 async def test_policy_change_between_reserve_and_dispatch_revokes_permission(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):
         attempt = await prepared(context)
@@ -210,7 +210,7 @@ async def test_policy_change_between_reserve_and_dispatch_revokes_permission(mon
 
 
 async def test_concurrent_redis_failures_reject_attempts_without_deadlocking_authority_lock(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         attempts = [await prepared(context), await prepared(context)]
@@ -288,7 +288,7 @@ def _run_budget(cap: str) -> RunBudget:
 async def test_concurrent_run_calls_all_get_through_without_waiting_while_monthly_budgets_reserve_each(monkeypatch):
     """Fails when a run refuses or delays a call because other calls are in flight, or when a capped run's call stops
     reserving its worst-case cost against the monthly user and funder budgets."""
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         budget = _run_budget("0.10")
@@ -306,7 +306,7 @@ async def test_concurrent_run_calls_all_get_through_without_waiting_while_monthl
 async def test_a_run_refuses_calls_once_settled_spend_reaches_its_cap_and_counts_calls_in_flight(monkeypatch):
     """Fails when a call is admitted after settled spend reached the cap, when the refusal touches the monthly
     budgets, or when a call in flight at the cap does not settle and count."""
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -335,9 +335,9 @@ async def test_run_spend_is_rebuilt_from_the_ledger_and_counts_each_charge_exact
 
     The run counter has no ledger of its own, so the rebuilt projection must equal the live one.
     """
-    from config import settings as config
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.workers import funder_recovery_worker as worker
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.config import settings as config
+    from agentflow_core.workers import funder_recovery_worker as worker
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
@@ -381,11 +381,11 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     Real dispatch accounting: the run cap is captured from the bound principal,
     and each denial happens before the provider SDK with a known no-spend outcome.
     """
-    from config import settings as config
-    from framework.agent_chat_error_classifier import classify_agent_chat_error
-    from framework.budget import funder_runtime
-    from framework.context.tool_context import current_auth_principal
-    from framework.context.usage import LLMUsageContext
+    from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+    from agentflow_core.budget import funder_runtime
+    from agentflow_core.config import settings as config
+    from agentflow_core.context.tool_context import current_auth_principal
+    from agentflow_core.context.usage import LLMUsageContext
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
@@ -465,7 +465,7 @@ async def test_uncapped_call_is_admitted_on_monthly_caps_alone_without_a_run_pro
     must fail closed while an uncapped call is admitted exactly as before the
     run cap existed.
     """
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=_run_budget("5")), fence)

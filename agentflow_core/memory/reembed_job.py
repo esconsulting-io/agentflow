@@ -16,24 +16,24 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
     run_with_processing_lease,
     save_results,
 )
-from framework.context.tool_context import service_principal_context
-from framework.database.base import MemoryEmbeddingModelChanged
-from framework.database.connection import get_database
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
-from framework.memory.reembed_queue import enqueue_memory_reembed_in_session
-from framework.memory.store import MemoryStore
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.db_session import write_scope
+from agentflow_core.context.tool_context import service_principal_context
+from agentflow_core.database.base import MemoryEmbeddingModelChanged
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.memory.embedding import embed_memory_contents, resolve_memory_embedding_model
+from agentflow_core.memory.reembed_queue import enqueue_memory_reembed_in_session
+from agentflow_core.memory.store import MemoryStore
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

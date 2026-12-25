@@ -6,14 +6,14 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
 
-from config import environment as envvars
-from config.settings import production_like_environment
-from framework.database.errors import TenantSchemaNotReady
-from framework.database.lineage import lineage_query
-from framework.database.migration_plan import MigrationPlan, build_migration_plan
-from framework.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import production_like_environment
+from agentflow_core.database.errors import TenantSchemaNotReady
+from agentflow_core.database.lineage import lineage_query
+from agentflow_core.database.migration_plan import MigrationPlan, build_migration_plan
+from agentflow_core.database.tenant_catalog import CATALOG_QUERY, TenantCatalogError, read_catalog
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
 
 logger = get_logger()
 

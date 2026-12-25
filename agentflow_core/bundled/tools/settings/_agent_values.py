@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pydantic import JsonValue
 
-from framework.models.agent_models import AgentConfig
-from framework.models.prompt_chips import effective_prompt_chips, prompt_chip_source
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.prompt_chips import effective_prompt_chips, prompt_chip_source
 
 
 def agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:

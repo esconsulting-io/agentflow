@@ -8,11 +8,11 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-import app.endpoints.document_viewer as document_viewer
-from app.middleware.auth import get_current_user
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.sources import slide_deck
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+import agentflow_core.app.endpoints.document_viewer as document_viewer
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.sources import slide_deck
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -375,7 +375,7 @@ async def test_agent_scoped_attachment_document_viewer_uses_resolved_agent_id(mo
 async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(
     app_dependency_overrides, monkeypatch: pytest.MonkeyPatch
 ):
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     async def _current_user() -> AuthenticatedPrincipal:
         return _auth_user()
@@ -430,8 +430,8 @@ async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(
     ids=["json-source", "html-source", "ragged-csv-source", "bounded-html"],
 )
 async def test_attachment_code_preview_preserves_bounded_original_source(monkeypatch, tmp_path, extension, source):
-    from framework.attachments import ingestion
-    from framework.attachments.parsers import MAX_TEXT_LENGTH
+    from agentflow_core.attachments import ingestion
+    from agentflow_core.attachments.parsers import MAX_TEXT_LENGTH
 
     file_id = "2f8802d5-20a4-462e-b65f-63c906b04a3c"
     metadata = {

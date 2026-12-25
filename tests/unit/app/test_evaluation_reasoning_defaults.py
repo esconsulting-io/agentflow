@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import evals
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningConfig, resolve_reasoning
+from agentflow_core.app.endpoints import evals
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningConfig, resolve_reasoning
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

@@ -14,33 +14,33 @@ import httpx
 from pydantic import Field
 import sqlalchemy as sa
 
-from framework import ToolRuntimeContext, tool
-from framework.citations.assignment import assign_kb_search_citations
-from framework.citations.citation_locator import parse_kb_document_locator
-from framework.context.tool_context import get_knowledge_bases
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent
-from framework.exceptions import ToolError, ToolValidationError
-from framework.knowledge.internals.timeout_utils import TimeoutConfig
-from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure, resolve_knowledge_base_records
-from framework.knowledge.kb_retrieval_options import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.citations.assignment import assign_kb_search_citations
+from agentflow_core.citations.citation_locator import parse_kb_document_locator
+from agentflow_core.context.tool_context import get_knowledge_bases
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.exceptions import ToolError, ToolValidationError
+from agentflow_core.knowledge.internals.timeout_utils import TimeoutConfig
+from agentflow_core.knowledge.kb_lookup import KnowledgeBaseLoadFailure, resolve_knowledge_base_records
+from agentflow_core.knowledge.kb_retrieval_options import (
     KB_RETRIEVAL_LIMIT_MAX,
     KBRetrievalOptions,
     query_processing_values,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
-from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
-from framework.knowledge.run_access import readable_run_knowledge_bases
-from framework.knowledge.search_contract import build_search_contract_metadata
-from framework.knowledge.search_models import SearchParams
-from framework.llm.providers.errors import sdk_transient_errors
-from framework.models.agent_models import RetrievalResult
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.db_session import session_scope
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
+from agentflow_core.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
+from agentflow_core.knowledge.run_access import readable_run_knowledge_bases
+from agentflow_core.knowledge.search_contract import build_search_contract_metadata
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.llm.providers.errors import sdk_transient_errors
+from agentflow_core.models.agent_models import RetrievalResult
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.validation import is_unpadded_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

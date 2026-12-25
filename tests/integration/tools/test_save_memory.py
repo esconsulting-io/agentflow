@@ -22,12 +22,13 @@ import litellm
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
-from framework.database.connection import get_database, tenant_context
-from framework.memory.embedding import MEMORY_EMBEDDING_DIM
-from framework.memory.memory_service import format_memory_timestamp
+from agentflow_core.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
+from agentflow_core.bundled.tools.memory.memory_tools import recall_memory, save_memory
+from agentflow_core.config import settings as config
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.memory.embedding import MEMORY_EMBEDDING_DIM
+from agentflow_core.memory.memory_service import format_memory_timestamp
 from tests.integration.tools.memory_wiki_harness import (
     UUID_PATTERN,
     DeterministicEmbeddingProvider,
@@ -37,7 +38,6 @@ from tests.integration.tools.memory_wiki_harness import (
     tool_result,
 )
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.memory.memory_tools import recall_memory, save_memory
 
 pytestmark = [
     pytest.mark.integration,
@@ -93,7 +93,7 @@ async def _unavailable_provider() -> AsyncIterator[UnavailableEmbeddingProvider]
     litellm.in_memory_llm_clients_cache.flush_cache()
     try:
         with pytest.MonkeyPatch.context() as patch:
-            from framework.llm import http_client as provider_http
+            from agentflow_core.llm import http_client as provider_http
 
             patch.setattr(provider_http, "get_shared_http_client", lambda: client)
             patch.setenv("OPENAI_BASE_URL", stub.base_url)

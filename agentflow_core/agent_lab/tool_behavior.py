@@ -6,14 +6,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim
-from framework.evals.tool_behavior import ToolBehavior, blocks_live_tool, find_tool_mock
-from framework.exceptions import ToolError
-from framework.models.recorded_tool_call import RecordedToolCall, recorded_call_key
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, current_job_claim
+from agentflow_core.evals.tool_behavior import ToolBehavior, blocks_live_tool, find_tool_mock
+from agentflow_core.exceptions import ToolError
+from agentflow_core.models.recorded_tool_call import RecordedToolCall, recorded_call_key
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
 
 @dataclass(frozen=True)

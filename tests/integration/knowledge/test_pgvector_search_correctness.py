@@ -16,11 +16,11 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.knowledge.base import Document
-from framework.knowledge.multi_kb_search import search_knowledge_bases
-from framework.knowledge.search_models import SearchParams
-from framework.knowledge.vectordb.pgvector_db import PGVectorDB, fetch_chunk_embeddings
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.multi_kb_search import search_knowledge_bases
+from agentflow_core.knowledge.search_models import SearchParams
+from agentflow_core.knowledge.vectordb.pgvector_db import PGVectorDB, fetch_chunk_embeddings
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.vector_store import ranked_chunks, searchable_knowledge_base, tenant_asyncpg_dsn
 

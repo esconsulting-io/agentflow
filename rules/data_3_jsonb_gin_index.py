@@ -52,7 +52,7 @@ RULE = Rule(
         "index, build it with `postgresql_ops={col: 'jsonb_path_ops'}` and name that query in the waiver: "
         "`# allow[DATA-3/jsonb-gin-index:containment-query]: <file:line of the @> query>`."
     ),
-    example="framework/database/migration_models.py:2898",
+    example="agentflow_core/database/migration_models.py:2898",
     rationale=(
         "A jsonb_ops GIN index stores every key and value of every row, so each insert pays for it, but the planner "
         "only uses it for @>, ?, ?| and ?& predicates. kb_documents.chunk_metadata carried one that no query used."

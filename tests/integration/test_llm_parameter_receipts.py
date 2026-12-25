@@ -6,20 +6,20 @@ import pytest
 from sqlalchemy import text
 
 from agentflow_core._migration_imports import migration_imports
-from app.endpoints import agent_lab_evaluations, agent_lab_evidence
-from framework.catalog.evaluation_config_integrity import capture_configuration
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints import agent_lab_evaluations, agent_lab_evidence
+from agentflow_core.catalog.evaluation_config_integrity import capture_configuration
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import (
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
     EvaluationQuestion,
     EvaluationRun,
 )
-from framework.llm.llm_parameter_receipts import get_parameters
-from framework.llm.providers import litellm_transport
-from framework.outbox_service import drain_outbox
-from framework.workers.scheduled_job_handlers import (
+from agentflow_core.llm.llm_parameter_receipts import get_parameters
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.outbox_service import drain_outbox
+from agentflow_core.workers.scheduled_job_handlers import (
     handle_agent_lab_trace_phase_reaper,
     handle_llm_request_snapshot_reaper,
 )
@@ -92,7 +92,7 @@ async def test_improve_saved_evaluation_after_snapshot_reaper_preserves_actual_c
     assert [item.max_tokens for item in candidate_parameters] == [1234]
     assert [item.max_tokens for item in judge_parameters] == [4321]
     # Upgrade tooling preserves existing exact evidence before diagnostics expire; it never invents missing rows.
-    from framework.llm.llm_parameter_receipts import backfill_parameter_page
+    from agentflow_core.llm.llm_parameter_receipts import backfill_parameter_page
 
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
@@ -252,8 +252,8 @@ async def test_parameter_receipts_exclude_content_are_immutable_and_refuse_uncon
     from fastapi import HTTPException
     from sqlalchemy.exc import DBAPIError
 
-    from framework import request_capture as snapshots
-    from framework.model_requests.parameters import record_parameters, response_format_digest
+    from agentflow_core import request_capture as snapshots
+    from agentflow_core.model_requests.parameters import record_parameters, response_format_digest
 
     principal = authenticated_principal_fixture(user_id="receipt-owner", tenant_name=processing_tenant)
     conversation = await ConversationService.create_conversation(owner_user_id=principal.user_id)

@@ -3,7 +3,7 @@ import threading
 
 import httpx
 
-from app import asgi
+from agentflow_core.app import asgi
 
 
 async def test_api_keeps_serving_while_the_first_openapi_request_builds_the_document(monkeypatch):

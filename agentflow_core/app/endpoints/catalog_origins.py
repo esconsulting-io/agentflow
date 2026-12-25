@@ -8,17 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from app.agent_lab.agent_lab_promotions import load_promotion_evidence
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
-from app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
-from app.endpoints.evals import _require_private_preview_access
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.catalog_ownership import catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner
-from framework.conversation_access import verify_conversation_access
-from framework.database.catalog_origins import (
+from agentflow_core.app.agent_lab.agent_lab_promotions import load_promotion_evidence
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.agent_assignment_routes import AgentId, load_assignment_agent
+from agentflow_core.app.endpoints.catalog_scope import catalog_write_error_boundary, get_catalog_inspection_principal
+from agentflow_core.app.endpoints.evals import _require_private_preview_access
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.catalog_ownership import catalog_owners
+from agentflow_core.catalog_scope_policy import can_read_catalog_owner
+from agentflow_core.conversation_access import verify_conversation_access
+from agentflow_core.database.catalog_origins import (
     evaluation_candidate_attempt_exists,
     read_active_definition_id,
     read_active_prompt_block_owner_scope,
@@ -26,10 +26,10 @@ from framework.database.catalog_origins import (
     read_latest_origin_receipt,
     read_tool_catalog_state,
 )
-from framework.database.connection import get_async_session
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.prompt_validation import validate_prompt_block_name
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.prompt_validation import validate_prompt_block_name
 
 router = APIRouter(prefix="/catalog", tags=["Catalog"], dependencies=[Depends(catalog_write_error_boundary)])
 CatalogResourceKind = Literal["tool", "skill", "artifact_type", "agent", "prompt_block"]

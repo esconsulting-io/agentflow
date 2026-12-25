@@ -13,16 +13,16 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints.resource_drafts import router
-from app.middleware.auth import get_current_user
-from framework.agents import resource_drafts
-from framework.artifacts.artifact_review_markers import review_marker_id
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, Attachment, ConversationMarker
+from agentflow_core.agents import resource_drafts
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints.resource_drafts import router
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.artifacts.artifact_review_markers import review_marker_id
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactInstance, Attachment, ConversationMarker
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_kb_source_creation import pipeline as pipeline
@@ -37,9 +37,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receipt(
     processing_tenant, pipeline, monkeypatch, kind, source_type
 ):
-    from app.endpoints.knowledge_bases import create_from_url
-    from framework.attachments import ingestion
-    from framework.guardrails import catalog
+    from agentflow_core.app.endpoints.knowledge_bases import create_from_url
+    from agentflow_core.attachments import ingestion
+    from agentflow_core.guardrails import catalog
 
     use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
     monkeypatch.setattr(catalog, "probe_guardrail_model", AsyncMock())
@@ -84,9 +84,9 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
         },
     }
     db = await get_database()
-    from framework.agent_catalog import shared_registry
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.agent_catalog import shared_registry
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.tools.discovery import import_tool_modules
 
     import_tool_modules()
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
@@ -271,7 +271,7 @@ async def test_reviewed_creation_is_atomic_and_concurrent_retries_share_a_receip
                 == 1
             )
     if source_type == "files":
-        from framework.knowledge.source_files import read_source_file_page
+        from agentflow_core.knowledge.source_files import read_source_file_page
 
         page = await read_source_file_page(kb_id=UUID(receipt["resource_id"]))
         [source] = page.sources

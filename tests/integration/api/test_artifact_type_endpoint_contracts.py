@@ -16,11 +16,11 @@ from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.models.agent_models import AgentConfig
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -582,7 +582,7 @@ async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read
 async def test_catalog_mutations_roll_back_when_audit_fails_and_persist_content_free_evidence(
     act_as, contract_client: AsyncClient, agent: tuple[str, str], monkeypatch
 ) -> None:
-    from app.endpoints import artifact_types
+    from agentflow_core.app.endpoints import artifact_types
 
     act_as(_admin())
     db = await get_database()

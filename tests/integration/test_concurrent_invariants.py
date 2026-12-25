@@ -51,7 +51,7 @@ class TestTenantContextIsolation:
     @pytest.mark.asyncio
     async def test_gather_siblings_see_own_tenant(self):
         """N parallel tasks each set a distinct tenant; each reads back its own."""
-        from framework.database.connection import (
+        from agentflow_core.database.connection import (
             get_current_tenant,
             set_current_tenant,
             tenant_context,
@@ -91,7 +91,7 @@ class TestTenantContextIsolation:
     @pytest.mark.asyncio
     async def test_gather_resets_context_even_when_siblings_raise(self):
         """Half the tasks raise inside ``tenant_context``; the outer context stays None."""
-        from framework.database.connection import (
+        from agentflow_core.database.connection import (
             get_current_tenant,
             set_current_tenant,
             tenant_context,
@@ -138,7 +138,7 @@ class TestTenantContextIsolation:
 class TestPromptBlockRegistryConcurrentEviction:
     @pytest.mark.asyncio
     async def test_concurrent_reads_during_eviction_never_raise(self):
-        from framework.prompts.block_registry import (
+        from agentflow_core.prompts.block_registry import (
             PromptBlockCacheKey,
             PromptBlockRegistration,
             PromptBlockRegistry,
@@ -232,7 +232,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 class TestSSESlotCap:
     @pytest.mark.asyncio
     async def test_concurrent_acquire_respects_cap(self, monkeypatch):
-        from framework.streaming import capacity
+        from agentflow_core.streaming import capacity
 
         cap = 8
         n = 30
@@ -266,7 +266,7 @@ class TestSSESlotCap:
     @pytest.mark.asyncio
     async def test_shutdown_flag_rejects_all_acquisitions(self, monkeypatch):
         """When shutdown is marked, every concurrent acquisition must fail fast."""
-        from framework.streaming import capacity
+        from agentflow_core.streaming import capacity
 
         semaphore = asyncio.Semaphore(10)
         install_sse_capacity(monkeypatch, semaphore=semaphore).shutting_down.set()
@@ -300,14 +300,14 @@ class TestOutboxExactlyOnceDrain:
     async def test_concurrent_drainers_process_each_row_exactly_once(self):
         import sqlalchemy as sa
 
-        from framework.database.connection import get_database, set_current_tenant
-        from framework.outbox_service import (
+        from agentflow_core.database.connection import get_database, set_current_tenant
+        from agentflow_core.outbox_service import (
             _handlers,
             drain_outbox,
             enqueue_outbox,
             register_outbox_handler,
         )
-        from framework.utils.async_tasks import drain_background_tasks
+        from agentflow_core.utils.async_tasks import drain_background_tasks
 
         set_current_tenant(os.getenv("TENANT", "contoso"))
 

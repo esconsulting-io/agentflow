@@ -9,8 +9,8 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from framework.document_parsing.html_text import extract_html_text
-from framework.document_parsing.preview import (
+from agentflow_core.document_parsing.html_text import extract_html_text
+from agentflow_core.document_parsing.preview import (
     MAX_PREVIEW_BYTES,
     MAX_PREVIEW_ROWS,
     MAX_TEXT_LENGTH,

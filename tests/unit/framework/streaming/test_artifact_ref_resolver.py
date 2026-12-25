@@ -22,11 +22,11 @@ from typing import Any
 
 import pytest
 
-from framework.artifacts.defaults import load_artifact_defaults
-from framework.artifacts.markers import artifact_marker_ids
-from framework.artifacts.writer import ArtifactPresentationContractError
-from framework.database.base import ArtifactData
-from framework.streaming.artifact_middleware import (
+from agentflow_core.artifacts.defaults import load_artifact_defaults
+from agentflow_core.artifacts.markers import artifact_marker_ids
+from agentflow_core.artifacts.writer import ArtifactPresentationContractError
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.streaming.artifact_middleware import (
     ARTIFACT_REF_TAG_PATTERN,
     ArtifactMiddleware,
 )
@@ -89,7 +89,7 @@ def _install_artifact_lookup(monkeypatch, store: dict[str, ArtifactData]) -> dic
         return store.get(artifact_id)
 
     monkeypatch.setattr(
-        "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
+        "agentflow_core.streaming.artifact_middleware.ArtifactWriter.get_artifact",
         fake_get_artifact,
     )
     return captured
@@ -253,7 +253,7 @@ class TestInvalidRef:
             raise RuntimeError("simulated DB blip")
 
         monkeypatch.setattr(
-            "framework.streaming.artifact_middleware.ArtifactWriter.get_artifact",
+            "agentflow_core.streaming.artifact_middleware.ArtifactWriter.get_artifact",
             raising_lookup,
         )
 

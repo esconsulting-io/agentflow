@@ -9,16 +9,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.context.tool_context import get_effective_user_subject, get_tenant_id
-from framework.exceptions import ToolError
-from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations.shared_provider import (
+from agentflow_core.context.tool_context import get_effective_user_subject, get_tenant_id
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.integrations.shared_provider import (
     SharedIntegrationActionRequest,
     SharedIntegrationConsumer,
     require_shared_integration_provider,
 )
-from framework.security.redaction import redact_text
-from framework.utils.validation import is_exact_str
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.validation import is_exact_str
 
 
 async def execute_shared_integration_action(

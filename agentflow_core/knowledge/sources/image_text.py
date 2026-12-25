@@ -8,23 +8,23 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
-from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
-from framework.context.usage import LLMUsageContext
-from framework.document_parsing.image_text_policy import (
+from agentflow_core.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.document_parsing.image_text_policy import (
     ImageTextConfig,
     ImageTextExtractionError,
     PdfDetailRegionImageTextConfig,
     PdfRegionImageTextConfig,
 )
-from framework.document_parsing.native_parser import run_native_parser_bytes
-from framework.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_model_access import resolve_scope_provider_access
-from framework.llm.tenant_resolution import chat_model_waterfall
-from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
-from framework.utils.service_registry import ServiceRegistry
-from framework.vision.message_formatter import create_image_content
+from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
+from agentflow_core.llm.litellm_service import LiteLLMService, LLMRateLimitExceeded
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_model_access import resolve_scope_provider_access
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
+from agentflow_core.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.vision.message_formatter import create_image_content
 
 _IMAGE_TEXT_CONFIG = TypeAdapter(ImageTextConfig)
 

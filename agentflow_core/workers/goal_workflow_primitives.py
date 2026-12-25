@@ -5,29 +5,29 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.goal_timer_jobs import enqueue_goal_timer
-from framework.database.connection import get_database
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalServiceError
-from framework.goals.goal_workflow_cancellation import cancel_goal_external_wait
-from framework.goals.models import (
+from agentflow_core.batch.goal_timer_jobs import enqueue_goal_timer
+from agentflow_core.database.connection import get_database
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.goal_workflow_cancellation import cancel_goal_external_wait
+from agentflow_core.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
 )
-from framework.goals.wake_types import WakeReason
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.workflow_events import (
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.workflow_events import (
     GoalWorkflowPrimitiveType,
     WorkflowEventWaitHandle,
     durable_workflow_event_provider,
     require_workflow_event_provider,
 )
-from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import validate_exact_string
-from framework.workers.goal_wait_setup import (
+from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import validate_exact_string
+from agentflow_core.workers.goal_wait_setup import (
     _TOOL_NAME,
     GoalWorkflowPrimitiveResult,
     _event_transport,
@@ -41,7 +41,7 @@ from framework.workers.goal_wait_setup import (
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.goals.service_support import (
+    from agentflow_core.goals.service_support import (
         GoalCheckpointMutation as _GoalCheckpointMutation,
         GoalContinuationMutation as _GoalContinuationMutation,
     )

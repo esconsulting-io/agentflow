@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from framework import content_paths
-from framework.content_sources.registry import LoadedExtension, extension_registry
-from framework.extensions import AgentFlowExtension
+from agentflow_core import content_paths
+from agentflow_core.content_sources.registry import LoadedExtension, extension_registry
+from agentflow_core.extensions import AgentFlowExtension
 
 
 @pytest.fixture(autouse=True)

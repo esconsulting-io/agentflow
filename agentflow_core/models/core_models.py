@@ -11,8 +11,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.exceptions import ErrorInfo
-from framework.execution_contract import ExecutionType
+from agentflow_core.exceptions import ErrorInfo
+from agentflow_core.execution_contract import ExecutionType
 
 
 # === CORE MESSAGE MODELS ===

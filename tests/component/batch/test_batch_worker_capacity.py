@@ -6,14 +6,14 @@ from uuid import uuid4
 
 import pytest
 
-from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
-from framework.budget import tenant_budget_context
-from framework.workers.batch_capacity import (
+from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     batch_worker_background_capacity_limit,
     get_batch_job_background_capacity,
 )
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.process_settings import configure_process_settings
 
 
@@ -115,7 +115,7 @@ async def test_shared_capacity_never_over_admits_across_tenant_workers():
     job_a1 = f"job_{uuid4()}"
     job_a2 = f"job_{uuid4()}"
     job_b1 = f"job_{uuid4()}"
-    with patch("framework.workers.batch_worker.process_async_job", new=hold_job):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", new=hold_job):
         await worker_a._process_job(_async_job(job_a1))
         await worker_a._process_job(_async_job(job_a2))
         await worker_b._process_job(_async_job(job_b1))
@@ -158,7 +158,7 @@ async def test_capacity_contention_rotates_forward_progress_between_tenants():
     job_a1 = f"job_{uuid4()}"
     job_a2 = f"job_{uuid4()}"
     job_b1 = f"job_{uuid4()}"
-    with patch("framework.workers.batch_worker.process_async_job", new=hold_job):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", new=hold_job):
         await worker_a._process_job(_async_job(job_a1))
         await asyncio.sleep(0)
         await worker_b._process_job(_async_job(job_b1))
@@ -195,7 +195,7 @@ async def test_capacity_releases_when_durable_job_is_no_longer_claimable():
     job_id = f"job_{uuid4()}"
 
     with patch(
-        "framework.workers.agent_jobs.get_status",
+        "agentflow_core.workers.agent_jobs.get_status",
         new=AsyncMock(return_value={"id": job_id, "status": "processing"}),
     ):
         await worker._process_job(_async_job(job_id))
@@ -212,8 +212,8 @@ async def test_capacity_releases_when_task_creation_fails():
     job_id = f"job_{uuid4()}"
 
     with (
-        patch("framework.workers.batch_worker.process_async_job", new=AsyncMock(return_value=None)),
-        patch("framework.workers.batch_worker.asyncio.create_task", side_effect=RuntimeError("loop closed")),
+        patch("agentflow_core.workers.batch_worker.process_async_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.workers.batch_worker.asyncio.create_task", side_effect=RuntimeError("loop closed")),
         pytest.raises(RuntimeError, match="loop closed"),
     ):
         await worker._process_job(_async_job(job_id))
@@ -227,7 +227,7 @@ async def test_capacity_releases_when_task_is_cancelled_before_execution():
     job_id = f"job_{uuid4()}"
     process_async_job = AsyncMock(return_value=None)
 
-    with patch("framework.workers.batch_worker.process_async_job", new=process_async_job):
+    with patch("agentflow_core.workers.batch_worker.process_async_job", new=process_async_job):
         await worker._process_job(_async_job(job_id))
         task = worker._async_job_tasks[job_id]
         task.cancel()
@@ -255,9 +255,9 @@ def test_capacity_lease_release_is_idempotent_without_inflating_admission():
 def test_capacity_emits_process_and_tenant_observability_without_job_tags():
     now = [10.0]
     with (
-        patch("framework.workers.batch_capacity.safe_gauge") as gauge,
-        patch("framework.workers.batch_capacity.safe_histogram") as histogram,
-        patch("framework.workers.batch_capacity.safe_increment") as increment,
+        patch("agentflow_core.workers.batch_capacity.safe_gauge") as gauge,
+        patch("agentflow_core.workers.batch_capacity.safe_histogram") as histogram,
+        patch("agentflow_core.workers.batch_capacity.safe_increment") as increment,
     ):
         capacity = BatchJobBackgroundCapacity(1, clock=lambda: now[0])
         lease_a = capacity.try_acquire(tenant="tenant_a", operation="tool_async")

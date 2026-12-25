@@ -18,12 +18,13 @@ from fastapi import Depends, File, Form, HTTPException, Request, UploadFile, sta
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
-from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
-from app.endpoints.knowledge_bases.processors import (
+from agentflow_core.agents.resource_drafts import ResourceDraftAlreadyCreated
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
+from agentflow_core.app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
+from agentflow_core.app.endpoints.knowledge_bases.processors import (
     knowledge_base_settings_error,
     parse_field_alphas,
     parse_json_field,
@@ -35,20 +36,19 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_kb_icon_request,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
-from app.middleware.auth import get_current_user
-from app.resource_draft_context import resource_draft_creation
-from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.agents.resource_drafts import ResourceDraftAlreadyCreated
-from framework.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
-from framework.database._sqlstate import constraint_name
-from framework.database.errors import ConstraintViolation
-from framework.document_parsing.image_text_policy import PdfRegionImageTextConfig
-from framework.domain_errors import CatalogDraftError
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.sources.image_text import default_file_image_text_config
-from framework.knowledge.upload_staging import (
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.resource_draft_context import resource_draft_creation
+from agentflow_core.budget.errors import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
+from agentflow_core.config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.document_parsing.image_text_policy import PdfRegionImageTextConfig
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.sources.image_text import default_file_image_text_config
+from agentflow_core.knowledge.upload_staging import (
     ARCHIVE_ENTRY_INVALID_DETAIL,
     ARCHIVE_TOO_LARGE_DETAIL,
     INVALID_ZIP_ARCHIVE_DETAIL,
@@ -62,24 +62,24 @@ from framework.knowledge.upload_staging import (
     save_uploaded_files,
     validate_uploaded_files,
 )
-from framework.knowledge_bases.creation_runtime import (
+from agentflow_core.knowledge_bases.creation_runtime import (
     create_kb_instance,
     generate_and_persist_kb_description,
     insert_file_creation_row,
     prepare_creation_source,
     submit_file_creation_job,
 )
-from framework.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
-from framework.knowledge_errors import ZipExtractionError
-from framework.llm.litellm_service import LLMRateLimitExceeded
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.plugins.catalog_scope import catalog_owner_path
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.plugins.knowledge_scope import KnowledgeBaseOwnerError
-from framework.security.redaction import exception_log_data, redact_text
-from framework.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
+from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources_by_identity
+from agentflow_core.knowledge_errors import ZipExtractionError
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.plugins.catalog_scope import catalog_owner_path
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseOwnerError
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.storage.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
+from agentflow_core.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500

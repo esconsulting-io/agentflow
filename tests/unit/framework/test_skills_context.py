@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     clear_context,
     ensure_request_cache,
     get_skills,

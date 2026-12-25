@@ -4,33 +4,33 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.conversations.chat_configuration_events import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.conversations.chat_configuration_events import (
     chat_configuration_event_part_id,
     write_model_chat_configuration_change_event,
     write_root_agent_chat_configuration_change_event,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     BaseAgentRequest,
     ModelChatConfigurationChangeRequest,
     RootAgentChatConfigurationChangeRequest,
     get_agent_by_id,
     logger,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import ConversationPartData
-from framework.error_codes import ErrorCode
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     reasoning_config_label,
     resolve_reasoning,
 )
-from framework.llm.utils import extract_provider
-from framework.security.redaction import redact_value
-from framework.settings.tenant_config_store import get_agent_display_name_overrides
-from framework.utils.display_name import resolve_agent_display_name
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
+from agentflow_core.utils.display_name import resolve_agent_display_name
 
 
 def _model_change(request: BaseAgentRequest) -> ModelChatConfigurationChangeRequest | None:

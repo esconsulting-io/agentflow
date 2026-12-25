@@ -9,19 +9,19 @@ import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
-from app.endpoints.shared import invalidate_agent_runtime_cache
-from app.middleware.auth import get_current_principal
-from config.agent_identity import MAIN_AGENT_NAME
-from config.settings import settings
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.slack_provisioning import SlackBotUsername, SlackProvisioningStatus
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.slack.app_provisioning import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from agentflow_core.app.endpoints.shared import invalidate_agent_runtime_cache
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.slack_provisioning import SlackBotUsername, SlackProvisioningStatus
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.app_provisioning import (
     MAX_SLACK_ICON_BYTES,
     SlackAppProvisioningService,
     SlackBotAppearance,
@@ -29,9 +29,9 @@ from framework.slack.app_provisioning import (
     SlackProvisioningError,
     SlackProvisioningNotConfiguredError,
 )
-from framework.slack.identity import slack_bot_identity
-from framework.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
-from framework.slack.slack_integration_service import (
+from agentflow_core.slack.identity import slack_bot_identity
+from agentflow_core.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
+from agentflow_core.slack.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackAppSettings,
     SlackInstallationDisabledError,
@@ -43,7 +43,7 @@ from framework.slack.slack_integration_service import (
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,
 )
-from framework.slack.workspace_access import SlackWorkspaceAccessService
+from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
 
 logger = get_logger()
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])

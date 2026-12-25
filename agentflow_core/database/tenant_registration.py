@@ -7,18 +7,18 @@ from typing import LiteralString, cast
 
 import psycopg
 
-from config import environment as envvars
-from framework.database.lineage import lineage_query
-from framework.database.migration_plan import build_migration_plan
-from framework.database.tenant_catalog import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.database.lineage import lineage_query
+from agentflow_core.database.migration_plan import build_migration_plan
+from agentflow_core.database.tenant_catalog import (
     CATALOG_QUERY,
     catalog_lock_key,
     comment_statement,
     read_catalog,
     with_membership,
 )
-from framework.database.tenant_names import excluded_tenant_database_names
-from framework.database_endpoint import validate_tenant_name as normalize_tenant_name
+from agentflow_core.database.tenant_names import excluded_tenant_database_names
+from agentflow_core.database_endpoint import validate_tenant_name as normalize_tenant_name
 
 
 def register_migrated_tenant(

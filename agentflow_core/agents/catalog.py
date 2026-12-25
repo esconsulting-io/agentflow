@@ -7,37 +7,37 @@ from typing import Any, Literal, Protocol, TypedDict
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.agent_identity import MAIN_AGENT_NAME
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
-from framework.agent_request_options import validate_exact_non_empty_string
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
-from framework.catalog.agent_catalog_service import read_catalog_rows
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_exposure import exposed_tool_names
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_database
-from framework.domain_errors import DomainOperationError
-from framework.execution_contract import ExecutionType
-from framework.integrations.availability import agent_available_for_integrations
-from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.agent_models import AgentConfig
-from framework.models.prompt_chips import (
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
+from agentflow_core.agent_request_options import validate_exact_non_empty_string
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent, sub_agent_tool_definition
+from agentflow_core.catalog.agent_catalog_service import read_catalog_rows
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_exposure import exposed_tool_names
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.integrations.availability import agent_available_for_integrations
+from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
     PromptChipSource,
     effective_prompt_chips,
     prompt_chip_source,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
-from framework.security.redaction import redact_text
-from framework.utils.display_name import resolve_agent_display_name
-from framework.utils.icon_resolver import get_icon_metadata
-from framework.utils.json_types import JsonObject
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.display_name import resolve_agent_display_name
+from agentflow_core.utils.icon_resolver import get_icon_metadata
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

@@ -9,12 +9,12 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.context.tool_context import get_auth_principal, get_knowledge_bases
-from framework.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.authorization import principal_can_administer_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.context.tool_context import get_auth_principal, get_knowledge_bases
+from agentflow_core.database.migration_models import AgentKnowledgeBases, KnowledgeBaseModel
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.authorization import principal_can_administer_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

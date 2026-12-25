@@ -7,15 +7,15 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework import ToolRuntimeContext
-from framework.artifacts import get_artifact
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.connection import get_database
-from framework.decorators.tool import tool
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
-from framework.tools.artifact_action_input import save_action_input
-from tools.goals._tool_helpers import _runtime_id, _tool_error
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.artifacts import get_artifact
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.bundled.tools.goals._tool_helpers import _runtime_id, _tool_error
+from agentflow_core.database.connection import get_database
+from agentflow_core.decorators.tool import tool
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
+from agentflow_core.tools.artifact_action_input import save_action_input
 
 _TOOL_NAME = "wait_for_artifact_response"
 _OPEN_TOOL_STATUSES = frozenset({"in_progress", "waiting"})

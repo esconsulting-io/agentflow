@@ -7,21 +7,21 @@ from typing import Any
 from pydantic import Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings as app_settings
-from framework.content_sources.registry import extension_registry
-from framework.database.connection import get_database, require_current_tenant
-from framework.database.user_settings_store import UserSettingsStore
-from framework.models.settings_patch import _SettingsSectionPatch
-from framework.models.stored_settings import StoredSettings
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import (
+from agentflow_core.config.settings import settings as app_settings
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.database.connection import get_database, require_current_tenant
+from agentflow_core.database.user_settings_store import UserSettingsStore
+from agentflow_core.models.settings_patch import _SettingsSectionPatch
+from agentflow_core.models.stored_settings import StoredSettings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import (
     DETECTED_TIMEZONE_FIELD,
     validate_stored_personalization,
 )
-from framework.security.redaction import exception_log_data
-from framework.settings.tenant_config_store import get_tenant_chat_settings
-from framework.utils.json_types import JsonObject
-from framework.utils.settings_merge import merge_settings_objects
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings.tenant_config_store import get_tenant_chat_settings
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.settings_merge import merge_settings_objects
 
 logger = get_logger()
 

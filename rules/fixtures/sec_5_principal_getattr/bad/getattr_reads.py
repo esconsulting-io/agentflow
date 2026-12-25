@@ -1,4 +1,4 @@
-# path: framework/execution/example.py
+# path: agentflow_core/execution/example.py
 def is_runtime(principal) -> bool:
     return getattr(principal, "token_use", None) == "runtime_session"  # expect: SEC-5/principal-getattr
 

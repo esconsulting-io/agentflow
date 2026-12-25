@@ -36,8 +36,8 @@ import sys
 import threading
 from typing import Any, Protocol
 
-from config import environment as envvars
-from config.env_types import parse_bool
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.env_types import parse_bool
 
 
 class Signal(StrEnum):
@@ -126,7 +126,7 @@ def _correlation_once_traced() -> dict[str, str]:
     """Log correlation while nothing has imported ``ddtrace``: without its tracer there is no span to name."""
     if not hasattr(sys.modules.get("ddtrace.trace"), "tracer"):
         return {}
-    return importlib.import_module("framework.observability.datadog_backend").current_span_fields()
+    return importlib.import_module("agentflow_core.observability.datadog_backend").current_span_fields()
 
 
 def _datadog_factory() -> ObservabilityBackend:
@@ -140,7 +140,7 @@ def _datadog_factory() -> ObservabilityBackend:
     try:
         # By module path, not ``from framework.observability import``: that form reads the package attribute and would
         # ignore a missing extra once any caller had imported the module. The vendor backend loads only when selected.
-        datadog_backend = importlib.import_module("framework.observability.datadog_backend")
+        datadog_backend = importlib.import_module("agentflow_core.observability.datadog_backend")
     except ImportError as error:
         return ObservabilityBackend(name="none", notes=(f"datadog extra not installed ({error.name})",))
     return datadog_backend.build_backend(

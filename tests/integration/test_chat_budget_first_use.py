@@ -16,15 +16,15 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.asgi import app as production_app
-from app.endpoints import execution as execution_routes, shared as shared_endpoint
-from config import settings as config
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget.funder_runtime import runtime_authority
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.user_redis import UserCounter, UserRedisCounter
-from framework.database.connection import get_database
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.app.asgi import app as production_app
+from agentflow_core.app.endpoints import execution as execution_routes, shared as shared_endpoint
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget.funder_runtime import runtime_authority
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.config import settings as config
+from agentflow_core.database.connection import get_database
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

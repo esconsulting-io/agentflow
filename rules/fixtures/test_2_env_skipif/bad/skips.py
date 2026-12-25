@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from config import settings
+from agentflow_core.config import settings
 
 
 @pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="needs a key")  # expect: TEST-2/env-skipif

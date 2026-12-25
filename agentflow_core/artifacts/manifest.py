@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.artifacts.specs import get_content_schema, get_state_schema
-from framework.artifacts.summarizers import is_registered
+from agentflow_core.artifacts.action_metadata import resolve_artifact_action_surface
+from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from agentflow_core.artifacts.specs import get_content_schema, get_state_schema
+from agentflow_core.artifacts.summarizers import is_registered
 
 
 def artifact_manifest(name: str) -> dict[str, Any] | None:

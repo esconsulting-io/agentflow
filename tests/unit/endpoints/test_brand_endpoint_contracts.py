@@ -5,8 +5,8 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.brand_profile import BrandProfileBase
-from app.endpoints.tenant_settings import TenantBrandAssets
+from agentflow_core.app.endpoints.brand_profile import BrandProfileBase
+from agentflow_core.app.endpoints.tenant_settings import TenantBrandAssets
 
 
 @pytest.mark.parametrize("field,value", [("tagline", "We make things"), ("autofill_available", True)])

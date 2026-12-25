@@ -17,13 +17,13 @@ Everything else is imported from its specific submodule:
     framework.context.prompt_text — text utilities
 """
 
-from framework.prompts.agent_blocks import get_agent_blocks
-from framework.prompts.block_registry import PromptContext
+from agentflow_core.prompts.agent_blocks import get_agent_blocks
+from agentflow_core.prompts.block_registry import PromptContext
 
 # Imported for its side effects: discovers prompt content and imports artifact
 # prompt registrations before any caller renders.
-import framework.prompts.blocks  # noqa: F401
-from framework.prompts.builder import PromptBuilder, build_prompt
+import agentflow_core.prompts.blocks  # noqa: F401
+from agentflow_core.prompts.builder import PromptBuilder, build_prompt
 
 __all__ = [
     "PromptBuilder",

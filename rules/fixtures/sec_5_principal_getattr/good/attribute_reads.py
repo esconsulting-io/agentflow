@@ -1,5 +1,5 @@
-# path: framework/execution/example.py
-from framework.identity.principal import AuthenticatedPrincipal
+# path: agentflow_core/execution/example.py
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 def is_runtime(principal: AuthenticatedPrincipal | None) -> bool:

@@ -7,13 +7,13 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import ExecutionMetricData
-from framework.database.migration_models import ExecutionMetric
-from framework.execution_contract import ExecutionType
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.database.base import ExecutionMetricData
+from agentflow_core.database.migration_models import ExecutionMetric
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 def conversation_metrics_query(conversation_id: str) -> Select[tuple[ExecutionMetric]]:

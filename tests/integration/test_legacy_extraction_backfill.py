@@ -10,15 +10,20 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.batch import legacy_extraction_backfill as backfill
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import BatchJobDeletionConflict, delete_job
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_async_session, tenant_context
-from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseObjectDeletion
-from framework.exceptions import ToolError
-from framework.knowledge.kb_document_reader import read_kb_document_page
+from agentflow_core.batch import legacy_extraction_backfill as backfill
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import BatchJobDeletionConflict, delete_job
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_async_session, tenant_context
+from agentflow_core.database.migration_models import (
+    Agent,
+    AgentKnowledgeBases,
+    KBDocumentModel,
+    KnowledgeBaseObjectDeletion,
+)
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.kb_document_reader import read_kb_document_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import in_memory_s3
 
@@ -149,7 +154,7 @@ asyncio.run(run())
                 )
             storage.objects["/" + raw["object_key"]] = output.read_bytes()
             # Simulate the existing worker stale-lease recovery, preserving the durable item checkpoint.
-            from framework.batch.job_store import recover_stale_batch_jobs
+            from agentflow_core.batch.job_store import recover_stale_batch_jobs
 
             async with get_async_session() as session, session.begin():
                 await session.execute(
@@ -242,8 +247,8 @@ async def test_stale_and_cancelled_backfill_hands_planned_objects_to_durable_cle
 
 
 async def test_worker_dispatch_and_removal_preserve_shared_extracted_objects(source_kb, processing_tenant):
-    from framework.workers.batch_capacity import BatchJobBackgroundCapacity
-    from framework.workers.batch_worker import BatchJobWorker
+    from agentflow_core.workers.batch_capacity import BatchJobBackgroundCapacity
+    from agentflow_core.workers.batch_worker import BatchJobWorker
 
     kb, database = source_kb
     payload, key = await _legacy(kb)
@@ -310,8 +315,8 @@ async def test_worker_dispatch_and_removal_preserve_shared_extracted_objects(sou
                 ),
                 {"id": UUID(kb.id), "metadata": json.dumps({"kb_source_text": old})},
             )
-        from framework.knowledge.base import Document
-        from framework.knowledge.vectordb.pgvector_db import DocumentChunkBatch
+        from agentflow_core.knowledge.base import Document
+        from agentflow_core.knowledge.vectordb.pgvector_db import DocumentChunkBatch
 
         replacement_key = f"knowledge_bases/{kb.id}/replacement.txt"
         await database.replace_all_document_chunks(
@@ -337,7 +342,7 @@ async def test_worker_dispatch_and_removal_preserve_shared_extracted_objects(sou
             assert replacement_key not in retired
 
         # The managed-custody retirement path has a distinct SQL mutation and must retain derivatives as well.
-        from framework.knowledge.source_files import SourceFileInput, register_source_files_in_session
+        from agentflow_core.knowledge.source_files import SourceFileInput, register_source_files_in_session
 
         managed_key = f"knowledge_bases/{kb.id}/managed.txt"
         async with get_async_session() as session:
@@ -395,9 +400,9 @@ async def test_worker_dispatch_and_removal_preserve_shared_extracted_objects(sou
 async def test_unverified_inventory_refuses_work_and_uncertain_upload_requires_cleanup(
     source_kb, processing_tenant, monkeypatch
 ):
-    from framework.knowledge.kb_purge_recovery import inventory_kb_purge
-    from framework.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
-    from framework.storage.s3_service import get_s3_service
+    from agentflow_core.knowledge.kb_purge_recovery import inventory_kb_purge
+    from agentflow_core.storage.kb_storage_writes import begin_kb_storage_write, settle_kb_storage_write
+    from agentflow_core.storage.s3_service import get_s3_service
 
     kb, _database = source_kb
     payload, key = await _legacy(kb)
@@ -453,7 +458,7 @@ async def test_operator_page_admission_is_bounded_atomic_and_concurrently_idempo
 ):
     from types import SimpleNamespace
 
-    from scripts.backfill_kb_extractions import run
+    from agentflow_core.scripts.backfill_kb_extractions import run
 
     kb, _database = source_kb
     for document in ("a-retained", "b-retained", "c-retained", "d-unverified"):

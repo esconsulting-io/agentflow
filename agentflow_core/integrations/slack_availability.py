@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.integrations.dependency_metadata import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
-from framework.integrations.shared_grants import SharedIntegrationGrant, resolve_shared_integration_grant
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import INTEGRATION_SPECS
-from framework.security.redaction import redact_text
-from framework.slack import slack_integration_service
-from framework.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID, SLACK_SHARED_PROVIDER_ID
+from agentflow_core.integrations.dependency_metadata import (
+    ToolIntegrationDependency,
+    ToolIntegrationDependencyAvailability,
+)
+from agentflow_core.integrations.shared_grants import SharedIntegrationGrant, resolve_shared_integration_grant
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack import slack_integration_service
+from agentflow_core.slack.slack_integration_service import SLACK_APP_INTEGRATION_ID, SLACK_SHARED_PROVIDER_ID
 
 logger = get_logger()
 SLACK_SHARED_BASE_CAPABILITIES = ("channels_read", "users_read", "message_send")

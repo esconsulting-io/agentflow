@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.llm.billing import usage_recording
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.llm.billing import usage_recording
 
 
 @dataclass(frozen=True)

@@ -3,17 +3,17 @@
 from copy import deepcopy
 from typing import Any
 
-from framework.llm.model_registry import ModelSpec, get_model_spec
-from framework.llm.providers.errors import ProviderTransportError
-from framework.llm.reasoning import (
+from agentflow_core.llm.model_registry import ModelSpec, get_model_spec
+from agentflow_core.llm.providers.errors import ProviderTransportError
+from agentflow_core.llm.reasoning import (
     REASONING_BUDGET_TOKENS,
     ReasoningBudgetTooLargeError,
     ReasoningDecision,
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
 )
-from framework.llm.utils import extract_provider
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 OPENROUTER_REASONING_TYPES = frozenset({"reasoning.text", "reasoning.summary", "reasoning.encrypted"})
 _REPLAY_TEXT_FIELDS = {

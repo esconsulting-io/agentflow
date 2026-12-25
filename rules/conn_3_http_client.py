@@ -30,16 +30,16 @@ RULE = Rule(
     detector=Visitor(check),
     scope=PRODUCTION.but(
         exclude=[
-            "framework/utils/http_client.py",
-            "framework/llm/http_client.py",
-            "framework/llm/providers/bedrock_identity.py",
+            "agentflow_core/utils/http_client.py",
+            "agentflow_core/llm/http_client.py",
+            "agentflow_core/llm/providers/bedrock_identity.py",
         ]
     ),
     fix=(
-        "Get the client from a factory that sets timeouts, limits and lifetime: framework.utils.http_client for "
-        "caller-owned HTTP clients, framework.llm.http_client for the shared LLM pool, "
-        "framework.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, "
+        "Get the client from a factory that sets timeouts, limits and lifetime: agentflow_core.utils.http_client for "
+        "caller-owned HTTP clients, agentflow_core.llm.http_client for the shared LLM pool, "
+        "agentflow_core.llm.providers.bedrock_identity for boto3. Do not construct httpx.AsyncClient/httpx.Client, "
         "aiohttp.ClientSession or boto3.client/resource per call."
     ),
-    example="framework/llm/http_client.py:164",
+    example="agentflow_core/llm/http_client.py:164",
 )

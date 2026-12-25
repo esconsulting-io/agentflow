@@ -7,17 +7,17 @@ from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
-from framework.batch import job_store, processor as processor_module
-from framework.batch.processor import process_batch_job, process_kb_ingest_job
-from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import get_auth_principal
-from framework.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
-from framework.llm.task_executor import OperationConfig
-from framework.models.executable import Event, EventType
-from framework.plugins.budget_context import budget_context_scope, get_current_budget_context
-from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.utils.principal_ref import canonical_principal_id
-from framework.workers.background_execution import process_tool_job
+from agentflow_core.batch import job_store, processor as processor_module
+from agentflow_core.batch.processor import process_batch_job, process_kb_ingest_job
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
+from agentflow_core.llm.task_executor import OperationConfig
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.plugins.budget_context import budget_context_scope, get_current_budget_context
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.utils.principal_ref import canonical_principal_id
+from agentflow_core.workers.background_execution import process_tool_job
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 
 _process_batch_job = process_batch_job
@@ -255,18 +255,20 @@ async def test_process_batch_job_persists_chunks_and_refreshes_processing_lease(
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=fake_execute_operation),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.execute_operation", new=fake_execute_operation),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch(
+            "agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)
+        ) as refresh_lease,
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
     ):
         await _process_unrestricted_batch_job("job_123", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
@@ -287,9 +289,9 @@ async def test_process_batch_job_terminalizes_claim_when_call_registration_fails
     mark_failed = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(side_effect=RuntimeError("registry down"))),
-        patch("framework.batch.processor.mark_failed", new=mark_failed),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(side_effect=RuntimeError("registry down"))),
+        patch("agentflow_core.batch.processor.mark_failed", new=mark_failed),
         pytest.raises(RuntimeError, match="registry down"),
     ):
         await _process_unrestricted_batch_job(
@@ -312,20 +314,20 @@ async def test_process_batch_job_claim_loss_emits_no_failure_projection():
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
         patch(
-            "framework.batch.processor.execute_operation",
+            "agentflow_core.batch.processor.execute_operation",
             new=AsyncMock(return_value=[{"index": 0, "success": True, "result": {"ok": True}, "error": None}]),
         ),
-        patch("framework.batch.processor.save_results", new=AsyncMock(side_effect=BatchJobClaimLost("lost"))),
-        patch("framework.batch.processor.mark_failed", new=mark_failed),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock(side_effect=BatchJobClaimLost("lost"))),
+        patch("agentflow_core.batch.processor.mark_failed", new=mark_failed),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
     ):
         await _process_unrestricted_batch_job(
             "job_claim_lost", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -360,19 +362,19 @@ async def test_process_batch_job_skips_completed_webhook_when_mark_completed_ret
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=_stub_execute_operation),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "failed"})),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
+        patch("agentflow_core.batch.processor.execute_operation", new=_stub_execute_operation),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(return_value={"status": "failed"})),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
     ):
         await _process_unrestricted_batch_job("job_skip", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
@@ -386,19 +388,19 @@ async def test_process_batch_job_skips_completed_webhook_when_job_already_cancel
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=_stub_execute_operation),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
-        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
+        patch("agentflow_core.batch.processor.execute_operation", new=_stub_execute_operation),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=False)),
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(return_value={"status": "cancelled"})),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
     ):
         await _process_unrestricted_batch_job(
             "job_cancel", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -417,7 +419,7 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
     request_payload = {"operation": "run", "items": [{"content": "x"}], "max_concurrent": 1}
 
     # Force an extremely short timeout so the test runs in milliseconds.
-    monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("agentflow_core.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
         await asyncio.Event().wait()
@@ -426,19 +428,19 @@ async def test_process_batch_job_aborts_chunk_after_per_chunk_timeout(monkeypatc
     mark_failed_mock = AsyncMock(return_value=True)
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=_hang),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.processor.mark_failed", new=mark_failed_mock),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.execute_operation", new=_hang),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.processor.mark_failed", new=mark_failed_mock),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
     ):
         await _process_unrestricted_batch_job("job_hang", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID)
 
@@ -464,7 +466,7 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
         "webhook_url": "https://example.test/hook",
     }
 
-    monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("agentflow_core.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
         await asyncio.Event().wait()
@@ -473,19 +475,19 @@ async def test_process_batch_job_timeout_fires_failed_webhook(monkeypatch):
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=_hang),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
+        patch("agentflow_core.batch.processor.execute_operation", new=_hang),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
     ):
         await _process_unrestricted_batch_job(
             "job_hang_webhook", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -505,7 +507,7 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
     }
     pending_items = [SimpleNamespace(index=0, data={"content": "x"})]
 
-    monkeypatch.setattr("framework.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("agentflow_core.batch.processor.BATCH_CHUNK_TIMEOUT_SECONDS", 0.05)
 
     async def _hang(*_args, **_kwargs):
         await asyncio.Event().wait()
@@ -514,16 +516,16 @@ async def test_process_batch_job_timeout_webhook_uses_hydrated_worker_payload(mo
     deliver_webhook = AsyncMock()
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
-        patch("framework.batch.processor.execute_operation", new=_hang),
-        patch("framework.batch.processor.save_results", new=AsyncMock()),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
+        patch("agentflow_core.batch.processor.execute_operation", new=_hang),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=deliver_webhook),
     ):
         await _process_unrestricted_batch_job(
             "job_hang_webhook_worker_payload",
@@ -571,15 +573,15 @@ async def test_process_batch_job_resumes_only_pending_items_from_checkpoint():
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
-        patch("framework.batch.processor.execute_operation", new=fake_execute_operation),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
+        patch("agentflow_core.batch.processor.execute_operation", new=fake_execute_operation),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)),
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
     ):
         await _process_unrestricted_batch_job(
             "job_resume", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -608,19 +610,19 @@ async def test_process_batch_job_fails_incomplete_chunk_without_false_completion
         ]
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
         patch(
-            "framework.batch.processor.get_pending_items",
+            "agentflow_core.batch.processor.get_pending_items",
             new=_pending_fetcher(_pending_from_payload(request_payload)),
         ),
-        patch("framework.batch.processor.execute_operation", new=incomplete_execute_operation),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.execute_operation", new=incomplete_execute_operation),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()),
     ):
         await _process_unrestricted_batch_job(
             "job_incomplete", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -639,16 +641,16 @@ async def test_process_batch_job_fails_when_item_checkpoints_are_missing():
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
-        patch("framework.batch.processor.execute_operation", new=AsyncMock()) as execute_operation,
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
+        patch("agentflow_core.batch.processor.execute_operation", new=AsyncMock()) as execute_operation,
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
     ):
         await _process_unrestricted_batch_job(
             "job_missing_items", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -670,16 +672,16 @@ async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
     }
 
     with (
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()),
-        patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"failed": 2})),
-        patch("framework.batch.processor.execute_operation", new=AsyncMock()) as execute_operation,
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
-        patch("framework.batch.webhooks.deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.batch.processor.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={"failed": 2})),
+        patch("agentflow_core.batch.processor.execute_operation", new=AsyncMock()) as execute_operation,
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock(return_value=True)) as mark_failed,
+        patch("agentflow_core.batch.webhooks.deliver_batch_webhook", new=AsyncMock()) as deliver_webhook,
     ):
         await _process_unrestricted_batch_job(
             "job_all_failed", request_payload, tenant_id="tenant_a", user_id=_BATCH_USER_ID
@@ -699,19 +701,23 @@ class _SlowSuccessTool:
 
 
 async def test_process_tool_job_refreshes_processing_lease_while_running(monkeypatch):
-    monkeypatch.setattr("framework.batch.async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr("agentflow_core.batch.async_job_payloads.ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
 
     with (
-        patch("framework.workers.background_execution.register_call", new=AsyncMock(return_value=asyncio.Event())),
-        patch("framework.workers.background_execution.deregister_call", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.register_call", new=AsyncMock(return_value=asyncio.Event())),
+        patch("agentflow_core.workers.background_execution.deregister_call", new=AsyncMock()),
         patch(
-            "framework.workers.background_execution.mark_processing",
+            "agentflow_core.workers.background_execution.mark_processing",
             new=AsyncMock(side_effect=make_batch_job_ownership),
         ),
-        patch("framework.workers.background_execution.save_results", new=AsyncMock()),
-        patch("framework.workers.background_execution.mark_completed", new=AsyncMock(return_value=True)),
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)) as refresh_lease,
-        patch("framework.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.save_results", new=AsyncMock()),
+        patch("agentflow_core.workers.background_execution.mark_completed", new=AsyncMock(return_value=True)),
+        patch(
+            "agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)
+        ) as refresh_lease,
+        patch(
+            "agentflow_core.workers.background_execution.ExecutionService.begin_queued_execution_part", new=AsyncMock()
+        ),
     ):
         await process_tool_job(
             job_id="tool_job_heartbeat",
@@ -740,17 +746,17 @@ async def test_process_kb_ingest_job_uses_pending_item_checkpoints():
     ]
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.set_tenant_context") as set_tenant_context,
-        patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.set_tenant_context") as set_tenant_context,
+        patch("agentflow_core.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
             new=AsyncMock(return_value=fake_kb),
         ),
     ):
@@ -780,16 +786,16 @@ async def test_process_kb_ingest_job_finalizes_terminal_checkpoint_without_repro
     )
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 2})),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(side_effect=_renew)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock(return_value=True)) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
             new=AsyncMock(return_value=fake_kb),
         ),
     ):
@@ -808,16 +814,16 @@ async def test_process_kb_ingest_job_fails_without_item_checkpoints():
     )
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock()),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.get_pending_items", new=AsyncMock(return_value=[])),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={})),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock()),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
             new=AsyncMock(return_value=fake_kb),
         ),
     ):
@@ -843,16 +849,16 @@ async def test_process_kb_ingest_job_stops_when_lease_is_lost():
     ]
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
-        patch("framework.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
-        patch("framework.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 1})),
-        patch("framework.batch.processor.save_results", new=AsyncMock()) as save_results,
-        patch("framework.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=None)),
-        patch("framework.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
-        patch("framework.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(side_effect=make_batch_job_ownership)),
+        patch("agentflow_core.batch.processor.get_pending_items", new=_pending_fetcher(pending_items)),
+        patch("agentflow_core.batch.processor.count_item_statuses", new=AsyncMock(return_value={"completed": 1})),
+        patch("agentflow_core.batch.processor.save_results", new=AsyncMock()) as save_results,
+        patch("agentflow_core.batch.processor.refresh_processing_lease", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.batch.processor.mark_completed", new=AsyncMock()) as mark_completed,
+        patch("agentflow_core.batch.processor.mark_failed", new=AsyncMock()) as mark_failed,
         patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
             new=AsyncMock(return_value=fake_kb),
         ),
     ):
@@ -869,11 +875,11 @@ async def test_process_kb_ingest_job_terminalizes_claim_when_setup_fails():
     mark_failed = AsyncMock()
 
     with (
-        patch("framework.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
-        patch("framework.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
-        patch("framework.batch.processor.mark_failed", new=mark_failed),
+        patch("agentflow_core.batch.processor.get_status", new=AsyncMock(side_effect=_kb_job_status)),
+        patch("agentflow_core.batch.processor.mark_processing", new=AsyncMock(return_value=ownership)),
+        patch("agentflow_core.batch.processor.mark_failed", new=mark_failed),
         patch(
-            "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+            "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
             new=AsyncMock(side_effect=RuntimeError("database unavailable")),
         ),
         pytest.raises(RuntimeError, match="database unavailable"),
@@ -896,7 +902,7 @@ async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypat
     monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value=job))
     monkeypatch.setattr(processor_module, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
-    monkeypatch.setattr("framework.knowledge.knowledge_base.KnowledgeBase.load_from_database", load_kb)
+    monkeypatch.setattr("agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database", load_kb)
     if operation != "kb_ingest":
         monkeypatch.setattr(f"framework.batch.refresh.process_{operation}_job", runner)
     with pytest.raises(ValueError, match="no valid trusted funding context"):
@@ -945,7 +951,7 @@ async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(m
     monkeypatch.setattr(processor_module, "save_results", AsyncMock())
     monkeypatch.setattr(processor_module, "mark_completed", AsyncMock(return_value=True))
     monkeypatch.setattr(
-        "framework.knowledge.knowledge_base.KnowledgeBase.load_from_database",
+        "agentflow_core.knowledge.knowledge_base.KnowledgeBase.load_from_database",
         AsyncMock(return_value=SimpleNamespace(_initialized=True, add_content=funded_work)),
     )
     if operation != "kb_ingest":

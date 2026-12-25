@@ -4,17 +4,17 @@ from collections.abc import Sequence
 import re
 from typing import Literal
 
-from framework.agents.follow_up_suggestions import (
+from agentflow_core.agents.follow_up_suggestions import (
     _FOLLOW_UP_CONTEXT_MESSAGE_LIMIT,
     FollowUpSuggestion,
     LLMConversationMessage,
     generate_follow_up_suggestions,
 )
-from framework.citations.egress import expand_visible_citation_parts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.events import SlackTurn
+from agentflow_core.citations.egress import expand_visible_citation_parts
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.events import SlackTurn
 
 logger = get_logger()
 

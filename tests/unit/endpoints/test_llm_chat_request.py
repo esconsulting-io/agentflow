@@ -3,7 +3,12 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.llm_chat_models import AutocompleteRequest, ChatMessage, LLMChatRequest, LLMRecommendRequest
+from agentflow_core.app.endpoints.llm_chat_models import (
+    AutocompleteRequest,
+    ChatMessage,
+    LLMChatRequest,
+    LLMRecommendRequest,
+)
 
 
 @pytest.mark.parametrize(

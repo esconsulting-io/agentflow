@@ -9,11 +9,11 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_delivery import append_funder_outcome_in_session
-from framework.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
-from framework.database.connection import get_current_tenant
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_delivery import append_funder_outcome_in_session
+from agentflow_core.budget.identity import BudgetPeriod, canonical_budget_subject_key_for
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 AttemptPhase = Literal["pre_dispatch", "dispatchable", "unknown", "settled", "rejected"]
 _NEXT = {

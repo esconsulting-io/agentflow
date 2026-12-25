@@ -5,7 +5,7 @@ from pathlib import Path
 
 import uvicorn
 
-import config
+import agentflow_core.config as config
 
 
 def serve() -> None:
@@ -16,7 +16,7 @@ def serve() -> None:
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     uvicorn.run(
-        "main:app",
+        "agentflow_core.main:app",
         host=args.host,
         port=args.port,
         workers=args.workers,

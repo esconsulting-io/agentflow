@@ -11,10 +11,10 @@ from collections.abc import Callable
 import json
 from typing import Any, Literal
 
-from framework.artifacts.result_preview import get_full_tool_result
-from framework.datasets import CACHE_ID_TOKEN, DatasetPeriods, parse_dataset, period_coverage
-from framework.observability.enhanced_logger import get_logger
-from framework.result_cache.registry import (
+from agentflow_core.artifacts.result_preview import get_full_tool_result
+from agentflow_core.datasets import CACHE_ID_TOKEN, DatasetPeriods, parse_dataset, period_coverage
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.result_cache.registry import (
     _REGISTRY,
     DEFAULT_TTL_SECONDS,
     TTL_COMMS,
@@ -26,9 +26,9 @@ from framework.result_cache.registry import (
     dataset_declaration,
     ensure_artifact_result_summarizers_initialized,
 )
-from framework.tools.datasets import profile_dataset
-from framework.tools.registry import tool_registry
-from framework.tools.result_cache import get_result_cache
+from agentflow_core.tools.datasets import profile_dataset
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.result_cache import get_result_cache
 
 logger = get_logger()
 

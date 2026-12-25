@@ -7,10 +7,10 @@ from collections.abc import Iterator
 
 import pytest
 
-from framework.context.tool_context import clear_context, ensure_request_cache, set_auth_principal
-from framework.integration_subject import SharedIntegrationSubject
-from framework.integrations.shared_grants import resolve_shared_integration_grant
-from framework.integrations.shared_provider import (
+from agentflow_core.context.tool_context import clear_context, ensure_request_cache, set_auth_principal
+from agentflow_core.integration_subject import SharedIntegrationSubject
+from agentflow_core.integrations.shared_grants import resolve_shared_integration_grant
+from agentflow_core.integrations.shared_provider import (
     SharedIntegrationActionRequest,
     SharedIntegrationActionResult,
     SharedIntegrationCapabilityGrant,
@@ -22,7 +22,7 @@ from framework.integrations.shared_provider import (
     parse_shared_integration_grant_result,
     shared_integration_provider_registry,
 )
-from framework.provider_catalog.grant_requirements import (
+from agentflow_core.provider_catalog.grant_requirements import (
     declared_shared_integration_requirements,
     register_shared_integration_requirement,
     restore_declared_shared_integration_requirements,

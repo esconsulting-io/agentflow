@@ -58,9 +58,9 @@ from sqlalchemy import event as sa_event, util as sa_util
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
-from framework.database import connection as tenant_connection
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database import connection as tenant_connection
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
 # The mutation gate (scripts/mutation_gate.py) builds each suite's session database itself, in a process forked after
 # third-party imports, and names it, with the file that reports whether it is ready, before this module is imported.

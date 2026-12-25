@@ -8,8 +8,8 @@ import os
 from pathlib import Path
 import threading
 
-from config.settings import settings
-from framework.core_paths import SANDBOX_ROOT
+from agentflow_core.config.settings import settings
+from agentflow_core.core_paths import SANDBOX_ROOT
 
 _DEFAULT_PYODIDE_DIR = "/opt/agentflow/pyodide"
 _MANIFEST_PATH = SANDBOX_ROOT / "pyodide" / "assets.json"

@@ -12,24 +12,24 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler, request_validation_error_handler
-from app.endpoints import agent_lab_source_changes, evals as evals_endpoint, evaluation_configurations
-from framework.agents.agent_lab_source_changes import load_source_change_evidence
-from framework.agents.configuration_service import AgentConfigurationService
-from framework.batch import job_store
-from framework.batch.job_store import mark_completed, mark_processing
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation, ToolModel
-from framework.evals.context import EvalChatContext
-from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.prompt_config_service import get_prompt_config_service
-from framework.tools.tool_service import ToolService
+from agentflow_core.agents.agent_lab_source_changes import load_source_change_evidence
+from agentflow_core.agents.configuration_service import AgentConfigurationService
+from agentflow_core.app.api_errors import ApiError, api_error_handler, request_validation_error_handler
+from agentflow_core.app.endpoints import agent_lab_source_changes, evals as evals_endpoint, evaluation_configurations
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_store import mark_completed, mark_processing
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation, ToolModel
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 

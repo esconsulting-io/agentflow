@@ -3,8 +3,8 @@
 from collections.abc import Mapping
 from typing import Protocol
 
-from framework.models.agent_models import AgentAccess
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.models.agent_models import AgentAccess
+from agentflow_core.utils.startup_slot import StartupSlot
 
 
 class AgentDefinitions(Protocol):

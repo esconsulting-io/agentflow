@@ -9,19 +9,19 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.conversation_management import conversation_service as conversation_service_module
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.goal_runs import goal_service as goal_service_module
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import goal_attention_marker_id
-from framework.goals.errors import GoalAttentionEpisodeConflictError
-from framework.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
-from framework.utils.datetime_utils import utc_now_naive
-from framework.workers import goal_continuation_reconciliation as reconciliation
+from agentflow_core.conversation_management import conversation_service as conversation_service_module
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.goal_runs import goal_service as goal_service_module
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import goal_attention_marker_id
+from agentflow_core.goals.errors import GoalAttentionEpisodeConflictError
+from agentflow_core.goals.models import GoalCheckpoint, GoalContinuationCreate, GoalCreate, GoalSnapshot
+from agentflow_core.utils.datetime_utils import utc_now_naive
+from agentflow_core.workers import goal_continuation_reconciliation as reconciliation
 
 pytestmark = [
     pytest.mark.integration,
@@ -50,7 +50,7 @@ async def _goal_database(
     monkeypatch.setattr(reconciliation, "get_database", _get_database)
     monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", _notify_conversation_stream_changed)
     monkeypatch.setattr(
-        "framework.database.conversation_marker_store.notify_conversation_stream_changed",
+        "agentflow_core.database.conversation_marker_store.notify_conversation_stream_changed",
         _notify_conversation_stream_changed,
     )
 
@@ -90,7 +90,7 @@ async def test_attention_episode_reminders_dismissal_and_reentry_persist_one_lif
 
     monkeypatch.setattr(database_clock, "now_naive", controlled_database_clock)
     monkeypatch.setattr(database_clock, "utc_now", controlled_aware_database_clock)
-    monkeypatch.setattr("framework.database.conversation_part_queries.utc_now_aware", lambda: clock["now"])
+    monkeypatch.setattr("agentflow_core.database.conversation_part_queries.utc_now_aware", lambda: clock["now"])
 
     async with _goal_database(monkeypatch) as (database, conversation_id):
         creator_id = f"auth0|{uuid4().hex}"

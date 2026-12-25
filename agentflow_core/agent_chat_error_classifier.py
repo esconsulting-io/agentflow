@@ -11,12 +11,12 @@ from collections.abc import Mapping
 import math
 from typing import Any, Literal, NotRequired, TypedDict, get_args
 
-from framework.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
-from framework.exceptions import ToolError
-from framework.execution_contract import ERROR_CLASSIFICATION_KEYS
-from framework.llm.retry_manager import provider_retry_after_seconds
-from framework.security.redaction import redact_text, redact_value
-from framework.utils.json_types import JsonObject
+from agentflow_core.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution_contract import ERROR_CLASSIFICATION_KEYS
+from agentflow_core.llm.retry_manager import provider_retry_after_seconds
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.utils.json_types import JsonObject
 
 AgentChatErrorCategory = Literal[
     "access_denied",

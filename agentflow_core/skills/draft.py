@@ -7,9 +7,9 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.content_layout import split_order_prefix
-from framework.skills.document import parse_skill_document
-from framework.skills.validation import (
+from agentflow_core.content_layout import split_order_prefix
+from agentflow_core.skills.document import parse_skill_document
+from agentflow_core.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     MAX_SKILL_NAME_LENGTH,
     SkillDescription,

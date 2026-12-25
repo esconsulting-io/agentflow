@@ -18,10 +18,10 @@ from uuid import uuid4
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.context.system_context import wrap_turn_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent import Agent
+from agentflow_core.context.system_context import wrap_turn_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.tools.tool import Tool
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = pytest.mark.usefixtures("gpt_5_4_model_policy_for_tenant_a")

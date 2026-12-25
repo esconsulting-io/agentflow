@@ -41,9 +41,9 @@ Use this skill to keep AgentFlow's HTTP surface strict, predictable, and aligned
 
 - Use `async def` only when the endpoint and dependencies call awaitable code or intentionally coordinate streaming/cancellation.
 - Do not run blocking I/O inside async endpoints. Move blocking work to an existing helper or threadpool pattern.
-- For SSE, use `framework/streaming/response.py` (capacity in `framework/streaming/capacity.py`) and preserve no-buffering behavior, heartbeat/shutdown handling, terminal events, and client-readable failures.
+- For SSE, use `agentflow_core/streaming/response.py` (capacity in `agentflow_core/streaming/capacity.py`) and preserve no-buffering behavior, heartbeat/shutdown handling, terminal events, and client-readable failures.
 - Do not compress SSE or other streaming responses.
-- For request-body limits, auth dependencies, and structured errors, reuse middleware and helpers already wired in `app/asgi.py` and endpoint shared modules.
+- For request-body limits, auth dependencies, and structured errors, reuse middleware and helpers already wired in `agentflow_core/app/asgi.py` and endpoint shared modules.
 
 ## Tests And Verification
 

@@ -7,12 +7,12 @@ import litellm
 from litellm.types.rerank import RerankResponse
 import pytest
 
-from framework.knowledge.base import Document
-from framework.knowledge.rerankers import litellm_reranker as reranker_module
-from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-from framework.llm.litellm_service import LLMUsageAccountingError
-from framework.llm.operation_catalog import OperationPrice
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.rerankers import litellm_reranker as reranker_module
+from agentflow_core.knowledge.rerankers.litellm_reranker import LiteLLMReranker
+from agentflow_core.llm.litellm_service import LLMUsageAccountingError
+from agentflow_core.llm.operation_catalog import OperationPrice
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 
 
 @pytest.fixture(autouse=True)
@@ -164,8 +164,8 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
 async def test_rerank_usage_prices_served_model_and_preserves_remap_identity(monkeypatch):
     from datetime import datetime, timezone
 
-    from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-v3.5"
@@ -254,7 +254,7 @@ async def test_rerank_failure_preserves_requested_and_resolved_model_identity(mo
 
 
 async def test_token_priced_rerank_rejects_success_without_billable_usage(monkeypatch):
-    from framework.llm.litellm_service import LLMUsageAccountingError
+    from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
     monkeypatch.setitem(
         operation_prices,
@@ -278,7 +278,7 @@ async def test_token_priced_rerank_rejects_success_without_billable_usage(monkey
 
 
 async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
-    from framework.llm.litellm_service import LLMUsageAccountingError
+    from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
     monkeypatch.setitem(
         operation_prices,
@@ -330,7 +330,7 @@ async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
 
 
 async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
-    from framework.knowledge.document import Document
+    from agentflow_core.knowledge.document import Document
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "rerank-token-priced"
@@ -376,7 +376,7 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
 
 
 async def test_rerank_cancellation_after_provider_success_waits_for_accounting(monkeypatch):
-    from framework.knowledge.document import Document
+    from agentflow_core.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -427,7 +427,7 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
 
 
 async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_budget):
-    from framework.knowledge.document import Document
+    from agentflow_core.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -450,7 +450,7 @@ async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_b
 
 
 async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no_budget):
-    from framework.knowledge.document import Document
+    from agentflow_core.knowledge.document import Document
 
     monkeypatch.setitem(
         operation_prices,
@@ -489,7 +489,7 @@ async def test_rerank_arms_durable_dispatch_before_provider_call(monkeypatch, no
 
 
 async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accounting(monkeypatch, no_budget):
-    from framework.knowledge.document import Document
+    from agentflow_core.knowledge.document import Document
 
     requested_model = "cohere/rerank-latest"
     resolved_model = "cohere/rerank-token-priced"
@@ -551,8 +551,8 @@ async def test_rerank_pipeline_passes_requested_to_resolved_remap_into_accountin
     ],
 )
 async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkeypatch, no_budget, index, score, reason):
-    from framework.knowledge.document import Document
-    from framework.knowledge_errors import VectorDBError
+    from agentflow_core.knowledge.document import Document
+    from agentflow_core.knowledge_errors import VectorDBError
 
     monkeypatch.setitem(
         operation_prices,
@@ -587,8 +587,8 @@ async def test_rerank_rejects_invalid_results_without_mutating_candidates(monkey
 
 
 async def test_production_rerank_rejects_tenantless_dispatch_before_provider(monkeypatch):
-    from framework.knowledge.document import Document
-    from framework.llm import litellm_service
+    from agentflow_core.knowledge.document import Document
+    from agentflow_core.llm import litellm_service
 
     monkeypatch.setattr(reranker_module, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
@@ -605,8 +605,8 @@ operation_prices = {}
 
 @pytest.fixture(autouse=True)
 def reviewed_operation_prices(monkeypatch):
-    from framework.llm import operation_catalog
-    from framework.llm.billing import code_pricing
+    from agentflow_core.llm import operation_catalog
+    from agentflow_core.llm.billing import code_pricing
 
     monkeypatch.setattr(operation_catalog, "OPERATION_PRICES", operation_prices)
     monkeypatch.setattr(code_pricing, "OPERATION_PRICES", operation_prices)

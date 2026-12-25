@@ -3,16 +3,16 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from framework.budget import provider_dispatch_attempt as dispatch
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import get_async_session
-from framework.llm.billing import usage_recording
-from framework.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
-from framework.llm.providers import litellm_transport
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.budget import provider_dispatch_attempt as dispatch
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.dispatch_admission import arm_provider_dispatch_accounting
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 from tests.fixtures.llm_usage_finalization import capture_dispatch_finalization
 from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
@@ -80,8 +80,8 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
     authority = object()
     admit = AsyncMock(return_value=attempt)
-    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
-    monkeypatch.setattr("framework.budget.funder_admission.prepare_and_admit_provider_attempt", admit)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("agentflow_core.budget.funder_admission.prepare_and_admit_provider_attempt", admit)
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_kwargs: 100)
 
     from tests.component.llm.test_litellm_service_core import _local_charge_plan

@@ -6,15 +6,15 @@ from datetime import UTC, datetime
 from typing import Protocol
 import uuid
 
-from framework.context.system_context import escape_context_body
-from framework.context.tool_context import get_memory_policy, get_user_id
-from framework.core_memory_budget import core_memories_within_budget
-from framework.database.base import MemoryData
-from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
-from framework.evals.dispatcher import get_eval_environment_initial_state_value
-from framework.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
-from framework.observability.usage_context import get_agent_id
-from framework.prompts.errors import PromptBlockEmpty
+from agentflow_core.context.system_context import escape_context_body
+from agentflow_core.context.tool_context import get_memory_policy, get_user_id
+from agentflow_core.core_memory_budget import core_memories_within_budget
+from agentflow_core.database.base import MemoryData
+from agentflow_core.evals.context import active_prompt_eval_environment, evaluation_prompt_active
+from agentflow_core.evals.dispatcher import get_eval_environment_initial_state_value
+from agentflow_core.execution.runtime_partition import PersonalScopePartitionRequired, current_personal_scope_partition
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.prompts.errors import PromptBlockEmpty
 
 USER_MEMORY_OVERFLOW_NOTICE = (
     "{count} additional user core memories are stored but omitted from this context due to the memory budget. "

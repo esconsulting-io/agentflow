@@ -11,35 +11,35 @@ import jwt
 from pydantic import SecretStr
 import pytest
 
-from app.endpoints import execution as execution_routes, member_access, request_context, runtime_auth
-from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
-from app.endpoints.shared import BaseAgentRequest
-from app.middleware.auth import (
+from agentflow_core.app.endpoints import execution as execution_routes, member_access, request_context, runtime_auth
+from agentflow_core.app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.middleware.auth import (
     get_current_principal,
     principals as auth_principals,
     runtime_session as auth_runtime_session,
     verifiers as auth_verifiers,
 )
-from config import settings as config_settings
-from framework.budget.contributions import restore_budget_contributions, snapshot_budget_contributions
-from framework.budget.providers import tenant_budget_context
-from framework.database.connection import get_current_tenant
-from framework.execution.runtime_scope_keys import policy_digest
-from framework.execution.runtime_sessions import (
+from agentflow_core.budget.contributions import restore_budget_contributions, snapshot_budget_contributions
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config import settings as config_settings
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.runtime_scope_keys import policy_digest
+from agentflow_core.execution.runtime_sessions import (
     RuntimeSessionReplayError,
     RuntimeSessionSnapshot,
     runtime_context_digest,
 )
-from framework.execution.scoped_runtime import apply_runtime_effective_resources_to_request
-from framework.extensions import (
+from agentflow_core.execution.scoped_runtime import apply_runtime_effective_resources_to_request
+from agentflow_core.extensions import (
     ScopeLevel,
     TenantAccess,
     register_budget_primary_context_provider,
     runtime_session_service as runtime_sessions,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopeOption,
@@ -47,16 +47,16 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping,
 )
-from framework.plugins.registry import ProviderKind, plugin_registry
-from framework.scoping.resource_binding_writes import ScopedResourceBinding
-from framework.scoping.scoped_config_effective_service import (
+from agentflow_core.plugins.registry import ProviderKind, plugin_registry
+from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+from agentflow_core.scoping.scoped_config_effective_service import (
     EffectiveConfigSource,
     EffectiveResourceBinding,
     EffectiveResourceBindingSource,
     EffectiveResourceDecision,
     EffectiveScopedConfig,
 )
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.settings import user_settings_fixture
 
 
@@ -78,10 +78,10 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
-    from agents.main_agent import MainAgent
-    from agents.resource_author_agent import ResourceAuthorAgent
-    from app import agent_start_service as execution
-    from app.endpoints import agents, shared
+    from agentflow_core.app import agent_start_service as execution
+    from agentflow_core.app.endpoints import agents, shared
+    from agentflow_core.bundled.agents.main_agent import MainAgent
+    from agentflow_core.bundled.agents.resource_author_agent import ResourceAuthorAgent
 
     main = MainAgent()
     author = ResourceAuthorAgent()
@@ -467,8 +467,8 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
 
 def _mount_agent_catalog(app: FastAPI) -> None:
     """The agent listing's catalog read and authorization, without the full summary projection."""
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import agents
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import agents
 
     app.add_exception_handler(ApiError, api_error_handler)
 
@@ -1562,7 +1562,7 @@ async def test_machine_exchange_requires_active_partitioning(configured_runtime,
 def test_session_serialization_and_browser_adapter_exclude_server_authority():
     import json
 
-    from framework.extensions import RuntimeSessionResult
+    from agentflow_core.extensions import RuntimeSessionResult
 
     public = {"tenant": "runtime_tenant", "scopePath": [], "effectiveConfig": {}, "warnings": []}
     private = {key: {"secret": "server-only"} for key in ("principal", "budgetContext", "tenantMapping", "metadata")}
@@ -1601,10 +1601,10 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
     from fastapi import HTTPException
     from starlette.requests import Request
 
-    from app.agent_tool_preflight import _bind_tool_approval_policies
-    from app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
-    from framework.approval_config import ApprovalConfig
-    from framework.context.tool_context import (
+    from agentflow_core.app.agent_tool_preflight import _bind_tool_approval_policies
+    from agentflow_core.app.endpoints.principal_guards import require_user_or_scoped_machine_principal_any
+    from agentflow_core.approval_config import ApprovalConfig
+    from agentflow_core.context.tool_context import (
         apply_tool_approval_policy,
         get_tool_approval_policy,
         set_tool_approval_policies,
@@ -1683,10 +1683,10 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from app import agent_start_service as execution, sub_agent_start_service as direct_runs
-    from app.endpoints import agents, direct_runs as direct_run_routes
-    from framework.execution_contract import ExecutionType
-    from framework.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
+    from agentflow_core.app import agent_start_service as execution, sub_agent_start_service as direct_runs
+    from agentflow_core.app.endpoints import agents, direct_runs as direct_run_routes
+    from agentflow_core.execution_contract import ExecutionType
+    from agentflow_core.scoping.scoped_config_effective_service import ScopedConfigEffectiveService
 
     agent_id = "715e1fe7-8543-42b1-b620-3f6001bcbb37"
     product = ScopeRef(provider="fake", scope_type="product", scope_id="product")
@@ -1822,9 +1822,9 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
 
         from fastapi import HTTPException
 
-        from framework.agents.tool_executor import ToolExecutor
-        from framework.tools.tool import Tool
-        from framework.tools.tool_manager import ToolManager
+        from agentflow_core.agents.tool_executor import ToolExecutor
+        from agentflow_core.tools.tool import Tool
+        from agentflow_core.tools.tool_manager import ToolManager
 
         target = Mock(spec=Tool)
         target.id = agent_id
@@ -2141,7 +2141,7 @@ async def test_member_scope_batch_integrity(member_client):
 async def test_fixed_tenant_member_discovery_rejects_indirect_sign_in(member_client, monkeypatch, kind):
     from unittest.mock import AsyncMock
 
-    from framework.identity.principal import DelegatedActor
+    from agentflow_core.identity.principal import DelegatedActor
     from tests.fixtures.principals import authenticated_principal_fixture
 
     client, directory = member_client
@@ -2198,7 +2198,7 @@ async def test_member_discovery_dev_sign_in(member_client, monkeypatch, dev_auth
 
 
 async def test_member_discovery_outage_diagnostics(member_client, caplog, monkeypatch):
-    from framework.plugins import ScopeDirectoryLoadingError
+    from agentflow_core.plugins import ScopeDirectoryLoadingError
 
     client, directory = member_client
 

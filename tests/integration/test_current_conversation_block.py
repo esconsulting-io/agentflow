@@ -17,22 +17,22 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 import pytest
 import pytest_asyncio
 
-from config import settings as config_settings
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.message_roles import MessageRole, normalize_role
-from framework.context.tool_context import set_conversation_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.prompt_store import PromptStore
-from framework.llm.model_dispatch import _strip_internal_message_keys
-from framework.model_requests.message_seq import strip_seq_keys
-from framework.prompts.block_registry import prompt_block_registry
-import framework.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including current_conversation
-from framework.tools.registry import tool_registry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.config import settings as config_settings
+from agentflow_core.context.message_roles import MessageRole, normalize_role
+from agentflow_core.context.tool_context import set_conversation_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.llm.model_dispatch import _strip_internal_message_keys
+from agentflow_core.model_requests.message_seq import strip_seq_keys
+from agentflow_core.prompts.block_registry import prompt_block_registry
+import agentflow_core.prompts.blocks  # noqa: F401 - discovers prompts/dynamic, including current_conversation
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools.registry import tool_registry
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

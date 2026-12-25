@@ -6,18 +6,18 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel
 import pytest
 
-from framework.agents.tool_executor import ToolExecutor
-from framework.cancellation import OperationCancelled
-from framework.context.tool_context import clear_context
-from framework.execution.executable import Executable
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import (
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
 )
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
@@ -240,10 +240,10 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     set_full_context_fixture("bearer-token", "tenant-123", canonical_test_user_id("user-456"))
     try:
         with (
-            patch("framework.observability.tracing.start_span", new=fake_start_span),
-            patch("framework.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
-            patch("framework.observability.llmobs.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-            patch("framework.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
+            patch("agentflow_core.observability.tracing.start_span", new=fake_start_span),
+            patch("agentflow_core.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
+            patch("agentflow_core.observability.llmobs.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+            patch("agentflow_core.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
         ):
             events = [
                 event
@@ -295,10 +295,10 @@ async def test_executable_failed_terminal_marks_native_workflow_span_error():
         return handle
 
     with (
-        patch("framework.observability.tracing.start_span", new=fake_start_span),
-        patch("framework.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.observability.llmobs.annotate_llmobs_span"),
-        patch("framework.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
+        patch("agentflow_core.observability.tracing.start_span", new=fake_start_span),
+        patch("agentflow_core.observability.llmobs.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.observability.llmobs.annotate_llmobs_span"),
+        patch("agentflow_core.observability.metrics.MetricsClient.get", new=lambda: _DummyMetrics()),
     ):
         events = [event async for event in executable.run("hello")]
 
@@ -351,19 +351,19 @@ async def test_tool_executor_sanitizes_tool_annotations_on_success():
         return task
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
         patch(
-            "framework.observability.llmobs.observability_backend",
+            "agentflow_core.observability.llmobs.observability_backend",
             return_value=SimpleNamespace(llm_observability=SimpleNamespace(annotate=fake_annotate_llmobs_span)),
         ),
-        patch("config.settings.settings.DD_LLMOBS_CAPTURE_CONTENT", True),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.config.settings.settings.DD_LLMOBS_CAPTURE_CONTENT", True),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox-row-success"),
         ),
     ):
@@ -418,14 +418,14 @@ async def test_tool_executor_failure_marks_native_span_and_redacts_diagnostics()
         return handle
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span"),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox-row-failure"),
         ),
     ):
@@ -474,14 +474,14 @@ async def test_tool_executor_keeps_failed_native_status_when_persistence_is_canc
         return handle
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span"),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(side_effect=asyncio.CancelledError()),
         ) as enqueue_mock,
     ):
@@ -535,13 +535,13 @@ async def test_tool_executor_llmobs_close_failure_does_not_wedge_completion():
         return handle
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span"),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span"),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):
 
         async def _collect_events() -> list[Event]:
@@ -604,15 +604,15 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
         return task
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.fire_and_forget", new=fake_fire_and_forget),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox-row"),
         ) as enqueue_mock,
     ):
@@ -725,16 +725,16 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
         pass
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
-        patch("framework.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.record_delegated_query", new=AsyncMock()),
         patch(
-            "framework.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
+            "agentflow_core.conversations.history_reads.ConversationHistoryReader.get_sub_agent_history",
             new=AsyncMock(return_value=[]),
         ),
     ):
@@ -787,13 +787,13 @@ async def test_tool_executor_regular_tool_uses_tool_span_kind():
         pass
 
     with (
-        patch("framework.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.start_llmobs_span", new=fake_start_llmobs_span),
+        patch("agentflow_core.agents.tool_executor.annotate_llmobs_span", new=fake_annotate_llmobs_span),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_dispatch.cache_large_result", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock()),
     ):
         _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
 
@@ -808,7 +808,7 @@ async def test_tool_executor_regular_tool_uses_tool_span_kind():
 
 def test_build_prompt_metadata_uses_operation_parameter():
     """build_prompt_metadata should embed the operation name in the prompt ID."""
-    from framework.observability.llmobs import build_prompt_metadata
+    from agentflow_core.observability.llmobs import build_prompt_metadata
 
     meta_default = build_prompt_metadata(
         messages=[{"role": "user", "content": "hello"}],
@@ -837,7 +837,7 @@ def test_build_prompt_metadata_uses_operation_parameter():
 def test_build_prompt_metadata_captures_string_system_content(monkeypatch):
     """The system message content is a plain string, so prompt tracking captures
     it (the cache-breakpoint sidecar is carried separately, not on content)."""
-    import framework.observability.llmobs as llmobs_module
+    import agentflow_core.observability.llmobs as llmobs_module
 
     monkeypatch.setattr(llmobs_module, "llmobs_capture_content_enabled", lambda: True)
 
@@ -861,7 +861,7 @@ def test_wrap_stream_with_metrics_defaults_to_responses_api_operation():
     """_wrap_stream_with_metrics should default llmobs_operation to 'responses_api'."""
     import inspect
 
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     sig = inspect.signature(LiteLLMService._wrap_stream_with_metrics)
     param = sig.parameters.get("llmobs_operation")

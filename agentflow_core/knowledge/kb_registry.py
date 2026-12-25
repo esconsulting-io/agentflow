@@ -11,13 +11,13 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from framework.database.connection import require_resolved_tenant_name
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.security.redaction import exception_log_data
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.security.redaction import exception_log_data
 
 if TYPE_CHECKING:
-    from framework.knowledge.knowledge_base import KnowledgeBase
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 
 logger = get_logger()
 

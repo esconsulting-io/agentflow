@@ -5,12 +5,16 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator, Mapping
 
-from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
-from framework.budget import budget_context_scope
-from framework.context.tool_context import bind_tool_runtime_scopes, current_conversation_id, current_interactive_client
-from framework.evals.context import eval_environment_scope
-from framework.exceptions import ToolError
-from framework.execution.runtime_context import (
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from agentflow_core.budget import budget_context_scope
+from agentflow_core.context.tool_context import (
+    bind_tool_runtime_scopes,
+    current_conversation_id,
+    current_interactive_client,
+)
+from agentflow_core.evals.context import eval_environment_scope
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import (
     ToolClientContext,
     ToolConversationContext,
     ToolExecutionContext,
@@ -18,8 +22,8 @@ from framework.execution.runtime_context import (
     ToolResourceScopes,
     ToolRuntimeContext,
 )
-from framework.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.observability.usage_context import current_agent_id
+from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot, build_tool_runtime_context
+from agentflow_core.observability.usage_context import current_agent_id
 
 
 def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:

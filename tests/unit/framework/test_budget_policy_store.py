@@ -1,6 +1,6 @@
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_defaults import registered_budget_policy_default
-from framework.budget.policy_store import budget_policy_digest
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_defaults import registered_budget_policy_default
+from agentflow_core.budget.policy_store import budget_policy_digest
 
 
 def test_policy_digest_is_canonical_across_equivalent_input_shapes() -> None:

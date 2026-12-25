@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from framework.utils import canonical_json
+from agentflow_core.utils import canonical_json
 
 
 def canonical_json_bytes(value: Any, *, coerce_unserializable: bool = False) -> bytes:

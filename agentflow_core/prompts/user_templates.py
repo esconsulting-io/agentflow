@@ -11,13 +11,13 @@ from jinja2.exceptions import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from pydantic import BaseModel, ConfigDict
 
-from framework.context.tool_context import get_user_id
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
+    from agentflow_core.database.base import PromptBlockDefinition
 
 logger = get_logger()
 

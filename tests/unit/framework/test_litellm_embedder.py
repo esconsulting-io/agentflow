@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -65,7 +65,7 @@ def _batch_embedder(monkeypatch, *, batch_retries: int, failures: dict[str, list
     """An embedder whose provider dispatch fails per batch (keyed by the batch's first text) as scripted."""
     from types import SimpleNamespace
 
-    from framework.llm.retry_manager import RetryManager
+    from agentflow_core.llm.retry_manager import RetryManager
 
     real_configure = RetryManager.configure_retry
 
@@ -75,9 +75,10 @@ def _batch_embedder(monkeypatch, *, batch_retries: int, failures: dict[str, list
 
     monkeypatch.setattr(RetryManager, "configure_retry", staticmethod(fast_configure))
     monkeypatch.setattr(
-        "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model", AsyncMock(return_value=None)
+        "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+        AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.knowledge.embedders.litellm_embedder.admit_llm_request", AsyncMock())
+    monkeypatch.setattr("agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request", AsyncMock())
     dispatched: list[list[str]] = []
 
     async def dispatch(kwargs, **_):

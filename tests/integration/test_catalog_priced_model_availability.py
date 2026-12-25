@@ -18,14 +18,14 @@ from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.llm import _model_option_from_id
-from framework.database.connection import get_database
-from framework.llm.billing.code_pricing import code_catalog_rate_card
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ModelSpec
-from framework.llm.providers import litellm_transport
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.app.endpoints.llm import _model_option_from_id
+from agentflow_core.database.connection import get_database
+from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.model_registry import ModelSpec
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import clear_default_council_models
 from tests.integration.test_provider_cost_persistence import TEST_REDIS_URL, _create_conversation
@@ -85,7 +85,7 @@ async def _replay(monkeypatch: pytest.MonkeyPatch, fixture: str, *, stream: bool
         )
     )
     monkeypatch.setattr(litellm_transport, "shared_request_client", lambda **_: handler)
-    monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: handler.client)
+    monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: handler.client)
 
 
 async def _run_turn(
@@ -96,7 +96,7 @@ async def _run_turn(
     model: str,
     stream: bool,
 ) -> str:
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.context.tool_context import current_auth_principal
 
     suffix = uuid4().hex
     user_id = "auth0|catalog-priced-availability"
@@ -112,7 +112,7 @@ async def _run_turn(
         tenant, disabled_providers=[], enabled_models=[model], updated_by=canonical_test_user_id(user_id)
     )
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr("framework.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr("agentflow_core.llm.counter_redis.REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     token = current_auth_principal.set(

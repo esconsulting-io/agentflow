@@ -15,10 +15,10 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.asyncio.session import AsyncSessionTransaction
 
-from framework.catalog_authoring.catalog_ownership_activation import change_catalog_ownership_activation
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import tenant_context
-from framework.database.migration_models import (
+from agentflow_core.catalog_authoring.catalog_ownership_activation import change_catalog_ownership_activation
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.database.migration_models import (
     Agent,
     ArtifactModel,
     KnowledgeBaseModel,
@@ -29,22 +29,22 @@ from framework.database.migration_models import (
     SkillModel,
     TenantMappingModel,
 )
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.database.prompt_store import PromptBlockSnapshot, PromptStore
-from framework.knowledge import knowledge_base
-from framework.plugins.contracts import (
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.database.prompt_store import PromptBlockSnapshot, PromptStore
+from agentflow_core.knowledge import knowledge_base
+from agentflow_core.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
     ScopePath,
     ScopeRef,
     ScopeWriteRequest,
 )
-from framework.plugins.registry import plugin_registry
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-from framework.scoping.scoped_config_override_service import ScopedConfigOverrideService
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
-from framework.scoping.tenant_mapping_service import TenantMappingService
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+from agentflow_core.scoping.scoped_config_override_service import ScopedConfigOverrideService
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.scoping.tenant_mapping_service import TenantMappingService
 from tests.fixtures.catalog_ownership import drain_receipt
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.prerequisites import require_env
@@ -828,10 +828,10 @@ async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types, catalog_scope
-    from app.middleware.auth import get_current_user
-    from framework.plugins.contracts import ScopeOption
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import artifact_types, catalog_scope
+    from agentflow_core.app.middleware.auth import get_current_user
+    from agentflow_core.plugins.contracts import ScopeOption
     from tests.fixtures.principals import authenticated_principal_fixture
 
     await guard_store.prepare_catalog()
@@ -923,7 +923,12 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
     import psycopg
     from psycopg.rows import dict_row
 
-    from scripts.kb_owner_inventory import ManifestApplyError, _canonical_manifest, apply_manifest, inventory_tenant
+    from agentflow_core.scripts.kb_owner_inventory import (
+        ManifestApplyError,
+        _canonical_manifest,
+        apply_manifest,
+        inventory_tenant,
+    )
 
     ids = []
     try:

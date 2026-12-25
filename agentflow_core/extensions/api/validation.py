@@ -1,7 +1,7 @@
 """Field contracts shared by extension tools, artifact definitions and event providers."""
 
-from framework.database_endpoint import TENANT_NAME_RE
-from framework.utils.validation import (
+from agentflow_core.database_endpoint import TENANT_NAME_RE
+from agentflow_core.utils.validation import (
     EMAIL_RE,
     EmailAddress,
     ResearchDomain,

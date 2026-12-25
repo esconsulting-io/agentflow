@@ -8,13 +8,13 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import event, text
 
-from app.asgi import app
-from app.middleware.auth import get_current_user
-from framework.agents.agent_factory import AgentFactory
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.migration_models import Agent, AgentTools, ToolModel
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.migration_models import Agent, AgentTools, ToolModel
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -152,7 +152,7 @@ async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(
 async def test_unloadable_assignment_reports_only_its_current_revision(processing_tenant):
     from types import SimpleNamespace
 
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     db = await get_database()
     tool_id = uuid4()

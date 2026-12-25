@@ -7,9 +7,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context import tool_context
-from framework.execution.runtime_partition import verified_scope_path
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.context import tool_context
+from agentflow_core.execution.runtime_partition import verified_scope_path
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

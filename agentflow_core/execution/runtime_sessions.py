@@ -11,9 +11,9 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.database.queue_claim import skip_locked_claim
-from framework.identity.plugin_adapter import plugin_principal_type
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.identity.plugin_adapter import plugin_principal_type
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 class RuntimeSessionReplayError(RuntimeError):

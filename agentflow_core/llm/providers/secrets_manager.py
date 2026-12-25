@@ -7,11 +7,11 @@ import time
 
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 
-from config import environment as envvars
-from config.settings import settings
-from framework.llm.providers.bedrock_identity import create_aws_client
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.settings import settings
+from agentflow_core.llm.providers.bedrock_identity import create_aws_client
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 

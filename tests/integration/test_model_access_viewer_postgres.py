@@ -10,10 +10,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import llm
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.app.endpoints import llm
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.component.endpoints.test_model_access_viewer import viewer_principal
 from tests.fixtures.session_database import clone_migrated_tenant
 

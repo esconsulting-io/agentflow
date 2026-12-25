@@ -1,13 +1,13 @@
 """Resolve assigned tools and policies without constructing an agent graph."""
 
-from framework.database.connection import get_current_tenant
-from framework.integrations.availability import filter_required_integration_tools
-from framework.models.tool_data import ToolData
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.integrations.availability import filter_required_integration_tools
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 
 logger = get_logger()
 

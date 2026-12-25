@@ -10,12 +10,12 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.legacy_offset import legacy_offset_sql
-from framework.identity.plugin_adapter import plugin_principal_type
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.principal_ref import PrincipalKind
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.legacy_offset import legacy_offset_sql
+from agentflow_core.identity.plugin_adapter import plugin_principal_type
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.principal_ref import PrincipalKind
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

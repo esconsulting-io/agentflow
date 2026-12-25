@@ -3,8 +3,8 @@
 from importlib.util import find_spec
 from pathlib import Path
 
-from framework.content_sources.first_party import BRAND_MODULE, first_party_enabled
-from framework.extensions import AgentFlowExtension
+from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
+from agentflow_core.extensions import AgentFlowExtension
 
 
 class BrandUnavailableError(RuntimeError):

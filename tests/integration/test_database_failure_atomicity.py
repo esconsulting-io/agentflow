@@ -7,14 +7,14 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
-from framework.artifacts import Artifact
-from framework.artifacts.artifact_review_markers import artifact_review_marker_projection
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactData
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import ArtifactModel, Conversation
+from agentflow_core.artifacts import Artifact
+from agentflow_core.artifacts.artifact_review_markers import artifact_review_marker_projection
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import ArtifactModel, Conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 

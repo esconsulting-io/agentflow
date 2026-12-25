@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.database.migration_models import visible_root_message_sql
-from framework.usage_contracts.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
-from framework.utils.db_session import session_scope
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import visible_root_message_sql
+from agentflow_core.usage_contracts.llm_usage_outbox import CURRENT_ACCOUNTING_CONTRACT_VERSION
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -6,16 +6,16 @@ import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.job_runtimes import register_app_job_runtimes
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.agents.agent_factory import AgentFactory
-from framework.batch.job_store import get_status
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
-from framework.database.connection import close_database, tenant_context
-from framework.llm.providers import litellm_transport
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget.funder_runtime import close_funder_runtime, start_funder_runtime
+from agentflow_core.database.connection import close_database, tenant_context
+from agentflow_core.llm.providers import litellm_transport
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.fast_child import report_ready
 
 

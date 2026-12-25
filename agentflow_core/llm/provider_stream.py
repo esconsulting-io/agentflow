@@ -9,24 +9,24 @@ import contextlib
 import inspect
 from typing import Any
 
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.cancellation import OperationCancelled
-from framework.llm.llm_clock import llm_clock
-from framework.llm.providers.errors import (
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.providers.errors import (
     ProviderAcceptedStreamError,
     ProviderTransportError,
     sdk_transient_errors,
 )
-from framework.llm.usage_helpers import (
+from agentflow_core.llm.usage_helpers import (
     count_local_tokens,
     usage_field,
 )
-from framework.observability import llmobs
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import LLMObsSpanHandle
-from framework.observability.metrics import MetricsClient as _MC
-from framework.security.redaction import exception_log_data
-from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
+from agentflow_core.observability import llmobs
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import LLMObsSpanHandle
+from agentflow_core.observability.metrics import MetricsClient as _MC
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 logger = get_logger()
 

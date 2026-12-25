@@ -4,8 +4,8 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
-from framework.models.settings_patch import PersonalizationSettingsPatch, SettingsPatch
-from framework.personalization import (
+from agentflow_core.models.settings_patch import PersonalizationSettingsPatch, SettingsPatch
+from agentflow_core.personalization import (
     DETECTED_TIMEZONE_FIELD,
     validate_stored_personalization,
 )

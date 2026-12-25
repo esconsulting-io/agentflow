@@ -27,14 +27,14 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
-from framework.models.agent_models import AgentConfig
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
+from agentflow_core.models.agent_models import AgentConfig
 
 
 @pytest.fixture(autouse=True)
 def disable_customer_toolkit_sandbox_gate_by_default(monkeypatch):
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
 
 
 class _FakeSession:
@@ -87,7 +87,7 @@ def _make_config(agent_id: str, updated_at: datetime, *, name: str = "DiamondAge
 
 
 async def _noop_bootstrap(_db):
-    from framework.bootstrap.tenant_bootstrap import BootstrapResult
+    from agentflow_core.bootstrap.tenant_bootstrap import BootstrapResult
 
     return BootstrapResult()
 
@@ -127,10 +127,10 @@ class _AuthorityProbe:
             return dict.fromkeys(parent_ids, ())
 
         monkeypatch.setattr(
-            "framework.bootstrap.database_registry.get_active_agent_tool_assignments", fake_tool_assignments
+            "agentflow_core.bootstrap.database_registry.get_active_agent_tool_assignments", fake_tool_assignments
         )
         monkeypatch.setattr(
-            "framework.bootstrap.database_registry.get_active_sub_agent_relationships", fake_relationships
+            "agentflow_core.bootstrap.database_registry.get_active_sub_agent_relationships", fake_relationships
         )
         return self
 
@@ -143,11 +143,11 @@ class _AuthorityProbe:
 class TestExplicitAgentCacheInvalidation:
     @pytest.fixture(autouse=True)
     def agent_store(self, monkeypatch):
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentCatalogStore", lambda db: db)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.AgentCatalogStore", lambda db: db)
 
     @pytest.fixture
     def registry(self):
-        from framework.bootstrap.database_registry import DatabaseBackedRegistry
+        from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
 
         return DatabaseBackedRegistry()
 
@@ -169,11 +169,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
         authority = _AuthorityProbe().install(monkeypatch)
@@ -191,7 +195,7 @@ class TestExplicitAgentCacheInvalidation:
             assert authority.relationship_reads == expected_reads
         assert build_calls == ["agent-x"], "unchanged authority must never trigger a rebuild"
 
-        # A config/authority change becomes visible only after the write path
+        # A agentflow_core/config/authority change becomes visible only after the write path
         # invalidates the affected agent cache entry.
         db._config = _make_config("agent-x", datetime(2026, 5, 16, 12, 0, 1))
         await registry.invalidate_cache("agent-x")
@@ -220,10 +224,12 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
         )
         monkeypatch.setattr(
@@ -242,7 +248,7 @@ class TestExplicitAgentCacheInvalidation:
         async def fail_get_database():
             raise AssertionError("malformed id lookups should not hit the database")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fail_get_database)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fail_get_database)
 
         assert await registry.get_agent_by_id(" agent-x ") is None
 
@@ -261,11 +267,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -277,7 +287,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_rejects_constructed_agent_with_different_id(self, registry, monkeypatch):
-        from framework.agent_registry_errors import AgentRegistryUnavailable
+        from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 
         db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -287,11 +297,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -319,10 +333,12 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.database_registry.AgentFactory.create_from_db",
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db",
             AsyncMock(side_effect=AssertionError("a cache hit must not rebuild the agent")),
         )
         authority = _AuthorityProbe().install(monkeypatch)
@@ -341,8 +357,10 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
         _AuthorityProbe().install(monkeypatch)
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
@@ -359,9 +377,13 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             return _SentinelAgent(_make_config(agent_id, datetime(2026, 5, 16, 12, 0, 0), name="OtherAgent"))
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
         assert "DiamondAgent" not in registry._name_to_id_cache["tenant_a"]
@@ -380,11 +402,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -402,7 +428,7 @@ class TestExplicitAgentCacheInvalidation:
         db = _FakeDB(config)
 
         async def fake_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
-            from framework.agents.agent_factory import AgentNotFoundError
+            from agentflow_core.agents.agent_factory import AgentNotFoundError
 
             if agent_id != db._config.id:
                 raise AgentNotFoundError(f"Agent {agent_id} not found in database")
@@ -411,11 +437,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", fake_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -430,13 +460,15 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_propagates_database_lookup_errors(self, registry, monkeypatch):
-        from framework.agent_registry_errors import AgentRegistryUnavailable
+        from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 
         async def broken_get_database():
             raise RuntimeError("tenant db unavailable")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", broken_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", broken_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -450,7 +482,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_returns_none_only_for_missing_agent_row(self, registry, monkeypatch):
-        from framework.agents.agent_factory import AgentNotFoundError
+        from agentflow_core.agents.agent_factory import AgentNotFoundError
 
         db = _FakeDB(_make_config("other", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -460,11 +492,15 @@ class TestExplicitAgentCacheInvalidation:
         async def missing_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", missing_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", missing_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -472,7 +508,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_id_propagates_agent_build_invariant_errors(self, registry, monkeypatch):
-        from framework.agent_registry_errors import AgentRegistryUnavailable
+        from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 
         db = _FakeDB(_make_config("agent-x", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -482,11 +518,15 @@ class TestExplicitAgentCacheInvalidation:
         async def broken_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise ValueError("Invariant violation: missing implementation")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", broken_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
         monkeypatch.setattr(
-            "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", broken_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant",
             _noop_bootstrap,
         )
 
@@ -495,13 +535,15 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_name_propagates_missing_database(self, registry, monkeypatch):
-        from framework.agent_registry_errors import AgentRegistryUnavailable
+        from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 
         async def fake_get_database():
             raise RuntimeError("database not configured")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -519,15 +561,15 @@ class TestExplicitAgentCacheInvalidation:
         async def fail_get_database():
             raise AssertionError("malformed name lookups should not hit the database")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fail_get_database)
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fail_get_database)
 
         assert await registry.get_agent_by_name(name) is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("invalid_agent_id", [None, "", " agent-x "])
     async def test_get_agent_by_name_rejects_rows_without_exact_ids(self, registry, monkeypatch, invalid_agent_id):
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentDefinitionStore", lambda db: db)
-        from framework.agent_registry_errors import AgentRegistryUnavailable
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.AgentDefinitionStore", lambda db: db)
+        from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 
         class _BadNameDB(_FakeDB):
             async def get_agent_by_name(self, name: str):  # noqa: ARG002
@@ -538,8 +580,10 @@ class TestExplicitAgentCacheInvalidation:
         async def fake_get_database():
             return db
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
         registry._name_to_id_cache["tenant_a"] = {}
 
         with pytest.raises(AgentRegistryUnavailable) as exc_info:
@@ -553,7 +597,7 @@ class TestExplicitAgentCacheInvalidation:
 
     @pytest.mark.asyncio
     async def test_get_agent_by_name_drops_stale_name_cache_entries(self, registry, monkeypatch):
-        from framework.agents.agent_factory import AgentNotFoundError
+        from agentflow_core.agents.agent_factory import AgentNotFoundError
 
         db = _FakeDB(_make_config("other", datetime(2026, 5, 16, 12, 0, 0)))
 
@@ -563,9 +607,13 @@ class TestExplicitAgentCacheInvalidation:
         async def missing_create_from_db(agent_id, llm_service=None, **_kwargs):  # noqa: ARG001
             raise AgentNotFoundError(f"Agent {agent_id} not found in database")
 
-        monkeypatch.setattr("framework.bootstrap.database_registry.get_database", fake_get_database)
-        monkeypatch.setattr("framework.bootstrap.database_registry.AgentFactory.create_from_db", missing_create_from_db)
-        monkeypatch.setattr("framework.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a")
+        monkeypatch.setattr("agentflow_core.bootstrap.database_registry.get_database", fake_get_database)
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.AgentFactory.create_from_db", missing_create_from_db
+        )
+        monkeypatch.setattr(
+            "agentflow_core.bootstrap.database_registry.require_resolved_tenant_name", lambda: "tenant_a"
+        )
         registry._name_to_id_cache["tenant_a"] = {"DiamondAgent": "agent-x"}
 
         assert await registry.get_agent_by_name("DiamondAgent") is None
@@ -585,7 +633,7 @@ async def _empty_mcp_catalog_session():
 
 @pytest.mark.asyncio
 async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch):
-    from framework.bootstrap.startup import Application
+    from agentflow_core.bootstrap.startup import Application
 
     app = Application()
     app.registry = SimpleNamespace(
@@ -598,10 +646,10 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
     db = SimpleNamespace(health_check=AsyncMock(return_value=True), async_session_factory=_empty_mcp_catalog_session)
     tool_state = SimpleNamespace(active_tool_assignment_count=lambda: 0, list_user_tools=lambda: [])
     bootstrap = AsyncMock(side_effect=AssertionError("startup cannot write the managed catalog"))
-    monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
-    monkeypatch.setattr("framework.bootstrap.startup.probe_database", lambda database: database.health_check())
-    monkeypatch.setattr("framework.bootstrap.startup.get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.probe_database", lambda database: database.health_check())
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap)
     monkeypatch.setattr(tenant_tools, "get_tenant_state", AsyncMock(return_value=tool_state))
 
     await app._prewarm_tenant("tenant_a")
@@ -615,10 +663,10 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(monkeypatch):
-    from framework.bootstrap.database_registry import DatabaseBackedRegistry
-    from framework.bootstrap.startup import Application
-    from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+    from agentflow_core.bootstrap.startup import Application
+    from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+    from agentflow_core.database.connection import get_current_tenant
 
     entered = {"tenant_a": asyncio.Event(), "tenant_b": asyncio.Event()}
 
@@ -648,9 +696,9 @@ async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(mon
 
     application = Application()
     application.registry = DatabaseBackedRegistry()
-    monkeypatch.setattr("framework.bootstrap.startup.probe_database", lambda database: database.health_check())
-    monkeypatch.setattr("framework.bootstrap.startup.get_database", fake_get_database)
-    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", fake_bootstrap)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.probe_database", lambda database: database.health_check())
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.get_database", fake_get_database)
+    monkeypatch.setattr("agentflow_core.bootstrap.tenant_bootstrap.bootstrap_tenant", fake_bootstrap)
 
     await asyncio.gather(
         application._prewarm_tenant("tenant_a"),
@@ -662,8 +710,8 @@ async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(mon
 
 @pytest.mark.asyncio
 async def test_deferred_startup_retry_recovers_readiness(monkeypatch):
-    from framework.bootstrap import startup as startup_module
-    from framework.bootstrap.startup import Application, StartupTenantReadiness
+    from agentflow_core.bootstrap import startup as startup_module
+    from agentflow_core.bootstrap.startup import Application, StartupTenantReadiness
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
@@ -689,8 +737,8 @@ async def test_deferred_startup_retry_recovers_readiness(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_deferred_startup_retry_survives_different_transient_failure(monkeypatch):
-    from framework.bootstrap import startup as startup_module
-    from framework.bootstrap.startup import Application, StartupTenantReadiness
+    from agentflow_core.bootstrap import startup as startup_module
+    from agentflow_core.bootstrap.startup import Application, StartupTenantReadiness
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
@@ -718,8 +766,8 @@ async def test_deferred_startup_retry_survives_different_transient_failure(monke
 
 @pytest.mark.asyncio
 async def test_deferred_startup_retry_stops_at_bounded_limit(monkeypatch):
-    from framework.bootstrap import startup as startup_module
-    from framework.bootstrap.startup import Application, StartupTenantReadiness
+    from agentflow_core.bootstrap import startup as startup_module
+    from agentflow_core.bootstrap.startup import Application, StartupTenantReadiness
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
@@ -764,7 +812,7 @@ def database_url_configured(monkeypatch):
 class TestReadinessGatedOnAppInit:
     @pytest.mark.asyncio
     async def test_not_ready_until_application_initialized(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_ok():
             return True
@@ -772,10 +820,10 @@ class TestReadinessGatedOnAppInit:
         async def migrations_current():
             return True
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
-        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", migrations_current)
 
         # 1. app.state.application not set yet (lifespan still bootstrapping).
         if hasattr(app.state, "application"):
@@ -798,13 +846,13 @@ class TestReadinessGatedOnAppInit:
 
     @pytest.mark.asyncio
     async def test_initialized_but_db_down_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_down():
             return False
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_down)
-        monkeypatch.setattr("app.asgi.health_check_database", db_down)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_down)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_down)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -813,7 +861,7 @@ class TestReadinessGatedOnAppInit:
 
     @pytest.mark.asyncio
     async def test_initialized_but_required_customer_toolkit_sandbox_down_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_ok():
             return True
@@ -821,11 +869,11 @@ class TestReadinessGatedOnAppInit:
         async def migrations_current():
             return True
 
-        monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", True)
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
-        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", True)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
         monkeypatch.setattr(
             app.state,
@@ -845,13 +893,13 @@ class TestReadinessGatedOnAppInit:
 
     @pytest.mark.asyncio
     async def test_initialized_but_db_health_raises_sqlalchemy_error_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_down():
             raise SQLAlchemyError("connection pool unavailable")
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_down)
-        monkeypatch.setattr("app.asgi.health_check_database", db_down)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_down)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_down)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -860,15 +908,15 @@ class TestReadinessGatedOnAppInit:
 
     @pytest.mark.asyncio
     async def test_initialized_but_db_misconfiguration_propagates_not_masked(self, monkeypatch):
-        """A config/capacity RuntimeError is a hard fault — it must surface, not
+        """A agentflow_core/config/capacity RuntimeError is a hard fault — it must surface, not
         be flattened into a transient "database unavailable" 503."""
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_misconfigured():
             raise RuntimeError("DATABASE_URL environment variable is required but not set.")
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_misconfigured)
-        monkeypatch.setattr("app.asgi.health_check_database", db_misconfigured)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_misconfigured)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_misconfigured)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         with pytest.raises(RuntimeError, match="DATABASE_URL"):
@@ -881,7 +929,7 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
     configuration answers /ready with 503, never a 500."""
     from fastapi.testclient import TestClient
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     for name in ("DATABASE_URL", "AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
@@ -894,7 +942,7 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 
     @pytest.mark.asyncio
     async def test_initialized_but_startup_tenant_unready_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_ok():
             return True
@@ -902,10 +950,10 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
         async def migrations_current():
             return True
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_current)
-        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", migrations_current)
+        monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", migrations_current)
         monkeypatch.setattr(
             app.state,
             "application",
@@ -936,7 +984,7 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 
     @pytest.mark.asyncio
     async def test_initialized_but_migrations_pending_is_not_ready(self, monkeypatch):
-        from app.asgi import app, readiness_check
+        from agentflow_core.app.asgi import app, readiness_check
 
         async def db_ok():
             return True
@@ -944,10 +992,10 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
         async def migrations_pending():
             return False
 
-        monkeypatch.setattr("framework.database.connection.health_check_database", db_ok)
-        monkeypatch.setattr("app.asgi.health_check_database", db_ok)
-        monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", migrations_pending)
-        monkeypatch.setattr("app.asgi.check_migrations_current", migrations_pending)
+        monkeypatch.setattr("agentflow_core.database.connection.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", db_ok)
+        monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", migrations_pending)
+        monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", migrations_pending)
         monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
 
         resp = await readiness_check()
@@ -958,15 +1006,15 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("database_url_configured")
 async def test_ready_uses_tenant_and_code_catalog_health_without_control_database(monkeypatch):
-    from app.asgi import app, readiness_check
+    from agentflow_core.app.asgi import app, readiness_check
 
     async def healthy():
         return True
 
-    monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
-    monkeypatch.setattr("app.asgi.health_check_database", healthy)
-    monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", healthy)
-    monkeypatch.setattr("app.asgi.check_migrations_current", healthy)
+    monkeypatch.setattr("agentflow_core.database.connection.health_check_database", healthy)
+    monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", healthy)
+    monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", healthy)
+    monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", healthy)
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     response = await readiness_check()
     assert response.status_code == 200
@@ -976,20 +1024,20 @@ async def test_ready_uses_tenant_and_code_catalog_health_without_control_databas
 async def test_production_readiness_recovers_when_redis_returns(monkeypatch):
     from redis.exceptions import ConnectionError as RedisConnectionError
 
-    from app.asgi import app, readiness_check
+    from agentflow_core.app.asgi import app, readiness_check
 
-    monkeypatch.setattr("app.asgi.production_like_environment", lambda: True)
-    monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
-    monkeypatch.setattr("app.asgi.database_configured", lambda: True)
-    monkeypatch.setattr("app.lifespan.database_configured", lambda: True)
-    monkeypatch.setattr("framework.database.connection.health_check_database", AsyncMock(return_value=True))
-    monkeypatch.setattr("app.asgi.health_check_database", AsyncMock(return_value=True))
-    monkeypatch.setattr("framework.bootstrap.readiness.check_migrations_current", AsyncMock(return_value=True))
-    monkeypatch.setattr("app.asgi.check_migrations_current", AsyncMock(return_value=True))
+    monkeypatch.setattr("agentflow_core.app.asgi.production_like_environment", lambda: True)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.database_configured", lambda: True)
+    monkeypatch.setattr("agentflow_core.app.asgi.database_configured", lambda: True)
+    monkeypatch.setattr("agentflow_core.app.lifespan.database_configured", lambda: True)
+    monkeypatch.setattr("agentflow_core.database.connection.health_check_database", AsyncMock(return_value=True))
+    monkeypatch.setattr("agentflow_core.app.asgi.health_check_database", AsyncMock(return_value=True))
+    monkeypatch.setattr("agentflow_core.bootstrap.readiness.check_migrations_current", AsyncMock(return_value=True))
+    monkeypatch.setattr("agentflow_core.app.asgi.check_migrations_current", AsyncMock(return_value=True))
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
     redis = SimpleNamespace(ping=AsyncMock(side_effect=[RedisConnectionError(), True]))
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", AsyncMock(return_value=redis))
-    monkeypatch.setattr("app.asgi.get_shared_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr("agentflow_core.utils.redis_pool.get_shared_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr("agentflow_core.app.asgi.get_shared_redis", AsyncMock(return_value=redis))
 
     unavailable = await readiness_check()
     assert unavailable.status_code == 503

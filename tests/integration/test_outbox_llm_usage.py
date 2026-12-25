@@ -24,13 +24,13 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from framework.conversations.conversation_info_service import get_conversation_info
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
-from framework.outbox_service import drain_outbox, enqueue_outbox
-from framework.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
-from framework.workers.outbox_handlers import _record_llm_usage
+from agentflow_core.conversations.conversation_info_service import get_conversation_info
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_USAGE
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.usage_contracts.execution_charges import BillableLineItem, ExecutionCharge
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.workers.outbox_handlers import _record_llm_usage
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -152,13 +152,13 @@ def funded_payload(funded_processing_tenant):
     """An outbox delivery can land only after its funded terminal outcome is durable."""
     from dataclasses import replace
 
-    from framework.budget.attempt_funding import AttemptFundingEvidence
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.provider_dispatch_attempt import (
+    from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.provider_dispatch_attempt import (
         arm_provider_dispatch_attempt,
         prepare_provider_dispatch_finalization_in_session,
     )
-    from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate
+    from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceRate
     from tests.fixtures.provider_prices import captured_chat_price_snapshot
 
     async def prepare(**overrides):
@@ -553,9 +553,9 @@ async def test_financial_only_workers_project_paid_receipts_without_running_fore
     from contextlib import asynccontextmanager, suppress
     from unittest.mock import AsyncMock
 
-    from framework import outbox_service
-    from framework.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
-    from framework.workers import funder_recovery_worker as worker
+    from agentflow_core import outbox_service
+    from agentflow_core.database.outbox_contract import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
+    from agentflow_core.workers import funder_recovery_worker as worker
     from tests.integration.test_llm_request_snapshots import _payload as snapshot_payload
 
     tenant = get_current_tenant()

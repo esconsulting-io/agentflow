@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.agents.artifact_follow_up import (
+from agentflow_core.agents.artifact_follow_up import (
     trigger_artifact_action_follow_up,
     trigger_goal_progress_after_artifact_action,
 )
-from framework.agents.goal_follow_up_context import GoalFollowUpContext
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult
-from framework.artifacts.follow_up import (
+from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult
+from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
     artifact_action_follow_up_call_id,
@@ -20,16 +20,16 @@ from framework.artifacts.follow_up import (
     build_artifact_action_follow_up_prompt,
     goal_progress_after_artifact_action_job_id,
 )
-from framework.batch.artifact_follow_up import (
+from agentflow_core.batch.artifact_follow_up import (
     enqueue_artifact_action_follow_up_job,
     enqueue_goal_progress_after_artifact_action_job,
 )
-from framework.budget.providers import tenant_budget_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
 
 def _kb_scope() -> KnowledgeBaseScopeProjection:
@@ -126,8 +126,8 @@ def test_goal_progress_after_artifact_action_job_id_is_deterministic():
 async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
     session = object()
     with (
-        patch("framework.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
-        patch("framework.batch.artifact_follow_up.create_job", new=AsyncMock()) as create_job_mock,
+        patch("agentflow_core.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("agentflow_core.batch.artifact_follow_up.create_job", new=AsyncMock()) as create_job_mock,
     ):
         job_id = await enqueue_artifact_action_follow_up_job(
             conversation_id="conv_123",
@@ -172,8 +172,8 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
 async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs():
     session = object()
     with (
-        patch("framework.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
-        patch("framework.batch.artifact_follow_up.create_job", new=AsyncMock()) as create_job_mock,
+        patch("agentflow_core.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("agentflow_core.batch.artifact_follow_up.create_job", new=AsyncMock()) as create_job_mock,
     ):
         job_id = await enqueue_goal_progress_after_artifact_action_job(
             conversation_id="conv_123",
@@ -205,8 +205,8 @@ async def test_enqueue_artifact_action_follow_up_job_notes_and_propagates_create
     session = object()
     error = RuntimeError("database unavailable")
     with (
-        patch("framework.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
-        patch("framework.batch.artifact_follow_up.create_job", new=AsyncMock(side_effect=error)),
+        patch("agentflow_core.batch.artifact_follow_up.get_current_tenant", return_value="tenant_1"),
+        patch("agentflow_core.batch.artifact_follow_up.create_job", new=AsyncMock(side_effect=error)),
         patch.object(get_logger(), "error") as logger_error_mock,
         pytest.raises(RuntimeError, match="database unavailable") as raised,
     ):
@@ -258,17 +258,17 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
 
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(
                 return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, root_call_id="root_1")
             ),
         ) as runner_mock,
         patch(
-            "framework.agents.artifact_follow_up.load_goal_follow_up_context",
+            "agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.enforce_goal_turn_contract",
+            "agentflow_core.agents.artifact_follow_up.enforce_goal_turn_contract",
             new=AsyncMock(),
         ) as enforce_mock,
     ):
@@ -319,14 +319,14 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
 async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(
                 return_value=AgentFollowUpResult(seed_part_id="msg_seed", skipped=False, root_call_id="root_1")
             ),
         ) as runner_mock,
-        patch("framework.agents.artifact_follow_up.load_goal_follow_up_context", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context", new=AsyncMock(return_value=None)),
         patch(
-            "framework.agents.artifact_follow_up.load_follow_up_memory_capabilities",
+            "agentflow_core.agents.artifact_follow_up.load_follow_up_memory_capabilities",
             new=AsyncMock(return_value={"memory_enabled": False, "chat_search_enabled": False}),
         ),
     ):
@@ -356,7 +356,7 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
 
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(
                 return_value=AgentFollowUpResult(
                     seed_part_id=seed_part_id,
@@ -366,11 +366,11 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             ),
         ),
         patch(
-            "framework.agents.artifact_follow_up.load_goal_follow_up_context",
+            "agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.enforce_goal_turn_contract",
+            "agentflow_core.agents.artifact_follow_up.enforce_goal_turn_contract",
             new=AsyncMock(return_value=checkpoint_snapshot),
         ) as checkpoint_mock,
     ):
@@ -398,15 +398,15 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
 
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.load_goal_follow_up_context",
+            "agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.agents.artifact_follow_up.load_follow_up_memory_capabilities",
+            "agentflow_core.agents.artifact_follow_up.load_follow_up_memory_capabilities",
             new=AsyncMock(return_value={"memory_enabled": True, "chat_search_enabled": True}),
         ),
     ):
@@ -434,15 +434,15 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
 
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.load_goal_follow_up_context",
+            "agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.GoalService.record_checkpoint",
+            "agentflow_core.agents.artifact_follow_up.GoalService.record_checkpoint",
             new=AsyncMock(return_value=blocked_snapshot),
         ) as record_checkpoint_mock,
     ):
@@ -474,15 +474,15 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
 
     with (
         patch(
-            "framework.agents.artifact_follow_up.trigger_agent_follow_up",
+            "agentflow_core.agents.artifact_follow_up.trigger_agent_follow_up",
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.load_goal_follow_up_context",
+            "agentflow_core.agents.artifact_follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
-            "framework.agents.artifact_follow_up.GoalService.record_checkpoint",
+            "agentflow_core.agents.artifact_follow_up.GoalService.record_checkpoint",
             new=AsyncMock(side_effect=RuntimeError("checkpoint failed")),
         ) as record_checkpoint_mock,
         pytest.raises(RuntimeError, match="Failed to record blocked goal state"),
@@ -507,10 +507,12 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     blocked_snapshot = _snapshot(status="blocked", version=3)
 
     with (
-        patch("framework.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
-        patch("framework.agents.artifact_follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
         patch(
-            "framework.agents.artifact_follow_up.GoalService.record_checkpoint",
+            "agentflow_core.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)
+        ),
+        patch("agentflow_core.agents.artifact_follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.agents.artifact_follow_up.GoalService.record_checkpoint",
             new=AsyncMock(return_value=blocked_snapshot),
         ) as record_checkpoint_mock,
     ):
@@ -532,10 +534,12 @@ async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_p
     snapshot = _snapshot(status="waiting")
 
     with (
-        patch("framework.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
-        patch("framework.agents.artifact_follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
         patch(
-            "framework.agents.artifact_follow_up.GoalService.record_checkpoint",
+            "agentflow_core.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)
+        ),
+        patch("agentflow_core.agents.artifact_follow_up.run_goal_progress_follow_up", new=AsyncMock(return_value=None)),
+        patch(
+            "agentflow_core.agents.artifact_follow_up.GoalService.record_checkpoint",
             new=AsyncMock(side_effect=RuntimeError("checkpoint failed")),
         ) as record_checkpoint_mock,
         pytest.raises(RuntimeError, match="Failed to record blocked goal state"),
@@ -553,13 +557,15 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     blocked_snapshot = _snapshot(status="blocked", version=3)
 
     with (
-        patch("framework.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)),
         patch(
-            "framework.agents.artifact_follow_up.run_goal_progress_follow_up",
+            "agentflow_core.agents.artifact_follow_up.GoalService.get_active_goal", new=AsyncMock(return_value=snapshot)
+        ),
+        patch(
+            "agentflow_core.agents.artifact_follow_up.run_goal_progress_follow_up",
             new=AsyncMock(side_effect=RuntimeError("progress failed")),
         ),
         patch(
-            "framework.agents.artifact_follow_up.GoalService.record_checkpoint",
+            "agentflow_core.agents.artifact_follow_up.GoalService.record_checkpoint",
             new=AsyncMock(return_value=blocked_snapshot),
         ) as record_checkpoint_mock,
         pytest.raises(RuntimeError, match="progress failed"),

@@ -2,11 +2,11 @@
 
 from collections.abc import Awaitable, Callable
 
-from app.api_errors import ApiError
-from app.endpoints.shared import BaseAgentRequest
-from framework.error_codes import ErrorCode
-from framework.execution.run_callback_registry import register_run_callback
-from framework.streaming.run_contract import CallbackChatAccepted
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.run_callback_registry import register_run_callback
+from agentflow_core.streaming.run_contract import CallbackChatAccepted
 
 
 async def _register_completion_callback(request: BaseAgentRequest, run_id: str | None) -> bool:

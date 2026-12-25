@@ -1,5 +1,5 @@
-from framework.agents.agent import Agent
-from framework.decorators import agent
+from agentflow_core.agents.agent import Agent
+from agentflow_core.decorators import agent
 
 
 @agent(

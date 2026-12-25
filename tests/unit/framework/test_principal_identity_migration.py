@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 
 def _migration():

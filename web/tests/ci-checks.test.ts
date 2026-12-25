@@ -147,7 +147,7 @@ test('a PR that cannot affect the web app skips every suite, and an unknown answ
   }
   const { 'non-code': glob } = changes.steps.find((step: { id?: string }) => step.id === 'diff').with;
   const skipped = (path: string) => spawnSync('bash', ['-c', '[[ "$1" == $2 ]]', '_', path, glob]).status === 0;
-  for (const path of ['app/asgi.py', 'framework/web/x.py', 'docs/web/x.md', 'packages/sdk-ts/package.json', '.github/workflows/ci.yml',
+  for (const path of ['agentflow_core/app/asgi.py', 'agentflow_core/web/x.py', 'docs/web/x.md', 'packages/sdk-ts/package.json', '.github/workflows/ci.yml',
     'webhooks.py']) assert.ok(skipped(path), path);
   for (const path of ['web/src/App.vue', 'web/package.json', 'web/.npmrc', '.github/workflows/web-ci.yml', '.github/workflows/web-deploy-dev.yml',
     '.github/actions/install-web-dependencies/action.yml', '.github/actions/browser-image/action.yml', '.github/actions/code-changed/action.yml']) assert.ok(!skipped(path), path);
@@ -164,13 +164,13 @@ test('Northwind runs on web and scope or sign-in PRs independently of the browse
   assert.equal(step.uses, './.github/actions/code-changed');
   assert.equal(changes.outputs.northwind, '${{ steps.northwind.outputs.code }}');
   const skipped = (path: string) => spawnSync('bash', ['-c', '[[ "$1" == $2 ]]', '_', path, step.with['non-code']]).status === 0;
-  for (const path of ['web/src/App.vue', 'web/tests/stack-smoke/run.sh', 'framework/plugins/contracts.py',
-    'framework/extensions/runtime_session_service.py', 'framework/scoping/tenant_mapping_service.py',
-    'app/endpoints/member_access.py', 'app/endpoints/runtime_auth.py', 'app/middleware/auth/principals.py',
-    'framework/identity/principal.py', 'framework/extensions/loader.py', 'config/auth_issuers.py',
+  for (const path of ['web/src/App.vue', 'web/tests/stack-smoke/run.sh', 'agentflow_core/plugins/contracts.py',
+    'agentflow_core/extensions/runtime_session_service.py', 'agentflow_core/scoping/tenant_mapping_service.py',
+    'agentflow_core/app/endpoints/member_access.py', 'agentflow_core/app/endpoints/runtime_auth.py', 'agentflow_core/app/middleware/auth/principals.py',
+    'agentflow_core/identity/principal.py', 'agentflow_core/extensions/loader.py', 'agentflow_core/config/auth_issuers.py',
     'examples/northwind_extension/northwind_extension/extension.py', 'tests/fixtures/northwind_oidc.py',
     '.github/workflows/stack-e2e-full.yml']) assert.ok(!skipped(path), path);
-  for (const path of ['framework/billing/scoped_usage_metrics.py', 'app/endpoints/agent_lab.py', 'docs/releasing.md',
+  for (const path of ['agentflow_core/billing/scoped_usage_metrics.py', 'agentflow_core/app/endpoints/agent_lab.py', 'docs/releasing.md',
     'docs/web/scopes.md']) assert.ok(skipped(path), path);
 });
 

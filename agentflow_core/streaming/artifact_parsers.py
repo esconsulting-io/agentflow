@@ -24,14 +24,14 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 import xmltodict
 
-from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.database.connection import get_database, resolved_tenant_name
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contributed_resources import contributed_resources
-from framework.security.redaction import exception_log_data
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.db_session import session_scope
+from agentflow_core.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
+from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from agentflow_core.database.connection import get_database, resolved_tenant_name
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

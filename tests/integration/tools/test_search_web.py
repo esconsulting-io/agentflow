@@ -28,26 +28,27 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
-from agents.tool_defaults import get_system_agent_tool_defaults
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.citations.handles import citation_handle_ordinal
-from framework.citations.web_model_view import build_web_search_model_view
-from framework.context.tool_context import clear_context, current_request_cache
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
-from framework.database.migration_models import ConversationCitationHandle
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.integrations import web_search as web_search_selection, web_search_client
-from framework.integrations.web_search_client import search_web_text
-from framework.integrations.web_search_providers.contract import EXCERPT_TARGET_CHARS
-from framework.integrations.web_search_providers.exa import EXA_SEARCH_ENDPOINT
-from framework.integrations.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
-from framework.integrations.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
-from framework.models.executable import Event, EventType
-from framework.settings.tenant_config_service import set_tenant_web_search_provider
-from framework.tools.registry import tool_registry
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.agents.tool_defaults import get_system_agent_tool_defaults
+from agentflow_core.bundled.tools.research.search_web import search_web
+from agentflow_core.citations.handles import citation_handle_ordinal
+from agentflow_core.citations.web_model_view import build_web_search_model_view
+from agentflow_core.context.tool_context import clear_context, current_request_cache
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
+from agentflow_core.database.migration_models import ConversationCitationHandle
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.integrations import web_search as web_search_selection, web_search_client
+from agentflow_core.integrations.web_search_client import search_web_text
+from agentflow_core.integrations.web_search_providers.contract import EXCERPT_TARGET_CHARS
+from agentflow_core.integrations.web_search_providers.exa import EXA_SEARCH_ENDPOINT
+from agentflow_core.integrations.web_search_providers.parallel import PARALLEL_SEARCH_ENDPOINT
+from agentflow_core.integrations.web_search_providers.perplexity import PERPLEXITY_SEARCH_ENDPOINT
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.settings.tenant_config_service import set_tenant_web_search_provider
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.workspace_keys import (
@@ -57,7 +58,6 @@ from tests.fixtures.workspace_keys import (
     store_workspace_key,
 )
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.research.search_web import search_web
 
 pytestmark = [
     pytest.mark.integration,

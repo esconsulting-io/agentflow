@@ -40,9 +40,9 @@ RULE = Rule(
     scope=PRODUCTION,
     fix=(
         "Add `AND embedding_model = <bound space>` to the probe's WHERE, binding the target's `embedding_space` "
-        "(see `_semantic_chunk_cte` in framework/knowledge/vectordb/pgvector_db.py)."
+        "(see `_semantic_chunk_cte` in agentflow_core/knowledge/vectordb/pgvector_db.py)."
     ),
-    example="framework/knowledge/vectordb/pgvector_db.py:1055",
+    example="agentflow_core/knowledge/vectordb/pgvector_db.py:1055",
     rationale=(
         "A distance between vectors of different embedding models is meaningless. A probe that does not filter on "
         "the chunk's recorded model can rank another model's rows by that distance."

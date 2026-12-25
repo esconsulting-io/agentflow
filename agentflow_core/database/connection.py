@@ -19,27 +19,27 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import environment as envvars
-from config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
-from config.env_types import env_bool
-from config.settings import settings
-import framework.database as database
-from framework.database.admission_retry import acquire_with_retry
-from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.database_endpoint import (
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.database_pool import DB_MAX_OVERFLOW_DEFAULT, DB_POOL_SIZE_DEFAULT, parse_env_int
+from agentflow_core.config.env_types import env_bool
+from agentflow_core.config.settings import settings
+import agentflow_core.database as database
+from agentflow_core.database.admission_retry import acquire_with_retry
+from agentflow_core.database.base import DatabaseConfig, db_pgbouncer_mode_enabled
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.database_endpoint import (
     DatabaseEndpoint,
     make_database_url,
     parse_host,
     parse_port,
     validate_tenant_name,
 )
-from framework.identity.principal import current_auth_principal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.tenant_scope import CURRENT_TENANT, current_tenant_id
-from framework.utils.db_session import require_open_transaction, session_scope
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.identity.principal import current_auth_principal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.tenant_scope import CURRENT_TENANT, current_tenant_id
+from agentflow_core.utils.db_session import require_open_transaction, session_scope
+from agentflow_core.utils.startup_slot import StartupSlot
 
 logger = get_logger()
 

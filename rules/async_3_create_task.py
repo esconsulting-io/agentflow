@@ -38,8 +38,9 @@ RULE = Rule(
     mode="block",
     detector=Visitor(check),
     fix=(
-        "Detached work goes through `fire_and_forget(coro, description=...)` (framework.utils.async_tasks); sibling "
+        "Detached work goes through `fire_and_forget(coro, description=...)` "
+        "(agentflow_core.utils.async_tasks); sibling "
         "lifetimes use `asyncio.TaskGroup`; otherwise keep and await the task."
     ),
-    example="framework/llm/litellm_service.py:1616",
+    example="agentflow_core/llm/litellm_service.py:1616",
 )

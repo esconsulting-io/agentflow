@@ -12,50 +12,54 @@ import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings
-from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
-from framework.batch.job_store import create_job_in_session
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.context.tool_context import get_auth_principal
-from framework.database.approval_dispatch_queries import foreground_successor_query
-from framework.database.connection import tenant_write_scope
-from framework.database.conversation_stream_notifications import notify_conversation_streams_changed
-from framework.database.job_control.job_claim import (
+from agentflow_core.artifacts.json_contract import canonical_json_hash, json_values_equal
+from agentflow_core.batch.job_store import create_job_in_session
+from agentflow_core.config.settings import settings
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.approval_dispatch_queries import foreground_successor_query
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_streams_changed
+from agentflow_core.database.job_control.job_claim import (
     BatchJobOwnership,
     current_job_claim,
     lock_processing_claim_in_session,
 )
-from framework.database.job_control.root_turn_authority import RootTurnLease, current_root_turn
-from framework.database.migration_models import (
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease, current_root_turn
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     BatchJob,
     ConversationRun,
     ForegroundApprovalCheckpoint,
     ForegroundContinuation,
 )
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.database.queue_claim import skip_locked_select
-from framework.database.response_write_fences import RUN_WRITER_KEY, WriterIssuer, capture_current_writer_in_session
-from framework.execution.approval_dispatch import ApprovalDispatchParked
-from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.execution.runtime_context import RuntimeContext, ToolRuntimeContext
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.execution.tool_runtime import ToolRuntimeSnapshot
-from framework.execution.writer_handoffs import park_root_writer_for_approval_in_session
-from framework.job_admission import JobMetadata
-from framework.models.approval_models import ApprovalRequest
-from framework.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
-from framework.models.executable import Event, ExecutionContext
-from framework.models.turn_budget import parse_turn_budget_checkpoint
-from framework.tools.approval_manager import (
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.database.queue_claim import skip_locked_select
+from agentflow_core.database.response_write_fences import (
+    RUN_WRITER_KEY,
+    WriterIssuer,
+    capture_current_writer_in_session,
+)
+from agentflow_core.execution.approval_dispatch import ApprovalDispatchParked
+from agentflow_core.execution.foreground_step_recovery import ForegroundStepRecovery
+from agentflow_core.execution.runtime_context import RuntimeContext, ToolRuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot
+from agentflow_core.execution.writer_handoffs import park_root_writer_for_approval_in_session
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.approval_models import ApprovalRequest
+from agentflow_core.models.call_overrides import LLM_CALL_OVERRIDES_ADAPTER
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.models.turn_budget import parse_turn_budget_checkpoint
+from agentflow_core.tools.approval_manager import (
     DurableDispatchApproval,
     dispatch_request_payload,
     ensure_dispatch_approval_card,
     queue_resolved_dispatch_waits,
 )
-from framework.utils.json_types import JsonObject
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.startup_slot import StartupSlot
 
 FOREGROUND_APPROVAL_OPERATION = "foreground_approval"
 

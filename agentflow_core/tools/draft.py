@@ -6,13 +6,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
-from framework.artifacts.state_models import ArtifactStreamStatus
-from framework.domain_errors import ToolDraftGenerationError
-from framework.icons.contracts import IconSelection
-from framework.security.redaction import redact_text
-from framework.tools.draft_preview import ToolDraftPreviewReceipt
-from framework.tools.sandbox.discovery_errors import SandboxValidationUnavailable
-from framework.tools.sandbox.registration import (
+from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.domain_errors import ToolDraftGenerationError
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.draft_preview import ToolDraftPreviewReceipt
+from agentflow_core.tools.sandbox.discovery_errors import SandboxValidationUnavailable
+from agentflow_core.tools.sandbox.registration import (
     SandboxToolRegistrationError,
     resolve_sandbox_tool_registration,
 )

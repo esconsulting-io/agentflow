@@ -5,19 +5,22 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import delete, event, func, select, text
 
-from app.artifacts.custom_artifact_service import CustomArtifactDraftInvalidError, finalize_custom_artifact_draft
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.connection import get_database
-from framework.database.migration_models import (
+from agentflow_core.app.artifacts.custom_artifact_service import (
+    CustomArtifactDraftInvalidError,
+    finalize_custom_artifact_draft,
+)
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ArtifactModel,
     Conversation,
     ScopedResourceBindingModel,
 )
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
-from framework.scoping.scoped_resource_binding_service import ScopedResourceBindingService
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scoped_config_effective_service import compute_effective_resource_decisions
+from agentflow_core.scoping.scoped_resource_binding_service import ScopedResourceBindingService
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("active_catalog_owner_writes")]
@@ -196,9 +199,9 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types, skills
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.api_errors import ApiError, api_error_handler
+    from agentflow_core.app.endpoints import artifact_types, skills
+    from agentflow_core.app.middleware.auth import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
@@ -300,10 +303,10 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
 async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_ownership(
     scoped_draft, processing_tenant, kind
 ):
-    from framework.context.tool_context import set_auth_principal
-    from framework.extensions.api.artifacts import get_artifact, list_artifacts
-    from framework.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
-    from framework.skills import get_skill_by_id
+    from agentflow_core.context.tool_context import set_auth_principal
+    from agentflow_core.extensions.api.artifacts import get_artifact, list_artifacts
+    from agentflow_core.scoping.resource_binding_writes import upsert_scoped_resource_binding_in_session
+    from agentflow_core.skills import get_skill_by_id
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
@@ -370,7 +373,7 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
         if kind == "artifact":
             catalog = await list_artifacts(include_unavailable=True, include_archived=True)
             assert (resource_id in {row.id for row in catalog}) is (expected_owner is not None)
-            from framework.artifacts.catalog import get_artifact_labels
+            from agentflow_core.artifacts.catalog import get_artifact_labels
 
             statements = []
 

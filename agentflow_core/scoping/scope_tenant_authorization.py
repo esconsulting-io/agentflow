@@ -1,8 +1,8 @@
 """Require validated directory ancestry to remain mapped to the authenticated tenant."""
 
-from config.settings import settings as config_settings
-from framework.plugins.contracts import AuthPrincipal, ScopeRef
-from framework.plugins.registry import is_builtin_provider, plugin_registry
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeRef
+from agentflow_core.plugins.registry import is_builtin_provider, plugin_registry
 
 
 async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> None:

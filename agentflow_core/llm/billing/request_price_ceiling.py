@@ -11,13 +11,13 @@ from fractions import Fraction
 from math import ceil
 from typing import Any
 
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.request_price_ceiling import estimate_chat_reservation, estimate_image_reservation
-from framework.llm.image_generation import ImageGenerationOptions
-from framework.llm.model_registry import get_model_spec, validate_image_generation_model_id
-from framework.llm.providers.operation_bounds import operation_quantity_bound
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.utils.usd import usd_units
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.request_price_ceiling import estimate_chat_reservation, estimate_image_reservation
+from agentflow_core.llm.image_generation import ImageGenerationOptions
+from agentflow_core.llm.model_registry import get_model_spec, validate_image_generation_model_id
+from agentflow_core.llm.providers.operation_bounds import operation_quantity_bound
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.utils.usd import usd_units
 
 
 def price_request_reservation(

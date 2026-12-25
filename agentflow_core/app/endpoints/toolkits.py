@@ -8,15 +8,15 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
-from app.api_errors import ApiError
-from app.authorization import authorize, resource_writer
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import invalidate_tenant_runtime_caches
-from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.tools.customer_toolkit_service import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import authorize, resource_writer
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.endpoints.shared import invalidate_tenant_runtime_caches
+from agentflow_core.app.endpoints.tool_permissions import require_tool_scope_for_machine
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.tools.customer_toolkit_service import (
     CustomerToolkitError,
     export_customer_toolkit,
     import_customer_toolkit,
@@ -24,7 +24,7 @@ from framework.tools.customer_toolkit_service import (
     preview_customer_toolkit_source,
     uninstall_customer_toolkit,
 )
-from framework.tools.sandbox.probe import customer_toolkits_enabled
+from agentflow_core.tools.sandbox.probe import customer_toolkits_enabled
 
 router = APIRouter(
     prefix="/toolkits",

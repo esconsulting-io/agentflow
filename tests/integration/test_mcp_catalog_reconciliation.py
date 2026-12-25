@@ -9,14 +9,14 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from framework.database.catalog_locks import acquire_locks, tool_lock_key
-from framework.database.connection import get_database, tenant_context
-from framework.mcp import imported_catalog, service as mcp_service_module
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService
-from framework.mcp_contract import index_imported_mcp_tools
-from framework.tools.tool_service import ToolService
+from agentflow_core.database.catalog_locks import acquire_locks, tool_lock_key
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.mcp import imported_catalog, service as mcp_service_module
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import index_imported_mcp_tools
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -213,10 +213,10 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
 ) -> None:
     """Protect refresh -> persisted catalog -> Tools page, including repeat refresh and re-add."""
 
-    from app.endpoints import tools as tools_endpoint
-    from framework.database.connection import get_current_tenant
-    from framework.database.migration_models import Agent, AgentTools
-    from framework.tools.tool_service import tool_runtime_from_data
+    from agentflow_core.app.endpoints import tools as tools_endpoint
+    from agentflow_core.database.connection import get_current_tenant
+    from agentflow_core.database.migration_models import Agent, AgentTools
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
     from tests.fixtures.principals import authenticated_principal_fixture
 
     server = await _create_server(uuid.uuid4().hex[:12])
@@ -511,20 +511,20 @@ async def test_background_access_refresh_preserves_authority_without_remote_io_a
     from types import SimpleNamespace
     from unittest.mock import ANY, AsyncMock
 
-    from framework.agents.agent import Agent as RuntimeAgent
-    from framework.catalog.agent_tool_assignment_service import (
+    from agentflow_core.agents.agent import Agent as RuntimeAgent
+    from agentflow_core.catalog.agent_tool_assignment_service import (
         AgentToolAuthorityError,
         get_active_agent_tool_assignments,
         require_active_agent_tools,
     )
-    from framework.context.tool_context import clear_context
-    from framework.database.migration_models import Agent, AgentTools, ToolModel
-    from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-    from framework.mcp_contract import parse_mcp_tool_configuration
-    from framework.models.executable import ExecutionContext
-    from framework.tools.mcp_runtime import McpTool
-    from framework.tools.runtime_context import build_tool_runtime_context
-    from framework.utils.encryption import get_encryption_service
+    from agentflow_core.context.tool_context import clear_context
+    from agentflow_core.database.migration_models import Agent, AgentTools, ToolModel
+    from agentflow_core.integrations.mcp_projection_refresh import refresh_projection_candidates
+    from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+    from agentflow_core.models.executable import ExecutionContext
+    from agentflow_core.tools.mcp_runtime import McpTool
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.utils.encryption import get_encryption_service
     from tests.fixtures.principals import set_full_context_fixture
 
     monkeypatch.setenv("ENCRYPTION_KEY", "12" * 32)
@@ -723,9 +723,9 @@ async def test_assigned_definition_change_stays_unapproved_until_exact_digest_is
         from fastapi import FastAPI
         import httpx
 
-        from app.api_errors import ApiError, api_error_handler
-        from app.endpoints.mcp_catalog_review import router
-        from app.middleware.auth import get_current_user
+        from agentflow_core.app.api_errors import ApiError, api_error_handler
+        from agentflow_core.app.endpoints.mcp_catalog_review import router
+        from agentflow_core.app.middleware.auth import get_current_user
         from tests.fixtures.principals import authenticated_principal_fixture
 
         principal = authenticated_principal_fixture(
@@ -802,7 +802,7 @@ async def test_legacy_approved_catalog_upgrades_unchanged_hash_but_requires_revi
     import hashlib
     import json
 
-    from framework.mcp_contract import tool_digest
+    from agentflow_core.mcp_contract import tool_digest
 
     suffix = uuid.uuid4().hex[:12]
     server = await _create_server(suffix)

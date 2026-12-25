@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from framework.context.tool_context import current_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.context.tool_context import current_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
 @dataclass(frozen=True, slots=True)

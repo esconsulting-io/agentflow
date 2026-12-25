@@ -14,12 +14,12 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app.asgi import app
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.artifacts.artifact_service import ArtifactService
-from framework.attachments import save_attachment_metadata
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
+from agentflow_core.app.asgi import app
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.attachments import save_attachment_metadata
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
@@ -64,14 +64,14 @@ async def _null_attachment_conversation(file_id: str) -> None:
 
 def _forbid_s3_download(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail if authorization reaches storage for a rejected attachment."""
-    from framework.storage import s3_service as s3_service_module
+    from agentflow_core.storage import s3_service as s3_service_module
 
     class _UnexpectedS3:
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
             pytest.fail("S3 download must not run before orphaned attachment authorization succeeds")
 
     monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
-    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
+    monkeypatch.setattr("agentflow_core.app.endpoints.attachments.get_s3_service", lambda tenant: _UnexpectedS3())  # noqa: ARG005
 
 
 async def _save_audio_attachment(conversation_id: str, file_id: str) -> None:
@@ -109,14 +109,14 @@ async def test_stored_episode_from_before_authoring_still_loads_and_downloads(
     viewer_client,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from framework.storage import s3_service as s3_service_module
+    from agentflow_core.storage import s3_service as s3_service_module
 
     class _Storage:
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
             return b"stored-mp3"
 
     monkeypatch.setattr(s3_service_module, "get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
-    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
+    monkeypatch.setattr("agentflow_core.app.endpoints.attachments.get_s3_service", lambda tenant: _Storage())  # noqa: ARG005
     file_id = str(uuid.uuid4())
     conversation = await ConversationService.create_conversation(
         owner_user_id=canonical_test_user_id(VIEWER_ID), title="stored podcast"

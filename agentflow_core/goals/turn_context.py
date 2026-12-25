@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from framework.goals import GOAL_SKILL_NAME
-from framework.goals.models import GoalSnapshot
-from framework.goals.outbound_actions import GoalAutonomy, goal_autonomy
-from framework.prompts.block_registry import wrap_prompt_block
-from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
+from agentflow_core.goals import GOAL_SKILL_NAME
+from agentflow_core.goals.models import GoalSnapshot
+from agentflow_core.goals.outbound_actions import GoalAutonomy, goal_autonomy
+from agentflow_core.prompts.block_registry import wrap_prompt_block
+from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 
 def build_goal_mode_prompt(autonomy: GoalAutonomy = "supervised") -> str:

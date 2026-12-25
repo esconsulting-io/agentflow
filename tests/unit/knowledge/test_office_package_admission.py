@@ -2,10 +2,10 @@
 
 import pytest
 
-from framework.attachments.parsers import AttachmentParseError, DocxParser, ExcelParser
-from framework.document_parsing import native_parser, office_package
-from framework.knowledge.sources.docx import read_docx
-from framework.knowledge.sources.xlsx import read_excel
+from agentflow_core.attachments.parsers import AttachmentParseError, DocxParser, ExcelParser
+from agentflow_core.document_parsing import native_parser, office_package
+from agentflow_core.knowledge.sources.docx import read_docx
+from agentflow_core.knowledge.sources.xlsx import read_excel
 
 pytestmark = [pytest.mark.asyncio]
 

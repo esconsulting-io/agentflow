@@ -13,14 +13,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from framework.guardrails.constants import (
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GPT_OSS_SAFEGUARD_MODEL,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
-from framework.guardrails.definition import GuardrailDefinition
-from framework.guardrails.registry import guardrail_registry
+from agentflow_core.guardrails.definition import GuardrailDefinition
+from agentflow_core.guardrails.registry import guardrail_registry
 
 _POLICIES_DIR = Path(__file__).resolve().parent / "policies"
 

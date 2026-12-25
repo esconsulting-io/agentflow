@@ -9,12 +9,13 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import get_status
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.migration_models import (
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.bundled.tools.internal.background_sub_agents import get_agent_progress
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.migration_models import (
     Agent,
     AgentSubagents,
     ArtifactInstance,
@@ -22,13 +23,12 @@ from framework.database.migration_models import (
     ConversationGrant,
     ConversationPart,
 )
-from framework.exceptions import ToolError
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.models.agent_models import AgentConfig
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.background_sub_agents import get_agent_progress
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

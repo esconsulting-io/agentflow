@@ -6,15 +6,15 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from config.settings import (
+from agentflow_core.config.settings import (
     HISTORY_COMPACTION_THRESHOLD_PCT,
     HISTORY_KEEP_MESSAGES,
     HISTORY_RECENT_USER_MESSAGES_MAX_TOKENS,
     HISTORY_SUMMARY_MAX_TOKENS,
     HISTORY_SUMMARY_TIMEOUT_SECONDS,
 )
-from framework.llm.model_registry import get_model_context_window, model_max_output_tokens
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.llm.model_registry import get_model_context_window, model_max_output_tokens
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

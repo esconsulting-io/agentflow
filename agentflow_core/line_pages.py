@@ -14,7 +14,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 # Readers page their source in windows of at most this many characters (about 8k tokens of prose).
 READ_PAGE_CHARS = 32_000

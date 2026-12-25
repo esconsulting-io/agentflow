@@ -16,11 +16,11 @@ import uuid
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.middleware.request_size_limit import request_id_from_headers
-from framework.database.connection import get_current_tenant
-from framework.database.lease_accounting import request_lease_accounting
-from framework.logging.enhanced_logger import request_id_var
-from framework.observability.tracing import get_current_span
+from agentflow_core.app.middleware.request_size_limit import request_id_from_headers
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.lease_accounting import request_lease_accounting
+from agentflow_core.logging.enhanced_logger import request_id_var
+from agentflow_core.observability.tracing import get_current_span
 
 REQUEST_RECEIVED_AT_SCOPE_KEY = "agentflow.request_received_at"
 

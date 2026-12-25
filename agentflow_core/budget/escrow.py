@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from framework.utils.redis_pool import RedisClientLimits, build_redis_client
+from agentflow_core.utils.redis_pool import RedisClientLimits, build_redis_client
 
 
 def create_budget_redis_client(

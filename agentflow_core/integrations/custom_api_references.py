@@ -5,11 +5,11 @@ from typing import Any, cast
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.store import WORKSPACE_STORED_ACCOUNT
-from framework.connections.workspace_keys import CUSTOM_API_KEY_FIELD
-from framework.database.connection import get_database
-from framework.database.migration_models import ConnectionModel, CustomApiIntegrationModel
-from framework.provider_catalog.integrations import INTEGRATION_SPECS
+from agentflow_core.connections.store import WORKSPACE_STORED_ACCOUNT
+from agentflow_core.connections.workspace_keys import CUSTOM_API_KEY_FIELD
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ConnectionModel, CustomApiIntegrationModel
+from agentflow_core.provider_catalog.integrations import INTEGRATION_SPECS
 
 
 class CustomApiReferenceError(ValueError):

@@ -7,25 +7,29 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.provider_receipts import (
     openrouter_generation_id,
     openrouter_request_id,
 )
-from framework.llm.billing.provider_usage_pricing import (
+from agentflow_core.llm.billing.provider_usage_pricing import (
     provider_cost_receipt_or_none,
     response_service_tier,
 )
-from framework.llm.billing.provider_usage_recording import (
+from agentflow_core.llm.billing.provider_usage_recording import (
     redacted_provider_usage,
     response_identity_metadata,
 )
-from framework.llm.llm_clock import llm_clock
-from framework.llm.model_dispatch import _STREAM_MODEL_RESPONSE_DIAGNOSTIC, ResponseMetadata, _set_diagnostic_fields
-from framework.llm.model_registry import get_model_spec
-from framework.llm.provider_stream import _ResponsesEventHeartbeat
-from framework.llm.providers.errors import LLMProtocolError
-from framework.llm.providers.responses import ResponsesFunctionItem
-from framework.llm.stream_protocol import (
+from agentflow_core.llm.llm_clock import llm_clock
+from agentflow_core.llm.model_dispatch import (
+    _STREAM_MODEL_RESPONSE_DIAGNOSTIC,
+    ResponseMetadata,
+    _set_diagnostic_fields,
+)
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.provider_stream import _ResponsesEventHeartbeat
+from agentflow_core.llm.providers.errors import LLMProtocolError
+from agentflow_core.llm.providers.responses import ResponsesFunctionItem
+from agentflow_core.llm.stream_protocol import (
     _RESPONSES_COMPLETED,
     _RESPONSES_FAILURE_EVENT_TYPES,
     _RESPONSES_FUNCTION_CALL_ARGUMENTS_DELTA,
@@ -47,13 +51,13 @@ from framework.llm.stream_protocol import (
     _responses_provider_failure_fields,
     _responses_string_attr,
 )
-from framework.llm.usage_helpers import (
+from agentflow_core.llm.usage_helpers import (
     extract_cache_tokens,
     extract_reasoning_tokens,
     usage_field,
     usage_int,
 )
-from framework.security.redaction import redact_text
+from agentflow_core.security.redaction import redact_text
 
 
 class ResponsesAdapterMixin:
@@ -241,7 +245,7 @@ class ResponsesAdapterMixin:
             allow_pre_output_eof_retry=allow_pre_output_eof_retry,
         )
         adapter.initialize()
-        from framework.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: a Responses stream exists only after LiteLLM sent the request
+        from agentflow_core.llm.providers.litellm_transport import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: a Responses stream exists only after LiteLLM sent the request
             responses_events,
         )
 

@@ -5,12 +5,12 @@ import uuid
 
 import pytest
 
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ArtifactContentConflict, ArtifactReviewMarkerProjection
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel, Conversation
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 

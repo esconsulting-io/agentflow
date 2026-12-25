@@ -10,13 +10,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
-from framework.knowledge.enrichment.processor import _field_json_schema
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.task_executor import OperationConfig, OperationItem
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
-from framework.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
+from agentflow_core.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
+from agentflow_core.knowledge.enrichment.processor import _field_json_schema
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.task_executor import OperationConfig, OperationItem
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.legacy_paging import DeprecatedNextOffset, DeprecatedOffset
+from agentflow_core.security.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 
 BATCH_MAX_TOKENS = 16384
 

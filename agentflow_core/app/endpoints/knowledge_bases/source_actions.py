@@ -6,22 +6,25 @@ from uuid import UUID
 from fastapi import Depends, Path, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.middleware.auth import get_current_user
-from framework.batch.source_jobs import submit_failed_source_retry_job
-from framework.domain_errors import SourceGenerationConflict
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch.source_jobs import submit_failed_source_retry_job
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.source_files import SourceVersion
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.source_files import SourceVersion
+from agentflow_core.utils.validation import is_unpadded_str
 
 
 class SourceRetryTarget(BaseModel):

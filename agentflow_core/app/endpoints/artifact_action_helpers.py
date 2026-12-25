@@ -9,27 +9,27 @@ from typing import Any
 from fastapi import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.api_errors import ApiError
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.request_context import set_request_tool_context
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.context_writer import ArtifactSystemEventPayload, build_artifact_action_event_payload
-from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-from framework.context.tool_context import get_knowledge_base_scope
-from framework.database.base import ArtifactData
-from framework.database.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
-from framework.error_codes import ErrorCode
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.execution.scoped_runtime import runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.outbox_service import enqueue_outbox
-from framework.plugins.budget_context import BudgetContext
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.utils.json_types import JsonObject
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from agentflow_core.app.endpoints.request_context import set_request_tool_context
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.context_writer import ArtifactSystemEventPayload, build_artifact_action_event_payload
+from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+from agentflow_core.context.tool_context import get_knowledge_base_scope
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.outbox_contract import HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.execution.scoped_runtime import runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.outbox_service import enqueue_outbox
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.utils.json_types import JsonObject
 
 RequireArtifact = Callable[[str], Awaitable[ArtifactData]]
 

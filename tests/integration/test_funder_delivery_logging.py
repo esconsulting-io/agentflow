@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import sqlalchemy as sa
 
-from framework.budget import funder_delivery as delivery
-from framework.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget import funder_delivery as delivery
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
 from tests.integration.test_funder_recovery import enroll, record, recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

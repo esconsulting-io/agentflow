@@ -9,22 +9,22 @@ from uuid import UUID
 from fastapi import APIRouter, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import authorize, resource_author
-from app.endpoints import tools
-from framework.database.connection import get_database
-from framework.database.definition_versions import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import authorize, resource_author
+from agentflow_core.app.endpoints import tools
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.definition_versions import (
     list_definition_versions,
     read_definition_document,
     use_repeatable_read,
 )
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.models.tool_data import ToolData
-from framework.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools.history import MAX_TOOL_DEFINITION_REVISION, ToolDefinitionDocument, tool_definition_document
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 router = APIRouter(prefix="/tools", tags=["Tools"])
 ToolVersionPath = Annotated[int, Path(ge=1, le=MAX_TOOL_DEFINITION_REVISION)]

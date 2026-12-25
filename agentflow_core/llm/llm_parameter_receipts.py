@@ -8,11 +8,11 @@ from sqlalchemy import text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.context.saved_agent_definition import SavedAgentDefinition
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import get_database
-from framework.model_requests.parameters import LLMRequestParameters, parameters_from_request
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import get_database
+from agentflow_core.model_requests.parameters import LLMRequestParameters, parameters_from_request
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 
 class ParameterBackfillPage(TypedDict):

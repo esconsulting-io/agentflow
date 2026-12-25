@@ -17,15 +17,15 @@ import os
 from unittest.mock import patch
 import uuid
 
-from framework.database.connection import tenant_context
-from framework.mcp.client import DiscoveredMcpTool
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord
-from framework.models.executable import Event, EventMetadata, EventType
-from framework.models.tool_data import ToolData
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.mcp.client import DiscoveredMcpTool
+from agentflow_core.mcp.credentials import McpCredentialRecord, headers_for_credential
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.models.executable import Event, EventMetadata, EventType
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 
 MCP_DEMO_URL = "https://mcpdemo.tools/mcp"
 DEEPWIKI_URL = "https://mcp.deepwiki.com/mcp"

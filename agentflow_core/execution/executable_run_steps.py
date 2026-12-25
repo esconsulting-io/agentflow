@@ -16,25 +16,25 @@ from datetime import datetime
 import time
 from typing import TYPE_CHECKING, Any
 
-from config import environment as envvars
-from framework.cancellation import OperationCancelled
-from framework.context.trace_tags import build_llmobs_context_tags
-from framework.exceptions import FrameworkError
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import TERMINAL_DETAIL_KEYS, ExecutionType, terminal_outcome_from_metadata
-from framework.observability import llmobs, tracing
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.llmobs import mark_llmobs_span_error
-from framework.observability.metrics import MetricsClient
-from framework.security.redaction import redact_text
+from agentflow_core.cancellation import OperationCancelled
+from agentflow_core.config import environment as envvars
+from agentflow_core.context.trace_tags import build_llmobs_context_tags
+from agentflow_core.exceptions import FrameworkError
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import TERMINAL_DETAIL_KEYS, ExecutionType, terminal_outcome_from_metadata
+from agentflow_core.observability import llmobs, tracing
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.llmobs import mark_llmobs_span_error
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.security.redaction import redact_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from framework.agent_chat_error_classifier import AgentChatErrorClassification
-    from framework.execution.trace_phases import TracePhase
-    from framework.models.executable import ExecutionContext, ExecutionMetrics
-    from framework.observability.llmobs import LLMObsSpanHandle
+    from agentflow_core.agent_chat_error_classifier import AgentChatErrorClassification
+    from agentflow_core.execution.trace_phases import TracePhase
+    from agentflow_core.models.executable import ExecutionContext, ExecutionMetrics
+    from agentflow_core.observability.llmobs import LLMObsSpanHandle
 
 logger = get_logger()
 

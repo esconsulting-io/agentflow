@@ -2,14 +2,14 @@
 
 from typing import Any
 
-from framework import attachments
-from framework.artifacts.html_charts import (
+from agentflow_core import attachments
+from agentflow_core.artifacts.html_charts import (
     HTML_CHART_RENDERER_VERSION,
     MAX_RENDERED_HTML_BYTES,
     html_chart_source_hash,
     validate_html_chart_slots,
 )
-from framework.artifacts.html_safety import validate_html_canvas_document
+from agentflow_core.artifacts.html_safety import validate_html_canvas_document
 
 
 async def html_canvas_export_source(html: str, state: dict[str, Any], *, conversation_id: str, tenant: str) -> str:

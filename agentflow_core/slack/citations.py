@@ -8,7 +8,7 @@ import re
 from typing import Literal
 from urllib.parse import quote
 
-from framework.citations.rendering import CitationDisplay, CitationTextRenderer
+from agentflow_core.citations.rendering import CitationDisplay, CitationTextRenderer
 
 SlackTextFormat = Literal["markdown", "mrkdwn", "plain_text"]
 _MARKDOWN_LABEL = re.compile(r"([\\`*_\[\]])")

@@ -9,11 +9,11 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import delete, event, update
 
-from app.endpoints import attachments, document_viewer
-from framework.agents.agent_factory import AgentFactory
-from framework.database.attachment_store import AttachmentStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, Attachment, Conversation, ConversationGrant
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.endpoints import attachments, document_viewer
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, Attachment, Conversation, ConversationGrant
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.database]
@@ -211,7 +211,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
     assert detail.metadata.file_id == row.id and detail.content.text_preview == "Fixture text"
     view = await document_viewer.get_attachment_document_view(agent_id=agent_id, file_id=row.id, current_user=user)
     assert view.content == "Fixture text"
-    from framework.storage import s3_service
+    from agentflow_core.storage import s3_service
 
     class ContentStore:
         async def download_file(self, key, *, return_content):
@@ -220,7 +220,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
             return b"Fixture text"
 
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: ContentStore())
-    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda _tenant: ContentStore())
+    monkeypatch.setattr("agentflow_core.app.endpoints.attachments.get_s3_service", lambda _tenant: ContentStore())
     response = await attachments.download_attachment(id=agent_id, file_id=row.id, current_user=user)
     assert response.body == b"Fixture text"
     universal = await attachments.download_universal_attachment(
@@ -233,7 +233,7 @@ async def test_attachment_details_viewer_and_download_release_before_content(att
 @pytest.mark.parametrize("size", [1, 25])
 @pytest.mark.parametrize("linked", [False, True])
 async def test_chat_attachment_batch_has_one_lease_and_bounded_queries(attachment_catalog, monkeypatch, size, linked):
-    from app.endpoints import attachment_access
+    from agentflow_core.app.endpoints import attachment_access
 
     db, agent_id, conversation_id, suffix, user = attachment_catalog
     conversation_ids = [conversation_id, *(str(uuid4()) for _ in range(size - 1))] if linked else [None] * size
@@ -311,8 +311,8 @@ async def test_chat_attachment_batch_has_one_lease_and_bounded_queries(attachmen
 
 
 async def test_chat_attachment_batch_checks_each_conversation_and_partition(attachment_catalog):
-    from app.endpoints import attachment_access
-    from framework.context.tool_context import current_auth_principal
+    from agentflow_core.app.endpoints import attachment_access
+    from agentflow_core.context.tool_context import current_auth_principal
 
     db, agent_id, conversation_id, suffix, user = attachment_catalog
     owned = attachment_row(agent_id, suffix, user.user_id)
@@ -361,7 +361,7 @@ async def test_chat_attachment_batch_cancellation_returns_lease_and_allows_next_
 
     from sqlalchemy import text
 
-    from app.endpoints import attachment_access
+    from agentflow_core.app.endpoints import attachment_access
 
     db, agent_id, _conversation_id, suffix, user = attachment_catalog
     row = attachment_row(agent_id, suffix, user.user_id)
@@ -409,7 +409,7 @@ async def test_attachment_filename_queries_treat_like_characters_as_literal(atta
     from fastapi import FastAPI
     import httpx
 
-    from app.middleware.auth import get_current_user
+    from agentflow_core.app.middleware.auth import get_current_user
 
     application = FastAPI()
     application.include_router(attachments.universal_router, prefix="/api/v1")
@@ -428,10 +428,10 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.middleware.auth import get_current_principal, get_current_user
-    from framework.database.base import ATTACHMENT_REFERENCE_IDS_METADATA_KEY
-    from framework.database.migration_models import ConversationPart
-    from framework.storage import s3_service
+    from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+    from agentflow_core.database.base import ATTACHMENT_REFERENCE_IDS_METADATA_KEY
+    from agentflow_core.database.migration_models import ConversationPart
+    from agentflow_core.storage import s3_service
 
     db, agent_id, conversation_id, suffix, user = attachment_catalog
     row = attachment_row(agent_id, suffix, "another-uploader")
@@ -462,7 +462,7 @@ async def test_universal_attachment_bytes_and_content_follow_live_message_refere
         return {"metadata": metadata, "content": {"text": "Scoped attachment text", "summary": "Fixture"}}
 
     monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: Storage())
-    monkeypatch.setattr("app.endpoints.attachments.get_s3_service", lambda _tenant: Storage())
+    monkeypatch.setattr("agentflow_core.app.endpoints.attachments.get_s3_service", lambda _tenant: Storage())
     monkeypatch.setattr(document_viewer, "get_attachment_content", content)
     app = FastAPI()
     app.include_router(attachments.universal_router, prefix="/api/v1")

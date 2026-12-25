@@ -134,8 +134,8 @@ fi
 # Step 6: Run migrations
 echo ""
 echo "Step 6: Running database migrations..."
-if [ ! -f "scripts/db_migrate.py" ]; then
-    echo "❌ Migration script not found: scripts/db_migrate.py"
+if [ ! -f "agentflow_core/scripts/db_migrate.py" ]; then
+    echo "❌ Migration script not found: agentflow_core/scripts/db_migrate.py"
     exit 1
 fi
 
@@ -155,7 +155,7 @@ echo "   Using Python interpreter: ${PYTHON_CMD[*]}"
 export DATABASE_URL="$DATABASE_URL"
 
 # Run migrations
-"${PYTHON_CMD[@]}" scripts/db_migrate.py || {
+"${PYTHON_CMD[@]}" agentflow_core/scripts/db_migrate.py || {
     echo "❌ Database migration failed"
     echo "   Please check the error messages above"
     exit 1
@@ -165,7 +165,7 @@ echo "✅ Database migrations completed"
 # Step 7: Verify setup
 echo ""
 echo "Step 7: Verifying database setup..."
-"${PYTHON_CMD[@]}" scripts/check_database.py || {
+"${PYTHON_CMD[@]}" agentflow_core/scripts/check_database.py || {
     echo "❌ Database verification failed"
     echo "   Please check the error messages above"
     exit 1
@@ -183,7 +183,7 @@ echo "  Host: $DB_HOST:$DB_PORT"
 echo ""
 echo "Next Steps:"
 echo "  1. Start the application:"
-echo "     uv run python -m uvicorn main:app --reload"
+echo "     uv run python -m uvicorn agentflow_core.main:app --reload"
 echo ""
 echo "  2. Access the API:"
 echo "     http://localhost:8000/docs"
@@ -194,5 +194,5 @@ echo ""
 echo "Useful Commands:"
 echo "  - Reset database: bash scripts/reset-local-db.sh"
 echo "  - Database shell: psql $DATABASE_URL"
-echo "  - Check status:   uv run python scripts/check_database.py"
+echo "  - Check status:   uv run python agentflow_core/scripts/check_database.py"
 echo ""

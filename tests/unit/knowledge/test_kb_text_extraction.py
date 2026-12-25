@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import docx as docx_lib
 import pytest
 
-from framework.knowledge.chunking import BaseChunker, ChunkingOverrides
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources.docx import read_docx
-from framework.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
-from framework.knowledge_errors import IndexingError
+from agentflow_core.knowledge.chunking import BaseChunker, ChunkingOverrides
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources.docx import read_docx
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource, extract_file_bytes
+from agentflow_core.knowledge_errors import IndexingError
 
 
 def _chunking_overrides() -> ChunkingOverrides:
@@ -22,7 +22,7 @@ def _chunking_overrides() -> ChunkingOverrides:
 async def test_uploaded_html_preserves_all_sections_and_table_columns_without_page_chrome(
     tmp_path: Path, suffix: str, monkeypatch
 ) -> None:
-    from framework.knowledge.metadata_extractor import MetadataExtractor
+    from agentflow_core.knowledge.metadata_extractor import MetadataExtractor
 
     async def forbid_parent_metadata(*_args, **_kwargs):
         raise AssertionError("Metadata parsing escaped the owned child")
@@ -74,7 +74,7 @@ async def test_uploaded_html_with_only_scripts_has_no_searchable_source_document
     source = FileKnowledgeSource([str(path)], chunking_overrides=_chunking_overrides())
 
     assert [document async for document in source.load()] == []
-    from framework.knowledge.base import SourceDocumentUnavailableError
+    from agentflow_core.knowledge.base import SourceDocumentUnavailableError
 
     with pytest.raises(SourceDocumentUnavailableError, match="did not publish"):
         source.get_source_document(str(path))
@@ -245,7 +245,7 @@ async def test_docx_content_controls_keep_selected_blocks_and_exclude_unselected
 
 def test_indexing_errors_stay_per_kb_during_system_kb_reindex() -> None:
     """A corrupt source now raises IndexingError; the reindex loop must report it per KB, not abort the sync."""
-    from framework.knowledge.system_kbs import _best_effort_reindex_exception_types
+    from agentflow_core.knowledge.system_kbs import _best_effort_reindex_exception_types
 
     assert issubclass(IndexingError, _best_effort_reindex_exception_types())
 
@@ -335,7 +335,7 @@ async def test_docx_metadata_keeps_core_properties_when_body_style_has_no_name(t
     from docx.enum.style import WD_STYLE_TYPE
     from docx.oxml.ns import qn
 
-    from framework.knowledge.metadata_extractor import MetadataExtractor
+    from agentflow_core.knowledge.metadata_extractor import MetadataExtractor
 
     document = docx_lib.Document()
     document.core_properties.title = "Authored title"
@@ -369,7 +369,7 @@ async def test_docx_metadata_keeps_core_properties_when_body_style_has_no_name(t
 async def test_markdown_metadata_uses_delimiter_lines_without_mistaking_horizontal_rules_for_yaml(
     tmp_path: Path, content: str, author: str | None
 ) -> None:
-    from framework.knowledge.metadata_extractor import MetadataExtractor
+    from agentflow_core.knowledge.metadata_extractor import MetadataExtractor
 
     path = tmp_path / "report.md"
     path.write_text(content)
@@ -385,7 +385,7 @@ async def test_markdown_metadata_uses_delimiter_lines_without_mistaking_horizont
 async def test_markdown_metadata_reports_malformed_frontmatter_instead_of_discarding_it(
     tmp_path: Path, frontmatter: str
 ) -> None:
-    from framework.knowledge.metadata_extractor import MetadataExtractor
+    from agentflow_core.knowledge.metadata_extractor import MetadataExtractor
 
     path = tmp_path / "invalid.md"
     content = f"---\n{frontmatter}\n---\n# Report"

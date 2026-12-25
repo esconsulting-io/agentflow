@@ -36,12 +36,12 @@ from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
 
-from config.settings import (
+from agentflow_core.config.settings import (
     AGENTFLOW_BASE_CONTENT_PATHS,
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
     AGENTFLOW_DEFAULT_CONTENT_ENABLED,
 )
-from framework.content_sources import (
+from agentflow_core.content_sources import (
     SUPPORTED_CONTENT_SUBDIRS,
     ContentKind,
     ContentLayer,
@@ -49,7 +49,7 @@ from framework.content_sources import (
     first_party,
     registry,
 )
-from framework.core_paths import BUNDLED_ROOT, PACKAGE_ROOT
+from agentflow_core.core_paths import BUNDLED_ROOT, PACKAGE_ROOT
 
 _SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 

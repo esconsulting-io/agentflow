@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from framework.exceptions import ToolError
+from agentflow_core.exceptions import ToolError
 
 
 class RecordedToolCall(BaseModel):

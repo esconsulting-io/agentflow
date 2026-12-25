@@ -15,17 +15,17 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
-from config.settings import settings
-from framework.connections.key_provider import get_key_provider
-from framework.integrations.manifests import register_connection_provider
-from framework.provider_catalog.connections import (
+from agentflow_core.config.settings import settings
+from agentflow_core.connections.key_provider import get_key_provider
+from agentflow_core.integrations.manifests import register_connection_provider
+from agentflow_core.provider_catalog.connections import (
     ConnectionAccountIdentity,
     ConnectionCapability,
     ConnectionProviderSpec,
     ConnectionRateLimitPolicy,
     OAuthProviderClient,
 )
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS, IntegrationManifest
 
 AUTH_HOST = "https://auth.connections.example.com"
 API_BASE = "https://api.connections.example.com/v1"
@@ -187,10 +187,10 @@ def fake_provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
     provider = FakeProvider()
     transport = httpx.MockTransport(provider.handle)
     monkeypatch.setattr(
-        "framework.connections.oauth_broker.oauth_http_client",
+        "agentflow_core.connections.oauth_broker.oauth_http_client",
         lambda: httpx.AsyncClient(transport=transport, follow_redirects=False),
     )
-    monkeypatch.setattr("framework.connections.runtime.connection_http_transport", lambda: transport)
+    monkeypatch.setattr("agentflow_core.connections.runtime.connection_http_transport", lambda: transport)
     return provider
 
 

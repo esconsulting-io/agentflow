@@ -16,7 +16,7 @@ import math
 import re
 from typing import Any, get_args
 
-from framework.datasets import (
+from agentflow_core.datasets import (
     ColumnTypeFamily,
     Dataset,
     DatasetColumn,

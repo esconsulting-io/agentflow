@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-from framework.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
 def _fast_progress_interval(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("framework.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr("agentflow_core.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
 
 
 def _is_progress(event: Any) -> bool:
@@ -24,8 +24,8 @@ def _is_progress(event: Any) -> bool:
 
 async def test_tool_decorator_normalizes_progress_phrases() -> None:
     """Decorator accepts ProgressPhrase and (phase, status) tuple entries."""
-    from framework import tool
-    from framework.artifacts import ProgressPhrase
+    from agentflow_core import tool
+    from agentflow_core.artifacts import ProgressPhrase
 
     @tool(
         name="_test_tool_phrases",
@@ -46,7 +46,7 @@ async def test_tool_decorator_normalizes_progress_phrases() -> None:
 
 async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
     """Empty phase or status raises at decoration time."""
-    from framework import tool
+    from agentflow_core import tool
 
     with pytest.raises(ValueError, match="non-empty phase and status"):
 
@@ -60,9 +60,9 @@ async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
 
 
 async def test_decorator_rejects_nontext_progress_before_registration() -> None:
-    from framework import tool
-    from framework.artifacts import ProgressPhrase
-    from framework.decorators.exceptions import InvalidDefinitionError
+    from agentflow_core import tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.decorators.exceptions import InvalidDefinitionError
 
     with pytest.raises(InvalidDefinitionError, match="string phase and status"):
 
@@ -74,8 +74,8 @@ async def test_decorator_rejects_nontext_progress_before_registration() -> None:
 
 async def test_declarative_progress_emitter_sequential_walk() -> None:
     """The emitter walks index 0 → N then clamps at the last entry."""
-    from framework.artifacts import ProgressPhrase
-    from framework.tools.progress import DeclarativeProgressEmitter
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.tools.progress import DeclarativeProgressEmitter
 
     emitter = DeclarativeProgressEmitter(
         [
@@ -104,8 +104,8 @@ async def test_declarative_progress_emitter_sequential_walk() -> None:
 
 async def test_declarative_progress_emitter_single_phrase_is_stable() -> None:
     """A single declared phrase keeps emitting itself forever."""
-    from framework.artifacts import ProgressPhrase
-    from framework.tools.progress import DeclarativeProgressEmitter
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.tools.progress import DeclarativeProgressEmitter
 
     emitter = DeclarativeProgressEmitter([ProgressPhrase(phase="only", status="only one")])
     emitter.start()
@@ -122,9 +122,9 @@ async def test_declarative_progress_emitter_single_phrase_is_stable() -> None:
 
 async def test_tool_do_emits_declared_progress_events() -> None:
     """``Tool._do`` yields one live-stream ``Event.delta`` per advanced phrase."""
-    from framework.artifacts import ProgressPhrase
-    from framework.models.executable import EventType
-    from framework.tools.tool import Tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.tool import Tool
 
     started = asyncio.Event()
     allow_finish = asyncio.Event()
@@ -180,8 +180,8 @@ async def test_tool_do_emits_declared_progress_events() -> None:
 
 async def test_tool_do_skips_progress_when_no_phrases_declared() -> None:
     """A tool without ``progress_updates`` produces no ToolProgress deltas."""
-    from framework.models.executable import EventType
-    from framework.tools.tool import Tool
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.tool import Tool
 
     async def _fast_body() -> str:
         return "fast"
@@ -218,10 +218,10 @@ async def test_async_generator_tool_emits_full_progress_rotation() -> None:
     full result-consumption path so async-generator tools see the rotation
     advance just like coroutine tools.
     """
-    from framework.artifacts import ProgressPhrase
-    from framework.models.executable import EventType
-    from framework.tools.progress import ToolResultDelta
-    from framework.tools.tool import Tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.progress import ToolResultDelta
+    from agentflow_core.tools.tool import Tool
 
     async def _async_gen_body():
         # ~0.4s of work, yielding partial result deltas (which the framework
@@ -275,8 +275,8 @@ async def test_external_cancellation_cleans_up_execute_task() -> None:
     the inner-task cleanup into ``finally:`` so any propagating exception
     triggers cancellation.
     """
-    from framework.artifacts import ProgressPhrase
-    from framework.tools.tool import Tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.tools.tool import Tool
 
     blocker = asyncio.Event()
     body_completed = False
@@ -332,10 +332,10 @@ async def test_concurrent_tool_calls_have_isolated_progress_streams() -> None:
     """Two concurrent invocations of the same Tool instance must not contaminate each
     other's progress streams. Verifies the per-call result_holder/state-isolation property.
     """
-    from framework.artifacts import ProgressPhrase
-    from framework.models.executable import EventMetadata, EventType, ExecutionContext
-    from framework.tools.progress import ToolResultDelta
-    from framework.tools.tool import Tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.models.executable import EventMetadata, EventType, ExecutionContext
+    from agentflow_core.tools.progress import ToolResultDelta
+    from agentflow_core.tools.tool import Tool
 
     release_a = asyncio.Event()
     release_b = asyncio.Event()
@@ -453,10 +453,10 @@ async def test_emitter_task_cancelled_when_tool_body_raises() -> None:
     """When the inner coroutine raises mid-execution, the progress emitter task must be
     cancelled in the finally block — no orphan tasks leaked.
     """
-    from framework.artifacts import ProgressPhrase
-    from framework.models.executable import EventMetadata, ExecutionContext
-    from framework.tools.progress import ToolResultDelta
-    from framework.tools.tool import Tool
+    from agentflow_core.artifacts import ProgressPhrase
+    from agentflow_core.models.executable import EventMetadata, ExecutionContext
+    from agentflow_core.tools.progress import ToolResultDelta
+    from agentflow_core.tools.tool import Tool
 
     async def _raising_async_gen_body():
         yield ToolResultDelta(text="chunk")

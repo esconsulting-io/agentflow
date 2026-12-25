@@ -7,18 +7,18 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.approval_config import validate_approval_timeout_seconds
-from framework.catalog.tool_reads import ToolCatalogReader
-from framework.mcp_contract import parse_mcp_tool_configuration
-from framework.models.tool_data import ToolData
-from framework.tool_auth import validate_tool_execution_policy
-from framework.tool_catalog import (
+from agentflow_core.approval_config import validate_approval_timeout_seconds
+from agentflow_core.catalog.tool_reads import ToolCatalogReader
+from agentflow_core.mcp_contract import parse_mcp_tool_configuration
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.tool_auth import validate_tool_execution_policy
+from agentflow_core.tool_catalog import (
     BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,
     MCP_SERVER_TOOL_SOURCE,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.json_types import JsonObject
 
 _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {

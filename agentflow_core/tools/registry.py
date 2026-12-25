@@ -25,17 +25,17 @@ from dataclasses import dataclass
 import threading
 from typing import TYPE_CHECKING
 
-from framework.content_sources.registry import registering_report
-from framework.database.connection import require_resolved_tenant_name
-from framework.observability.enhanced_logger import get_logger
-from framework.tool_catalog import registered_tools
-from framework.tools.retired import RETIRED_EVICTABLE_TOOLS
+from agentflow_core.content_sources.registry import registering_report
+from agentflow_core.database.connection import require_resolved_tenant_name
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tool_catalog import registered_tools
+from agentflow_core.tools.retired import RETIRED_EVICTABLE_TOOLS
 
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.tools.tenant_registry import TenantToolState
-    from framework.tools.tool import Tool
+    from agentflow_core.tools.tenant_registry import TenantToolState
+    from agentflow_core.tools.tool import Tool
 
 ToolRegistrationHook = Callable[["Tool"], None]
 

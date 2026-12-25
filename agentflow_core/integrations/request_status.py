@@ -9,21 +9,24 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.migration_models import (
+from agentflow_core.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.migration_models import (
     BatchJob,
     Conversation,
     ConversationRun,
     IntegrationActionRequest,
     PersistenceOutbox,
 )
-from framework.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import integration_follow_up_call_id, integration_follow_up_pending_clause
-from framework.integrations.action_requests import parse_action_request_id
+from agentflow_core.database.outbox_contract import HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import (
+    integration_follow_up_call_id,
+    integration_follow_up_pending_clause,
+)
+from agentflow_core.integrations.action_requests import parse_action_request_id
 
 
 @dataclass(frozen=True)

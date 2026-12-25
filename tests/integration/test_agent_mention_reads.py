@@ -9,14 +9,14 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy import event, text
 
-from app.api_errors import ApiError
-from app.endpoints import mention_types
-from framework.agents.agent_factory import AgentFactory
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, MentionTypeAvailabilityModel, MentionTypeModel
-from framework.mentions import catalog
-from framework.mentions.models import MentionDefinition
-from framework.mentions.store import MentionTypeStore
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import mention_types
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, MentionTypeAvailabilityModel, MentionTypeModel
+from agentflow_core.mentions import catalog
+from agentflow_core.mentions.models import MentionDefinition
+from agentflow_core.mentions.store import MentionTypeStore
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

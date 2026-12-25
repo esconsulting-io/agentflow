@@ -2,11 +2,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
-from framework.artifacts.html_safety import HTML_CANVAS_CAPABILITIES, HTML_SANDBOX_CONTRACT
-from framework.artifacts.preview import html_outline
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.artifacts.html_charts import HTML_CHART_GUIDANCE
+from agentflow_core.artifacts.html_safety import HTML_CANVAS_CAPABILITIES, HTML_SANDBOX_CONTRACT
+from agentflow_core.artifacts.preview import html_outline
+from agentflow_core.bundled.artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
 
 
 class HtmlCanvasContent(BaseModel):

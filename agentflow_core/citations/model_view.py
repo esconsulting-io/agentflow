@@ -2,18 +2,18 @@
 
 from typing import Any
 
-from framework.citations.handles import CitationHandleContractError
-from framework.citations.kb_search_model_view import (
+from agentflow_core.citations.handles import CitationHandleContractError
+from agentflow_core.citations.kb_search_model_view import (
     KB_SEARCH_TOOL_NAME,
     build_kb_search_model_view,
     is_kb_search_result,
 )
-from framework.citations.web_model_view import build_web_search_model_view
-from framework.domain_errors import ToolResultContractError
-from framework.mcp_result_view import model_facing_mcp_result, model_facing_resource_result
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.citations.web_model_view import build_web_search_model_view
+from agentflow_core.domain_errors import ToolResultContractError
+from agentflow_core.mcp_result_view import model_facing_mcp_result, model_facing_resource_result
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 

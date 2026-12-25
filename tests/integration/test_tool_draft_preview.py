@@ -10,20 +10,20 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import tool_draft_preview as preview, tools
-from framework.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.context.tool_context import get_auth_principal
-from framework.conversations import history_rebuilder
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import ConversationData
-from framework.database.connection import get_database
-from framework.database.conversation_store import ConversationStore
-from framework.tools import tool_draft_preview_service as service
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.utils.datetime_utils import utc_now_naive
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import tool_draft_preview as preview, tools
+from agentflow_core.artifacts.artifact_service import ArtifactService, ArtifactStatePermissionError
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import ConversationData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.tools import tool_draft_preview_service as service
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -300,7 +300,7 @@ async def test_preview_redacts_secret_arguments_even_when_code_echoes_them_in_an
 async def test_preview_rejects_credential_rpc_before_tenant_credential_resolution(draft_preview, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from framework.tools.sandbox import host_bridge
+    from agentflow_core.tools.sandbox import host_bridge
 
     client, _, _, conversation_id = draft_preview
     resolver = AsyncMock(side_effect=AssertionError("A preview must never resolve a tenant credential"))

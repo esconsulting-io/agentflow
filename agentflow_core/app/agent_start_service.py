@@ -17,29 +17,37 @@ from uuid import uuid4
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app import agent_lab_sessions
-from app.agent_run_callbacks import _register_completion_callback
-from app.agent_tool_preflight import (
+from agentflow_core.agent_chat_error_classifier import (
+    enrich_error_info,
+)
+from agentflow_core.agent_lab.conversations import is_agent_lab_candidate_conversation
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.conversation_memory import (
+    HistoryBudgetExceeded,
+)
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_run_callbacks import _register_completion_callback
+from agentflow_core.app.agent_tool_preflight import (
     _prepare_tool_preflight,
     _request_needs_tool_validation,
     _tool_preflight_before_conversation_create,
     _ToolCatalogResolver,
     _ToolPreflightState,
 )
-from app.api_errors import ApiError, legacy_detail_message
-from app.conversation_access import require_conversation_access
-from app.conversations.budget_warning_service import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.conversations.budget_warning_service import (
     BudgetWarningPreflight,
     project_completed_turn,
 )
-from app.conversations.conversation_title_generation import (
+from agentflow_core.app.conversations.conversation_title_generation import (
     generate_title_background,
     log_title_generation_error,
     refresh_title_background,
 )
-from app.conversations.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_preparation import (
+from agentflow_core.app.conversations.failed_turn_retry import FailedTurnRetryRefused, accept_chat_turn
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.chat_preparation import (
     AdmittedChatInput,
     ChatRunPreparation,
     admit_agent_chat_input,
@@ -47,7 +55,7 @@ from app.endpoints.chat_preparation import (
     refresh_goal_mode_for_turn,
     validate_regenerate_target,
 )
-from app.endpoints.chat_replay import (
+from agentflow_core.app.endpoints.chat_replay import (
     _agent_text_response_payload,
     _existing_chat_stream_event,
     _presented_artifacts_payload,
@@ -55,18 +63,18 @@ from app.endpoints.chat_replay import (
     _workflow_run_record_payload,
     _workflow_updated_context_from_events,
 )
-from app.endpoints.detached_stream import (
+from agentflow_core.app.endpoints.detached_stream import (
     consume_detached_chat_stream,
     start_detached_agent_events,
 )
-from app.endpoints.failed_turn_retry import (
+from agentflow_core.app.endpoints.failed_turn_retry import (
     failed_turn_retry_http_error,
 )
-from app.endpoints.request_context import (
+from agentflow_core.app.endpoints.request_context import (
     resolve_request_tool_context_admin,
     set_resolved_request_tool_context as _set_resolved_request_tool_context,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -87,26 +95,18 @@ from app.endpoints.shared import (
     logger,
     require_conversation_agent_scope,
 )
-from app.sse_admission import acquire_sse_slot_or_503
-from config.settings import settings as config_settings
-from framework.agent_chat_error_classifier import (
-    enrich_error_info,
-)
-from framework.agent_lab.conversations import is_agent_lab_candidate_conversation
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.conversation_memory import (
-    HistoryBudgetExceeded,
-)
-from framework.batch.client_request_cancellation import (
+from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
+from agentflow_core.batch.client_request_cancellation import (
     ClientRequestAdmission,
     admit_client_request_root,
     begin_client_request_execution,
     record_client_request_producer_drained,
 )
-from framework.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome, deregister_call
-from framework.chat_runs import agent_chat_runtime
-from framework.context.call_registration import register_call
-from framework.context.tool_context import (
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation, cancelled_outcome, deregister_call
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import (
     ensure_request_cache,
     get_auth_principal,
     set_artifacts,
@@ -115,50 +115,54 @@ from framework.context.tool_context import (
     set_personalization,
     set_skills,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     EXPERIMENT_ORIGIN_TYPE,
     ConversationData,
     conversation_access_satisfies,
 )
-from framework.database.connection import tenant_write_scope
-from framework.database.job_control.root_turn_authority import RootTurnLease, check_current_root_turn, current_root_turn
-from framework.error_codes import ErrorCode
-from framework.evals.reference import eval_environment_now
-from framework.exceptions import FrameworkError
-from framework.execution.request_lock import (
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.job_control.root_turn_authority import (
+    RootTurnLease,
+    check_current_root_turn,
+    current_root_turn,
+)
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.reference import eval_environment_now
+from agentflow_core.exceptions import FrameworkError
+from agentflow_core.execution.request_lock import (
     CONVERSATION_TURN_LOCK_MESSAGE,
     RequestLockLease,
     try_acquire_request_lock,
 )
-from framework.execution.request_preparation import _extract_personalization
-from framework.execution.root_turn import RootTurnBusy, hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution.scoped_runtime import (
+from agentflow_core.execution.request_preparation import _extract_personalization
+from agentflow_core.execution.root_turn import RootTurnBusy, hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn, detached_root_turn
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution.scoped_runtime import (
     effective_memory_policy,
     executable_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.identity.display import authenticated_profile_observation, record_profiles
-from framework.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
-from framework.memory.sleep_time import schedule_memory_creation
-from framework.observability import runtime_events
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.security.redaction import redact_text, redact_value
-from framework.settings.run_preferences import load_user_settings
-from framework.streaming.agent_events import AgentDelivery, AgentEventStream
-from framework.streaming.capacity import SseSlotLease
-from framework.streaming.event_collection import collect_events_to_json
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import as_utc_aware
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from agentflow_core.identity.display import authenticated_profile_observation, record_profiles
+from agentflow_core.identity.principal import EVALUATION_SERVICE_IDENTITY, AuthenticatedPrincipal
+from agentflow_core.memory.sleep_time import schedule_memory_creation
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.settings.run_preferences import load_user_settings
+from agentflow_core.streaming.agent_events import AgentDelivery, AgentEventStream
+from agentflow_core.streaming.capacity import SseSlotLease
+from agentflow_core.streaming.event_collection import collect_events_to_json
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.datetime_utils import as_utc_aware
 
 # Import execution utilities directly
-from framework.utils.kwargs_utils import (
+from agentflow_core.utils.kwargs_utils import (
     build_execution_kwargs,
 )
 

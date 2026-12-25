@@ -1,6 +1,6 @@
 """Regression coverage for eval data ownership selection."""
 
-from framework.identity.principal import local_dev_principal_ref
+from agentflow_core.identity.principal import local_dev_principal_ref
 from scripts.eval.seed_demo_data import _resolve_user_id
 
 

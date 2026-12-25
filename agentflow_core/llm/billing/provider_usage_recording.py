@@ -7,29 +7,29 @@ from decimal import Decimal
 import json
 from typing import Any
 
-from framework.budget.provider_dispatch_attempt import (
+from agentflow_core.budget.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     record_provider_dispatch_unknown,
 )
-from framework.llm.billing import usage_recording
-from framework.llm.billing.errors import (
+from agentflow_core.llm.billing import usage_recording
+from agentflow_core.llm.billing.errors import (
     LLMUsageAccountingError,
     ModelPricingMissingError,
     ProviderCostReceiptMissingError,
 )
-from framework.llm.billing.pricing import (
+from agentflow_core.llm.billing.pricing import (
     CostBreakdown,
     get_pricing_version,
 )
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import (
     price_provider_rate_card,
 )
-from framework.llm.billing.provider_receipts import (
+from agentflow_core.llm.billing.provider_receipts import (
     ProviderCostReceipt,
     requires_exact_provider_cost_receipt,
 )
-from framework.llm.billing.provider_usage_pricing import (
+from agentflow_core.llm.billing.provider_usage_pricing import (
     apply_estimated_ceiling,
     captured_rate_card_dimensions,
     charge_allocates_across_meters,
@@ -41,23 +41,23 @@ from framework.llm.billing.provider_usage_pricing import (
     rate_card_accounting_model_name,
     response_model_name,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_canonical_model_id,
 )
-from framework.llm.usage_helpers import (
+from agentflow_core.llm.usage_helpers import (
     LiteLLMUnitPricing,
     TokenUsage,
     embedding_input_pricing,
     usage_field,
     usage_int,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_value
-from framework.usage_contracts.execution_charges import (
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_value
+from agentflow_core.usage_contracts.execution_charges import (
     BillableLineItem,
     ExecutionCharge,
 )
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 logger = get_logger()
 

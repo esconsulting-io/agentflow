@@ -81,9 +81,9 @@ async def test_a_killed_child_is_gone_when_the_wait_returns() -> None:
 @pytest.mark.parametrize(
     ("module", "identity", "shares_imports"),
     [
-        ("framework.batch.job_store", "PROCESS_CLAIM_OWNER_ID", True),
+        ("agentflow_core.batch.job_store", "PROCESS_CLAIM_OWNER_ID", True),
         # Bound as a default argument too, so no fork can be given its own: these children import it themselves.
-        ("framework.agent_mcp.run_service", "_PROCESS_OWNER_ID", False),
+        ("agentflow_core.agent_mcp.run_service", "_PROCESS_OWNER_ID", False),
     ],
 )
 def test_children_never_share_a_process_identity(

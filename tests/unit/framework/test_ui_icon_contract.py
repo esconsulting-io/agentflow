@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
-from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
-from framework.ui_icon_contract import UI_ICON_KEYS
+from agentflow_core.artifacts.timeline_icons import TIMELINE_ICON_KEYS
+from agentflow_core.knowledge.icon_contract import KB_UI_ICON_KEYS
+from agentflow_core.ui_icon_contract import UI_ICON_KEYS
 
 _ROOT = Path(__file__).resolve().parents[3]
 

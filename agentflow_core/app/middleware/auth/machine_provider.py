@@ -12,9 +12,9 @@ from typing import Literal
 from fastapi import HTTPException, Request
 import jwt
 
-from app.api_errors import ApiError
-from app.middleware.auth.claims import _extract_delegated_actor_claim
-from app.middleware.auth.principals import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth.claims import _extract_delegated_actor_claim
+from agentflow_core.app.middleware.auth.principals import (
     _bind_principal_with_budget_identity,
     require_encodable_profile,
     require_machine_subject_header,
@@ -22,23 +22,23 @@ from app.middleware.auth.principals import (
     validated_provider_principal,
     verified_principal_ref,
 )
-from app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
-from app.middleware.auth.trust import _is_machine_token_payload, user_trusted_issuers
-from app.middleware.auth.verifiers import (
+from agentflow_core.app.middleware.auth.tenant import _apply_tenant_context, _apply_tenant_service_tier_context
+from agentflow_core.app.middleware.auth.trust import _is_machine_token_payload, user_trusted_issuers
+from agentflow_core.app.middleware.auth.verifiers import (
     _custom_admin_auth_enabled,
     machine_verification_unavailable,
     require_machine_scope,
 )
-from config.auth_issuers import issuer_key
-from config.settings import settings
-from framework.budget import tenant_budget_context
-from framework.database.connection import validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal
-from framework.plugins.registry import PluginProviderNotFoundError, machine_token_matcher, plugin_registry
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.config.auth_issuers import issuer_key
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import AuthPrincipal
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, machine_token_matcher, plugin_registry
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 logger = get_logger()
 

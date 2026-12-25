@@ -4,10 +4,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from framework.artifacts import ContentEditAction, StateAction, artifact
-from framework.artifacts.state_models import ArtifactStreamStatus
-from framework.models.skill_preview import SkillPreviewReceipt
-from framework.skills.draft import SkillDraftContent
+from agentflow_core.artifacts import ContentEditAction, StateAction, artifact
+from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.models.skill_preview import SkillPreviewReceipt
+from agentflow_core.skills.draft import SkillDraftContent
 
 
 class DraftSkillState(BaseModel):

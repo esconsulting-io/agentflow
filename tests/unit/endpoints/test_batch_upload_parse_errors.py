@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import HTTPException, UploadFile
 import pytest
 
-from app.endpoints import files
+from agentflow_core.app.endpoints import files
 
 
 async def _submit(content: bytes, filename: str = "items.jsonl") -> Any:

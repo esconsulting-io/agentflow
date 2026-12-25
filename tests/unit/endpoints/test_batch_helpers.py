@@ -6,11 +6,11 @@ from fastapi import HTTPException
 import pytest
 import sqlalchemy.exc as sa_exc
 
-from app.endpoints import batch_helpers
-from framework.batch.models import CompletionRequest
-from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.endpoints import batch_helpers
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 pytestmark = [pytest.mark.usefixtures("mini_model_policy"), pytest.mark.asyncio]
 

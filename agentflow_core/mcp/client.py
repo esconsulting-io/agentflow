@@ -36,8 +36,8 @@ from mcp_types import (
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import AnyUrl, BaseModel, ValidationError
 
-from framework.database import connection
-from framework.mcp.connection import (
+from agentflow_core.database import connection
+from agentflow_core.mcp.connection import (
     EvidenceStream,
     HttpEvidence,
     McpConnection,
@@ -46,22 +46,22 @@ from framework.mcp.connection import (
     TransportFailure,
     negotiate,
 )
-from framework.mcp.credentials import validate_mcp_header_map
-from framework.mcp.errors import McpClientError, McpRequestTimeoutError, McpToolResultError
-from framework.mcp.notifications import invalidate_notified_catalog
-from framework.mcp.session_pool import McpSessionScope, current_session_pool
-from framework.mcp_contract import (
+from agentflow_core.mcp.credentials import validate_mcp_header_map
+from agentflow_core.mcp.errors import McpClientError, McpRequestTimeoutError, McpToolResultError
+from agentflow_core.mcp.notifications import invalidate_notified_catalog
+from agentflow_core.mcp.session_pool import McpSessionScope, current_session_pool
+from agentflow_core.mcp_contract import (
     catalog_digest,
     tool_digest,
     validate_json_schema,
     validate_mcp_name_segment,
     validate_streamable_http_endpoint,
 )
-from framework.security.public_http2 import public_http2_transport
-from framework.security.redaction import redact_text, redact_value
-from framework.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.async_tasks import event_signals
-from framework.utils.http_client import create_http2_client
+from agentflow_core.security.public_http2 import public_http2_transport
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.security.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.async_tasks import event_signals
+from agentflow_core.utils.http_client import create_http2_client
 
 _Result = TypeVar("_Result")
 

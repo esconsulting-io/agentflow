@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.specs import (
     get_artifact_tool_action_config,
     get_event_action_triggers_follow_up,
     get_event_actions,

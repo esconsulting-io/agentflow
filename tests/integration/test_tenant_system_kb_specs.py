@@ -16,11 +16,11 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 
-from framework.bootstrap import tenant_bootstrap
-from framework.content_sources import ContentSource
-from framework.database.connection import get_database
-from framework.knowledge import kb_templates
-from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, load_tenant_system_kb_specs
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.content_sources import ContentSource
+from agentflow_core.database.connection import get_database
+from agentflow_core.knowledge import kb_templates
+from agentflow_core.knowledge.system_kbs import SYSTEM_KB_SPECS, load_tenant_system_kb_specs
 
 pytestmark = [
     pytest.mark.integration,

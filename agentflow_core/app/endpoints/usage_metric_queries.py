@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from framework.billing.usage_report_queries import (
+from agentflow_core.billing.usage_report_queries import (
     ReportQuery,
     report_query,
 )
-from framework.billing.usage_rows import usage_rows_cte
-from framework.execution_contract import (
+from agentflow_core.billing.usage_rows import usage_rows_cte
+from agentflow_core.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_DENIED,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,

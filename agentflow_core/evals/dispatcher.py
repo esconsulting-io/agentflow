@@ -19,25 +19,25 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.migration_models import EvaluationEnvironmentSession
-from framework.evals.demo_simulation import (
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.migration_models import EvaluationEnvironmentSession
+from agentflow_core.evals.demo_simulation import (
     lookup_arguments as legacy_lookup_arguments,
     lookup_fallback,
     simulate_interaction,
 )
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import (
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import (
     EvalEnvironmentArgumentPhase,
     EvalEnvironmentArgumentRequest,
     EvalEnvironmentError,
     EvalEnvironmentInteractionOutcome,
     EvalEnvironmentInteractionRequest,
 )
-from framework.evals.errors import EvalEnvironmentDispatchError
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
-from framework.utils.validation import is_exact_str
+from agentflow_core.evals.errors import EvalEnvironmentDispatchError
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

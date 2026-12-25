@@ -234,8 +234,8 @@ def test_frozen_legacy_identity_matches_the_framework_derivation() -> None:
     Subject and lineage keys must stay stable, and the current reader must
     understand the frozen snapshot without rewriting historical evidence.
     """
-    from framework.budget.identity import canonical_budget_subject_key, canonical_reporting_lineage_key
-    from framework.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
+    from agentflow_core.budget.identity import canonical_budget_subject_key, canonical_reporting_lineage_key
+    from agentflow_core.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
 
     migration = _migration()
 
@@ -329,7 +329,7 @@ def test_migration_constraint_fences_legacy_and_current_success_contracts(
 def test_runtime_schema_metadata_matches_current_charge_constraint() -> None:
     from sqlalchemy import CheckConstraint
 
-    from framework.database.migration_models import LLMUsageEvent
+    from agentflow_core.database.migration_models import LLMUsageEvent
 
     version_column = LLMUsageEvent.__table__.c.accounting_contract_version
     assert version_column.server_default is None

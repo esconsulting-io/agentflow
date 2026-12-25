@@ -10,16 +10,16 @@ import sqlalchemy as sa
 from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_catalog.access import agent_is_accessible
-from framework.connections.availability import unmet_reason
-from framework.connections.store import ConnectionRecord, default_user_connections
-from framework.database.proposed_assignments import assignment_text
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.identity.authorization import principal_is_tenant_admin
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.provider_catalog.directory import DirectoryEntry, get_integration_directory
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.tool_catalog import registered_tools
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.connections.availability import unmet_reason
+from agentflow_core.connections.store import ConnectionRecord, default_user_connections
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
+from agentflow_core.identity.authorization import principal_is_tenant_admin
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.provider_catalog.directory import DirectoryEntry, get_integration_directory
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
+from agentflow_core.tool_catalog import registered_tools
 
 
 class UnknownIntegrationEntry(ValueError):

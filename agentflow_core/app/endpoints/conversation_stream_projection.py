@@ -16,17 +16,17 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from app.endpoints.sse_event_shapes import conversation_stream_event
-from framework.database.base import (
+from agentflow_core.app.endpoints.sse_event_shapes import conversation_stream_event
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     ConversationPartData,
 )
-from framework.database.conversation_title_store import TITLE_STATE_KEY, TitleState
-from framework.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
-from framework.utils.datetime_utils import iso_or_none
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.conversation_title_store import TITLE_STATE_KEY, TitleState
+from agentflow_core.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
+from agentflow_core.utils.datetime_utils import iso_or_none
+from agentflow_core.utils.json_types import JsonObject
 
 _RUN_SIGNATURE_VOLATILE_FIELDS = frozenset({"updated_at"})
 _CHANGE_STATE_CURSOR_KEYS = frozenset(

@@ -1,18 +1,18 @@
 """Provider-neutral budget identity and policy primitives."""
 
-from framework.budget.identity import (
+from agentflow_core.budget.identity import (
     MAX_BUDGET_COUNTERS_PER_OPERATION,
     BudgetCounterSpec,
     BudgetPeriod,
     TenantShardIdentity,
 )
-from framework.budget.policy import (
+from agentflow_core.budget.policy import (
     BudgetCounterRule,
     BudgetPolicyDocument,
     registered_counter_rule_types,
 )
-from framework.budget.providers import tenant_budget_context
-from framework.plugins.budget_context import (
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.plugins.budget_context import (
     BudgetContext,
     BudgetGuardrailIdentity,
     BudgetGuardrailResolutionStatus,

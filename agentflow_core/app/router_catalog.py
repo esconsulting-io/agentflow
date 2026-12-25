@@ -3,99 +3,111 @@
 # Endpoint modules split out of ``execution`` that register routes on the shared
 # ``execution_router`` / ``internal_execution_router`` objects via decorators.
 # Imported for their registration side effects so the routers carry every route.
-from app.endpoints import (  # noqa: F401
+from agentflow_core.app.endpoints import (  # noqa: F401
     conversation_compression as _conversation_compression,
     direct_runs as _direct_runs,
     internal_evals as _internal_evals,
 )
-from app.endpoints.admin import router as admin_router
-from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
-from app.endpoints.agent_context import router as agent_context_router
-from app.endpoints.agent_lab import router as agent_lab_router
-from app.endpoints.agent_lab_comparisons import router as agent_lab_comparisons_router
-from app.endpoints.agent_lab_datasets import (
+from agentflow_core.app.endpoints.admin import router as admin_router
+from agentflow_core.app.endpoints.admin_scopes import (
+    router as admin_scopes_router,
+    runtime_router as scopes_runtime_router,
+)
+from agentflow_core.app.endpoints.agent_context import router as agent_context_router
+from agentflow_core.app.endpoints.agent_lab import router as agent_lab_router
+from agentflow_core.app.endpoints.agent_lab_comparisons import router as agent_lab_comparisons_router
+from agentflow_core.app.endpoints.agent_lab_datasets import (
     conversation_router as conversation_dataset_questions_router,
     router as agent_lab_datasets_router,
 )
-from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
-from app.endpoints.agent_lab_post_promotion import router as agent_lab_post_promotion_router
-from app.endpoints.agent_lab_source_changes import router as agent_lab_source_changes_router
-from app.endpoints.agent_mcp_exposure import router as agent_mcp_exposure_router
-from app.endpoints.agent_portability import router as agent_portability_router
-from app.endpoints.agent_versions import router as agent_versions_router
-from app.endpoints.agents import router as agents_router
-from app.endpoints.approval import router as approval_router
-from app.endpoints.artifact_type_versions import router as artifact_type_versions_router
-from app.endpoints.artifact_types import router as artifact_types_router
-from app.endpoints.artifact_views import router as artifact_views_router
-from app.endpoints.artifacts import router as artifacts_router
-from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
-from app.endpoints.batches import router as batches_router
-from app.endpoints.brand_profile import router as brand_profile_router
-from app.endpoints.budget import router as budget_router
-from app.endpoints.cache_reports import router as cache_reports_router
-from app.endpoints.cancellation import router as cancellation_router
-from app.endpoints.catalog_origins import router as catalog_origins_router
-from app.endpoints.connections import (
+from agentflow_core.app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
+from agentflow_core.app.endpoints.agent_lab_post_promotion import router as agent_lab_post_promotion_router
+from agentflow_core.app.endpoints.agent_lab_source_changes import router as agent_lab_source_changes_router
+from agentflow_core.app.endpoints.agent_mcp_exposure import router as agent_mcp_exposure_router
+from agentflow_core.app.endpoints.agent_portability import router as agent_portability_router
+from agentflow_core.app.endpoints.agent_versions import router as agent_versions_router
+from agentflow_core.app.endpoints.agents import router as agents_router
+from agentflow_core.app.endpoints.approval import router as approval_router
+from agentflow_core.app.endpoints.artifact_type_versions import router as artifact_type_versions_router
+from agentflow_core.app.endpoints.artifact_types import router as artifact_types_router
+from agentflow_core.app.endpoints.artifact_views import router as artifact_views_router
+from agentflow_core.app.endpoints.artifacts import router as artifacts_router
+from agentflow_core.app.endpoints.attachments import (
+    router as attachments_router,
+    universal_router as universal_attachments_router,
+)
+from agentflow_core.app.endpoints.batches import router as batches_router
+from agentflow_core.app.endpoints.brand_profile import router as brand_profile_router
+from agentflow_core.app.endpoints.budget import router as budget_router
+from agentflow_core.app.endpoints.cache_reports import router as cache_reports_router
+from agentflow_core.app.endpoints.cancellation import router as cancellation_router
+from agentflow_core.app.endpoints.catalog_origins import router as catalog_origins_router
+from agentflow_core.app.endpoints.connections import (
     oauth_callback_router as connections_oauth_callback_router,
     router as connections_router,
 )
-from app.endpoints.conversation_topics import router as conversation_topics_router
-from app.endpoints.conversations import router as conversations_router
-from app.endpoints.delegation_events import router as delegation_events_router
-from app.endpoints.document_viewer import router as document_viewer_router
-from app.endpoints.evals import router as evals_router
-from app.endpoints.evaluation_configurations import router as evaluation_configurations_router
-from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
-from app.endpoints.files import router as files_router
-from app.endpoints.goal_continuations import router as goal_continuations_internal_router
-from app.endpoints.guardrails import router as guardrails_router
-from app.endpoints.icons import router as icons_router
-from app.endpoints.integration_action_completion import router as integration_action_completion_router
-from app.endpoints.integration_actions import router as integration_actions_router
-from app.endpoints.integration_assignments import router as integration_assignments_router
-from app.endpoints.integrations import router as integrations_router
-from app.endpoints.knowledge_bases import router as knowledge_bases_router
-from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
-from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
-from app.endpoints.llm_decisions import router as decisions_router
-from app.endpoints.manifests import router as manifests_router
-from app.endpoints.mcp_catalog_review import router as mcp_catalog_review_router
-from app.endpoints.mcp_connections import router as mcp_connections_router
-from app.endpoints.mcp_onboarding import router as mcp_onboarding_router
-from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
-from app.endpoints.member_access import router as member_access_router
-from app.endpoints.memory import router as memory_router
-from app.endpoints.mention_types import router as mention_types_router
-from app.endpoints.meta import router as meta_router
-from app.endpoints.outbox_operations import router as outbox_operations_router
-from app.endpoints.prompt_block_versions import router as prompt_block_versions_router
-from app.endpoints.prompt_blocks import router as prompt_blocks_router
-from app.endpoints.prompts import router as prompts_router
-from app.endpoints.questions import router as questions_router
-from app.endpoints.resource_drafts import router as resource_drafts_router
-from app.endpoints.runs import router as runs_router
-from app.endpoints.runtime_auth import router as runtime_auth_router
-from app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
-from app.endpoints.scope_management import router as scope_management_router
-from app.endpoints.settings import router as settings_router
-from app.endpoints.skill_draft_preview import router as skill_draft_preview_router
-from app.endpoints.skills import router as skills_router
-from app.endpoints.slack_admin import router as slack_admin_router
-from app.endpoints.slack_events import router as slack_events_router
-from app.endpoints.slack_user_links import router as slack_user_links_router
-from app.endpoints.teams import router as teams_router
-from app.endpoints.tenant_provisioning import (
+from agentflow_core.app.endpoints.conversation_topics import router as conversation_topics_router
+from agentflow_core.app.endpoints.conversations import router as conversations_router
+from agentflow_core.app.endpoints.delegation_events import router as delegation_events_router
+from agentflow_core.app.endpoints.document_viewer import router as document_viewer_router
+from agentflow_core.app.endpoints.evals import router as evals_router
+from agentflow_core.app.endpoints.evaluation_configurations import router as evaluation_configurations_router
+from agentflow_core.app.endpoints.execution import (
+    internal_router as internal_execution_router,
+    router as execution_router,
+)
+from agentflow_core.app.endpoints.files import router as files_router
+from agentflow_core.app.endpoints.goal_continuations import router as goal_continuations_internal_router
+from agentflow_core.app.endpoints.guardrails import router as guardrails_router
+from agentflow_core.app.endpoints.icons import router as icons_router
+from agentflow_core.app.endpoints.integration_action_completion import router as integration_action_completion_router
+from agentflow_core.app.endpoints.integration_actions import router as integration_actions_router
+from agentflow_core.app.endpoints.integration_assignments import router as integration_assignments_router
+from agentflow_core.app.endpoints.integrations import router as integrations_router
+from agentflow_core.app.endpoints.knowledge_bases import router as knowledge_bases_router
+from agentflow_core.app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
+from agentflow_core.app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
+from agentflow_core.app.endpoints.llm_decisions import router as decisions_router
+from agentflow_core.app.endpoints.manifests import router as manifests_router
+from agentflow_core.app.endpoints.mcp_catalog_review import router as mcp_catalog_review_router
+from agentflow_core.app.endpoints.mcp_connections import router as mcp_connections_router
+from agentflow_core.app.endpoints.mcp_onboarding import router as mcp_onboarding_router
+from agentflow_core.app.endpoints.mcp_servers import (
+    oauth_callback_router as mcp_oauth_callback_router,
+    router as mcp_servers_router,
+)
+from agentflow_core.app.endpoints.member_access import router as member_access_router
+from agentflow_core.app.endpoints.memory import router as memory_router
+from agentflow_core.app.endpoints.mention_types import router as mention_types_router
+from agentflow_core.app.endpoints.meta import router as meta_router
+from agentflow_core.app.endpoints.outbox_operations import router as outbox_operations_router
+from agentflow_core.app.endpoints.prompt_block_versions import router as prompt_block_versions_router
+from agentflow_core.app.endpoints.prompt_blocks import router as prompt_blocks_router
+from agentflow_core.app.endpoints.prompts import router as prompts_router
+from agentflow_core.app.endpoints.questions import router as questions_router
+from agentflow_core.app.endpoints.resource_drafts import router as resource_drafts_router
+from agentflow_core.app.endpoints.runs import router as runs_router
+from agentflow_core.app.endpoints.runtime_auth import router as runtime_auth_router
+from agentflow_core.app.endpoints.scheduled_jobs import router as scheduled_jobs_internal_router
+from agentflow_core.app.endpoints.scope_management import router as scope_management_router
+from agentflow_core.app.endpoints.settings import router as settings_router
+from agentflow_core.app.endpoints.skill_draft_preview import router as skill_draft_preview_router
+from agentflow_core.app.endpoints.skills import router as skills_router
+from agentflow_core.app.endpoints.slack_admin import router as slack_admin_router
+from agentflow_core.app.endpoints.slack_events import router as slack_events_router
+from agentflow_core.app.endpoints.slack_user_links import router as slack_user_links_router
+from agentflow_core.app.endpoints.teams import router as teams_router
+from agentflow_core.app.endpoints.tenant_provisioning import (
     internal_router as tenant_provisioning_internal_router,
     router as tenant_provisioning_router,
 )
-from app.endpoints.tenant_settings import router as tenant_settings_router
-from app.endpoints.tool_draft_preview import router as tool_draft_preview_router
-from app.endpoints.tool_versions import router as tool_versions_router
-from app.endpoints.toolkits import router as toolkits_router
-from app.endpoints.tools import router as tools_router
-from app.endpoints.usage import router as usage_router
-from app.endpoints.wiki import router as wiki_router
+from agentflow_core.app.endpoints.tenant_settings import router as tenant_settings_router
+from agentflow_core.app.endpoints.tool_draft_preview import router as tool_draft_preview_router
+from agentflow_core.app.endpoints.tool_versions import router as tool_versions_router
+from agentflow_core.app.endpoints.toolkits import router as toolkits_router
+from agentflow_core.app.endpoints.tools import router as tools_router
+from agentflow_core.app.endpoints.usage import router as usage_router
+from agentflow_core.app.endpoints.wiki import router as wiki_router
 
 # Customer-facing routers mount under /api/v1. Internal routers keep fixed
 # paths for M2M callers; / /health /ready stay at root for ALB probes.

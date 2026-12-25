@@ -11,34 +11,37 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import settings as config_settings
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch.subtree_cancellation import (
     AdmissionCancellationSource,
     RetainedRootStop,
     RootCancellationScope,
     enqueue_retained_root_stops_in_session,
     read_subtree_cancellation_results,
 )
-from framework.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
-from framework.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
-from framework.database.connection import tenant_write_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.job_control.job_identity import SUBTREE_CANCELLATION_OPERATION
-from framework.database.migration_models import (
+from agentflow_core.cancellation import OperationCancelled, deliver_call_cancellation, wait_for_call_inactive
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.context.tool_context import get_auth_principal, get_tenant_id, get_user_id
+from agentflow_core.database.connection import tenant_write_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.job_control.job_identity import SUBTREE_CANCELLATION_OPERATION
+from agentflow_core.database.migration_models import (
     BatchJob,
     ClientRequestCancellationFence,
     ClientRequestExecutionAdmission,
     Conversation,
 )
-from framework.database.response_write_fences import revoke_run_writers_in_session
-from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
-from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
-from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
+from agentflow_core.database.response_write_fences import revoke_run_writers_in_session
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.models.client_request_cancellation import (
+    ClientRequestCancellationReceipt,
+    PreparedClientRequestScope,
+)
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 logger = get_logger()
 _STOP_PAGE_SIZE = 32

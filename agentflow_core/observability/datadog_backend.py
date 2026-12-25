@@ -15,11 +15,11 @@ from datadog.dogstatsd.base import DogStatsd
 import ddtrace
 from ddtrace.trace import tracer as _dd_tracer
 
-from config import environment as envvars
-from config.env_types import parse_bool
-from config.settings import settings
-from framework.observability.backend import MetricsSink, ObservabilityBackend, Span, Tracer
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.config import environment as envvars
+from agentflow_core.config.env_types import parse_bool
+from agentflow_core.config.settings import settings
+from agentflow_core.observability.backend import MetricsSink, ObservabilityBackend, Span, Tracer
+from agentflow_core.observability.enhanced_logger import get_logger
 
 _TRUE = frozenset({"1", "true", "yes", "on"})
 

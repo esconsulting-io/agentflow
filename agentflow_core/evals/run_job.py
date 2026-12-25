@@ -7,8 +7,8 @@ The app layer registers the processor at startup, before any worker polls for jo
 from collections.abc import Awaitable
 from typing import Any, Protocol
 
-from framework.database.admission_retry import retrying_database_admission
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.database.admission_retry import retrying_database_admission
+from agentflow_core.utils.startup_slot import StartupSlot
 
 
 class EvaluationRunJobProcessor(Protocol):

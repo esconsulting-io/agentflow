@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ArtifactModel,
     KnowledgeBaseModel,
     PromptBlock,
@@ -16,8 +16,8 @@ from framework.database.migration_models import (
     SkillModel,
     TenantMappingModel,
 )
-from framework.plugins.contracts import ScopeRef
-from framework.scoping.scope_reference_service import has_scope_references_in_session
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scoping.scope_reference_service import has_scope_references_in_session
 from tests.fixtures.prerequisites import require_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

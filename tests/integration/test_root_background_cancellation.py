@@ -18,38 +18,42 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.endpoints.cancellation import (
+from agentflow_core import cancellation, conversation_part_store
+from agentflow_core.agents import message_queue
+from agentflow_core.app.endpoints.cancellation import (
     CancelConversationMessageRequest,
     _cancel_conversation_run,
     cancel_conversation_message,
     cancel_conversation_run,
 )
-from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
-from framework import cancellation, conversation_part_store
-from framework.agents import message_queue
-from framework.batch import job_cancellation, job_store
-from framework.budget.providers import tenant_budget_context
-from framework.cancellation import cancelled_outcome, deregister_call
-from framework.context.call_registration import register_call
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import retained_run_cancellation
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_async_session, set_current_tenant, tenant_context
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.job_control import job_identity
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, RootTurnAuthorityLost, build_execution_part_id
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.job_admission import JobMetadata
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.redis_pool import get_shared_redis
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
+from agentflow_core.batch import job_cancellation, job_store
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.cancellation import cancelled_outcome, deregister_call
+from agentflow_core.context.call_registration import register_call
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import retained_run_cancellation
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_async_session, set_current_tenant, tenant_context
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.job_control import job_identity
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    RootTurnAuthorityLost,
+    build_execution_part_id,
+)
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.redis_pool import get_shared_redis
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
@@ -362,7 +366,7 @@ async def test_completed_root_with_only_settled_history_conflicts_without_a_stop
 
 async def test_retained_stop_retry_keeps_its_original_intent_cutoff(completion_intent, monkeypatch):
     """A linked retry re-signals work settled after its first intent, while older history stays untouched."""
-    from framework.workers import agent_jobs as processor
+    from agentflow_core.workers import agent_jobs as processor
 
     state = completion_intent
     run_id = await root_run(state, status="completed")
@@ -632,7 +636,7 @@ async def test_cancel_all_resolves_a_batch_without_selecting_a_reused_child_hand
 
     from sqlalchemy import event, text
 
-    from framework.database.connection import get_async_session, get_database
+    from agentflow_core.database.connection import get_async_session, get_database
 
     db = await get_database()
     left, right = uuid4().hex, uuid4().hex

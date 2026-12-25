@@ -32,8 +32,8 @@ from pydantic import (
 )
 from pydantic.fields import FieldInfo
 
-from framework.exceptions import MalformedSchemaError, ToolValidationError
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.exceptions import MalformedSchemaError, ToolValidationError
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

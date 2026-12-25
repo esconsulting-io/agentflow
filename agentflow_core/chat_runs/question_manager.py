@@ -14,11 +14,16 @@ from threading import Lock
 from time import monotonic
 from weakref import WeakKeyDictionary
 
-from config.settings import settings
-from framework.models.question_models import QuestionItem, QuestionPermissionError, QuestionRequest, QuestionResponse
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.config.settings import settings
+from agentflow_core.models.question_models import (
+    QuestionItem,
+    QuestionPermissionError,
+    QuestionRequest,
+    QuestionResponse,
+)
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 

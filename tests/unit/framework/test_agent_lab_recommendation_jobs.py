@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.conversations.system_events import SystemEventStore
-from framework.models.agent_lab_recommendations import AgentLabAutoState, AgentLabRecommendationAttempt
-from framework.workers import agent_lab_recommendation_jobs as jobs
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.models.agent_lab_recommendations import AgentLabAutoState, AgentLabRecommendationAttempt
+from agentflow_core.workers import agent_lab_recommendation_jobs as jobs
 
 
 def _queued_lab_attempt(monkeypatch, *, first_load_error: Exception | None = None) -> AsyncMock:
@@ -122,10 +122,10 @@ async def test_recommendation_job_failure_marks_batch_job_failed_when_attempt_pu
 async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfunded_dispatch(monkeypatch, with_funding):
     from unittest.mock import Mock
 
-    from framework.budget.providers import tenant_budget_context
-    from framework.context.tool_context import get_tenant_id
-    from framework.models.agent_lab_recommendations import AgentLabRecommendationResult
-    from framework.plugins.budget_context import get_current_budget_context
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.context.tool_context import get_tenant_id
+    from agentflow_core.models.agent_lab_recommendations import AgentLabRecommendationResult
+    from agentflow_core.plugins.budget_context import get_current_budget_context
 
     funding = tenant_budget_context("tenant-1")
     auto = AgentLabAutoState(
@@ -156,8 +156,8 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
     async def recommend(snapshot, *, tenant_id, analyst_model_id=None):
         assert get_current_budget_context() == funding
         assert get_tenant_id() == tenant_id == "tenant-1"
-        from framework.llm.reasoning import ReasoningConfig
-        from framework.models.agent_lab_recommendations import AgentLabRecommendationProvenance
+        from agentflow_core.llm.reasoning import ReasoningConfig
+        from agentflow_core.models.agent_lab_recommendations import AgentLabRecommendationProvenance
 
         return AgentLabRecommendationResult(
             proposals=[],
@@ -202,7 +202,7 @@ async def test_recommendation_worker_preserves_trusted_funding_and_refuses_unfun
 
 
 async def test_recommendation_queue_persists_the_verified_budget_snapshot(monkeypatch):
-    from framework.budget.providers import tenant_budget_context
+    from agentflow_core.budget.providers import tenant_budget_context
 
     create = AsyncMock()
     monkeypatch.setattr(jobs, "create_job", create)

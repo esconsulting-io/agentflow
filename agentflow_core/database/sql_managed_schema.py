@@ -13,7 +13,7 @@ triggers maintain them. Each value is ``"<case>: <reason>"`` with a waiver case 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-from framework.database.closed_vocabularies import (
+from agentflow_core.database.closed_vocabularies import (
     CATALOG_ORIGIN_RESOURCE_KIND_VALUES,
     FUNDER_DELIVERY_TRANSITION_PHASE_VALUES,
     in_check,

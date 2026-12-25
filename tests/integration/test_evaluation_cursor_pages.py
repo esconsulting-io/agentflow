@@ -8,9 +8,9 @@ import httpx
 import pytest
 from sqlalchemy import event, insert, update
 
-from app.endpoints import evals
-from framework.database.connection import get_database
-from framework.database.migration_models import EvaluationRun
+from agentflow_core.app.endpoints import evals
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import EvaluationRun
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -160,10 +160,10 @@ async def test_evaluation_seek_index_bounds_deep_page_without_changing_rows(proc
 async def test_saved_question_set_cursor_survives_edit_insert_and_deleted_anchor(processing_tenant):
     from sqlalchemy import delete
 
-    from framework.database.migration_models import EvaluationQuestionSet
-    from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-    from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-    from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
+    from agentflow_core.database.migration_models import EvaluationQuestionSet
+    from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
+    from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+    from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
 
     actor = authenticated_principal_fixture(
         user_id=canonical_test_user_id("saved-set-page"), tenant_name=processing_tenant

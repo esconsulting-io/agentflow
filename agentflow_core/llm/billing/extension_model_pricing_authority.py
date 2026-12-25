@@ -6,15 +6,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from framework.llm.billing.model_spec_pricing import model_spec_rate_card_entries
-from framework.llm.billing.provider_rate_cards import ProviderRateCard
-from framework.llm.model_pricing import (
+from agentflow_core.llm.billing.model_spec_pricing import model_spec_rate_card_entries
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard
+from agentflow_core.llm.model_pricing import (
     ExtensionModelPricingContributionError,
     ExtensionModelPricingProvenance,
     ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_code_model_spec,
     get_extension_model_pricing_provenance,
     get_model_provider,

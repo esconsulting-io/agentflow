@@ -2,7 +2,7 @@
 
 Each local copy picks its own semantics (strip or reject padding, empty allowed or not, ``type is str`` or
 ``isinstance``), so the same field is accepted by one module and rejected by the next. The check lives once in
-``framework/utils/validation.py``; a domain validator calls it and keeps only its own error type and message.
+``agentflow_core/utils/validation.py``; a domain validator calls it and keeps only its own error type and message.
 """
 
 from __future__ import annotations
@@ -108,15 +108,15 @@ RULE = Rule(
     id="ORG-2/local-string-validator",
     title="local exact-string validator",
     detector=Visitor(check),
-    scope=PRODUCTION.but(exclude=["framework/utils/validation.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/utils/validation.py"]),
     mode="block",
     fix=(
-        "Use the shared family in framework/utils/validation.py: `require_exact_str(value, field)` (ValueError), "
+        "Use the shared family in agentflow_core/utils/validation.py: `require_exact_str(value, field)` (ValueError), "
         "`is_exact_str(value, max_length=...)` / `is_unpadded_str(value)` / `exact_str_or_none(value)` when the site "
         "raises its own error type, and `require_trimmed_str(value, field)` only where repairing padding is the "
         "contract. Keep the site's error type and message; do not re-write `value != value.strip()`."
     ),
-    example="framework/goals/models.py",
+    example="agentflow_core/goals/models.py",
     rationale=(
         "Forty-odd copies of one check drifted apart: some strip, some reject padding, some allow empty strings, so "
         "the same identity is valid in one module and invalid in the next."

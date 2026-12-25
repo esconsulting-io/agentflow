@@ -13,17 +13,17 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from app.endpoints import agent_lab
-from app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.citations.assignment import assign_web_search_citations
-from framework.citations.authority import CitationAuthority
-from framework.citations.handles import build_web_citation, render_cite_tag
-from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import get_database
+from agentflow_core.app.endpoints import agent_lab
+from agentflow_core.app.endpoints.principal_guards import MACHINE_TENANT_ADMIN_SCOPE
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.citations.assignment import assign_web_search_citations
+from agentflow_core.citations.authority import CitationAuthority
+from agentflow_core.citations.handles import build_web_citation, render_cite_tag
+from agentflow_core.citations.keys import CITATION_AUTHORITY_METADATA_KEY
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import get_database
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.test_agent_lab_seed_fidelity import record_final_request

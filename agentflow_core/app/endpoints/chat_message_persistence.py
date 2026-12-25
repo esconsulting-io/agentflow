@@ -6,40 +6,40 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.api_errors import ApiError
-from app.endpoints.shared import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import (
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     conflict_error,
     logger,
 )
-from framework import conversation_part_store
-from framework.context.turn_input import build_turn_input_artifact
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database._sqlstate import (
+from agentflow_core.context.turn_input import build_turn_input_artifact
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database._sqlstate import (
     PG_UNIQUE_VIOLATION,
     constraint_name,
     is_conversation_part_seq_collision,
     sqlstate,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     ATTACHMENT_REFERENCE_IDS_METADATA_KEY,
     AttachmentLinkingError,
     ConversationPartData,
 )
-from framework.database.errors import ConstraintViolation
-from framework.error_codes import ErrorCode
-from framework.evals.reference import eval_environment_now
-from framework.execution.runtime_context import RuntimeContext
-from framework.observability import runtime_events
-from framework.observability.metrics import safe_increment
-from framework.prompts.runtime_blocks import (
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.reference import eval_environment_now
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.prompts.runtime_blocks import (
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
     merge_prompt_block_groups,
 )
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.json_types import JsonObject
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
 

@@ -12,13 +12,13 @@ at info, not error. No tokens or secrets are ever logged.
 
 from __future__ import annotations
 
-from config.settings import MCP_TOKEN_REFRESH_LEAD_SECONDS
-from framework.database.connection import tenant_context
-from framework.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
-from framework.mcp.service import McpService
-from framework.mcp.token_refresh import refresh_oauth_credential
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.config.settings import MCP_TOKEN_REFRESH_LEAD_SECONDS
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.mcp.errors import McpReauthRequiredError, McpTokenRefreshError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.token_refresh import refresh_oauth_credential
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

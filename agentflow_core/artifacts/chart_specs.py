@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from framework.artifacts.a2mdx_components import validate_component_values
+from agentflow_core.artifacts.a2mdx_components import validate_component_values
 
 
 def validate_structured_chart_spec(spec: dict[str, Any]) -> None:

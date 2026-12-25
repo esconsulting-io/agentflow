@@ -59,7 +59,7 @@ RULE = Rule(
         "(append_seq, structural_version, a fingerprint of what was read) and write; retry when it moved. Or split "
         "the function so the lock-holding transaction is its own function."
     ),
-    example="framework/llm/tenant_default_models.py:173",
+    example="agentflow_core/llm/tenant_default_models.py:173",
     rationale=(
         "A FOR UPDATE lock held across a secrets-store call, provider discovery or a summary regroup blocks every "
         "other writer of that row for the whole call, and a slow remote turns into a lock pile-up."

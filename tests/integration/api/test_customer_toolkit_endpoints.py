@@ -45,13 +45,13 @@ from httpx import AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agent_catalog.shared_registry import set_agent_registry
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.tools.sandbox import module_source as module_source_module
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.agent_catalog.shared_registry import set_agent_registry
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.database.connection import get_database
+from agentflow_core.tools.sandbox import module_source as module_source_module
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 from tests.fixtures.prerequisites import sugarbun_runtime  # noqa: F401 - pytest fixture
 
 pytestmark = [
@@ -72,8 +72,8 @@ _TEST_MODULE_PREFIX = "itk-"
 @pytest.fixture(autouse=True)
 def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
     """Archive imports in an in-process object store instead of real S3 (CI has no AWS credentials)."""
-    from framework.storage import s3_service as s3_service_module
-    from framework.tools import customer_toolkit_service as toolkit_service_module
+    from agentflow_core.storage import s3_service as s3_service_module
+    from agentflow_core.tools import customer_toolkit_service as toolkit_service_module
 
     objects: dict[str, bytes] = {}
 
@@ -127,8 +127,8 @@ async def _ensure_main_agent(requires_database) -> None:
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
-    monkeypatch.setattr("config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_ENABLED", True)
+    monkeypatch.setattr("agentflow_core.config.settings.settings.CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER", False)
 
 
 @pytest.fixture(autouse=True)
@@ -1022,7 +1022,7 @@ export async function {ts_signature} {{
 async def _build_tool_data(row: Any) -> Any:
     """Wrap a raw ``tools`` row into the ``ToolData`` shape consumed by
     ``tool_runtime_from_data``."""
-    from framework.models.tool_data import ToolData
+    from agentflow_core.models.tool_data import ToolData
 
     configuration = row.configuration
     if isinstance(configuration, str):

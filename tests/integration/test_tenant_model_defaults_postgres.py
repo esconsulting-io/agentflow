@@ -16,11 +16,11 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from framework.database.connection import close_database, get_current_tenant, tenant_context
-from framework.database.tenant_provisioning import TenantProvisioner
-from framework.database.tenant_provisioning_state import catalog_settings, read_receipt
-from framework.llm import model_registry
-from framework.llm.model_registry import get_default_enabled_model_ids
+from agentflow_core.database.connection import close_database, get_current_tenant, tenant_context
+from agentflow_core.database.tenant_provisioning import TenantProvisioner
+from agentflow_core.database.tenant_provisioning_state import catalog_settings, read_receipt
+from agentflow_core.llm import model_registry
+from agentflow_core.llm.model_registry import get_default_enabled_model_ids
 from tests.fixtures.fast_child import create_fast_child
 from tests.fixtures.session_database import clone_migrated_tenant
 
@@ -58,7 +58,7 @@ def migrated_databases(provisioning_databases, monkeypatch):
         return True
 
     async def start_migration(program, *argv, **options):
-        if (program, argv) != (sys.executable, ("-m", "scripts.db_migrate", "--migrations-only")):
+        if (program, argv) != (sys.executable, ("-m", "agentflow_core.scripts.db_migrate", "--migrations-only")):
             return await start_process(program, *argv, **options)
         return await create_fast_child(*argv, warm=False, cwd=os.getcwd(), **options)
 
@@ -153,7 +153,7 @@ async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved
         await connection.close()
     saved = await selection(provisioner, tenant)
     seed.side_effect = None
-    from framework.database.tenant_provisioning_jobs import (
+    from agentflow_core.database.tenant_provisioning_jobs import (
         enqueue_provisioning,
         process_provisioning_page,
         provisioning_operation_status,
@@ -182,7 +182,7 @@ async def test_provisioning_receipt_resumes_partial_work_without_resetting_saved
     try:
         from dataclasses import replace
 
-        from framework.database.tenant_catalog import comment_statement
+        from agentflow_core.database.tenant_catalog import comment_statement
 
         catalog = await catalog_settings(connection, tenant)
         await connection.execute(comment_statement(replace(catalog, provisioning=None)))
@@ -284,7 +284,7 @@ async def test_new_tenant_default_image_model_is_the_first_image_model_the_catal
     catalog_defaults = get_default_enabled_model_ids()
     gemini_image, *openai_images = model_registry.get_image_generation_model_ids()
     enabled = (*catalog_defaults, *openai_images, gemini_image)
-    monkeypatch.setattr("framework.bootstrap.provisioning.get_default_enabled_model_ids", lambda: enabled)
+    monkeypatch.setattr("agentflow_core.bootstrap.provisioning.get_default_enabled_model_ids", lambda: enabled)
 
     await provisioner.provision_tenant(tenant, seed_data=False, provision_s3_bucket=False)
 

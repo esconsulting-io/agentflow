@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from config import environment as envvars
-from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.config import environment as envvars
+from agentflow_core.identity.principal import AuthenticatedPrincipal, DelegatedActor
+from agentflow_core.utils.principal_ref import PrincipalRef
 
 EVAL_ENVIRONMENT_HEADER = "X-AgentFlow-Eval-Environment"
 EVAL_GUARDRAILS_HEADER = "X-AgentFlow-Eval-Guardrails"

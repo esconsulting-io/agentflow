@@ -7,8 +7,8 @@ remain unresolved until a verified authentication supplies a name.
 import argparse
 import asyncio
 
-from framework.database.connection import get_async_session, tenant_context, validate_tenant_name
-from framework.database.principal_display_backfill import backfill_profile_page
+from agentflow_core.database.connection import get_async_session, tenant_context, validate_tenant_name
+from agentflow_core.database.principal_display_backfill import backfill_profile_page
 
 
 async def backfill(tenant: str, batch_size: int) -> None:

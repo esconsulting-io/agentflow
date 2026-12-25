@@ -7,24 +7,30 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework import ToolRuntimeContext
-from framework.context.tool_context import get_tenant_id
-from framework.database.goal_vocabulary import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.bundled.tools.goals._tool_helpers import (
+    _active_goal_context,
+    _json_object,
+    _runtime_id,
+    _tool_error,
+)
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.goal_vocabulary import (
     GoalAttentionMarkerKind,
     GoalCheckpointOutcome,
     GoalCriterionStatus,
     GoalEvidenceSourceType,
 )
-from framework.decorators.tool import tool
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.errors import ActiveGoalConflictError, GoalNotFoundError, GoalServiceError
-from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
-from framework.goals.knowledge_base_context import (
+from agentflow_core.decorators.tool import tool
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.errors import ActiveGoalConflictError, GoalNotFoundError, GoalServiceError
+from agentflow_core.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
+from agentflow_core.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
     goal_knowledge_base_scope_payload,
 )
-from framework.goals.models import (
+from agentflow_core.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
     GOAL_JOURNAL_MAX_CHARS,
     OBJECTIVE_MAX_CHARS,
@@ -37,10 +43,9 @@ from framework.goals.models import (
     GoalEvidence,
     StrictBool,
 )
-from framework.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
-from framework.tool_arguments import AppliesWhen
-from framework.utils.validation import is_exact_str
-from tools.goals._tool_helpers import _active_goal_context, _json_object, _runtime_id, _tool_error
+from agentflow_core.goals.outbound_actions import DEFAULT_GOAL_AUTONOMY, GOAL_AUTONOMY_METADATA_KEY
+from agentflow_core.tool_arguments import AppliesWhen
+from agentflow_core.utils.validation import is_exact_str
 
 ObjectiveInput = Annotated[str, Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
 OptionalObjectiveInput = Annotated[str | None, Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)]

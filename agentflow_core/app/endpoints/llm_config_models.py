@@ -6,8 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
-from framework.llm.council_models import CouncilModels
-from framework.llm.model_registry import (
+from agentflow_core.llm.council_models import CouncilModels
+from agentflow_core.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ImageGenerationCapabilities,
     ImageGenerationModelId,

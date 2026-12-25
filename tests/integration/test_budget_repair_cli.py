@@ -13,24 +13,24 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from config import settings as config
-from framework.budget.contributions import (
+from agentflow_core.budget.contributions import (
     ScopedBudgetFundingDefinition,
     register_budget_primary_context_provider,
     register_scoped_budget_funding_resolver,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_delivery import fence_from_row
-from framework.budget.funder_rebuild import RebuildPending
-from framework.budget.identity import canonical_budget_subject_key
-from framework.budget.operator_repair import InventoryTarget, RepairRefused, inventory_budget, repair_budget
-from framework.budget.providers import tenant_budget_context
-from framework.database.migration_models import ScopedConfigOverrideModel
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.contracts import ScopeRef
-from scripts import recover_funder_authority as cli
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_delivery import fence_from_row
+from agentflow_core.budget.funder_rebuild import RebuildPending
+from agentflow_core.budget.identity import canonical_budget_subject_key
+from agentflow_core.budget.operator_repair import InventoryTarget, RepairRefused, inventory_budget, repair_budget
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config import settings as config
+from agentflow_core.database.migration_models import ScopedConfigOverrideModel
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.scripts import recover_funder_authority as cli
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_enrollment import enrollment_stack
@@ -181,8 +181,8 @@ async def test_inventory_then_repair_then_repeat_preserves_saved_cap_and_charges
 
 
 async def test_missing_policy_uses_registered_default_cap_without_resetting_it(monkeypatch):
-    from framework.budget.contributions import register_budget_policy_template_default
-    from framework.budget.policy import BudgetPolicyDocument
+    from agentflow_core.budget.contributions import register_budget_policy_template_default
+    from agentflow_core.budget.policy import BudgetPolicyDocument
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
         async with sessions() as session:
@@ -279,7 +279,7 @@ async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys)
     import os
     from types import SimpleNamespace
 
-    from framework.database import connection
+    from agentflow_core.database import connection
 
     async with operator_stack(monkeypatch) as (sessions, engine, _, _, authority, original_target):
         # The shared schema fixture normally binds budget-disposable while CI's
@@ -315,7 +315,7 @@ async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys)
         result = json.loads(capsys.readouterr().out)
         assert result["schema_version"] == 1 and result["target"] == target.payload()
         assert result["contexts"][0]["diagnostic"]["reason"] == "authority_absent"
-        from framework.budget.operator_repair import verify_database_binding
+        from agentflow_core.budget.operator_repair import verify_database_binding
 
         with pytest.raises(RepairRefused, match="database_binding_mismatch"):
             async with connection.tenant_context("wrong-store"):
@@ -395,7 +395,7 @@ async def test_absent_scoped_authority_requires_verified_manifest_and_owner(monk
 
 
 async def test_scope_drift_between_inspection_and_enrollment_refuses(monkeypatch):
-    from framework.budget import operator_repair
+    from agentflow_core.budget import operator_repair
 
     async with operator_stack(monkeypatch) as (sessions, database, _, fence, authority, target):
         context = scoped_context()
@@ -423,15 +423,15 @@ async def test_scope_drift_between_inspection_and_enrollment_refuses(monkeypatch
 
 
 async def test_checkpoint_resume_preserves_ownership_generation_and_charge(monkeypatch):
-    from framework.budget.funder_admission import admit_prepared_attempt
-    from framework.budget.funder_delivery import deliver_funder_events
-    from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-    from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_delivery import deliver_funder_events
+    from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+    from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
     from tests.integration.test_durable_attempt_evidence import record
     from tests.integration.test_funder_recovery import expire_operator_lease
 
     async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
-        from framework.budget.funder_enrollment import enroll_funder
+        from agentflow_core.budget.funder_enrollment import enroll_funder
 
         await enroll_funder(
             sessions,
@@ -523,7 +523,7 @@ async def test_inventory_works_without_recovery_role_but_repair_refuses(monkeypa
 
 
 async def test_existing_rebuild_rechecks_owner_under_lock_before_claiming_lease(monkeypatch):
-    from framework.budget import operator_repair
+    from agentflow_core.budget import operator_repair
     from tests.integration.test_funder_recovery import expire_operator_lease
 
     async with operator_stack(monkeypatch) as (sessions, database, _, fence, authority, target):
@@ -562,7 +562,7 @@ async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
     from tests.integration.test_durable_attempt_evidence import defer_usage_projection
 
     defer_usage_projection(monkeypatch)
-    from framework.budget.funder_admission import admit_prepared_attempt
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
     from tests.integration.test_durable_attempt_evidence import record
 
     async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, target):
@@ -574,8 +574,8 @@ async def test_pending_accounting_is_not_drained_or_bypassed(monkeypatch):
         attempt = await prepared(context)
         await admit_prepared_attempt(sessions, authority, attempt, current)
         assert await record(attempt)
-        from framework.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
-        from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+        from agentflow_core.llm.billing.llm_usage_writer import insert_llm_usage_event_in_session
+        from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
         async with sessions() as session:
             payload = await session.scalar(
@@ -606,7 +606,7 @@ async def test_missing_schema_never_becomes_healthy_empty_inventory(monkeypatch)
 
 
 async def test_lost_open_reply_reports_owned_resume_and_never_republishes(monkeypatch):
-    from framework.budget import funder_rebuild
+    from agentflow_core.budget import funder_rebuild
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
 
@@ -633,7 +633,7 @@ async def test_lost_open_reply_reports_owned_resume_and_never_republishes(monkey
 
 
 async def test_operator_cannot_create_work_owned_by_automatic_reconciler(monkeypatch):
-    from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
+    from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR
 
     async with operator_stack(monkeypatch) as (sessions, _, _, fence, authority, target):
         before = await snapshot_state(sessions, authority, fence)

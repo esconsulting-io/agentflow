@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 
-from framework.database.queue_claim import InvalidQueueClaim, skip_locked_claim, skip_locked_select
+from agentflow_core.database.queue_claim import InvalidQueueClaim, skip_locked_claim, skip_locked_select
 
 _ROOT = Path(__file__).resolve().parents[3]
 
@@ -75,7 +75,7 @@ def test_orm_select_must_be_ordered_limited_and_targeted() -> None:
 def test_every_production_text_claim_is_well_formed() -> None:
     """Each skip_locked_claim(...) literal in the tree passes the builder (f-string holes stand in as `x`)."""
     checked = 0
-    for path in sorted((_ROOT / "framework").rglob("*.py")) + sorted((_ROOT / "app").rglob("*.py")):
+    for path in sorted((_ROOT / "agentflow_core").rglob("*.py")) + sorted((_ROOT / "app").rglob("*.py")):
         source = path.read_text(encoding="utf-8")
         if "skip_locked_claim" not in source:
             continue

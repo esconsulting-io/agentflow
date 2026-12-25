@@ -3,7 +3,7 @@
 A table that only its declaration names is dead weight in every tenant database and misleads readers into thinking
 it is live (CQ-011: ``read_budget_status`` read a balance table nothing had written since 0195). Every table declared
 in the model files must be named by production code or scripts, or be listed with a reason in
-``framework/database/sql_managed_schema.py``: ``RETIRED_TABLES`` (awaiting their DROP migration),
+``agentflow_core/database/sql_managed_schema.py``: ``RETIRED_TABLES`` (awaiting their DROP migration),
 ``RETAINED_EVIDENCE_TABLES`` (kept as financial evidence) or ``UNREFERENCED_TABLE_ALLOWLIST`` (live, maintained by
 database triggers); each value is ``"<case>: <reason>"`` naming
 the declared waiver case of its list. A listed table that code does name again is
@@ -23,11 +23,16 @@ from rules.engine.api import PRODUCTION, Finding, Rule, Scope, Script
 from rules.engine.repo import Repo
 
 _ID = "DATA-6/unreferenced-table"
-MODELS = "framework/database/migration_models.py"
-SQL_MANAGED = "framework/database/sql_managed_schema.py"
+MODELS = "agentflow_core/database/migration_models.py"
+SQL_MANAGED = "agentflow_core/database/sql_managed_schema.py"
 # Files that name tables without reading them: the declarations, the retention catalog and the closed-vocabulary
 # catalog (CQ-035).
-_CATALOGS = (MODELS, SQL_MANAGED, "framework/database/table_lifecycle.py", "framework/database/closed_vocabularies.py")
+_CATALOGS = (
+    MODELS,
+    SQL_MANAGED,
+    "agentflow_core/database/table_lifecycle.py",
+    "agentflow_core/database/closed_vocabularies.py",
+)
 READERS = Scope(
     include=(*PRODUCTION.include, "scripts/**"),
     exclude=(*PRODUCTION.exclude, *_CATALOGS),
@@ -140,9 +145,9 @@ RULE = Rule(
         "Delete the table (ORM model or Table() and a DROP migration). If it must stay until a DROP migration, list "
         "it in RETIRED_TABLES; if it is kept as evidence, list it in RETAINED_EVIDENCE_TABLES; if database triggers "
         "maintain it, list it in UNREFERENCED_TABLE_ALLOWLIST. All three live in "
-        "framework/database/sql_managed_schema.py and need a reason."
+        "agentflow_core/database/sql_managed_schema.py and need a reason."
     ),
-    example="framework/database/sql_managed_schema.py",
+    example="agentflow_core/database/sql_managed_schema.py",
     rationale=(
         "Dead tables ship in every tenant database, cost migrations and backups, and read as live: a reader of a "
         "dead table silently returns nothing (CQ-011)."

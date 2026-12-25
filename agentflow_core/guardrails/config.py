@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from jsonschema import Draft202012Validator
 
-from framework.guardrails.definition import GuardrailDefinition, empty_guardrail_config_schema
+from agentflow_core.guardrails.definition import GuardrailDefinition, empty_guardrail_config_schema
 
 
 def validate_guardrail_config(definition: GuardrailDefinition | None, value: object) -> dict[str, object]:

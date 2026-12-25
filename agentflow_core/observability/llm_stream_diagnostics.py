@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.security.redaction import redact_value
+from agentflow_core.security.redaction import redact_value
 
 
 def summarize_llm_stream_diagnostics(diagnostics: Any) -> list[dict[str, Any]]:

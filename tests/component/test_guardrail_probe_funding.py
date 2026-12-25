@@ -10,22 +10,22 @@ from uuid import uuid4
 import litellm
 import pytest
 
-from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
-from framework.budget import contributions
-from framework.budget.providers import tenant_budget_context
-from framework.context.usage import LLMUsageContext
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.extensions.contributions import ExtensionContributionError
-from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
-from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
-from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
-from framework.llm.billing import dispatch_admission
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import get_available_guardrail_model_ids
-from framework.plugins.budget_context import BudgetContext, BudgetSubject, budget_context_scope
+from agentflow_core.budget import contributions
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.extensions.contributions import ExtensionContributionError
+from agentflow_core.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
+from agentflow_core.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
+from agentflow_core.llm.billing import dispatch_admission
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import get_available_guardrail_model_ids
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject, budget_context_scope
 
 TENANT = "probe-funding-tenant"
 MODEL = "openai/gpt-5.4-mini"

@@ -13,29 +13,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
 
-from framework.database import conversation_part_queries
-from framework.database.base import (
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
 )
-from framework.database.connection import require_canonical_tenant_session
-from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import (
+from agentflow_core.database.connection import require_canonical_tenant_session
+from agentflow_core.database.legacy_offset import with_legacy_offset
+from agentflow_core.database.migration_models import (
     ConversationPart,
     active_parts_filter,
     visible_message_flag_predicates,
     visible_root_message_part_filter,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
 )
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

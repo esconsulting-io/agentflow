@@ -4,8 +4,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.message_roles import MessageRole
-from framework.context.turn_input import defer_next_attached_document
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.turn_input import defer_next_attached_document
 
 
 @dataclass(frozen=True, slots=True)

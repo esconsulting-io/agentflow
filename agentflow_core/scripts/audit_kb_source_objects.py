@@ -16,8 +16,8 @@ import os
 
 from dotenv import load_dotenv
 
-from framework.database.connection import tenant_context, validate_tenant_name
-from framework.knowledge.kb_source_object_audit import audit_kb_source_objects
+from agentflow_core.database.connection import tenant_context, validate_tenant_name
+from agentflow_core.knowledge.kb_source_object_audit import audit_kb_source_objects
 
 
 def _arguments() -> argparse.Namespace:

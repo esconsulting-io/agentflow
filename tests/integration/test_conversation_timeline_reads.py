@@ -8,18 +8,22 @@ import pytest
 from sqlalchemy import delete, event, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.conversations.timeline_service import TimelineBuilder
-from app.endpoints import conversation_streams
-from framework.conversations.system_events import SystemEventStore
-from framework.database import conversation_part_queries
-from framework.database.attachment_store import AttachmentStore
-from framework.database.connection import get_database
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.conversation_timeline_store import ConversationTimelineStore, TimelineAttachment, TimelineMetric
-from framework.database.execution_metric_store import ExecutionMetricStore
-from framework.database.migration_models import (
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.app.endpoints import conversation_streams
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.attachment_store import AttachmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.conversation_timeline_store import (
+    ConversationTimelineStore,
+    TimelineAttachment,
+    TimelineMetric,
+)
+from agentflow_core.database.execution_metric_store import ExecutionMetricStore
+from agentflow_core.database.migration_models import (
     Attachment,
     Conversation,
     ConversationGrant,
@@ -28,8 +32,8 @@ from framework.database.migration_models import (
     ConversationRun,
     ExecutionMetric,
 )
-from framework.execution.run_writes import conversation_run_store
-from framework.observability.trace_payloads import encode_trace_phase_payload
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.observability.trace_payloads import encode_trace_phase_payload
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -654,8 +658,8 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import conversations
-    from framework.execution.runtime_partition import bound_scope_partition
+    from agentflow_core.app.endpoints import conversations
+    from agentflow_core.execution.runtime_partition import bound_scope_partition
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db = await get_database()
@@ -764,7 +768,7 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
 
 
 async def test_recovery_stream_closes_before_next_snapshot_after_viewer_revocation(processing_tenant, monkeypatch):
-    from framework.conversation_management.conversation_service import ConversationService
+    from agentflow_core.conversation_management.conversation_service import ConversationService
     from tests.fixtures.principals import canonical_test_user_id
 
     owner, viewer = (canonical_test_user_id(name) for name in ("stream-owner", "stream-viewer"))

@@ -8,12 +8,12 @@ from typing import Any, cast
 
 import pytest
 
-import framework.integrations.mcp_projection_refresh as projection_refresh
-from framework.integrations.mcp_projection_refresh import refresh_projection_candidates
-from framework.mcp.client import McpDiscoveryResult
-from framework.mcp.errors import McpClientError
-from framework.mcp.service import McpService
-from framework.workers import mcp_projection_refresh_worker
+import agentflow_core.integrations.mcp_projection_refresh as projection_refresh
+from agentflow_core.integrations.mcp_projection_refresh import refresh_projection_candidates
+from agentflow_core.mcp.client import McpDiscoveryResult
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.workers import mcp_projection_refresh_worker
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
 
@@ -183,7 +183,7 @@ async def test_projection_refresh_batch_uses_one_server_query_and_bounded_concur
         active -= 1
 
     monkeypatch.setattr(McpService, "list_servers_by_ids", _servers)
-    monkeypatch.setattr("framework.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
+    monkeypatch.setattr("agentflow_core.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
 
     refreshed = await refresh_projection_candidates(
         credentials=cast(Any, candidates),
@@ -209,7 +209,7 @@ async def test_projection_refresh_batch_isolates_one_grant_failure(monkeypatch: 
             raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(McpService, "list_servers_by_ids", _servers)
-    monkeypatch.setattr("framework.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
+    monkeypatch.setattr("agentflow_core.integrations.mcp_projection_refresh.refresh_user_projection", _refresh)
 
     refreshed = await refresh_projection_candidates(
         credentials=cast(Any, candidates),
@@ -351,7 +351,7 @@ async def test_notified_catalog_refresh_caps_concurrency_and_isolates_provider_f
 async def test_poll_deadline_cancels_provider_closes_transport_and_releases_lease(monkeypatch, notified_poll, phase):
     import httpx2
 
-    from framework.mcp import client as client_module
+    from agentflow_core.mcp import client as client_module
 
     worker = mcp_projection_refresh_worker
     cancelled = asyncio.Event()

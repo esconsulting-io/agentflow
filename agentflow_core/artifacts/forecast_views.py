@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from framework.datasets import CACHE_ID_TOKEN
+from agentflow_core.datasets import CACHE_ID_TOKEN
 
 DATE_COLUMN = "date"
 ACTUAL_COLUMN = "actual"

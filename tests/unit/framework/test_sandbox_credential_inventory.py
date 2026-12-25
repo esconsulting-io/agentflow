@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from scripts.sandbox_credential_inventory import inventory_rows, reviewed_inventory
+from agentflow_core.scripts.sandbox_credential_inventory import inventory_rows, reviewed_inventory
 
 
 def _row(tool_id, code, **overrides):
@@ -106,7 +106,7 @@ async def test_review_command_exit_status_refuses_incomplete_retirement_evidence
 ):
     import sys
 
-    from scripts import sandbox_credential_inventory as command
+    from agentflow_core.scripts import sandbox_credential_inventory as command
 
     report = await inventory_rows(
         [_row("tool-a", 'return integration.client("fixture_api").get("/items");')], tenant="tenant-a"

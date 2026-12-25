@@ -7,14 +7,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.preview import compute_artifact_preview
-from framework.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import iso_or_none
+from agentflow_core.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
+from agentflow_core.artifacts.preview import compute_artifact_preview
+from agentflow_core.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 ARTIFACT_PROGRESS_CONTENT_TYPE = "artifact_progress"

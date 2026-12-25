@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from framework.database.connection import tenant_context
-from framework.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.knowledge.kb_purge_recovery import OrphanVerification, inventory_kb_purge, reconcile_kb_purge
 
 
 async def run(args: argparse.Namespace) -> dict:

@@ -8,35 +8,35 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from config.settings import (
+from agentflow_core.agents.goal_wake import wake_goal
+from agentflow_core.config.settings import (
     GOAL_ATTENTION_NUDGE_AFTER_SECONDS,
     GOAL_ATTENTION_REMINDER_AFTER_SECONDS,
     GOAL_CONTINUATION_RECONCILE_LIMIT,
     GOAL_CONTINUATION_STALE_AFTER_SECONDS,
 )
-from framework.agents.goal_wake import wake_goal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
-from framework.database.connection import get_database
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.conversation_markers import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE
+from agentflow_core.database.connection import get_database
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.conversation_markers import (
     ATTENTION_REMINDER_ACTOR_ID,
     goal_attention_marker_id,
     visible_goal_attention_marker,
 )
-from framework.goals.errors import (
+from agentflow_core.goals.errors import (
     GoalAttentionEpisodeConflictError,
     GoalNotFoundError,
     GoalServiceError,
     GoalVersionConflictError,
 )
-from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
-from framework.goals.store import GoalStore
-from framework.goals.wake_types import WakeReason
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.db_session import write_scope
+from agentflow_core.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalContinuationData, GoalSnapshot
+from agentflow_core.goals.store import GoalStore
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.db_session import write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

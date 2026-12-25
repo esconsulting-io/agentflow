@@ -5,11 +5,11 @@ import contextlib
 
 import pytest
 
-from framework.database.connection import close_database, use_tenant_database_registry_for_testing
-from framework.database.errors import DatabaseBusyError
-import framework.database.tenant_registry as tenant_registry_module
-from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
-from framework.utils.async_tasks import fire_and_forget
+from agentflow_core.database.connection import close_database, use_tenant_database_registry_for_testing
+from agentflow_core.database.errors import DatabaseBusyError
+import agentflow_core.database.tenant_registry as tenant_registry_module
+from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+from agentflow_core.utils.async_tasks import fire_and_forget
 from tests.conftest import _clean_loop_environment
 
 
@@ -138,7 +138,7 @@ def test_admission_limit_above_pool_capacity_fails_the_enabled_registry(monkeypa
 def test_stale_admission_limit_does_not_block_the_disabled_registry(monkeypatch) -> None:
     """Rollback path: with the managed registry off, a stale over-capacity limit
     must not raise. This is the exact expression the process runs at import
-    (framework/database/connection.py builds the registry from from_env()), so a
+    (agentflow_core/database/connection.py builds the registry from from_env()), so a
     raise here is a bricked boot on the DB_TENANT_REGISTRY_ENABLED=false rollback
     — a disabled registry opens no managed lease and cannot hit the pool stall."""
     monkeypatch.setenv("DB_TENANT_REGISTRY_ENABLED", "false")

@@ -1,6 +1,6 @@
 # One-funder Redis authority
 
-`framework/budget/funder_authority.py` implements the bounded atomic funder engine.
+`agentflow_core/budget/funder_authority.py` implements the bounded atomic funder engine.
 It is not wired into provider dispatch or application readiness. Importing this
 module does not activate enforcement. Existing admission behavior is unchanged.
 

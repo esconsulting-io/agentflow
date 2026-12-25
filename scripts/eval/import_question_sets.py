@@ -1,6 +1,6 @@
 """Import the existing local eval reference answers as reusable question sets.
 
-Each JSON file under ``eval_datasets/local`` that contains answered scenarios
+Each JSON file under ``agentflow_core/bundled/eval_datasets/local`` that contains answered scenarios
 becomes one question set; a scenario's turns become one question's turns, and a
 scenario with an unanswered turn is skipped. Scenario identity, per-case environments,
 turn identity and tool requirements survive import and frozen run snapshots.
@@ -18,15 +18,15 @@ import asyncio
 import os
 from pathlib import Path
 
-from framework.database.connection import close_database, tenant_context
-from framework.evals.datasets import load_answered_questions
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.question_set_persistence import EvaluationQuestionSetInput
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import local_dev_principal_ref
+from agentflow_core.database.connection import close_database, tenant_context
+from agentflow_core.evals.datasets import load_answered_questions
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import local_dev_principal_ref
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "eval_datasets" / "local"
+DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "agentflow_core/bundled/eval_datasets" / "local"
 
 
 def _eval_environment_for_dataset(path: Path) -> str | None:

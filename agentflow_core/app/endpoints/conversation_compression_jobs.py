@@ -8,8 +8,8 @@ import hashlib
 import re
 from typing import Any, NotRequired, TypedDict
 
-from app.api_errors import ApiError, legacy_detail_message
-from framework.batch.job_store import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     SELF_MANAGED_JOB_MARKER,
     BatchJobAlreadyExists,
@@ -21,11 +21,11 @@ from framework.batch.job_store import (
     mark_failed as mark_batch_job_failed,
     save_results as save_batch_job_results,
 )
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.utils.json_types import JsonObject
 
 MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"
 MANUAL_COMPRESSION_JOB_PREFIX = "manual_conversation_compression"

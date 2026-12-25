@@ -7,8 +7,8 @@ import pytest
 import redis.exceptions
 from sqlalchemy import exc as sqlalchemy_exc
 
-from app.auth_failures import auth_rejection, is_infrastructure_failure
-from framework.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.app.auth_failures import auth_rejection, is_infrastructure_failure
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 
 _OUTAGES = [
     PluginProviderUnavailableError("tenant mapping offline"),

@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text as sa_text
 
-from framework.agent_mcp.contract import AGENT_MCP_TOOL_NAMES, SERVER_NAME_RE, AgentMcpToolName, new_public_id
-from framework.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.agent_mcp.contract import AGENT_MCP_TOOL_NAMES, SERVER_NAME_RE, AgentMcpToolName, new_public_id
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

@@ -24,16 +24,16 @@ import json
 import sys
 
 # Allow ``uv run python scripts/inspect_artifact.py`` without needing ``-m``.
-from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
-from framework.artifacts.manifest import artifact_manifest, artifact_manifests
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+from agentflow_core.artifacts.manifest import artifact_manifest, artifact_manifests
+from agentflow_core.artifacts.specs import (
     _CONTENT_SCHEMAS,
     _EVENT_ACTIONS,
     _EVENT_FOLLOW_UP_ACTIONS,
     _EVENT_SCHEMAS,
     _STATE_SCHEMAS,
 )
-from framework.artifacts.summarizers import _SUMMARIZERS
+from agentflow_core.artifacts.summarizers import _SUMMARIZERS
 
 
 def _spec_to_dict(name: str) -> dict:

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 from openai.types.batch_request_counts import BatchRequestCounts
 import pytest
 
-from framework.batch import provider_batch_recovery
-from framework.batch.models import CompletionRequest
-from framework.batch.provider_batch_recovery import (
+from agentflow_core.batch import provider_batch_recovery
+from agentflow_core.batch.models import CompletionRequest
+from agentflow_core.batch.provider_batch_recovery import (
     ProviderBatchRecoveryConflictError,
     _recoverable_metadata,
     verify_provider_batch_attachment,
@@ -189,7 +189,7 @@ async def test_recovery_polls_with_the_admitted_credential_and_refuses_a_rotated
     _admitted_credential: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.batch.provider_batches import ProviderBatchCredentialUnavailableError
+    from agentflow_core.batch.provider_batches import ProviderBatchCredentialUnavailableError
 
     poll = AsyncMock(
         return_value=SimpleNamespace(

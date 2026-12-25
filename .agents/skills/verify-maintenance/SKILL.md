@@ -35,12 +35,12 @@ Last confirmed product commit: `7e62f9ddf`.
 
 | Model action | Product boundary |
 |---|---|
-| Claim | `framework/memory/maintenance_progress.py::claim_maintenance` token-fenced UPDATE |
+| Claim | `agentflow_core/memory/maintenance_progress.py::claim_maintenance` token-fenced UPDATE |
 | Freeze | `prepare_maintenance` commits the frozen interval and digest |
-| Dispatch, SettleProvider | `framework/memory/sleep_time.py::_run_maintenance_operation` and `_run_sleep_time_creation` provider boundary |
+| Dispatch, SettleProvider | `agentflow_core/memory/sleep_time.py::_run_maintenance_operation` and `_run_sleep_time_creation` provider boundary |
 | ApplyOrValidateNoOp | `record_maintenance_application_in_session` shares the effect transaction; `record_maintenance_application` records validated no-ops |
 | Finish | `finish_maintenance` checks token, cursor, source, scope and application outcome in PostgreSQL |
-| RejectResponse | `framework/memory/sleep_time.py::_settle_review` releases rejected reviews |
+| RejectResponse | `agentflow_core/memory/sleep_time.py::_settle_review` releases rejected reviews |
 | ReconcileComplete, ReconcileRelease | `classify_parked_claim`, `reconcile_maintenance_claims`, `release_undispatched_claims` |
 | Crash | Coroutine loss between these committed operations |
 

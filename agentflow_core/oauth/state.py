@@ -5,7 +5,7 @@ from collections.abc import Callable
 import hashlib
 import hmac
 
-from framework.database.connection import validate_tenant_name
+from agentflow_core.database.connection import validate_tenant_name
 
 
 def base64url_encode(value: bytes) -> str:

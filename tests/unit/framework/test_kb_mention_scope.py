@@ -5,11 +5,11 @@ import uuid
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.catalog import KnowledgeBaseCatalogEntry
-from framework.mentions.providers import get_provider
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.catalog import KnowledgeBaseCatalogEntry
+from agentflow_core.mentions.providers import get_provider
+from agentflow_core.plugins.contracts import ScopeRef
 from tests.utils.principal_fakes import human_principal
 
 

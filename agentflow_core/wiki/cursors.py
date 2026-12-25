@@ -12,7 +12,7 @@ import hashlib
 import json
 from typing import Literal
 
-from framework.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
 
 MAX_WIKI_CURSOR_CHARS = 4096
 _CURSOR_VERSION = 1

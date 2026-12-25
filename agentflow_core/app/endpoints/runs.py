@@ -5,20 +5,23 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 
-from app.endpoints.cancellation import (
+from agentflow_core.app.endpoints.cancellation import (
     RunCancellationResponse,
     cancel_conversation_run,
     cancel_durable_client_request,
     prepare_durable_client_request,
 )
-from app.endpoints.conversation_principal import get_conversation_principal
-from app.endpoints.conversation_runs import create_run_event_stream, read_accessible_run
-from app.endpoints.conversation_views import conversation_run_to_response
-from app.endpoints.execution_principal import bind_selected_scope_partition
-from app.schemas.conversation_stream import ConversationRunResponse
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.models.client_request_cancellation import ClientRequestCancellationReceipt, PreparedClientRequestScope
-from framework.streaming.run_contract import RUN_SSE_MEDIA
+from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
+from agentflow_core.app.endpoints.conversation_runs import create_run_event_stream, read_accessible_run
+from agentflow_core.app.endpoints.conversation_views import conversation_run_to_response
+from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
+from agentflow_core.app.schemas.conversation_stream import ConversationRunResponse
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.models.client_request_cancellation import (
+    ClientRequestCancellationReceipt,
+    PreparedClientRequestScope,
+)
+from agentflow_core.streaming.run_contract import RUN_SSE_MEDIA
 
 router = APIRouter(prefix="/runs", tags=["runs"], dependencies=[Depends(bind_selected_scope_partition)])
 

@@ -3,7 +3,7 @@ from decimal import Decimal
 from pydantic import ValidationError
 import pytest
 
-from framework.budget.policy import (
+from agentflow_core.budget.policy import (
     MAX_BUDGET_COUNTER_RULES,
     BudgetCounterRule,
     BudgetPolicyDocument,
@@ -98,7 +98,7 @@ def test_policy_rule_map_is_bounded() -> None:
 
 
 def test_admin_writes_do_not_advertise_or_accept_unenforced_rules() -> None:
-    from app.endpoints.budget import BudgetPolicyTemplateUpdateRequest, BudgetUpdateRequest
+    from agentflow_core.app.endpoints.budget import BudgetPolicyTemplateUpdateRequest, BudgetUpdateRequest
 
     rules = {"p": {"counter_kind": "provider", "selector": {"provider": "openai"}, "monthly_cap_usd": 10}}
     assert not registered_counter_rule_types()

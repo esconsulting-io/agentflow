@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
+from agentflow_core.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
 
 IMAGE_TOKEN_ESTIMATE = 1_600
 

@@ -7,15 +7,15 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from app.agent_lab_sessions import AgentLabStoredMessageResponse
-from app.api_errors import ApiError
-from app.endpoints.shared import AgentRuntimeOverrides
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
-from framework.llm.model_registry import JsonSchemaModelId
-from framework.models.agent_lab_recommendations import AgentLabFeedback, AgentLabProposal
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import require_exact_str
+from agentflow_core.app.agent_lab_sessions import AgentLabStoredMessageResponse
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import AgentLabSourceChangeReceipt
+from agentflow_core.llm.model_registry import JsonSchemaModelId
+from agentflow_core.models.agent_lab_recommendations import AgentLabFeedback, AgentLabProposal
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import require_exact_str
 
 AGENT_LAB_PROMPT_MAX_CHARS = 20000
 AGENT_LAB_SESSION_MESSAGE_PART_LIMIT = 100

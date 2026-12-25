@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from framework.knowledge import source_files
+from agentflow_core.knowledge import source_files
 
 
 @pytest.mark.parametrize("field", ["denied_document_ids", "denied_file_names"])

@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.request_capture import CaptureReason
-from framework.request_snapshots.llm_request_snapshot_service import HistoryScope
+from agentflow_core.request_capture import CaptureReason
+from agentflow_core.request_snapshots.llm_request_snapshot_service import HistoryScope
 
 
 class ConversationRequestSnapshotResponse(BaseModel):

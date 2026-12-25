@@ -9,36 +9,36 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from config.settings import settings as config_settings
-from framework.batch.job_store import validate_async_job_access
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch.job_store import validate_async_job_access
+from agentflow_core.batch.subtree_cancellation import (
     require_background_source_not_stopped,
 )
-from framework.context.tool_context import get_auth_principal, get_conversation_id, get_tenant_id, get_user_id
-from framework.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.job_control.job_claim import BatchJobOwnership, current_job_claim
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.job_control.root_turn_authority import check_current_root_turn
-from framework.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
-from framework.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
-from framework.execution.delegation_event_contract import (
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.context.tool_context import get_auth_principal, get_conversation_id, get_tenant_id, get_user_id
+from agentflow_core.database.connection import resolved_tenant_name, tenant_session_scope, tenant_write_scope
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, current_job_claim
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.job_control.root_turn_authority import check_current_root_turn
+from agentflow_core.database.migration_models import Agent, AgentSubagents, BatchJob, Conversation, ConversationPart
+from agentflow_core.execution.admitted_runtime_identity import AdmittedRuntimeIdentity
+from agentflow_core.execution.delegation_event_contract import (
     DelegatedExecutionTarget,
     DelegationEventConflict,
 )
-from framework.execution.delegation_events import DelegationResumeUnavailable
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.runtime_partition import (
+from agentflow_core.execution.delegation_events import DelegationResumeUnavailable
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution.runtime_partition import (
     bound_scope_partition,
     current_runtime_scope_partition,
     verified_scope_path,
 )
-from framework.execution_contract import build_execution_part_id
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.observability.usage_context import get_agent_id
-from framework.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
-from framework.scoping.scope_tenant_authorization import require_scope_tenant_mapping
+from agentflow_core.execution_contract import build_execution_part_id
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError, ValidatedScopePathResolver
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.scoping.scope_tenant_authorization import require_scope_tenant_mapping
 
 
 def _admitted_identity(metadata: dict[str, Any], *, owner: str) -> AdmittedRuntimeIdentity:

@@ -9,10 +9,10 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
-from framework.document_parsing.native_parser import NativeDocumentParseError, read_native_document
-from framework.image_formats import MAX_IMAGE_SIZE
-from framework.utils.local_ttl_cache import MISSING
-from framework.utils.lru_cache import LruCache
+from agentflow_core.document_parsing.native_parser import NativeDocumentParseError, read_native_document
+from agentflow_core.image_formats import MAX_IMAGE_SIZE
+from agentflow_core.utils.local_ttl_cache import MISSING
+from agentflow_core.utils.lru_cache import LruCache
 
 _IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 # Normalized images are at most 3.7MB each, so this cache holds less than 30MB.

@@ -17,11 +17,11 @@ from typing import Any
 
 import pytest
 
-from config import settings as config_settings
-from framework.batch import async_job_payloads
-from framework.batch.background_follow_up import background_follow_up_seed_part_id
-from framework.cancellation import _cancel_key, active_calls, wait_for_call_inactive
-from framework.utils.redis_pool import close_shared_redis, get_shared_redis
+from agentflow_core.batch import async_job_payloads
+from agentflow_core.batch.background_follow_up import background_follow_up_seed_part_id
+from agentflow_core.cancellation import _cancel_key, active_calls, wait_for_call_inactive
+from agentflow_core.config import settings as config_settings
+from agentflow_core.utils.redis_pool import close_shared_redis, get_shared_redis
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     BackgroundChildren,

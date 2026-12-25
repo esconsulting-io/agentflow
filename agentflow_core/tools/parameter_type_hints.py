@@ -9,8 +9,8 @@ from typing import Annotated, Any, ForwardRef, Union, get_args, get_origin, get_
 from pydantic import BaseModel
 from typing_extensions import NotRequired, Required, is_typeddict
 
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
 
 _LIST_ORIGINS = {list, Sequence}
 _SET_ORIGINS = {set, frozenset}

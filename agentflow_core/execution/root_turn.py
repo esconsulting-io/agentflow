@@ -23,20 +23,20 @@ import time
 from typing import Any
 import uuid
 
-from framework.database.connection import resolved_tenant_name
-from framework.database.job_control.root_turn_authority import RootTurnLease
-from framework.execution.root_turn_leases import (
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
+from agentflow_core.execution.root_turn_leases import (
     ROOT_TURN_LEASE_SECONDS,
     ROOT_TURN_RENEWAL_SECONDS,
     acquire_root_turn,
     release_root_turn,
     renew_root_turn,
 )
-from framework.execution.run_recovery import reap_orphaned_runs
-from framework.execution_contract import RootTurnAuthorityLost
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.redis_pool import get_shared_redis, redis_key_segment
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.execution.run_recovery import reap_orphaned_runs
+from agentflow_core.execution_contract import RootTurnAuthorityLost
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.redis_pool import get_shared_redis, redis_key_segment
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 

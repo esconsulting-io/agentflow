@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.reasoning import ReasoningConfig
 
 
 @dataclasses.dataclass(frozen=True)

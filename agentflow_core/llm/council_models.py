@@ -15,7 +15,7 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, Field, TypeAdapter
 
-from framework.llm.model_registry import JsonSchemaModelArgument
+from agentflow_core.llm.model_registry import JsonSchemaModelArgument
 
 COUNCIL_SIZE_MIN = 2
 COUNCIL_SIZE_MAX = 5

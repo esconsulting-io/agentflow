@@ -88,18 +88,18 @@ current-turn reminder.
 
 - Prompt Block scope and lane metadata remain the source of truth for reusable
   prompt material. Do not add a second persistence rule in a consumer.
-- `framework/context/system_context.py` owns the canonical wrappers. New writes
+- `agentflow_core/context/system_context.py` owns the canonical wrappers. New writes
   use `turn_context`; context-usage reads retain the old `system_context` tag
   as a turn-context alias for persisted history.
 - `request_context`, `system_reminders`, and `system_events` are reserved
   Prompt Block names because their envelopes are classified by tag.
-- `app/endpoints/chat_preparation.py` owns the hidden persisted-turn boundary.
+- `agentflow_core/app/endpoints/chat_preparation.py` owns the hidden persisted-turn boundary.
   It persists only the explicit replay-safe turn-context subset and drops the
   reminder lane.
-- `framework/conversations/system_events.py` owns registered event names,
+- `agentflow_core/conversations/system_events.py` owns registered event names,
   visibility, timeline position, and allowed internal actions. Producers use
   that registry rather than constructing durable event metadata independently.
-- `framework/context_usage.py` attributes each canonical wrapper directly to
+- `agentflow_core/context_usage.py` attributes each canonical wrapper directly to
   its category. Other tags remain Prompt Blocks because arbitrary tags are a
   valid part of configured Prompt Block content; adding a new runtime surface
   requires updating the classifier and its tests.

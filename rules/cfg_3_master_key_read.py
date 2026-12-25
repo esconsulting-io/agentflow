@@ -1,4 +1,4 @@
-"""CFG-3/master-key-read: ``ENCRYPTION_KEY`` read anywhere but config/master_key.py."""
+"""CFG-3/master-key-read: ``ENCRYPTION_KEY`` read anywhere but agentflow_core/config/master_key.py."""
 
 from __future__ import annotations
 
@@ -23,16 +23,16 @@ def check(file: SourceFile):
 
 RULE = Rule(
     id="CFG-3/master-key-read",
-    title="ENCRYPTION_KEY read outside config/master_key.py",
+    title="ENCRYPTION_KEY read outside agentflow_core/config/master_key.py",
     detector=Visitor(check),
     waivers="none",
-    scope=PRODUCTION.but(exclude=["config/master_key.py", "config/settings.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/config/master_key.py", "agentflow_core/config/settings.py"]),
     fix=(
         "Call `config.master_key.master_key_bytes()`: it reads ENCRYPTION_KEY at call time, validates it (64 hex "
         "characters) and returns the 32-byte key. Derive purpose keys from those bytes; never read or re-parse the "
         "variable yourself."
     ),
-    example="framework/utils/encryption.py:28",
+    example="agentflow_core/utils/encryption.py:28",
     rationale=(
         "Each reader re-implemented the hex and length checks with its own error, and one signed OAuth state with "
         "the unvalidated string. One reader keeps the key's format and its error messages in one place."

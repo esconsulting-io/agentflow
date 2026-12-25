@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from html import escape
 
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.first_party.brand.overview import get_tenant_overview
-from framework.prompts.block_registry import prompt_block
-from framework.prompts.catalog_block import make_scope_key
-from framework.prompts.errors import PromptBlockEmpty
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.first_party.brand.overview import get_tenant_overview
+from agentflow_core.prompts.block_registry import prompt_block
+from agentflow_core.prompts.catalog_block import make_scope_key
+from agentflow_core.prompts.errors import PromptBlockEmpty
 
 
 @prompt_block(

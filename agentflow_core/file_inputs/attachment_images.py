@@ -31,20 +31,20 @@ from typing import TYPE_CHECKING, Any, Literal
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
-from framework.attachments import ingestion as attachment_ingestion, resolve as attachment_resolve
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import tenant_session_scope
-from framework.document_parsing.native_parser import read_native_document
-from framework.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
-from framework.llm.model_registry import get_model_provider, supports_vision
-from framework.observability.enhanced_logger import get_logger
-from framework.storage import s3_service
-from framework.utils.async_tasks import bounded_gather
-from framework.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
-from framework.vision.file_status import is_ready_vision_file
-from framework.vision.image_parts import attachment_image_parts, is_attachment_image_part
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
+from agentflow_core.attachments import ingestion as attachment_ingestion, resolve as attachment_resolve
+from agentflow_core.config.settings import DEFAULT_CONCURRENCY_LIMIT
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.document_parsing.native_parser import read_native_document
+from agentflow_core.image_formats import MAX_IMAGE_SIZE, PROVIDER_IMAGE_BUDGETS, ProviderImageBudget
+from agentflow_core.llm.model_registry import get_model_provider, supports_vision
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.storage import s3_service
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.vision.content_parts import ATTACHMENT_IMAGE_PART_TYPE
+from agentflow_core.vision.file_status import is_ready_vision_file
+from agentflow_core.vision.image_parts import attachment_image_parts, is_attachment_image_part
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

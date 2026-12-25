@@ -1,6 +1,6 @@
 """DOCX text extraction for knowledge ingestion."""
 
-from framework.document_parsing.native_parser import read_native_document
+from agentflow_core.document_parsing.native_parser import read_native_document
 
 
 async def read_docx(file_path: str) -> tuple[str, dict]:

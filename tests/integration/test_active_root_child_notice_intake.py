@@ -10,30 +10,30 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.agent import Agent
-from framework.agents.conversation_memory import ConversationMemoryManager
-from framework.artifact_authoring import ArtifactAuthoringScope
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.result_preview import get_full_tool_result
-from framework.batch import background_follow_up, background_follow_up_jobs, job_store
-from framework.batch.child_notice_receipts import pending_root_child_notices
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_reads import attach_child_notice_result
-from framework.database.connection import get_database
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.database.job_control import job_claim
-from framework.database.migration_models import BatchJob, Conversation, ConversationGrant, ConversationPart
-from framework.exceptions import ToolError
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn, detached_root_turn
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.first_party.builtins.cached_result import get_cached_result
-from framework.tool_results.result_bounding import tool_result_budget_tokens
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.conversation_memory import ConversationMemoryManager
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.result_preview import get_full_tool_result
+from agentflow_core.batch import background_follow_up, background_follow_up_jobs, job_store
+from agentflow_core.batch.child_notice_receipts import pending_root_child_notices
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_reads import attach_child_notice_result
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationGrant, ConversationPart
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn, detached_root_turn
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.first_party.builtins.cached_result import get_cached_result
+from agentflow_core.tool_results.result_bounding import tool_result_budget_tokens
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import create_completed_sub_agent_source
 from tests.integration.test_child_artifact_drafts import _create_report, _present
@@ -126,9 +126,9 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
         assert parent_result["artifact_ids"] == [draft.id]
         assert parent_result["result"].strip() == "Here it is."
         assert secret not in json.dumps(parent_result)
-        from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-        from framework.models.executable import EventType
-        from framework.tools.registry import tool_registry
+        from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+        from agentflow_core.models.executable import EventType
+        from agentflow_core.tools.registry import tool_registry
         from tests.integration.test_root_child_question_continuation import running_child
 
         sibling_call, sibling_ownership, sibling_root = await running_child(state)

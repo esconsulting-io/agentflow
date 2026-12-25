@@ -11,39 +11,39 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import conversation_part_queries, response_write_fences
-from framework.database._execution_completion import new_execution_response_row, stamp_completion_timing
-from framework.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
-from framework.database.base import (
+from agentflow_core.database import conversation_part_queries, response_write_fences
+from agentflow_core.database._execution_completion import new_execution_response_row, stamp_completion_timing
+from agentflow_core.database._postgresql_helpers import _attachment_link_conflicts, _escape_like_pattern
+from agentflow_core.database.base import (
     AttachmentLinkingError,
     ConversationPartData,
     ConversationTruncationBlocked,
     is_user_visible_part,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
 )
-from framework.database.job_control.root_turn_authority import current_root_turn, fence_root_turn_transaction
-from framework.database.migration_models import (
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn, fence_root_turn_transaction
+from agentflow_core.database.migration_models import (
     Attachment,
     ConversationPart,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     is_execution_request_part_type,
     is_terminal_status,
 )
-from framework.job_control import settlements
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.trace_payloads import (
+from agentflow_core.job_control import settlements
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.trace_payloads import (
     TracePhasePayloadWrite,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

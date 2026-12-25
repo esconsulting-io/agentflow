@@ -1,15 +1,15 @@
 """Prepare uploaded PowerPoints on the existing durable background queue."""
 
-from framework.attachments.ingestion import get_attachment_metadata
-from framework.batch.job_store import (
+from agentflow_core.attachments.ingestion import get_attachment_metadata
+from agentflow_core.batch.job_store import (
     mark_completed,
     mark_failed,
     mark_processing,
     run_with_processing_lease,
 )
-from framework.knowledge.sources.slide_deck import prepare_slide_deck
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
+from agentflow_core.knowledge.sources.slide_deck import prepare_slide_deck
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 

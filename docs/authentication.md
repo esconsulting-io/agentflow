@@ -490,5 +490,5 @@ A deprecated trust list that names an issuer another verifier owns (for example 
 `auth.config.issuer_overlap` warning; the `AGENTFLOW_AUTH_*` lists refuse it. Remove the issuer from one of them before
 migrating.
 
-Code that imports `app.middleware.auth0_middleware` still works and gets a `DeprecationWarning`. Extensions import
-`get_current_principal`, `get_current_user`, `security` and `AuthenticatedPrincipal` from `app.extension_api`.
+Code that imports `agentflow_core.app.middleware.auth0_middleware` still works and gets a `DeprecationWarning`. Extensions import
+`get_current_principal`, `get_current_user`, `security` and `AuthenticatedPrincipal` from `agentflow_core.app.extension_api`.

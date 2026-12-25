@@ -10,14 +10,14 @@ import httpx2
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session
-from framework.mcp.errors import McpClientError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService
-from framework.mcp_contract import index_imported_mcp_tools
-from framework.provider_catalog.mcp_catalog import get_mcp_catalog_manifest
-from framework.tools.tool_service import ToolService
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.mcp.errors import McpClientError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import index_imported_mcp_tools
+from agentflow_core.provider_catalog.mcp_catalog import get_mcp_catalog_manifest
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.mcp_wire import wire
 from tests.fixtures.principals import canonical_test_user_id
 
@@ -182,7 +182,7 @@ async def test_import_approval_defaults_apply_only_to_new_tools_from_trusted_rea
     }
     approved_catalog = (await McpService.get_server(server.id)).last_catalog
     if kind == "custom_trusted_no_identity":
-        from app.endpoints.mcp_server_provisioning import _stored_catalog_discovery
+        from agentflow_core.app.endpoints.mcp_server_provisioning import _stored_catalog_discovery
 
         stored = _stored_catalog_discovery(await McpService.get_server(server.id))
         assert stored is not None and stored.server_name is None

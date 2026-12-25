@@ -4,15 +4,15 @@ import uuid
 
 import pytest
 
-from framework.budget import status as budget_status
-from framework.budget.active_policy import ActiveBudgetPolicy
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
-from framework.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled
-from framework.budget.identity import TenantShardIdentity
-from framework.budget.policy import BudgetPolicyDocument
-from framework.budget.policy_store import budget_policy_digest
-from framework.budget.providers import tenant_budget_context
-from framework.plugins.contracts import ScopeRef
+from agentflow_core.budget import status as budget_status
+from agentflow_core.budget.active_policy import ActiveBudgetPolicy
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderState
+from agentflow_core.budget.funder_runtime import AuthorityInitializing, AuthorityNotEnrolled
+from agentflow_core.budget.identity import TenantShardIdentity
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy_store import budget_policy_digest
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.plugins.contracts import ScopeRef
 
 _NOW = datetime(2026, 8, 17, tzinfo=timezone.utc)
 

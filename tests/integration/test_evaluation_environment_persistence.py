@@ -11,13 +11,13 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import delete, func, select
 
-from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, EvaluationEnvironmentSession
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.evals import dispatcher
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.environments import EvalEnvironmentContribution
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.database.connection import parse_database_url
+from agentflow_core.database.migration_models import Conversation, EvaluationEnvironmentSession
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.evals import dispatcher
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.environments import EvalEnvironmentContribution
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 pytestmark = [
     pytest.mark.integration,

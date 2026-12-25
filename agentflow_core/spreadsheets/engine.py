@@ -7,10 +7,10 @@ import sys
 
 from pydantic import ValidationError
 
-from framework.core_paths import IMPORT_ROOT
-from framework.spreadsheets import worker
-from framework.spreadsheets.models import CalculationSnapshot, WorkbookInput
-from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
+from agentflow_core.core_paths import IMPORT_ROOT
+from agentflow_core.spreadsheets import worker
+from agentflow_core.spreadsheets.models import CalculationSnapshot, WorkbookInput
+from agentflow_core.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
 _CALCULATIONS = asyncio.Semaphore(2)
 # The worker prints one JSON reply. Its own limits bound that reply: at most 2,000,000 characters of cell text, each

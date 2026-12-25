@@ -14,11 +14,11 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.agent_start_service import BaseAgentRequest
-from app.compare_variant_turns import build_chat_variant_run
-from app.endpoints.execution import chat_with_agent
-from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from framework.models.executable import ExecutionContext, SeqBlockExhausted
+from agentflow_core.app.agent_start_service import BaseAgentRequest
+from agentflow_core.app.compare_variant_turns import build_chat_variant_run
+from agentflow_core.app.endpoints.execution import chat_with_agent
+from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
+from agentflow_core.models.executable import ExecutionContext, SeqBlockExhausted
 
 
 def test_chat_variant_run_preserves_owned_sequence_end_and_request_receipt_stamp():
@@ -71,7 +71,7 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
         captured.update(kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr("app.agent_chat_execution.execute_agent_chat", capture_impl)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.execute_agent_chat", capture_impl)
     request = BaseAgentRequest(message="hello", message_id="message_1")
     principal = SimpleNamespace(tenant_name="tenant", user_id="user")
     scope = {
@@ -98,8 +98,8 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
 async def test_run_rejects_a_non_float_request_stamp():
     """A stray string would make every TTFT subtraction blow up mid-stream,
     long after the bad value was introduced. Fail at the boundary instead."""
-    from framework.execution.executable import Executable
-    from framework.execution_contract import ExecutionType
+    from agentflow_core.execution.executable import Executable
+    from agentflow_core.execution_contract import ExecutionType
 
     class _Noop(Executable):
         _role = ExecutionType.AGENT

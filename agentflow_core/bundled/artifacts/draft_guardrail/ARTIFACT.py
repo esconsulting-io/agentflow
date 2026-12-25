@@ -1,7 +1,7 @@
 from typing import Any
 
-from framework.agents.resource_drafts import GuardrailDraftContent, ResourceDraftState
-from framework.artifacts import ContentEditAction, StateAction, artifact
+from agentflow_core.agents.resource_drafts import GuardrailDraftContent, ResourceDraftState
+from agentflow_core.artifacts import ContentEditAction, StateAction, artifact
 
 
 @artifact(

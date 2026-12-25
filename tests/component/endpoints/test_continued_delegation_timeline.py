@@ -7,9 +7,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.conversations.timeline_service import TimelineBuilder
-from framework.database.base import ConversationPartData
-from framework.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.app.conversations.timeline_service import TimelineBuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "completed", "cancelled"])

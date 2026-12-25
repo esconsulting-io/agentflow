@@ -22,7 +22,7 @@ import uuid
 import httpx
 import pytest
 
-from tools.settings.edit_settings import edit_settings
+from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

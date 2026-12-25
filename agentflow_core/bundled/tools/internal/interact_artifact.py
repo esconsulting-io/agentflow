@@ -6,19 +6,19 @@ from typing import Annotated, Any
 
 from pydantic import Field, JsonValue
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.artifact_view_service import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.artifact_view_service import (
     create_view_request,
     discard_view_request,
     wait_view_response,
 )
-from framework.artifacts.inspection import INSPECT_OPERATION
-from framework.artifacts.view_models import ViewTarget
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.exceptions import ToolError
-from framework.runtime_resources.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
+from agentflow_core.artifacts.inspection import INSPECT_OPERATION
+from agentflow_core.artifacts.view_models import ViewTarget
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.exceptions import ToolError
+from agentflow_core.runtime_resources.view_controls import VIEW_CONTROLLERS, artifact_view_targets, view_capabilities
 
 
 @tool(

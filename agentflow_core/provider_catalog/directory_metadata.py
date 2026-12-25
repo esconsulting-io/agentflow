@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 TOPIC_PATTERN = r"^[a-z]+( [a-z]+)?$"
 

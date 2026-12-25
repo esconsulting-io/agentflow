@@ -16,8 +16,8 @@ import shutil
 import tempfile
 import threading
 
-from framework.core_paths import SANDBOX_ROOT
-from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
+from agentflow_core.core_paths import SANDBOX_ROOT
+from agentflow_core.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 _RUNNER_DIR = SANDBOX_ROOT / "pyodide"
 _RUNNER_SOURCES = ("runner.ts", "shim.ts")

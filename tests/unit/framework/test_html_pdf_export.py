@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 from pypdf import PdfReader
 import pytest
 
-from framework.attachments.html_pdf_export import html_to_pdf
-from framework.exceptions import ToolError
-from framework.utils import pdf_pages
+from agentflow_core.attachments.html_pdf_export import html_to_pdf
+from agentflow_core.exceptions import ToolError
+from agentflow_core.utils import pdf_pages
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ async def test_blocked_font_does_not_silently_export_a_fallback() -> None:
 
 
 def test_repeated_resources_share_one_bounded_fetch(monkeypatch: pytest.MonkeyPatch, native_runner) -> None:
-    from framework.document_parsing import html_pdf
+    from agentflow_core.document_parsing import html_pdf
 
     calls = []
 
@@ -94,7 +94,7 @@ def test_repeated_resources_share_one_bounded_fetch(monkeypatch: pytest.MonkeyPa
 
 
 def test_resource_byte_budget_cannot_be_exceeded(monkeypatch: pytest.MonkeyPatch, native_runner) -> None:
-    from framework.document_parsing import html_pdf
+    from agentflow_core.document_parsing import html_pdf
 
     monkeypatch.setattr(html_pdf, "MAX_PDF_TOTAL_RESOURCE_BYTES", 3)
     fetcher = html_pdf.PdfResourceFetcher(runner=native_runner)
@@ -107,7 +107,7 @@ def test_resource_byte_budget_cannot_be_exceeded(monkeypatch: pytest.MonkeyPatch
 @pytest.mark.parametrize("tag", ["a", "link"])
 @pytest.mark.parametrize("relation", ["attachment", "alternate AtTaChMeNt"])
 def test_pdf_cannot_embed_html_attachments(native_runner, tag: str, relation: str) -> None:
-    from framework.document_parsing.html_pdf import render_html_pdf
+    from agentflow_core.document_parsing.html_pdf import render_html_pdf
 
     pdf = render_html_pdf(
         f'<h1>Review</h1><{tag} rel="{relation}" href="data:text/plain,hidden">asset</{tag}>',
@@ -125,7 +125,7 @@ def test_pdf_cannot_embed_html_attachments(native_runner, tag: str, relation: st
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_https_resources_share_a_pool_and_close_it_on_failure(monkeypatch, native_runner, fails: bool) -> None:
-    from framework.document_parsing import html_pdf
+    from agentflow_core.document_parsing import html_pdf
 
     sessions = []
 

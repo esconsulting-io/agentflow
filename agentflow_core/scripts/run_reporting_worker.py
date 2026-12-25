@@ -8,13 +8,13 @@ Projects financial receipts only; does not activate jobs, migrate, enroll funder
 import argparse
 import asyncio
 
-from framework.billing.usage_summary import handle_usage_summary_daily
-from framework.extensions.loader import load_configured_extensions
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import OutboxQueue
-from framework.workers.outbox_worker import poll_tenant as poll_financial_outbox, run_financial_projection_worker
-from framework.workers.scheduled_job_registry import register_job_handler
-from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
+from agentflow_core.billing.usage_summary import handle_usage_summary_daily
+from agentflow_core.extensions.loader import load_configured_extensions
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import OutboxQueue
+from agentflow_core.workers.outbox_worker import poll_tenant as poll_financial_outbox, run_financial_projection_worker
+from agentflow_core.workers.scheduled_job_registry import register_job_handler
+from agentflow_core.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant
 
 logger = get_logger()
 

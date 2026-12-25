@@ -21,22 +21,16 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails
 
-from app.api_errors import ApiError
-from app.endpoints.principal_guards import (
-    MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
-    is_tenant_admin_principal,
-    principal_has_scope,
-)
-from framework import conversation_part_store
-from framework.agent_catalog import shared_registry as agent_registry_provider
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_chat_error_classifier import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_catalog import shared_registry as agent_registry_provider
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_chat_error_classifier import (
     classification_from_error_info,
     enrich_error_info,
     error_part_content,
     error_part_extra_metadata,
 )
-from framework.agent_request_options import (
+from agentflow_core.agent_request_options import (
     AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
     AGENT_REQUEST_MESSAGE_MAX_CHARS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
@@ -47,16 +41,25 @@ from framework.agent_request_options import (
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
 )
-from framework.agents.agent import Agent
-from framework.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
-from framework.agents.sub_agent import SubAgent
-from framework.approvals.tool_pre_authorization import ToolPreAuthorization
-from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY, CustomArtifactAuthoringContext
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
-from framework.context.system_context import data_provenance_disclosure, named_context_block
-from framework.context.tool_context import get_auth_principal
-from framework.conversations.conversation_records import count_rendered_conversations
-from framework.database.base import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.runtime_cache_invalidation import invalidate_runtime_caches_after_commit
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import (
+    MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
+    is_tenant_admin_principal,
+    principal_has_scope,
+)
+from agentflow_core.approvals.tool_pre_authorization import ToolPreAuthorization
+from agentflow_core.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY,
+    CustomArtifactAuthoringContext,
+)
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
+from agentflow_core.context.system_context import data_provenance_disclosure, named_context_block
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversations.conversation_records import count_rendered_conversations
+from agentflow_core.database.base import (
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_ORIGIN_ID_MAX_CHARS,
     CONVERSATION_ORIGIN_TYPE_MAX_CHARS,
@@ -65,51 +68,51 @@ from framework.database.base import (
     TEAMS_THREAD_ORIGIN_TYPE,
     validate_conversation_grant_values,
 )
-from framework.error_codes import ErrorCode
-from framework.execution.completion_callback import validate_callback_url as _validate_callback_url
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import AgentInvocationMode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.dependency_metadata import normalize_tool_integration_dependencies
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.llm.model_registry import (
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.completion_callback import validate_callback_url as _validate_callback_url
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import AgentInvocationMode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.dependency_metadata import normalize_tool_integration_dependencies
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.llm.model_registry import (
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
     temperature_range_error,
     validate_model_response_format,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
 )
-from framework.memory.recall import (
+from agentflow_core.memory.recall import (
     MemoryRecallMatch,
     build_archival_memory_block,
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.memory_policy import MemoryPolicy
-from framework.mention_resolvers.agentflow_output import (
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.mention_resolvers.agentflow_output import (
     ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
     parse_agentflow_artifact_ref,
 )
-from framework.models.agent_runtime_settings import AgentRuntimeSettings
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
-from framework.prompts.catalog import PromptBlockCatalogItem
-from framework.prompts.user_templates import PromptTemplateInput
-from framework.security.redaction import redact_text
-from framework.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
-from framework.tools.registry import tool_registry
-from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
-from framework.utils.inline_prompt_block import (
+from agentflow_core.models.agent_runtime_settings import AgentRuntimeSettings
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
+from agentflow_core.prompts.catalog import PromptBlockCatalogItem
+from agentflow_core.prompts.user_templates import PromptTemplateInput
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.events import SLACK_THREAD_REF_SYSTEM, SLACK_THREAD_REF_TYPE, parse_slack_thread_ref_id
+from agentflow_core.tools.integration_dependencies import integration_dependencies_to_dicts
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
+from agentflow_core.utils.inline_prompt_block import (
     PROMPT_BLOCK_BODY_MAX_CHARS,
     PROMPT_BLOCK_NAME_MAX_CHARS,
     InlinePromptBlock,
 )
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_validation import (
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_validation import (
     validate_prompt_block_ids,
     validate_prompt_block_name,
     validate_prompt_block_placement,

@@ -7,8 +7,8 @@ import pytest
 from starlette.middleware import Middleware
 from starlette.testclient import TestClient
 
-from app import asgi
-from config.settings import Settings, local_development_features_enabled, settings
+from agentflow_core.app import asgi
+from agentflow_core.config.settings import Settings, local_development_features_enabled, settings
 
 _ORIGINS = ("http://localhost:8080", "http://127.0.0.1:5173", "https://app.contoso.example")
 
@@ -31,7 +31,7 @@ def _preflight(monkeypatch: pytest.MonkeyPatch, regex: str | None, local: bool) 
     if regex is not None:
         monkeypatch.setenv("CORS_ALLOWED_ORIGIN_REGEX", regex)
     config = Settings(_env_file=None)
-    monkeypatch.setattr("config.settings.settings", config)
+    monkeypatch.setattr("agentflow_core.config.settings.settings", config)
     options = asgi.cors_middleware_options(config, local_development=local_development_features_enabled())
 
     application = copy.copy(asgi.app)

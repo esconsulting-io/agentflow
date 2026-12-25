@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.storage import s3_service as module
-from framework.storage.s3_service import S3Service
+from agentflow_core.storage import s3_service as module
+from agentflow_core.storage.s3_service import S3Service
 
 
 async def test_file_upload_timeout_does_not_cancel_executor_completion(tmp_path) -> None:

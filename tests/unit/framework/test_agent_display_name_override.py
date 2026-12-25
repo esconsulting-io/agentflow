@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import agents
+from agentflow_core.app.endpoints import agents
 
 
 def test_a_blank_override_is_rejected_instead_of_clearing():

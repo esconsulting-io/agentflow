@@ -11,16 +11,16 @@ from typing import Any
 
 import redis.exceptions
 
-from config.settings import settings
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
-from framework.context.tool_context import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.citations.egress import expand_citation_arguments, expand_visible_citation_parts
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import (
     build_internal_proxy_principal,
     get_auth_principal,
     get_tenant_id,
     set_full_context,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
@@ -30,15 +30,15 @@ from framework.database.base import (
     MemoryData,
     ShorthandMemoryError,
 )
-from framework.database.connection import get_database, set_current_tenant
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
-from framework.execution.scoped_runtime import merge_runtime_effective_settings
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_resolution import resolve_task_model
-from framework.llm.usage_helpers import count_local_tokens
-from framework.maintenance_progress import (
+from agentflow_core.database.connection import get_database, set_current_tenant
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
+from agentflow_core.execution.scoped_runtime import merge_runtime_effective_settings
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import resolve_task_model
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.maintenance_progress import (
     MAX_MAINTENANCE_REVIEW_PARTS,
     REVIEW_OUTCOMES,
     MaintenanceClaim,
@@ -55,12 +55,12 @@ from framework.maintenance_progress import (
     prepare_maintenance,
     record_maintenance_application,
 )
-from framework.memory.embedding import (
+from agentflow_core.memory.embedding import (
     embed_memory_query,
     resolve_memory_embedding_model,
     validate_memory_embedding_pricing,
 )
-from framework.memory.memory_service import (
+from agentflow_core.memory.memory_service import (
     MAX_MEMORY_OPERATIONS,
     MemoryOperation,
     Scope,
@@ -69,18 +69,18 @@ from framework.memory.memory_service import (
     select_archival_candidates,
     validate_memory_expiry,
 )
-from framework.memory.prompt_memory import MemoryScopePartition
-from framework.model_requests.response_formats import strict_json_schema
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
-from framework.security.redaction import exception_log_data
-from framework.settings.reader import SettingsReader
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import iso_or_none
-from framework.utils.redis_pool import get_shared_redis
-from framework.utils.service_registry import ServiceRegistry
-from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
+from agentflow_core.memory.prompt_memory import MemoryScopePartition
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings.reader import SettingsReader
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.datetime_utils import iso_or_none
+from agentflow_core.utils.redis_pool import get_shared_redis
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
 logger = get_logger()
 

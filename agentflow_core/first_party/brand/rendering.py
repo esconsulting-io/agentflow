@@ -26,8 +26,8 @@ from jinja2 import Environment
 from jinja2.runtime import Undefined
 from jinja2.sandbox import SandboxedEnvironment
 
-from framework.brand_values import has_brand_value
-from framework.skills.defaults import SkillDefault
+from agentflow_core.brand_values import has_brand_value
+from agentflow_core.skills.defaults import SkillDefault
 
 # Company name, website, and overview reach the agent through the
 # ``company_context`` prompt block, so they never gate or fill this reference.

@@ -2,12 +2,12 @@
 
 from xml.sax.saxutils import escape
 
-from framework.context.tool_context import get_tools
-from framework.database.connection import get_database
-from framework.prompts.block_registry import PromptContext, prompt_block
-from framework.prompts.errors import PromptBlockEmpty
-from framework.provider_catalog.directory import get_integration_directory
-from framework.utils.db_session import session_scope
+from agentflow_core.context.tool_context import get_tools
+from agentflow_core.database.connection import get_database
+from agentflow_core.prompts.block_registry import PromptContext, prompt_block
+from agentflow_core.prompts.errors import PromptBlockEmpty
+from agentflow_core.provider_catalog.directory import get_integration_directory
+from agentflow_core.utils.db_session import session_scope
 
 
 def _visibility_key() -> str:

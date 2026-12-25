@@ -1,11 +1,11 @@
 # Session holders that already took nested tenant sessions when the QRY-2 detector landed
-# (framework/database/nested_leases.py). Under pytest, a test fails when a task opens a second session on a tenant
+# (agentflow_core/database/nested_leases.py). Under pytest, a test fails when a task opens a second session on a tenant
 # while holding one, unless the holder is listed here: `* <- held by <path> in <function>` covers everything that
 # runs inside that holder. Holders in tests/ are the test's own structure and are not checked.
 # Shrink-only: make the holder pass its session down (or wrap a reviewed exception in allow_nested_lease(reason)),
 # then delete its line. Never add a line by hand.
-* <- held by app/endpoints/catalog_origins.py in get_catalog_origin
-* <- held by framework/agents/agent.py in _has_pending_continuation_parts
-* <- held by framework/catalog/agent_catalog_service.py in agent_metadata_read_session
-* <- held by framework/conversations/agent_message_service.py in send_task_message
-* <- held by framework/evaluation_runs/skill_draft_preview_service.py in publish_preview
+* <- held by agentflow_core/app/endpoints/catalog_origins.py in get_catalog_origin
+* <- held by agentflow_core/agents/agent.py in _has_pending_continuation_parts
+* <- held by agentflow_core/catalog/agent_catalog_service.py in agent_metadata_read_session
+* <- held by agentflow_core/conversations/agent_message_service.py in send_task_message
+* <- held by agentflow_core/evaluation_runs/skill_draft_preview_service.py in publish_preview

@@ -2,7 +2,7 @@
 
 import sqlalchemy as sa
 
-from framework.database.queue_claim import skip_locked_claim, skip_locked_select
+from agentflow_core.database.queue_claim import skip_locked_claim, skip_locked_select
 
 CLAIM = skip_locked_claim("SELECT id FROM jobs ORDER BY due LIMIT :limit FOR UPDATE SKIP LOCKED")
 ONE = skip_locked_claim("SELECT id FROM jobs WHERE id = :id FOR UPDATE SKIP LOCKED", by_key=True)

@@ -13,12 +13,12 @@ from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.plugins.catalog_scope import (
+from agentflow_core.plugins.catalog_scope import (
     owner_is_manageable,
     owner_is_readable,
 )
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.plugins.contracts import ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
 
 KnowledgeBaseScopeRelation = Literal["tenant", "local", "inherited", "out_of_scope"]
 KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"

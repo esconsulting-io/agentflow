@@ -5,15 +5,19 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.database.base import PromptBlockDefinition
-from framework.database.connection import get_database
-from framework.database.prompt_store import PromptStore
-from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_is_preloadable, prompt_block_registry
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, logger
-from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
-from framework.prompts.runtime_blocks import configured_dynamic_block_names
-from framework.security.redaction import exception_log_data
-from framework.utils.prompt_validation import PromptMessage, validate_prompt_block_ids
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.prompts.block_registry import (
+    PromptBlockRegistry,
+    prompt_block_is_preloadable,
+    prompt_block_registry,
+)
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, logger
+from agentflow_core.prompts.metadata_overrides import prompt_block_registrations_with_overrides
+from agentflow_core.prompts.runtime_blocks import configured_dynamic_block_names
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.prompt_validation import PromptMessage, validate_prompt_block_ids
 
 
 class PromptBlockRowsLoadError(RuntimeError):

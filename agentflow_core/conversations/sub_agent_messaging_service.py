@@ -29,10 +29,10 @@ from pydantic import Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework import conversation_part_store
-from framework.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
-from framework.batch.job_cancellation import mark_cancelled
-from framework.batch.job_store import (
+from agentflow_core import conversation_part_store
+from agentflow_core.batch.async_job_payloads import ASYNC_JOB_HEARTBEAT_INTERVAL_SECONDS
+from agentflow_core.batch.job_cancellation import mark_cancelled
+from agentflow_core.batch.job_store import (
     get_status,
     increment_child_message_wake_count_in_session,
     is_running_async_job_status,
@@ -40,7 +40,7 @@ from framework.batch.job_store import (
     public_async_job_status,
     validate_async_job_access,
 )
-from framework.batch.subtree_cancellation import (
+from agentflow_core.batch.subtree_cancellation import (
     enqueue_subtree_cancellation_job_in_session,
     fence_subtree_deliveries_in_session,
     has_unfinished_background_descendants,
@@ -48,43 +48,43 @@ from framework.batch.subtree_cancellation import (
     schedule_subtree_cancellation,
     subtree_cancellation_succeeded,
 )
-from framework.batch.wake_throttle import (
+from agentflow_core.batch.wake_throttle import (
     conversation_wake_budget,
     increment_conversation_wake_count_in_session,
 )
-from framework.cancellation import cancel_call, queue_call_cancellation
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.conversation_part_store import ConversationPartStore
-from framework.conversations.sub_agent_continuation import SubAgentJob
-from framework.database import conversation_part_queries
-from framework.database.base import ConversationPartData
-from framework.database.connection import (
+from agentflow_core.cancellation import cancel_call, queue_call_cancellation
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.conversations.sub_agent_continuation import SubAgentJob
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     resolved_tenant_name,
     tenant_session_scope,
     tenant_write_scope,
 )
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.job_control.job_identity import sub_agent_async_job_id
-from framework.database.migration_models import BatchJob, Conversation, ConversationPart
-from framework.database.outbox_contract import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, WriterIntentTarget
-from framework.database.response_write_fences import capture_current_writer_in_session
-from framework.exceptions import ToolError
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-from framework.execution.runtime_context import ToolRuntimeContext
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution_contract import PENDING_EXECUTION_STATUSES
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
-from framework.security.redaction import redact_text
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.job_control.job_identity import sub_agent_async_job_id
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationPart
+from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, WriterIntentTarget
+from agentflow_core.database.response_write_fences import capture_current_writer_in_session
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution_contract import PENDING_EXECUTION_STATUSES
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from agentflow_core.plugins.knowledge_scope import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

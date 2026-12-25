@@ -7,17 +7,20 @@ from uuid import UUID
 from fastapi import Depends, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
-from app.api_errors import ApiError, api_error_responses
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.source_files import SourceFileState, read_source_file_page
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.source_files import SourceFileState, read_source_file_page
 
 
 class KnowledgeBaseSourceResponse(BaseModel):

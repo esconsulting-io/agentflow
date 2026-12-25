@@ -1,8 +1,8 @@
-# path: framework/services/thing_service.py
+# path: agentflow_core/services/thing_service.py
 from fastapi import HTTPException
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
 
 
 def load(thing_id: str) -> None:

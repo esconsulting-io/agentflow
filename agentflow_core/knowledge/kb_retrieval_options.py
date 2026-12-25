@@ -6,12 +6,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from config.settings import (
+from agentflow_core.config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_TOP_K,
 )
-from framework.knowledge.search_config import MAX_NEIGHBORING_CHUNKS
-from framework.knowledge.search_models import ConversationHistoryMessage
+from agentflow_core.knowledge.search_config import MAX_NEIGHBORING_CHUNKS
+from agentflow_core.knowledge.search_models import ConversationHistoryMessage
 
 KB_RETRIEVAL_LIMIT_MAX = 20
 

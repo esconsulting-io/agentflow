@@ -2,8 +2,8 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.message_attachments import MessageAttachmentContent
+from agentflow_core.artifacts import StateAction, artifact
+from agentflow_core.artifacts.message_attachments import MessageAttachmentContent
 
 # Bound previews so a malformed stream or quoted reply cannot replay an
 # unbounded body into every subsequent prompt.

@@ -16,8 +16,8 @@ from typing import Any, Literal, TypeAlias, cast
 
 import yaml
 
-from framework.core_paths import PACKAGE_ROOT
-from framework.mcp_contract import (
+from agentflow_core.core_paths import PACKAGE_ROOT
+from agentflow_core.mcp_contract import (
     AuthType,
     McpServerRecord,
     validate_https_url,
@@ -27,8 +27,8 @@ from framework.mcp_contract import (
     validate_oauth_scopes_string,
     validate_streamable_http_endpoint,
 )
-from framework.provider_catalog.directory_metadata import validate_directory_metadata
-from framework.utils.validation import is_exact_str
+from agentflow_core.provider_catalog.directory_metadata import validate_directory_metadata
+from agentflow_core.utils.validation import is_exact_str
 
 McpCatalogStatus: TypeAlias = Literal["supported", "beta", "blocked", "unsupported"]
 McpCatalogTransport: TypeAlias = Literal["streamable_http", "sse", "stdio", "local", "proxy", "unknown"]

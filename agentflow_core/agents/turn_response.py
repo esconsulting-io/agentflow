@@ -9,64 +9,64 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
-from framework.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
-from framework.agents._models import (
+from agentflow_core.agent_chat_error_classifier import GENERATED_CONTENT_FAILURE_USER_MESSAGE
+from agentflow_core.agents._models import (
     ChatTurnResult,
     _RunState,
 )
-from framework.agents.tool_dispatch import _record_context_error
-from framework.agents.turn_diagnostics import _complete_trace_phase
-from framework.agents.turn_steps import FinalTranscriptRequest
-from framework.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
-from framework.artifacts.artifact_service import ArtifactService
-from framework.cancellation import OperationCancelled, await_with_cancellation
-from framework.citations.authority import response_source_hint
-from framework.citations.egress import expand_citation_arguments
-from framework.citations.handles import CitationHandleContractError
-from framework.citations.keys import (
+from agentflow_core.agents.tool_dispatch import _record_context_error
+from agentflow_core.agents.turn_diagnostics import _complete_trace_phase
+from agentflow_core.agents.turn_steps import FinalTranscriptRequest
+from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
+from agentflow_core.citations.authority import response_source_hint
+from agentflow_core.citations.egress import expand_citation_arguments
+from agentflow_core.citations.handles import CitationHandleContractError
+from agentflow_core.citations.keys import (
     CITATION_AUTHORITY_METADATA_KEY,
     CITATION_CONTENT_FORMAT_KEY,
     CITATION_SOURCE_HINT_KEY,
 )
-from framework.context.message_roles import (
+from agentflow_core.context.message_roles import (
     MessageRole,
     active_turn_system_message,
 )
-from framework.context.tool_context import get_tenant_id
-from framework.conversations import history_rebuilder
-from framework.conversations.history_rebuilder import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.conversations.history_rebuilder import (
     REASONING_ARTIFACT_KEY,
     reasoning_artifact_for_message,
 )
-from framework.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
-from framework.execution.recording import ExecutionService
-from framework.execution.root_turn_authority import detached_root_turn
-from framework.execution.trace_phases import TracePhase
-from framework.execution_contract import (
+from agentflow_core.database.base import WORKFLOW_CHAT_ORIGIN_TYPE
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.root_turn_authority import detached_root_turn
+from agentflow_core.execution.trace_phases import TracePhase
+from agentflow_core.execution_contract import (
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
     TERMINAL_OUTCOME_BLOCKED,
 )
-from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.guardrails.execution import (
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailRuntime,
     GuardrailStage,
     evaluate_guardrails,
     record_guardrail_run_evaluation,
 )
-from framework.guardrails.response_remediation import (
+from agentflow_core.guardrails.response_remediation import (
     PublishedAnswer,
     PublishedResponse,
     remediate_published_response,
 )
-from framework.guardrails.review import guardrail_replacement_metadata
-from framework.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
-from framework.model_requests.message_metadata import REASONING_PROVENANCE_KEY
-from framework.model_requests.response_formats import (
+from agentflow_core.guardrails.review import guardrail_replacement_metadata
+from agentflow_core.live_content import TOOL_PROGRESS_CONTENT_TYPE, get_live_stream_content_type
+from agentflow_core.model_requests.message_metadata import REASONING_PROVENANCE_KEY
+from agentflow_core.model_requests.response_formats import (
     ResponseFormatValidationError,
     validate_response,
 )
-from framework.models.executable import (
+from agentflow_core.models.executable import (
     Event,
     EventMetadata,
     EventType,
@@ -74,20 +74,20 @@ from framework.models.executable import (
     ensure_owned_seq_capacity,
     is_reasoning_content_type,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.outbox.outbox_latency import record_outbox_enqueue_duration_metric
-from framework.outbox_service import enqueue_outbox
-from framework.security.redaction import redact_text
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import iso_or_none, utc_now_aware
-from framework.workflow_output import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.outbox.outbox_latency import record_outbox_enqueue_duration_metric
+from agentflow_core.outbox_service import enqueue_outbox
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.datetime_utils import iso_or_none, utc_now_aware
+from agentflow_core.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
 )
 
 if TYPE_CHECKING:
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
 logger = get_logger()
 

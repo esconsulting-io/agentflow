@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from framework.context.document_rendering import AttachedDocument
+from agentflow_core.context.document_rendering import AttachedDocument
 
 
 def attached_document(payload: Mapping[str, Any]) -> AttachedDocument:

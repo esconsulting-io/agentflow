@@ -30,17 +30,17 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.exc import IntegrityError
 
-from framework import conversation_part_store
-from framework.agents.response_write_fences import standalone_conversation_writer
-from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
-from framework.database.connection import tenant_context
-from framework.execution.recording import ExecutionService
-from framework.observability.usage_context import get_agent_id
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import standalone_conversation_writer
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.integration.tools.background_children import (
     SETTLE_TIMEOUT_SECONDS,
     TASK_ID_RE,

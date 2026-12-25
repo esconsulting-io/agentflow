@@ -4,14 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.bootstrap.tenant_bootstrap import (
+from agentflow_core.bootstrap.tenant_bootstrap import (
     _prompt_snapshot_seeds,
     _retire_removed_system_skills,
 )
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.base import PromptBlockDefinition
-from framework.prompts.catalog import build_agent_prompt_block_catalog
-from framework.prompts.errors import PromptBlockContractError
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog
+from agentflow_core.prompts.errors import PromptBlockContractError
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 

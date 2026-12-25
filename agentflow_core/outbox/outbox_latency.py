@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from framework.models.executable import ExecutionContext
+from agentflow_core.models.executable import ExecutionContext
 
 OUTBOX_ENQUEUE_TIMINGS_METRIC = "outbox_enqueue_timings_ms"
 

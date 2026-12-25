@@ -7,12 +7,12 @@ from urllib.robotparser import RobotFileParser
 import aiohttp
 from aiohttp import TCPConnector
 
-from framework.document_parsing.native_parser import run_native_parser_bytes
-from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
-from framework.knowledge.chunking import ChunkingConfig
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data, redact_text
-from framework.security.url_safety import (
+from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
+from agentflow_core.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
+from agentflow_core.knowledge.chunking import ChunkingConfig
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data, redact_text
+from agentflow_core.security.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
     UrlHostResolutionError,
@@ -20,7 +20,7 @@ from framework.security.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
-from framework.utils.http_client import create_http_session
+from agentflow_core.utils.http_client import create_http_session
 
 # The bare stdlib module logger never reaches output under the app's logging
 # config (only uvicorn.* loggers get handlers; everything else inherits the

@@ -8,17 +8,17 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-from agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
-from app import agent_chat_execution
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import agent_context, agents as agents_endpoint, skills as skills_endpoint
-from app.endpoints.shared import BaseAgentRequest
-from app.eval_improvement import API_PREFIX
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.context.tool_context import get_conversation_id
-from framework.database.lease_accounting import request_lease_accounting
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import agent_context, agents as agents_endpoint, skills as skills_endpoint
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.app.eval_improvement import API_PREFIX
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
+from agentflow_core.context.tool_context import get_conversation_id
+from agentflow_core.database.lease_accounting import request_lease_accounting
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.integration.test_eval_improver_chat import evaluated_agent, improvement, improver  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 

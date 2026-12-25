@@ -8,8 +8,8 @@ import hashlib
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr
 from pydantic.alias_generators import to_camel
 
-from framework.artifacts.custom_renderer import custom_artifact_forms
-from framework.database.base import ArtifactContentConflict
+from agentflow_core.artifacts.custom_renderer import custom_artifact_forms
+from agentflow_core.database.base import ArtifactContentConflict
 
 FORM_SUBMITTED_ACTION = "form_submitted"
 

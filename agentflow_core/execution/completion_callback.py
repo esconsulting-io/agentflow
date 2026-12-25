@@ -6,11 +6,11 @@ from urllib.parse import urlparse
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from config.settings import settings
-from framework import outbox_service
-from framework.execution.run_callback_delivery import RUN_CALLBACK_HANDLER
-from framework.job_control.job_metadata import parse_metadata_dict
-from framework.utils.json_types import JsonObject
+from agentflow_core import outbox_service
+from agentflow_core.config.settings import settings
+from agentflow_core.execution.run_callback_delivery import RUN_CALLBACK_HANDLER
+from agentflow_core.job_control.job_metadata import parse_metadata_dict
+from agentflow_core.utils.json_types import JsonObject
 
 
 def validate_callback_url(url: str) -> None:

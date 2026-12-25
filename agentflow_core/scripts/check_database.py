@@ -34,11 +34,11 @@ async def main():
     # Test database connection
     print("Testing database connection...")
     try:
-        from framework.catalog.agent_definition_store import AgentDefinitionStore
-        from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-        from framework.context.tool_context import get_auth_principal
-        from framework.database.connection import get_database, health_check_database
-        from framework.database.conversation_store import ConversationStore
+        from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+        from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+        from agentflow_core.context.tool_context import get_auth_principal
+        from agentflow_core.database.connection import get_database, health_check_database
+        from agentflow_core.database.conversation_store import ConversationStore
 
         db_healthy = await health_check_database()
         if db_healthy:
@@ -62,8 +62,8 @@ async def main():
 
         # Test basic operations
         print("  - Testing conversation operations...")
-        from framework.database.base import ConversationData
-        from framework.utils.datetime_utils import utc_now_naive
+        from agentflow_core.database.base import ConversationData
+        from agentflow_core.utils.datetime_utils import utc_now_naive
 
         test_conv = ConversationData(
             id="test-validation-conv",
@@ -93,7 +93,7 @@ async def main():
         # Test agent operations
         print("  - Testing agent operations...")
         try:
-            from framework.models.agent_models import AgentConfig
+            from agentflow_core.models.agent_models import AgentConfig
 
             test_agent = AgentConfig(
                 id="test-validation-agent",
@@ -157,7 +157,7 @@ async def main():
     # Test conversation service
     print("Testing conversation service...")
     try:
-        from framework.conversation_management.conversation_service import ConversationService
+        from agentflow_core.conversation_management.conversation_service import ConversationService
 
         # Test creating conversation
         test_conv = await ConversationService.create_conversation(

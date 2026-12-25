@@ -16,23 +16,23 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BeforeValidator
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     WikiPageData,
     WikiPageSummaryData,
     WikiPageWriteStatus,
     WikiTreeEntryData,
 )
-from framework.database.connection import get_database
-from framework.database.wiki_store import WikiStore
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
-from framework.observability.enhanced_logger import get_logger
-from framework.prompts.block_registry import invalidate_user_prompt_block_cache
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.text_edits import replace_exact_text
-from framework.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
-from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
-from framework.wiki_summaries import validate_wiki_list_limit
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.wiki_store import WikiStore
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.prompts.block_registry import invalidate_user_prompt_block_cache
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.text_edits import replace_exact_text
+from agentflow_core.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
+from agentflow_core.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
+from agentflow_core.wiki_summaries import validate_wiki_list_limit
 
 MAX_WIKI_PAGE_CHARS = 64_000
 MAX_WIKI_SEARCH_QUERY_CHARS = 500

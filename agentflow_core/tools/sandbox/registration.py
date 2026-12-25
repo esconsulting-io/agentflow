@@ -9,8 +9,8 @@ from typing import Any, Literal
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from framework.security.redaction import redact_text
-from framework.tools.jsdoc_tool_parser import (
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
     infer_single_export_from_source,
 )

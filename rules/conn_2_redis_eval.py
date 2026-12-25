@@ -24,5 +24,5 @@ RULE = Rule(
         "Register Lua once with `redis.register_script(SCRIPT)` at module level and call the returned script object; "
         "it uses EVALSHA and reloads on NOSCRIPT."
     ),
-    example="framework/utils/rate_limit.py:16",
+    example="agentflow_core/utils/rate_limit.py:16",
 )

@@ -15,8 +15,12 @@ import uuid
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 
-from framework.database.base import ATTENTION_REMINDERS_METADATA_KEY, GOAL_MARKER_SOURCE_TYPE, ConversationMarkerKind
-from framework.database.goal_vocabulary import (
+from agentflow_core.database.base import (
+    ATTENTION_REMINDERS_METADATA_KEY,
+    GOAL_MARKER_SOURCE_TYPE,
+    ConversationMarkerKind,
+)
+from agentflow_core.database.goal_vocabulary import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_OPEN_STATUS_VALUES,
     GoalActorType,
@@ -24,14 +28,14 @@ from framework.database.goal_vocabulary import (
     GoalEventType,
     GoalRunStatus,
 )
-from framework.database.migration_models import ConversationPart
-from framework.goals.conversation_markers import (
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.goals.conversation_markers import (
     goal_attention_marker_id,
     goal_attention_marker_kind,
     goal_attention_marker_value,
 )
-from framework.goals.errors import GoalNotFoundError, GoalServiceError
-from framework.goals.metadata import (
+from agentflow_core.goals.errors import GoalNotFoundError, GoalServiceError
+from agentflow_core.goals.metadata import (
     GOAL_JOURNAL_METADATA_KEY,
     GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY,
     GOAL_METADATA_ACTIVE_ID_KEY,
@@ -42,7 +46,7 @@ from framework.goals.metadata import (
     GOAL_METADATA_LAST_STATUS_KEY,
     GOAL_METADATA_LAST_VERSION_KEY,
 )
-from framework.goals.models import (
+from agentflow_core.goals.models import (
     GOAL_OPEN_STATUSES,
     GoalContinuationData,
     GoalCriterionData,
@@ -54,8 +58,8 @@ from framework.goals.models import (
     GoalSnapshot,
     merge_json_objects,
 )
-from framework.goals.transition_events import GoalTransitionState
-from framework.utils.datetime_utils import as_utc_aware
+from agentflow_core.goals.transition_events import GoalTransitionState
+from agentflow_core.utils.datetime_utils import as_utc_aware
 
 GOAL_STATE_DIGEST_METADATA_KEY = "goal_state_digest"
 _OPEN_STATUS_SQL = "(" + ", ".join(f"'{status}'" for status in GOAL_OPEN_STATUS_VALUES) + ")"

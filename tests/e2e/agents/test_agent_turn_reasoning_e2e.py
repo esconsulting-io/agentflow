@@ -34,7 +34,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from framework.llm._prompt_cache import _prompt_cache_key_part
+from agentflow_core.llm._prompt_cache import _prompt_cache_key_part
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 

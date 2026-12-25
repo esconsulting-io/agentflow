@@ -9,18 +9,18 @@ from typing import TYPE_CHECKING
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from framework.database.connection import validate_tenant_name
-from framework.database.migration_models import TenantMappingModel
-from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
-from framework.plugins.scope_lifecycle import validate_scope_writes_in_session
-from framework.scoping._scoped_storage_common import (
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.database.migration_models import TenantMappingModel
+from agentflow_core.plugins.contracts import ScopeRef, ScopeWriteRequest
+from agentflow_core.plugins.scope_lifecycle import validate_scope_writes_in_session
+from agentflow_core.scoping._scoped_storage_common import (
     DatabaseProvider,
     default_database_provider,
     validate_key,
     validate_optional_string,
     validate_required_string,
 )
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

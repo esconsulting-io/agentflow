@@ -15,10 +15,10 @@ import os
 import statistics
 import time
 
-from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
-from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
-from framework.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
-from framework.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
+from agentflow_core.tools.sandbox.sugarbun_executor import execute_sugarbun_export
+from agentflow_core.tools.sandbox.sugarbun_pool import shutdown_sugarbun_worker_pool
+from agentflow_core.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
 
 _TENANT_ID = "tenant-manual-customer-toolkit-perf"
 

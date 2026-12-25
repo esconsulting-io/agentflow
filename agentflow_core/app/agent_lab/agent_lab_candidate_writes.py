@@ -8,27 +8,27 @@ from pydantic import JsonValue
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_lab.conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
-from framework.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database import row_mapping
-from framework.database.base import (
+from agentflow_core.agent_lab.conversations import agent_lab_candidate_experiment_id, agent_lab_lane_job_id
+from agentflow_core.context.turn_input import TURN_INPUT_ENRICHMENT_KEY, extract_turn_input_content
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database import row_mapping
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     ConversationData,
     ConversationPartData,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
-from framework.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
-from framework.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS, SeedHistoryTurn
-from framework.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.migration_models import BatchJob, Conversation, ConversationPart, ConversationRun
+from agentflow_core.database.outbox_contract import HANDLER_CLEANUP_DELETED_CONVERSATIONS
+from agentflow_core.evals.lab_seed_history import SEED_HISTORY_METADATA_KEY, SEED_HISTORY_TURNS, SeedHistoryTurn
+from agentflow_core.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 
 async def _write_seed_history_event(session: AsyncSession, conversation_id: str, turns: JsonValue) -> None:

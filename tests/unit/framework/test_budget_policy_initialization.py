@@ -4,13 +4,13 @@ from dataclasses import replace
 
 import pytest
 
-from framework.budget.contributed_context import snapshot_budget_policy_defaults
-from framework.budget.contributions import (
+from agentflow_core.budget.contributed_context import snapshot_budget_policy_defaults
+from agentflow_core.budget.contributions import (
     register_budget_policy_template_default,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
-from framework.budget.policy import BudgetPolicyDocument
+from agentflow_core.budget.policy import BudgetPolicyDocument
 
 
 def test_policy_snapshot_includes_builtin_and_is_detached():

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.slack.interactive import (
+from agentflow_core.slack.interactive import (
     SlackRegenerateRequest,
     decode_regenerate_value,
     encode_regenerate_value,

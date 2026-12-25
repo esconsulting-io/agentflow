@@ -7,8 +7,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.database.connection import get_async_session
-from framework.tools import customer_toolkit_service as service
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.tools import customer_toolkit_service as service
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

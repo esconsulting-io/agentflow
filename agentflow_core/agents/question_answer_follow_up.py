@@ -14,11 +14,11 @@ import hashlib
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agents.goal_background_run_guard import (
+from agentflow_core.agents.goal_background_run_guard import (
     GoalBackgroundRunInFlightError,
     ensure_goal_background_run_slot,
 )
-from framework.agents.nonblocking_questions import (
+from agentflow_core.agents.nonblocking_questions import (
     QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
     get_nonblocking_question,
     nonblocking_question_answer_reached_a_turn,
@@ -26,20 +26,20 @@ from framework.agents.nonblocking_questions import (
     question_answer_follow_up_seed_part_id,
     render_question_answer_body,
 )
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.batch.job_store import create_job
-from framework.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
-from framework.security.redaction import error_payload_from_exception
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.security.redaction import error_payload_from_exception
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
 
 logger = get_logger()
 

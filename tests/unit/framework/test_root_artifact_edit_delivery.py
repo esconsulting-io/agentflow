@@ -17,16 +17,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.context.message_roles import INJECTED_CONTINUATION_KEY
-from framework.database import conversation_part_queries
-from framework.database.conversation_part_read_store import ConversationPartReadStore
-from framework.execution.runtime_context import RuntimeContext
-from framework.model_requests.message_seq import SEQ_KEY, message_seq
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import EventType, ExecutionContext
+from agentflow_core.agents._models import ChatTurnResult, RuntimeContextInvariants, TurnOutcome, TurnState, _RunState
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.context.message_roles import INJECTED_CONTINUATION_KEY
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.model_requests.message_seq import SEQ_KEY, message_seq
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import EventType, ExecutionContext
 from tests.fixtures.turn_steps import ScriptedTurnSteps, answering
 from tests.utils.postgresql_helpers import make_postgresql_db
 
@@ -141,7 +141,7 @@ async def test_mid_turn_artifact_edit_reaches_root_agent_exactly_once(monkeypatc
         return [edit_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 
@@ -176,7 +176,7 @@ async def test_artifact_edit_not_redelivered_on_subsequent_iterations(monkeypatc
         return [] if edit_part.id in excluded else [edit_part]
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 
@@ -199,7 +199,7 @@ async def test_root_delivery_skipped_without_root_user_message_seq(monkeypatch):
         raise AssertionError("no root user-message seq: the artifact-action query must be skipped")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 
@@ -220,7 +220,7 @@ async def test_turn_and_completion_continuation_queries_are_traced(monkeypatch):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 
@@ -249,11 +249,11 @@ async def test_sub_agent_scope_never_polls_root_artifact_actions(monkeypatch):
         return []
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_pending_conversation_inputs",
+        "agentflow_core.agents.agent.ConversationService.get_pending_conversation_inputs",
         _get_pending_conversation_inputs,
     )
 
@@ -277,7 +277,7 @@ async def test_unavailable_artifact_inbox_prevents_completion(monkeypatch, failu
         raise RuntimeError("database unavailable")
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 
@@ -337,7 +337,7 @@ async def test_completion_seam_delivers_artifact_action_that_landed_during_final
     run_state = _run_state(max_turns=1)
 
     monkeypatch.setattr(
-        "framework.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
+        "agentflow_core.agents.agent.ConversationService.get_root_deliverable_system_event_parts_after_seq",
         _get_root_deliverable_parts,
     )
 

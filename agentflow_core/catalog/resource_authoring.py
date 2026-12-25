@@ -6,15 +6,15 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_current_tenant
-from framework.exceptions import ToolError
-from framework.identity.authorization import (
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_author_agent_resources,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.utils.startup_slot import StartupSlot
 
 ResourceType = Literal["skill", "tool", "agent", "guardrail", "artifact_type", "prompt_block", "knowledge_base"]
 ResourceOperation = Literal["read", "create", "update", "delete"]

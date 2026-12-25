@@ -34,24 +34,28 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.content_layout import validate_agent_names
-from framework.core_paths import BUNDLED_ROOT
-from framework.database.bounded_transaction import lock_wait
-from framework.database.dml_result import affected_rows
-from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
-from framework.knowledge.kb_config import KnowledgeBaseSettings
-from framework.knowledge.kb_persistence import kb_cache_fingerprint
-from framework.knowledge.kb_templates import load_system_kb_template_kwargs
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
-from framework.knowledge_errors import KnowledgeBaseError
-from framework.llm.litellm_errors import litellm_exception_types
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL
+from agentflow_core.content_layout import validate_agent_names
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.database.bounded_transaction import lock_wait
+from agentflow_core.database.dml_result import affected_rows
+from agentflow_core.knowledge.constants import DEFAULT_CHUNK_SIZE
+from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings
+from agentflow_core.knowledge.kb_persistence import kb_cache_fingerprint
+from agentflow_core.knowledge.kb_templates import load_system_kb_template_kwargs
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processing_status import (
+    get_processing_status,
+    with_processing_status,
+    write_processing_status,
+)
+from agentflow_core.knowledge_errors import KnowledgeBaseError
+from agentflow_core.llm.litellm_errors import litellm_exception_types
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 logger = get_logger()
 

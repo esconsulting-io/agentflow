@@ -6,22 +6,22 @@ from unittest.mock import ANY, AsyncMock, call, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from framework import conversation_part_store
-from framework.agent_lab.conversations import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_lab.conversations import (
     AGENT_LAB_METADATA_KEY,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     ConversationContextRefData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
-from framework.database.conversation_store import build_access_grant_rows, build_context_ref_rows
-from framework.guardrails import evaluation_store
-from framework.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.database.conversation_store import build_access_grant_rows, build_context_ref_rows
+from agentflow_core.guardrails import evaluation_store
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
 
 
 async def test_get_conversation_part_forwards_conversation_scope() -> None:
@@ -30,9 +30,12 @@ async def test_get_conversation_part_forwards_conversation_scope() -> None:
 
     with (
         patch(
-            "framework.conversation_management.conversation_service.ConversationPartReadStore", return_value=database
+            "agentflow_core.conversation_management.conversation_service.ConversationPartReadStore",
+            return_value=database,
         ),
-        patch("framework.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)
+        ),
     ):
         result = await ConversationService.get_conversation_part(
             "part-1",
@@ -52,9 +55,12 @@ async def test_get_latest_root_user_part_before_seq_forwards_scope() -> None:
 
     with (
         patch(
-            "framework.conversation_management.conversation_service.ConversationPartReadStore", return_value=database
+            "agentflow_core.conversation_management.conversation_service.ConversationPartReadStore",
+            return_value=database,
         ),
-        patch("framework.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)
+        ),
     ):
         result = await ConversationService.get_latest_root_user_part_before_seq("conversation-1", 42)
 
@@ -67,9 +73,11 @@ async def test_list_markers_for_conversations_uses_one_tenant_database_call() ->
     database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
 
     with (
-        patch("framework.conversation_management.conversation_service.ConversationMarkerStore", return_value=database),
         patch(
-            "framework.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)
+            "agentflow_core.conversation_management.conversation_service.ConversationMarkerStore", return_value=database
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.get_database", AsyncMock(return_value=database)
         ) as get_db,
     ):
         result = await ConversationService.list_markers_for_conversations(
@@ -256,9 +264,11 @@ async def test_read_filter_services_default_viewer_to_user_id_for_access_level()
     }
 
     with (
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.conversation_management.conversation_service.ConversationReadStore",
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.ConversationReadStore",
             side_effect=lambda owner: owner,
         ),
     ):
@@ -281,9 +291,11 @@ async def test_update_conversation_can_change_agent() -> None:
     db.update_conversation.return_value = updated
 
     with (
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.conversation_management.conversation_service.ConversationReadStore",
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.ConversationReadStore",
             side_effect=lambda owner: owner,
         ),
     ):
@@ -299,9 +311,11 @@ async def test_read_filter_services_reject_distinct_attention_and_viewer_users()
     db.count_conversations.return_value = 0
 
     with (
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.conversation_management.conversation_service.ConversationReadStore",
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.ConversationReadStore",
             side_effect=lambda owner: owner,
         ),
     ):
@@ -330,11 +344,13 @@ async def test_count_conversation_inbox_rejects_distinct_attention_and_viewer_us
 
 @pytest.fixture(autouse=True)
 def conversation_store(monkeypatch):
-    monkeypatch.setattr("framework.conversation_part_store.ConversationPartStore", lambda owner: owner)
+    monkeypatch.setattr("agentflow_core.conversation_part_store.ConversationPartStore", lambda owner: owner)
     monkeypatch.setattr(
-        "framework.conversation_management.conversation_service.ConversationPartStore", lambda owner: owner
+        "agentflow_core.conversation_management.conversation_service.ConversationPartStore", lambda owner: owner
     )
-    monkeypatch.setattr("framework.conversation_management.conversation_service.ConversationStore", lambda owner: owner)
+    monkeypatch.setattr(
+        "agentflow_core.conversation_management.conversation_service.ConversationStore", lambda owner: owner
+    )
 
 
 @pytest.mark.parametrize(("user_id", "expected_allow_tenant_scope"), [(None, True), ("auth0|alice", False)])
@@ -353,9 +369,11 @@ async def test_count_conversation_inbox_passes_explicit_tenant_scope_flag(
     }
 
     with (
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.conversation_management.conversation_service.ConversationReadStore",
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.ConversationReadStore",
             side_effect=lambda owner: owner,
         ),
     ):
@@ -372,7 +390,9 @@ async def test_count_conversation_inbox_passes_explicit_tenant_scope_flag(
 async def test_sync_context_refs_replaces_with_deduped_refs():
     db = AsyncMock()
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         await ConversationService.sync_context_refs(
             conversation_id="conv_1",
             context_refs=[
@@ -408,7 +428,9 @@ async def test_sync_context_refs_replaces_with_deduped_refs():
 async def test_sync_context_refs_keeps_empty_deduped_metadata_as_object():
     db = AsyncMock()
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         await ConversationService.sync_context_refs(
             conversation_id="conv_1",
             context_refs=[
@@ -436,7 +458,7 @@ async def test_reserve_conversation_part_seq_block_only_defaults_when_size_omitt
     db = AsyncMock()
     db.reserve_conversation_part_seq_block.return_value = 7
 
-    with patch("framework.conversation_part_store.get_database", new=AsyncMock(return_value=db)):
+    with patch("agentflow_core.conversation_part_store.get_database", new=AsyncMock(return_value=db)):
         await conversation_part_store.reserve_conversation_part_seq_block("conv_1")
         await conversation_part_store.reserve_conversation_part_seq_block("conv_1", block_size=0)
 
@@ -455,8 +477,8 @@ async def test_guardrail_evaluation_transition_uses_database_compare_and_set(exp
     updates = {"status": "blocked_not_applied", "error_type": "GuardrailSettlementInterrupted"}
 
     with (
-        patch("framework.guardrails.evaluation_store.conversation_run_store", return_value=db),
-        patch("framework.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.guardrails.evaluation_store.conversation_run_store", return_value=db),
+        patch("agentflow_core.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
     ):
         result = await evaluation_store.update_guardrail_evaluation_if_status(
             "run_123",
@@ -481,8 +503,8 @@ async def test_record_run_guardrail_evaluation_delegates_atomic_write():
     payload = {"status": "allowed"}
 
     with (
-        patch("framework.guardrails.evaluation_store.conversation_run_store", return_value=db),
-        patch("framework.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.guardrails.evaluation_store.conversation_run_store", return_value=db),
+        patch("agentflow_core.guardrails.evaluation_store.get_database", new=AsyncMock(return_value=db)),
     ):
         await evaluation_store.record_run_guardrail_evaluation(
             "run_123",
@@ -502,8 +524,10 @@ async def test_create_marker_uses_empty_value_object_when_omitted():
     db.create_conversation_marker.side_effect = lambda marker: marker
 
     with (
-        patch("framework.conversation_management.conversation_service.ConversationMarkerStore", return_value=db),
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.conversation_management.conversation_service.ConversationMarkerStore", return_value=db),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
     ):
         marker = await ConversationService.create_marker(
             conversation_id="conv_1",
@@ -534,7 +558,7 @@ async def test_add_system_event_part_bumps_conversation_activity_when_updating_e
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
 
-    with patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
+    with patch("agentflow_core.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
         result = await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="updated context",
@@ -559,7 +583,7 @@ async def test_add_system_event_part_rejects_empty_part_id():
     db = AsyncMock()
 
     with (
-        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         pytest.raises(ValueError, match="part_id is required for system event parts"),
     ):
         await SystemEventStore.add_system_event_part(
@@ -576,7 +600,9 @@ async def test_add_user_message_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.create_conversation_part.side_effect = lambda part: part
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         part = await ConversationService.add_user_message_part(
             conversation_id="conv_1",
             content="hello",
@@ -590,7 +616,9 @@ async def test_add_user_message_part_with_attachments_uses_atomic_create():
     db = AsyncMock()
     db.create_conversation_part_with_attachments.side_effect = lambda part, _attachment_ids: part
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         part = await ConversationService.add_user_message_part(
             conversation_id="conv_1",
             content="hello",
@@ -609,7 +637,7 @@ async def test_add_system_event_part_uses_empty_metadata_object_when_omitted():
     db = AsyncMock()
     db.update_conversation_part.return_value = SimpleNamespace(id="ctx_1")
 
-    with patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
+    with patch("agentflow_core.conversations.system_events.get_database", new=AsyncMock(return_value=db)):
         await SystemEventStore.add_system_event_part(
             conversation_id="conv_1",
             content="updated context",
@@ -625,7 +653,7 @@ async def test_add_system_event_part_creates_system_event_part_type():
     db.create_conversation_part.side_effect = lambda part: part
 
     with (
-        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         patch.object(conversation_part_store, "reserve_conversation_part_seq_block", new=AsyncMock(return_value=42)),
     ):
         result = await SystemEventStore.add_system_event_part(
@@ -658,7 +686,7 @@ async def test_add_system_event_part_repairs_stale_sequence_counter_on_seq_colli
     db.create_conversation_part.side_effect = _create_conversation_part
 
     with (
-        patch("framework.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.conversations.system_events.get_database", new=AsyncMock(return_value=db)),
         patch.object(
             conversation_part_store,
             "reserve_conversation_part_seq_block",
@@ -685,7 +713,9 @@ async def test_create_conversation_generates_opaque_server_id():
     db = AsyncMock()
     db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         first = await ConversationService.create_conversation(owner_user_id="auth0|alice", title="t1")
         second = await ConversationService.create_conversation(owner_user_id="auth0|alice", title="t2")
 
@@ -700,9 +730,11 @@ async def test_create_conversation_persists_authenticated_runtime_partition():
     db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
     with (
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
         patch(
-            "framework.conversation_management.conversation_service.current_runtime_scope_partition",
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.current_runtime_scope_partition",
             return_value="fake:product:demo-product/fake:hq:demo-hq/fake:account:demo-account",
         ),
     ):
@@ -723,7 +755,9 @@ async def test_get_or_create_conversation_by_origin_returns_existing_match():
     db = AsyncMock()
     db.find_conversation_by_origin.return_value = existing
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id="auth0|alice",
             origin_type="system_chat",
@@ -747,7 +781,9 @@ async def test_get_or_create_conversation_by_origin_creates_when_no_match():
     db.find_conversation_by_origin.return_value = None
     db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id="auth0|alice",
             origin_type="system_chat",
@@ -770,7 +806,9 @@ async def test_get_or_create_conversation_by_origin_recovers_from_integrity_race
     db.find_conversation_by_origin.side_effect = lambda **_: next(find_results)
     db.create_conversation.side_effect = IntegrityError("INSERT", {}, Exception("dup"))
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id="auth0|alice",
             origin_type="system_chat",
@@ -787,7 +825,9 @@ async def test_get_or_create_conversation_by_origin_always_creates_when_origin_i
     db = AsyncMock()
     db.create_conversation.side_effect = lambda conversation, **_kwargs: conversation
 
-    with patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)):
+    with patch(
+        "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+    ):
         result, was_created = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id="auth0|alice",
             origin_type="user_chat",
@@ -813,8 +853,10 @@ async def test_sync_managed_access_grants_reconciles_policy_without_touching_dir
     db = AsyncMock()
 
     with (
-        patch("framework.conversation_management.conversation_service.ConversationGrantStore", return_value=db),
-        patch("framework.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)),
+        patch("agentflow_core.conversation_management.conversation_service.ConversationGrantStore", return_value=db),
+        patch(
+            "agentflow_core.conversation_management.conversation_service.get_database", new=AsyncMock(return_value=db)
+        ),
     ):
         await ConversationService.sync_managed_access_grants(
             conversation_id="conv_1",

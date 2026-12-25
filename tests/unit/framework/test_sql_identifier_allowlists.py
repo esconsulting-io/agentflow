@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.agent_assignment_store import _ASSIGNMENT_RESOURCE_COLUMNS, _assignment_identifiers
-from framework.knowledge.file_access import managed_file_read_predicate
-from framework.knowledge.kb_config import KB_VECTOR_FIELDS
-from framework.knowledge.vectordb.pgvector_db import _VECTOR_COLUMNS
-from framework.memory.store import _recall_scope_filter
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.agent_assignment_store import _ASSIGNMENT_RESOURCE_COLUMNS, _assignment_identifiers
+from agentflow_core.knowledge.file_access import managed_file_read_predicate
+from agentflow_core.knowledge.kb_config import KB_VECTOR_FIELDS
+from agentflow_core.knowledge.vectordb.pgvector_db import _VECTOR_COLUMNS
+from agentflow_core.memory.store import _recall_scope_filter
 
 
 @pytest.mark.parametrize(("table", "column"), sorted(_ASSIGNMENT_RESOURCE_COLUMNS.items()))

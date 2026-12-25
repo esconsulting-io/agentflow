@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
+from agentflow_core.prompts.agent_targets import prompt_block_targets_runtime_agent
 
 if TYPE_CHECKING:
-    from framework.database.base import PromptBlockDefinition
+    from agentflow_core.database.base import PromptBlockDefinition
 
 # Sort position for blocks without an explicit ``order``: after every explicit
 # order (framework blocks use 10–99, artifacts 500), ties broken by name.

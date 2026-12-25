@@ -11,9 +11,9 @@ from bs4 import BeautifulSoup
 from weasyprint import HTML
 from weasyprint.urls import FatalURLFetchingError, URLFetcher, URLFetcherResponse
 
-from framework.document_parsing.native_parser import MAX_HTML_PDF_INPUT_BYTES
-from framework.llm.http_client import create_public_resource_session
-from framework.security.url_safety import fetch_text_with_safe_redirects
+from agentflow_core.document_parsing.native_parser import MAX_HTML_PDF_INPUT_BYTES
+from agentflow_core.llm.http_client import create_public_resource_session
+from agentflow_core.security.url_safety import fetch_text_with_safe_redirects
 
 MAX_PDF_RESOURCES = 32
 MAX_PDF_RESOURCE_BYTES = 4 * 1024 * 1024

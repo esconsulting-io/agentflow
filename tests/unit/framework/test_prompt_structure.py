@@ -10,14 +10,14 @@ import re
 
 import pytest
 
-from agents import register_agent_implementations
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.execution_contract import ExecutionType
-from framework.prompts import build_prompt
-from framework.prompts.block_registry import prompt_block_registry, static_block
-from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.bundled.agents import register_agent_implementations
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.prompts import build_prompt
+from agentflow_core.prompts.block_registry import prompt_block_registry, static_block
+from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from tests.utils.tool_defaults import code_tools_for_agent
 
 _DEFAULT_PROMPT_NAME = "default"
@@ -94,8 +94,8 @@ def test_global_protocol_blocks_render_once_in_order_for_every_prompt() -> None:
 
 
 def test_default_disabled_block_is_absent_from_default_prompts_at_both_positions(default_disabled_block: str) -> None:
-    from framework.agents._prompt_mixin import _direct_only_static_block_ids
-    from framework.prompts.agent_blocks import get_agent_blocks
+    from agentflow_core.agents._prompt_mixin import _direct_only_static_block_ids
+    from agentflow_core.prompts.agent_blocks import get_agent_blocks
 
     for agent_name in (MAIN_AGENT_NAME, _sub_agent_names()[0]):
         role = _role(agent_name)
@@ -128,7 +128,7 @@ def test_default_disabled_block_renders_when_prompt_config_explicitly_includes_i
 ) -> None:
     from types import SimpleNamespace
 
-    from framework.agents._prompt_mixin import PromptMixin
+    from agentflow_core.agents._prompt_mixin import PromptMixin
 
     class _Host(PromptMixin):
         def __init__(self) -> None:
@@ -232,8 +232,8 @@ def test_universal_static_protocol_blocks_are_global() -> None:
 
 
 def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() -> None:
-    from framework.decorators import sub_agent
-    from tools.internal import background_sub_agents, message_parent  # noqa: F401
+    from agentflow_core.bundled.tools.internal import background_sub_agents, message_parent  # noqa: F401
+    from agentflow_core.decorators import sub_agent
 
     @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME], icon="cpu_chip")
     class RoleTargetProbeAgent(SubAgent):

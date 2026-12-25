@@ -6,8 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from framework.plugins.contracts import AuthPrincipal, ScopeRef
-from framework.utils.validation import is_exact_str
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeRef
+from agentflow_core.utils.validation import is_exact_str
 
 
 def _exact(value: str) -> str:

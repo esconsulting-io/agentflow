@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from framework.utils.client_registry import ClientRegistry
+from agentflow_core.utils.client_registry import ClientRegistry
 
 
 @dataclass

@@ -25,50 +25,53 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app import agent_chat_execution, agent_lab_promotion
-from app.endpoints import shared as shared_endpoints
-from app.endpoints.shared import BaseAgentRequest
-from framework import conversation_part_store
-from framework.agent_catalog import shared_registry
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.agent_lab_source_changes import rollback_source_change
-from framework.agents.conversation_system_prompts import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.agent_lab_source_changes import rollback_source_change
+from agentflow_core.agents.conversation_system_prompts import (
     SystemPromptScope,
     get_system_prompt_uses,
     record_system_prompt_use,
     store_conversation_system_prompt,
 )
-from framework.agents.goal_follow_up_context import load_goal_follow_up_context
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.evaluation_config_integrity import capture_configuration, require_person_editable_configuration
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationGrantData
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.prompt_store import PromptStore
-from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
-from framework.evals.context import EvalChatContext
-from framework.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
-from framework.execution import request_preparation
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
-from framework.goal_runs.goal_service import GoalService
-from framework.goals import GOAL_SKILL_NAME
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from framework.goals.models import GoalCreate
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.reasoning import ReasoningConfig
-from framework.memory import memory_service, prompt_memory
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
-from framework.prompts import block_registry as block_registry_module
-from framework.prompts.block_registry import prompt_block_registry
-from framework.utils.inline_prompt_block import InlinePromptBlock
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
+from agentflow_core.app import agent_chat_execution, agent_lab_promotion
+from agentflow_core.app.endpoints import shared as shared_endpoints
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.evaluation_config_integrity import (
+    capture_configuration,
+    require_person_editable_configuration,
+)
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationGrantData
+from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant, tenant_context
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.evals.agent_lab_source_change import AgentLabSourceApplyIntent
+from agentflow_core.evals.context import EvalChatContext
+from agentflow_core.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
+from agentflow_core.execution import request_preparation
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals import GOAL_SKILL_NAME
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
+from agentflow_core.goals.models import GoalCreate
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.memory import memory_service, prompt_memory
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.models.system_prompt_provenance import prompt_sha256, system_prompt_provenance
+from agentflow_core.prompts import block_registry as block_registry_module
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
@@ -384,8 +387,8 @@ async def test_persisted_company_edits_and_clear_reach_chat_and_wake_without_rew
     One conversation starts before the tenant has a company, which also proves that blocks which render nothing by
     design (no brand settings, no memories) do not fail the first render. The other starts with one.
     """
-    from framework.first_party.brand.assets import update_brand_assets
-    from framework.first_party.brand.brand_profile_service import reset_brand_profile, update_brand_profile
+    from agentflow_core.first_party.brand.assets import update_brand_assets
+    from agentflow_core.first_party.brand.brand_profile_service import reset_brand_profile, update_brand_profile
 
     await reset_brand_profile(updated_by=conversation.principal.user_id)
     await update_brand_assets({"website_url": None}, updated_by=conversation.principal.user_id)
@@ -466,10 +469,10 @@ async def test_company_refresh_uses_winning_authenticated_scope_snapshot_not_cac
     """The endpoint's trusted-principal boundary must preserve canonical configuration decisions on frozen turns."""
     from dataclasses import asdict
 
-    from framework.first_party.brand.brand_profile_service import update_brand_profile
-    from framework.plugins.contracts import ScopeRef
-    from framework.scoping.resource_binding_writes import ScopedResourceBinding
-    from framework.scoping.scoped_config_effective_service import compute_effective_resource_decisions
+    from agentflow_core.first_party.brand.brand_profile_service import update_brand_profile
+    from agentflow_core.plugins.contracts import ScopeRef
+    from agentflow_core.scoping.resource_binding_writes import ScopedResourceBinding
+    from agentflow_core.scoping.scoped_config_effective_service import compute_effective_resource_decisions
 
     await update_brand_profile(
         {"company_name": "Tenant baseline", "overview": None}, updated_by=conversation.principal.user_id
@@ -657,7 +660,7 @@ async def test_agent_and_caller_block_edits_reach_the_next_turn(
     it is changed back; when a system-placed request prompt block edited mid-conversation (an Agent Lab block edit or
     applied recommendation) keeps sending the block's first version; or when the frozen prompt keeps stating a turn
     limit the agent no longer runs with."""
-    from framework.agents.configuration_service import AgentConfigurationService
+    from agentflow_core.agents.configuration_service import AgentConfigurationService
 
     llm = conversation.llm
     monkeypatch.setattr(shared_endpoints, "is_tenant_admin_principal", AsyncMock(return_value=True))
@@ -1009,7 +1012,7 @@ async def test_frozen_prompt_receipts_link_exact_root_user_agent_and_message(req
 
 
 def test_prompt_provenance_upgrade_preserves_populated_frozen_bytes(requires_database, monkeypatch):
-    from framework.database.connection import parse_database_url
+    from agentflow_core.database.connection import parse_database_url
 
     migration = importlib.import_module("agentflow_core.migrations.versions.0401_frozen_prompt_provenance")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
@@ -1044,8 +1047,8 @@ def test_prompt_provenance_upgrade_preserves_populated_frozen_bytes(requires_dat
 async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_changing_prefix_or_scope(
     conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
 ):
-    from framework.database.migration_models import AgentSkills, ArtifactModel, KnowledgeBaseModel, SkillModel
-    from framework.prompts.resource_catalog_deltas import MAX_CATALOG_UPDATE_CHARS
+    from agentflow_core.database.migration_models import AgentSkills, ArtifactModel, KnowledgeBaseModel, SkillModel
+    from agentflow_core.prompts.resource_catalog_deltas import MAX_CATALOG_UPDATE_CHARS
 
     conversation.llm.delegates = True
     db = await get_database()
@@ -1120,7 +1123,7 @@ async def test_authorized_catalog_deltas_reach_frozen_root_and_child_without_cha
             await session.commit()
         from contextvars import ContextVar
 
-        from framework.agents import _prompt_mixin as prompt_module
+        from agentflow_core.agents import _prompt_mixin as prompt_module
 
         phase = ContextVar("catalog_proof_phase", default=None)
         reads = []
@@ -1246,8 +1249,8 @@ async def test_excluded_corrected_and_forgotten_core_memory_leaves_chat_and_wake
 def test_core_withdrawal_populated_upgrade_tracks_old_scope_and_preserves_frozen_history(
     requires_database, monkeypatch
 ):
-    from framework.database.connection import parse_database_url
-    from framework.database.migration_models import CoreMemoryWithdrawal
+    from agentflow_core.database.connection import parse_database_url
+    from agentflow_core.database.migration_models import CoreMemoryWithdrawal
 
     migration = importlib.import_module("agentflow_core.migrations.versions.0405_core_memory_withdrawals")
     url = parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
@@ -1331,7 +1334,7 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     conversation: _Conversation, monkeypatch: pytest.MonkeyPatch
 ):
     """A removed instruction cannot survive as a contradictory frozen prefix, even for large edits."""
-    from framework.agents.agent import Agent
+    from agentflow_core.agents.agent import Agent
 
     prepared_roots = []
     original_prepare = Agent.prepare_request_context
@@ -1345,8 +1348,8 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
     monkeypatch.setattr(Agent, "prepare_request_context", capture_prepared)
     db = await get_database()
     config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)
-    from framework.execution_contract import ExecutionType
-    from framework.prompts.prompt_config_service import PromptConfigService
+    from agentflow_core.execution_contract import ExecutionType
+    from agentflow_core.prompts.prompt_config_service import PromptConfigService
 
     service = PromptConfigService()
     row = next(
@@ -1429,9 +1432,9 @@ async def test_saved_prompt_edits_and_removals_refresh_chat_and_wake_without_ove
 
 async def test_prompt_publication_rejects_invalid_lane_order_atomically_then_accepts_retry(conversation: _Conversation):
     """A save must not create a configuration that only fails on the next process bootstrap."""
-    from framework.execution_contract import ExecutionType
-    from framework.prompts.prompt_config_service import PromptConfigService
-    from framework.utils.prompt_errors import PromptBlockContractError
+    from agentflow_core.execution_contract import ExecutionType
+    from agentflow_core.prompts.prompt_config_service import PromptConfigService
+    from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
     db = await get_database()
     config = await PromptStore(db).get_prompt_config(conversation.agent_id, None)

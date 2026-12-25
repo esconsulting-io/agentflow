@@ -15,18 +15,24 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnPayload
-from framework.agents.agent import Agent
-from framework.execution.executable import Executable
-from framework.execution.trace_phases import TracePhase
-from framework.execution_contract import ExecutionType
-from framework.models.executable import RESULT_SEGMENT_BOUNDARY_KEY, Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.agents._models import ChatTurnPayload
+from agentflow_core.agents.agent import Agent
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.trace_phases import TracePhase
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.executable import (
+    RESULT_SEGMENT_BOUNDARY_KEY,
+    Event,
+    EventMetadata,
+    EventType,
+    ExecutionContext,
+)
 
 
 @pytest.fixture(autouse=True)
 def _stub_trace_phase_persistence(monkeypatch):
     persistence = AsyncMock()
-    monkeypatch.setattr("framework.execution.trace_phases.ExecutionService.record_trace_phase", persistence)
+    monkeypatch.setattr("agentflow_core.execution.trace_phases.ExecutionService.record_trace_phase", persistence)
     return persistence
 
 
@@ -219,8 +225,8 @@ async def test_phase_open_at_the_first_delta_but_closed_before_the_last_is_not_t
         )
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events, result = await _drive_chat_turn(agent, context)
 
@@ -264,8 +270,8 @@ async def test_phase_with_nothing_open_around_it_attaches_to_the_agent_call(monk
         )
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events, result = await _drive_chat_turn(agent, context)
 
@@ -314,8 +320,8 @@ async def test_text_repaired_after_the_stream_closed_outgrows_the_stream_phase(m
         )
 
     monkeypatch.setattr(agent, "chat", fake_chat)
-    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
-    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr("agentflow_core.agents.agent.ExecutionService.checkpoint_assistant_message_state", AsyncMock())
 
     events, result = await _drive_chat_turn(agent, context)
 

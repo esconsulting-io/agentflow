@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from framework.security.oidc_discovery import OidcDiscoveryCache, OidcDiscoveryError
+from agentflow_core.security.oidc_discovery import OidcDiscoveryCache, OidcDiscoveryError
 
 ISSUER = "https://idp.example.test/realms/acme"
 # Public IP literals keep the URL-safety check off DNS.

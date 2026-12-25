@@ -7,11 +7,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 
-from framework.document_parsing.image_text_policy import ImageTextConfig, ImageTextExtractionError
-from framework.knowledge.source_files import SourceFileInput
-from framework.knowledge.sources.image_text import ImageTextResult, image_text_prompt, transcribe_document_image
-from framework.storage.s3_service import get_s3_service
-from framework.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.document_parsing.image_text_policy import ImageTextConfig, ImageTextExtractionError
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources.image_text import ImageTextResult, image_text_prompt, transcribe_document_image
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
 
 _MAX_RECEIPT_BYTES = 1024 * 1024
 

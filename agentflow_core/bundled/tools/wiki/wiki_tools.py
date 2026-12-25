@@ -7,19 +7,19 @@ from typing import Annotated, Any, Literal, NoReturn
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.citations.handles import WikiCitation
-from framework.citations.read_pages import cited_read_page
-from framework.citations.wiki import wiki_citation_locator
-from framework.decorators.tool import tool
-from framework.exceptions import ToolError
-from framework.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
-from framework.tool_arguments import AppliesWhen
-from framework.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
-from framework.utils.text_digest import source_text_sha256
-from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound
-from framework.wiki import (
+from agentflow_core.citations.handles import WikiCitation
+from agentflow_core.citations.read_pages import cited_read_page
+from agentflow_core.citations.wiki import wiki_citation_locator
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_partition import PersonalScopePartition, PersonalScopePartitionRequired
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tool_arguments import AppliesWhen
+from agentflow_core.tools.runtime_context import ToolRuntimeContext, require_runtime_user_id
+from agentflow_core.utils.text_digest import source_text_sha256
+from agentflow_core.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound
+from agentflow_core.wiki import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_PATH_CHARS,
     MAX_WIKI_SEARCH_MATCHES,
@@ -42,8 +42,8 @@ from framework.wiki import (
     validate_wiki_expected_updated_at,
     validate_wiki_search_limit,
 )
-from framework.wiki.history_service import WIKI_PAGE_VERSION_RETENTION_DAYS
-from framework.wiki.wiki_service import wiki_version_token
+from agentflow_core.wiki.history_service import WIKI_PAGE_VERSION_RETENTION_DAYS
+from agentflow_core.wiki.wiki_service import wiki_version_token
 
 WikiLoadAction = Literal["read", "list", "search"]
 WikiPath = Annotated[

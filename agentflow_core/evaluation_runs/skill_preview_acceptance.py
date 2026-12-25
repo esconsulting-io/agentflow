@@ -5,14 +5,14 @@ from typing import Any
 
 from sqlalchemy import select
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.conversations.access_control_service import require_conversation_access
-from framework.conversations.system_events import SystemEventStore
-from framework.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
-from framework.domain_errors import CatalogDraftError
-from framework.models.skill_preview import SkillPreviewReceipt, SkillPreviewRun, skill_definition_sha256
-from framework.skills.draft import SkillDraftContent
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.migration_models import ArtifactInstance, ConversationPart, EvaluationRun
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.models.skill_preview import SkillPreviewReceipt, SkillPreviewRun, skill_definition_sha256
+from agentflow_core.skills.draft import SkillDraftContent
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 
 class SkillPreviewReplay(Exception):

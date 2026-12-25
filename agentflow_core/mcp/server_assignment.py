@@ -7,16 +7,16 @@ from collections.abc import Collection
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_tool_requirements import sync_agent_tool_requirements
-from framework.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
-from framework.database.connection import get_database
-from framework.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
-from framework.database.proposed_assignments import assignment_text
-from framework.identity.authorization import resource_is_owned_by
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.service import McpService, _row_to_server
-from framework.mcp_contract import McpServerRecord
-from framework.utils.db_session import session_scope
+from agentflow_core.agent_tool_requirements import sync_agent_tool_requirements
+from agentflow_core.database.catalog_locks import acquire_locks, agent_lock_key, tool_lock_key
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.mcp_assignment import _EFFECTIVE_SERVER_ASSIGNMENT
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.identity.authorization import resource_is_owned_by
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.service import McpService, _row_to_server
+from agentflow_core.mcp_contract import McpServerRecord
+from agentflow_core.utils.db_session import session_scope
 
 
 async def load_assigned_mcp_server(

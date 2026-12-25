@@ -14,23 +14,23 @@ import warnings
 
 import httpx
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import ArtifactBackendActionRoute
-from framework.artifacts.progress import require_artifact_progress_state
-from framework.attachments import ingest_bytes
-from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.context.usage import LLMUsageContext
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.first_party.xai_tts_service import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import ArtifactBackendActionRoute
+from agentflow_core.artifacts.progress import require_artifact_progress_state
+from agentflow_core.attachments import ingest_bytes
+from agentflow_core.context.tool_context import get_tenant_id, get_user_id
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.xai_tts_service import (
     XAITTSExecutionPlan,
     resolve_xai_tts_execution_plan,
     synthesize_xai_tts_segment,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.security.redaction import redact_text
-from framework.utils.http_client import create_http_client
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.http_client import create_http_client
 
 
 async def mark_artifact_cancelled(artifact_id: str) -> None:

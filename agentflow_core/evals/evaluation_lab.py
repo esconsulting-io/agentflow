@@ -4,12 +4,12 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter, model_validator
 
-from framework.evals.datasets import QuestionTurn
-from framework.evals.judge_contract import EvaluationJudgeContract
-from framework.evals.regression import ProductScoringReceipt
-from framework.evals.run_status import EvaluationRunStatus
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.candidate_config_overrides import RecordedSetup
+from agentflow_core.evals.datasets import QuestionTurn
+from agentflow_core.evals.judge_contract import EvaluationJudgeContract
+from agentflow_core.evals.regression import ProductScoringReceipt
+from agentflow_core.evals.run_status import EvaluationRunStatus
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.candidate_config_overrides import RecordedSetup
 
 
 class EvaluationLabSource(BaseModel):

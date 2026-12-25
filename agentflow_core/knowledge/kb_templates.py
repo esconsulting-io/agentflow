@@ -15,14 +15,14 @@ from typing import Any
 
 import yaml
 
-from framework.content_layout import validate_agent_names
-from framework.content_paths import content_sources
-from framework.content_sources import ContentSource, validate_extension_collision
-from framework.content_sources.registry import content_report
-from framework.core_paths import BUNDLED_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.settings.tenant_config_store import get_brand_assets
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.content_layout import validate_agent_names
+from agentflow_core.content_paths import content_sources
+from agentflow_core.content_sources import ContentSource, validate_extension_collision
+from agentflow_core.content_sources.registry import content_report
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.settings.tenant_config_store import get_brand_assets
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 

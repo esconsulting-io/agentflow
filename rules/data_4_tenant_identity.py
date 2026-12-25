@@ -30,7 +30,7 @@ from rules.engine.repo import Repo
 _COLUMN_ID = "DATA-4/tenant-column"
 _FILTER_ID = "DATA-4/tenant-filter"
 
-MODEL_FILES = ("framework/database/migration_models.py", "framework/database/sql_managed_schema.py")
+MODEL_FILES = ("agentflow_core/database/migration_models.py", "agentflow_core/database/sql_managed_schema.py")
 
 _TENANT_COLUMN = re.compile(r"^(?:[a-z0-9]+_)*tenant(?:_id|_name)?$")
 
@@ -321,7 +321,7 @@ RULES = [
             "audit) that leaves this database, add it to PROVENANCE in rules/data_4_tenant_identity.py with one of "
             "its cases, and never filter on it."
         ),
-        example="framework/database/migration_models.py:5492",
+        example="agentflow_core/database/migration_models.py:5492",
         rationale=_RATIONALE,
     ),
     Rule(
@@ -335,7 +335,7 @@ RULES = [
             "where a value from outside the database (a token, a job payload) must match, and compare it with "
             "current_database() or get_current_tenant(), not with a stored column."
         ),
-        example="framework/tools/sandbox/credential_policy.py:174",
+        example="agentflow_core/tools/sandbox/credential_policy.py:174",
         rationale=_RATIONALE,
         fixtures="data_4_tenant_filter",
     ),

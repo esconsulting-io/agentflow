@@ -4,13 +4,13 @@ import re
 
 import pytest
 
-from framework import error_codes, extension_error_codes
-from framework.error_codes import (
+from agentflow_core import error_codes, extension_error_codes
+from agentflow_core.error_codes import (
     ErrorCode,
     is_registered_error_code,
     registered_error_codes,
 )
-from framework.extension_error_codes import ExtensionErrorCode, define_error_code
+from agentflow_core.extension_error_codes import ExtensionErrorCode, define_error_code
 
 
 @pytest.fixture
@@ -94,7 +94,7 @@ def test_every_error_code_reference_in_production_code_is_registered():
     names = {code.name for code in ErrorCode}
     unknown = [
         f"{path.relative_to(root)}:{node.lineno} {node.attr}"
-        for top in ("app", "framework", "agents", "tools", "artifacts", "connection_providers")
+        for top in ("agentflow_core",)
         for path in (root / top).rglob("*.py")
         if "ErrorCode" in (source := path.read_text(encoding="utf-8"))
         for node in ast.walk(ast.parse(source))

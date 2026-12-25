@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
-from framework.artifacts import report_charts
-from framework.artifacts.report_markdown import chart_fences
-from framework.dataset_store import ResolvedDataset
-from framework.datasets import Dataset, DatasetColumn
+from agentflow_core.artifacts import report_charts
+from agentflow_core.artifacts.report_markdown import chart_fences
+from agentflow_core.dataset_store import ResolvedDataset
+from agentflow_core.datasets import Dataset, DatasetColumn
 
 
 @pytest.mark.parametrize("chart_count", [1, 12])

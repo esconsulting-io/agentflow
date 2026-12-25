@@ -4,9 +4,9 @@ from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
-from framework.llm.model_registry import get_model_spec
-from framework.llm.reasoning import ReasoningNotSupportedError
-from framework.llm.utils import extract_provider
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.reasoning import ReasoningNotSupportedError
+from agentflow_core.llm.utils import extract_provider
 
 ThinkingHistory = Annotated[int, Field(strict=True, gt=0, le=2147483647)] | Literal["all"]
 _POLICY = TypeAdapter(ThinkingHistory)

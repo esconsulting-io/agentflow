@@ -18,28 +18,28 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import agent_chat_execution
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints import conversations
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from app.endpoints.shared import BaseAgentRequest
-from framework.agent_catalog import shared_registry
-from framework.agents.agent import Agent
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.batch.job_store import get_status, parse_job_metadata
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
-from framework.models.executable import ExecutionContext
-from framework.tools.runtime_context import ToolRuntimeSnapshot
-from framework.tools.tool import Tool
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.background_execution import process_tool_job
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints import conversations
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.batch.job_store import get_status, parse_job_metadata
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools.runtime_context import ToolRuntimeSnapshot
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.background_execution import process_tool_job
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import (
     authenticated_principal_fixture,

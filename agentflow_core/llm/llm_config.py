@@ -5,7 +5,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
     SupportedModelId,
     get_model_category,
@@ -15,13 +15,13 @@ from framework.llm.model_registry import (
     temperature_range_error,
     validate_model_response_format,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     REASONING_BUDGET_TOKENS,
     ReasoningConfig,
     resolve_reasoning,
 )
-from framework.llm.thinking_history import ThinkingHistory, validate_thinking_history
-from framework.model_requests.response_formats import validate_response_format
+from agentflow_core.llm.thinking_history import ThinkingHistory, validate_thinking_history
+from agentflow_core.model_requests.response_formats import validate_response_format
 
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
     {

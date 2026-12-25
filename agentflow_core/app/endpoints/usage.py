@@ -43,22 +43,22 @@ from weakref import WeakKeyDictionary
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime
 
-from app.api_errors import ApiError
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.budget import BudgetSubjectResponse, _enabled_guardrails, _reporting_entitlement
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.scope_selection import resolve_scoped_budget_principal
-from app.endpoints.usage_balance import admission_balance_amounts
-from app.endpoints.usage_diagnostics_errors import diagnostics_authority_failure
-from app.endpoints.usage_events import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.budget import BudgetSubjectResponse, _enabled_guardrails, _reporting_entitlement
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.endpoints.scope_selection import resolve_scoped_budget_principal
+from agentflow_core.app.endpoints.usage_balance import admission_balance_amounts
+from agentflow_core.app.endpoints.usage_diagnostics_errors import diagnostics_authority_failure
+from agentflow_core.app.endpoints.usage_events import (
     _cache_usage_row_fields,
     _iso_z,
     _money,
     _optional_float,
     router as usage_events_router,
 )
-from app.endpoints.usage_metric_queries import (
+from agentflow_core.app.endpoints.usage_metric_queries import (
     _sub_agent_calls_cte,
     _sub_agent_step_breakdown_ctes,
     _sub_agent_tool_counts_cte,
@@ -67,7 +67,7 @@ from app.endpoints.usage_metric_queries import (
     _usage_comparison_queries,
     _usage_operational_total_queries,
 )
-from app.endpoints.usage_models import (
+from agentflow_core.app.endpoints.usage_models import (
     PromptCompositionDay,
     PromptCompositionResponse,
     UsageBudget,
@@ -98,33 +98,29 @@ from app.endpoints.usage_models import (
     UsageSummaryResponse,
     UsageTotals,
 )
-from app.endpoints.usage_skills import (
+from agentflow_core.app.endpoints.usage_skills import (
     SkillUsageResponse,
     decode_skill_usage_cursor,
     skill_usage_page,
 )
-from app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
-from app.middleware.auth import get_current_user
-from config.settings import (
-    USAGE_METRICS_DEADLINE_SECONDS,
-    USAGE_METRICS_SHARED_GATE,
-)
-from framework.billing.metrics_rollups import active_users_by_day, duration_breakdown, model_days_cte
-from framework.billing.scoped_usage_metrics import (
+from agentflow_core.app.endpoints.usage_stage_reads import UsageStageRead, stage_reads as _stage_reads
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.billing.metrics_rollups import active_users_by_day, duration_breakdown, model_days_cte
+from agentflow_core.billing.scoped_usage_metrics import (
     CONVERSATION_BREAKDOWNS,
     EXECUTION_ACTIVITY,
     FEEDBACK_BREAKDOWNS,
     scope_usage_metrics_queries,
 )
-from framework.billing.scoped_usage_summary import reporting_scope_predicate
-from framework.billing.skill_usage_query import skill_usage_sql
-from framework.billing.usage_cache_metrics import (
+from agentflow_core.billing.scoped_usage_summary import reporting_scope_predicate
+from agentflow_core.billing.skill_usage_query import skill_usage_sql
+from agentflow_core.billing.usage_cache_metrics import (
     RANGE_DAYS as _RANGE_DAYS,
     UsageRange as RangeLiteral,
     cache_usage_fields as _cache_usage_fields,
     usage_since as _resolve_since,
 )
-from framework.billing.usage_report_queries import (
+from agentflow_core.billing.usage_report_queries import (
     USAGE_ENTITY_TREND_LIMIT,
     ReportQuery,
     fetch_report_rows,
@@ -133,35 +129,39 @@ from framework.billing.usage_report_queries import (
     usage_rows_query,
     usage_summary_query,
 )
-from framework.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
-from framework.budget.diagnostics import human_remaining, read_admission_diagnostics
-from framework.budget.effective_policy import resolve_effective_budget_policy
-from framework.budget.funder_authority import AuthorityUnavailable
-from framework.budget.funder_runtime import AuthorityNotEnrolled
-from framework.budget.providers import tenant_budget_context
-from framework.budget.user_admission import user_caps_in_session
-from framework.database import PostgreSQLSessionPool
-from framework.database.connection import get_database
-from framework.database.errors import DatabaseBusyError, DatabaseError
-from framework.database.session import DbSession
-from framework.database.tenant_registry import sessions_are_admission_leases
-from framework.database.usage_reporting import agent_usage_select
-from framework.error_codes import ErrorCode
-from framework.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
-from framework.identity.channel_reporting import load_channel_principal_displays
-from framework.identity.display import PrincipalDisplay, load_principal_displays
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import listing_context
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.tracing import start_span
-from framework.plugins.budget_principals import has_individual_budget
-from framework.slack.reporting import SLACK_REPORTING_SOURCE
-from framework.teams.reporting import TEAMS_REPORTING_SOURCE
-from framework.utils.db_session import session_scope
-from framework.utils.decimal_format import canonical_decimal
-from framework.utils.principal_ref import is_chat_bot_principal
-from framework.utils.validation import is_unpadded_str
-from framework.workers.prompt_composition_service import prompt_composition_query
+from agentflow_core.budget.active_policy import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+from agentflow_core.budget.diagnostics import human_remaining, read_admission_diagnostics
+from agentflow_core.budget.effective_policy import resolve_effective_budget_policy
+from agentflow_core.budget.funder_authority import AuthorityUnavailable
+from agentflow_core.budget.funder_runtime import AuthorityNotEnrolled
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.budget.user_admission import user_caps_in_session
+from agentflow_core.config.settings import (
+    USAGE_METRICS_DEADLINE_SECONDS,
+    USAGE_METRICS_SHARED_GATE,
+)
+from agentflow_core.database import PostgreSQLSessionPool
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import DatabaseBusyError, DatabaseError
+from agentflow_core.database.session import DbSession
+from agentflow_core.database.tenant_registry import sessions_are_admission_leases
+from agentflow_core.database.usage_reporting import agent_usage_select
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution_contract import EXECUTION_RESPONSE_PART_ID_SUFFIX
+from agentflow_core.identity.channel_reporting import load_channel_principal_displays
+from agentflow_core.identity.display import PrincipalDisplay, load_principal_displays
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import listing_context
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.tracing import start_span
+from agentflow_core.plugins.budget_principals import has_individual_budget
+from agentflow_core.slack.reporting import SLACK_REPORTING_SOURCE
+from agentflow_core.teams.reporting import TEAMS_REPORTING_SOURCE
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.decimal_format import canonical_decimal
+from agentflow_core.utils.principal_ref import is_chat_bot_principal
+from agentflow_core.utils.validation import is_unpadded_str
+from agentflow_core.workers.prompt_composition_service import prompt_composition_query
 
 logger = get_logger()
 

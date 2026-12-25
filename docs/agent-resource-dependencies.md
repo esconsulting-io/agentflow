@@ -10,7 +10,7 @@ tools/skills and which tools/skills include that output. Skill records continue 
 The graph is used for tool convergence, runtime catalogs, and read-only API metadata consumed by the SPA. Prompt
 Builder composes an unsaved draft with the same runtime resolver without borrowing saved agent assignments.
 
-Only independently selected skills/artifacts are persisted. Required tools retain managed provenance; echoing the
+Only independently selected agentflow_core/bundled/skills/artifacts are persisted. Required tools retain managed provenance; echoing the
 effective tool catalog in an editor save cannot promote them into independent choices. Cycles terminate, and removing
 an owner releases its implicit resources while preserving other independent owners. Skill requirement edits reconcile
 indirect tool and artifact consumers in the same transaction as the catalog edit. Runtime scopes and signed policy
@@ -126,7 +126,7 @@ intent. It provides no implicit capability until re-enabled. Missing or deleted 
 
 The PostgreSQL standard-tool flow suite exercises tool-to-output/playbook composition, output-to-tool/playbook
 selection, real spec and skill loading, removal, independently retained roots, admin restrictions, fresh catalog ownership checks for implicit resources, no persisted
-implicit skills/artifacts, and unsaved Prompt Builder composition. Assignment-authority and KB lifecycle suites
+implicit agentflow_core/bundled/skills/artifacts, and unsaved Prompt Builder composition. Assignment-authority and KB lifecycle suites
 cover transactional convergence, pause/re-enable, archive/restore, deletion, imports, metadata rollback, and concurrent
 assignment versus pause/delete without stale tool grants. Prompt preparation checks keep database work flat at one and
 50 resources: nine cold checkouts / 19 statements, two warm checkouts/statements, peak four connections.

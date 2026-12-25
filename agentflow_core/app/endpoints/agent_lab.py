@@ -19,28 +19,44 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
-from app import agent_lab_sessions
-from app.agent_lab.agent_lab_candidate_writes import (
+from agentflow_core.agent_lab.conversations import (
+    AGENT_LAB_CANDIDATE_ID_KEY,
+    AGENT_LAB_CANDIDATES_KEY,
+    AGENT_LAB_EXPERIMENT_ID_KEY,
+    AGENT_LAB_METADATA_KEY,
+)
+from agentflow_core.agent_lab.tool_behavior import stored_tool_behavior
+from agentflow_core.agents.agent_lab_source_changes import (
+    SourceChangeConflict,
+    source_change_replay,
+    source_changes_for_session,
+)
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab.agent_lab_candidate_writes import (
     AgentLabCandidateConflict,
     lock_candidate_configuration,
     write_seed_history,
 )
-from app.agent_lab.agent_lab_reads import source_turn_tool_errors
-from app.agent_lab_draft_setup import resolve_draft
-from app.agent_lab_job_admission import enqueue_lane_in_session
-from app.agent_lab_lane_runtime import request_lane_publication, request_owned_lab_response
-from app.agent_lab_promotion import create_improved_agent, source_change_result
-from app.agent_lab_response_writes import write_response
-from app.agent_lab_sessions import AgentLabExperimentCandidate, AgentLabStoredCandidate, AgentLabStoredMessageResponse
-from app.agent_lab_winner import require_evaluated_lab_winner
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, CALLER_OWNED, RESOURCE_ACCESS, authorize
-from app.candidate_config import resolve_candidate_overrides
-from app.candidate_setup import ResolvedSetup, require_promotable_setup
-from app.endpoints.agent_assignment_routes import load_configurable_agent_config
-from app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
-from app.endpoints.agent_lab_evidence import _build_agent_lab_recommendation_evidence
-from app.endpoints.agent_lab_models import (
+from agentflow_core.app.agent_lab.agent_lab_reads import source_turn_tool_errors
+from agentflow_core.app.agent_lab_draft_setup import resolve_draft
+from agentflow_core.app.agent_lab_job_admission import enqueue_lane_in_session
+from agentflow_core.app.agent_lab_lane_runtime import request_lane_publication, request_owned_lab_response
+from agentflow_core.app.agent_lab_promotion import create_improved_agent, source_change_result
+from agentflow_core.app.agent_lab_response_writes import write_response
+from agentflow_core.app.agent_lab_sessions import (
+    AgentLabExperimentCandidate,
+    AgentLabStoredCandidate,
+    AgentLabStoredMessageResponse,
+)
+from agentflow_core.app.agent_lab_winner import require_evaluated_lab_winner
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, CALLER_OWNED, RESOURCE_ACCESS, authorize
+from agentflow_core.app.candidate_config import resolve_candidate_overrides
+from agentflow_core.app.candidate_setup import ResolvedSetup, require_promotable_setup
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent_config
+from agentflow_core.app.endpoints.agent_lab_dispatch import stored_dispatch_fingerprint
+from agentflow_core.app.endpoints.agent_lab_evidence import _build_agent_lab_recommendation_evidence
+from agentflow_core.app.endpoints.agent_lab_models import (
     AgentLabPromotedAgent,
     AgentLabPromotionRequest,
     AgentLabProposalApprovalRequest,
@@ -53,13 +69,13 @@ from app.endpoints.agent_lab_models import (
     AgentLabUpdateMessageResponseRequest,
     require_recommendation_seed,
 )
-from app.endpoints.agent_lab_seed import (
+from agentflow_core.app.endpoints.agent_lab_seed import (
     AgentLabSeed,
     AgentLabSeedRequest,
     load_agent_lab_seed,
     record_seed_read,
 )
-from app.endpoints.agent_lab_session_state import (
+from agentflow_core.app.endpoints.agent_lab_session_state import (
     _DEFAULT_AGENT_LAB_TITLE,
     _DEFAULT_CONVERSATION_TITLE,
     _MAX_CANDIDATES,
@@ -103,99 +119,87 @@ from app.endpoints.agent_lab_session_state import (
     _stored_message_response_payload,
     require_agent_lab_session,
 )
-from app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
-from app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
-from app.endpoints.conversation_cursor import (
+from agentflow_core.app.endpoints.attachment_access import gather_authorized_attachment_metadata_by_file_id
+from agentflow_core.app.endpoints.attachments import AttachmentFileMetadataResponse, _attachment_file_metadata_response
+from agentflow_core.app.endpoints.conversation_cursor import (
     conversation_cursor_context,
     decode_conversation_cursor,
     encode_conversation_cursor,
 )
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
-from app.endpoints.principal_guards import (
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
+from agentflow_core.app.endpoints.legacy_offset import DEPRECATED_OFFSET, legacy_offset
+from agentflow_core.app.endpoints.principal_guards import (
     require_tenant_admin_principal,
     require_user_principal,
 )
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.shared import (
     AgentRuntimeOverrides,
     RecordedAgentRuntimeOverrides,
 )
-from app.evaluation_tool_behavior import available_mock_tool_page, validate_saved_tool_mocks
-from app.middleware.auth import get_current_principal, security
-from framework.agent_lab.conversations import (
-    AGENT_LAB_CANDIDATE_ID_KEY,
-    AGENT_LAB_CANDIDATES_KEY,
-    AGENT_LAB_EXPERIMENT_ID_KEY,
-    AGENT_LAB_METADATA_KEY,
-)
-from framework.agent_lab.tool_behavior import stored_tool_behavior
-from framework.agents.agent_lab_source_changes import (
-    SourceChangeConflict,
-    source_change_replay,
-    source_changes_for_session,
-)
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.system_events import SystemEventStore
-from framework.database import row_mapping
-from framework.database.agent_lab_rows import (
+from agentflow_core.app.evaluation_tool_behavior import available_mock_tool_page, validate_saved_tool_mocks
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_counts
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database import row_mapping
+from agentflow_core.database.agent_lab_rows import (
     read_lab_message_part,
     replace_conversation_metadata,
 )
-from framework.database.base import (
+from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     ConversationData,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import AgentLabSourceApplyIntent
-from framework.evals.evaluation_lab import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import AgentLabSourceApplyIntent
+from agentflow_core.evals.evaluation_lab import (
     AgentLabPromotionEvidence,
     EvaluationLabSource,
 )
-from framework.evals.regression import ProductRunReceipt, product_scoring_receipt
-from framework.evals.tool_behavior import (
+from agentflow_core.evals.regression import ProductRunReceipt, product_scoring_receipt
+from agentflow_core.evals.tool_behavior import (
     ToolBehavior,
     tool_contract_hash,
     tool_output_schema,
 )
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_named_cursor, encode_named_cursor
-from framework.llm.llm_config import (
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_named_cursor, encode_named_cursor
+from agentflow_core.llm.llm_config import (
     LLM_CONFIG_KEYS,
 )
-from framework.models.agent_lab_recommendations import (
+from agentflow_core.models.agent_lab_recommendations import (
     AgentLabAutoState,
     AgentLabRecommendationAttempt,
     AgentLabRecommendationHistory,
     AgentLabStoredProposal,
 )
-from framework.models.candidate_config_overrides import (
+from agentflow_core.models.candidate_config_overrides import (
     CandidateConfigOverrides,
     RecordedSetup,
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
 )
-from framework.observability import runtime_events
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.tool import Tool
-from framework.utils.db_session import write_scope
-from framework.utils.invariants import present
-from framework.workers import agent_lab_dispatch_jobs
-from framework.workers.agent_lab_recommendation_jobs import (
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.invariants import present
+from agentflow_core.workers import agent_lab_dispatch_jobs
+from agentflow_core.workers.agent_lab_recommendation_jobs import (
     enqueue_agent_lab_recommendation,
     expire_agent_lab_recommendation_if_stale,
     recommendation_job_id,
     remove_agent_lab_recommendation_evidence,
 )
-from framework.workers.agent_lab_recommendations import (
+from agentflow_core.workers.agent_lab_recommendations import (
     agent_lab_auto_state,
     recommendation_history,
     update_agent_lab_auto_state,

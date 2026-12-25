@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.agents.implementations import AgentImplementations
-from framework.execution_contract import ExecutionType
-from framework.models.agent_models import AgentConfig
-from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
-from framework.prompts.catalog import (
+from agentflow_core.agents.implementations import AgentImplementations
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
+from agentflow_core.prompts.catalog import (
     assign_prompt_block_slots,
     build_agent_prompt_block_catalog,
     build_prompt_block_catalog,
@@ -18,7 +18,7 @@ from framework.prompts.catalog import (
     prompt_block_snapshots,
     prompt_catalog_revision,
 )
-from framework.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
 from tests.fixtures.prompt_blocks import prompt_block_row
 
 
@@ -167,7 +167,7 @@ def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
 def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import framework.prompts.catalog as catalog_module
+    import agentflow_core.prompts.catalog as catalog_module
 
     registry = PromptBlockRegistry()
     registry._register(

@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
-from framework.exceptions import ExtensionContributionError
-from framework.utils.single_provider import SingleProviderRegistry
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.utils.single_provider import SingleProviderRegistry
 
 GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
 

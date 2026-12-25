@@ -9,8 +9,8 @@ import httpx2 as httpx
 import mcp_types as mcp_types
 import pytest
 
-from framework.mcp import client as mcp_client_module
-from framework.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
+from agentflow_core.mcp import client as mcp_client_module
+from agentflow_core.mcp.session_pool import McpSessionScope, close_mcp_sessions, current_session_pool
 from tests.fixtures.mcp_docs_server import MEMORY_DOC, McpNetwork, docs_server, running
 
 TENANT = os.getenv("TENANT", "contoso")

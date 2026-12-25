@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from framework.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
-from framework.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
+from agentflow_core.llm.billing.llm_usage_writer import LlmUsageEventConflict, insert_llm_usage_event_in_session
+from agentflow_core.usage_contracts.llm_usage_outbox import LlmUsageOutboxPayload
 
 
 def _usage_event(charge_digest: str) -> LlmUsageOutboxPayload:
@@ -210,6 +210,6 @@ async def test_retry_cannot_cross_accounting_contract_versions() -> None:
 
 def test_usage_event_conflict_is_terminal_so_the_outbox_stops_retrying() -> None:
     """The durable row is immutable, so retrying the divergent payload is futile."""
-    from framework.database.outbox_contract import TerminalOutboxError
+    from agentflow_core.database.outbox_contract import TerminalOutboxError
 
     assert issubclass(LlmUsageEventConflict, TerminalOutboxError)

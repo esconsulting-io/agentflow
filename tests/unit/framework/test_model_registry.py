@@ -11,14 +11,14 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from framework.llm.llm_config import (
+from agentflow_core.llm.llm_config import (
     LLMGenerationConfig,
     apply_llm_config_update,
     build_llm_config,
     validate_llm_config_update,
 )
-import framework.llm.model_registry as model_registry
-from framework.llm.model_registry import (
+import agentflow_core.llm.model_registry as model_registry
+from agentflow_core.llm.model_registry import (
     NO_REASONING_CONTROLS,
     REASONING_EFFORT_ORDER,
     REASONING_EFFORT_VALUES,
@@ -42,7 +42,7 @@ from framework.llm.model_registry import (
     supports_top_p,
     validate_model_specs,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     encode_openrouter_reasoning,
@@ -50,7 +50,7 @@ from framework.llm.reasoning import (
     request_reasoning_efforts,
     resolve_reasoning,
 )
-from framework.model_requests.response_formats import strict_json_schema
+from agentflow_core.model_requests.response_formats import strict_json_schema
 
 
 def _rates(**rates: str | None) -> dict[str, Decimal | None]:
@@ -457,7 +457,7 @@ def test_top_p_value_obeys_effective_model_range(monkeypatch) -> None:
     model_id = "openai/gpt-5.4-nano"
     restricted = replace(get_model_spec(model_id), top_p_min=0.99, top_p_max=1.0, top_p_max_inclusive=False)
     code_lookup = model_registry.get_model_spec
-    for module in ("framework.llm.model_registry", "framework.llm.llm_config"):
+    for module in ("agentflow_core.llm.model_registry", "agentflow_core.llm.llm_config"):
         monkeypatch.setattr(
             f"{module}.get_model_spec", lambda model: restricted if model == model_id else code_lookup(model)
         )
@@ -873,7 +873,7 @@ def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> N
 def test_static_replacement_targets_appear_in_the_agentflow_catalog(monkeypatch) -> None:
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     monkeypatch.setattr(
         extension_contribution_registry, "platform_model_replacements", lambda: {source_id: replacement_id}
@@ -1272,7 +1272,7 @@ def test_build_llm_config_validates_agent_response_format(
     assert build_llm_config({"response_format": None}) == {}
 
     monkeypatch.setattr(
-        "framework.llm.model_registry.supports_json_schema_response_format",
+        "agentflow_core.llm.model_registry.supports_json_schema_response_format",
         lambda _model: False,
     )
     with pytest.raises(ValueError, match="does not support strict JSON Schema"):

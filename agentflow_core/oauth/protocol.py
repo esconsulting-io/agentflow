@@ -17,11 +17,11 @@ import httpx
 from mcp.client.auth import PKCEParameters
 from mcp.shared.auth import OAuthClientInformationFull
 
-from framework.observability.enhanced_logger import get_logger
-from framework.security.public_http import public_http_transport
-from framework.security.redaction import redact_text
-from framework.utils.http_client import create_http_client
-from framework.utils.redis_scripts import get_redis_script
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.public_http import public_http_transport
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.redis_scripts import get_redis_script
 
 logger = get_logger()
 

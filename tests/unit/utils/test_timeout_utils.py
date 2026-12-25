@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 
-from framework.utils.timeout_utils import run_with_timeout
+from agentflow_core.utils.timeout_utils import run_with_timeout
 
 
 async def test_run_with_timeout_forwards_executor_kwarg_to_function():
@@ -42,7 +42,7 @@ async def test_s3_pool_is_dedicated_and_carries_contextvars():
     import contextvars
     import threading
 
-    from framework.utils.executors import get_s3_executor, run_in_executor_with_context, shutdown_executors
+    from agentflow_core.utils.executors import get_s3_executor, run_in_executor_with_context, shutdown_executors
 
     tenant = contextvars.ContextVar("tenant", default=None)
     tenant.set("tenant-b")

@@ -1,13 +1,13 @@
-# path: app/endpoints/example.py
+# path: agentflow_core/app/endpoints/example.py
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from app.api_errors import ApiError
-from framework.domain_errors import DomainOperationError
-from framework.error_codes import ErrorCode
-from framework.logging import get_logger
-from framework.security.redaction import redact_text, redact_value
-from framework.streaming.event_json import create_error_event
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.logging import get_logger
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.streaming.event_json import create_error_event
 
 logger = get_logger(__name__)
 

@@ -6,23 +6,23 @@ import json
 
 from fastapi import Depends, Request
 
-from app.api_errors import ApiError
-from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
-from app.endpoints.scope_payload import scope_path_payload
-from app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
-from app.middleware.auth import get_current_user
-from app.scope_headers import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
+from agentflow_core.app.endpoints.scope_payload import scope_path_payload
+from agentflow_core.app.endpoints.scope_tenant_authorization import require_scope_tenant_mapping
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.app.scope_headers import (
     AGENTFLOW_SCOPE_PATH_HEADER,
     IncompleteSelectedScopeHeaders,
     InvalidSelectedScopeHeaders,
     selected_scope_ref_from_headers,
 )
-from config.settings import settings as config_settings
-from framework.budget.contributed_context import resolve_budget_context
-from framework.error_codes import ErrorCode
-from framework.identity.plugin_adapter import to_plugin_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import (
+from agentflow_core.budget.contributed_context import resolve_budget_context
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import (
     ConversationScopePolicy,
     PersonalScopePolicy,
     PluginProviderUnavailableError,
@@ -30,7 +30,7 @@ from framework.plugins.contracts import (
     ScopeRef,
     ValidatedScopePathResolver,
 )
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
 
 def _asserted_scope_path(request: Request, *, provider_id: str) -> list[ScopeRef]:

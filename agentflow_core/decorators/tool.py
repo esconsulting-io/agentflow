@@ -25,20 +25,20 @@ from typing import Any, Generic, Literal, ParamSpec, TypeVar
 
 import docstring_parser
 
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.defaults import ProgressPhraseInput
-from framework.base_client import get_client_dependencies
-from framework.connections.requirements import Connection
-from framework.decorators.exceptions import InvalidDefinitionError
-from framework.exceptions import MalformedSchemaError
-from framework.integrations.dependency_metadata import (
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.defaults import ProgressPhraseInput
+from agentflow_core.base_client import get_client_dependencies
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.decorators.exceptions import InvalidDefinitionError
+from agentflow_core.exceptions import MalformedSchemaError
+from agentflow_core.integrations.dependency_metadata import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
 )
-from framework.tool_auth import ToolAuth
-from framework.tools.execution_safety import ToolOperation
-from framework.tools.registry import tool_registry
-from framework.tools.tool import (
+from agentflow_core.tool_auth import ToolAuth
+from agentflow_core.tools.execution_safety import ToolOperation
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_ALWAYS,
     PreApprovalCheck,
     Tool,

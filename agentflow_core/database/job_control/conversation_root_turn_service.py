@@ -13,20 +13,20 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.job_control.root_turn_authority import (
+from agentflow_core.database.job_control.root_turn_authority import (
     RootTurnAuthority,
     fence_root_turn_transaction,
     require_root_turn_authority,
     root_turn_authority_errors,
 )
-from framework.database.memory_checkpoint_store import MemoryCheckpointStore
-from framework.database.response_write_fences import (
+from agentflow_core.database.memory_checkpoint_store import MemoryCheckpointStore
+from agentflow_core.database.response_write_fences import (
     fence_current_root_turn,
     require_non_replay_writer,
 )
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @asynccontextmanager

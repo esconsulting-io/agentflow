@@ -9,25 +9,25 @@ import uuid
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from app.api_errors import ApiError
-from config.settings import settings
-from framework.database.connection import validate_tenant_name
-from framework.error_codes import ErrorCode
-from framework.observability.enhanced_logger import get_logger
-from framework.slack.commands import parse_slack_command
-from framework.slack.http_dispatcher import get_slack_http_dispatcher
-from framework.slack.http_events import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import validate_tenant_name
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.slack.commands import parse_slack_command
+from agentflow_core.slack.http_dispatcher import get_slack_http_dispatcher
+from agentflow_core.slack.http_events import (
     SlackHttpRequestError,
     parse_slack_interactivity_body,
     parse_slack_json_body,
     verify_slack_http_signature,
 )
-from framework.slack.slack_integration_service import (
+from agentflow_core.slack.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackIntegrationError,
     get_slack_integration_service,
 )
-from framework.slack.turn_job import SlackTurnJob, queue_slack_turn
+from agentflow_core.slack.turn_job import SlackTurnJob, queue_slack_turn
 
 logger = get_logger()
 router = APIRouter(prefix="/slack", tags=["slack"])

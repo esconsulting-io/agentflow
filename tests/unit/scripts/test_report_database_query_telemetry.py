@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SCRIPT_PATH = PROJECT_ROOT / "scripts" / "report_database_query_telemetry.py"
+SCRIPT_PATH = PROJECT_ROOT / "agentflow_core" / "scripts" / "report_database_query_telemetry.py"
 SPEC = importlib.util.spec_from_file_location("report_database_query_telemetry", SCRIPT_PATH)
 assert SPEC is not None and SPEC.loader is not None
 telemetry = importlib.util.module_from_spec(SPEC)

@@ -15,17 +15,17 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from app.endpoints.conversation_views import _build_timeline_from_parts
-from framework.bootstrap.tenant_tools import tenant_tools
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations import history_rebuilder
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, ToolModel
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
-from framework.tools.registry import tool_registry
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints.conversation_views import _build_timeline_from_parts
+from agentflow_core.bootstrap.tenant_tools import tenant_tools
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations import history_rebuilder
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, ToolModel
+from agentflow_core.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

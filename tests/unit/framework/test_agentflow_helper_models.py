@@ -6,23 +6,23 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
-import app.endpoints.llm as llm_endpoint
-from app.middleware.auth import get_current_principal, get_current_user
-from framework.agents.conversation_title_service import ConversationTitleService
-from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import (
+from agentflow_core.agents.conversation_title_service import ConversationTitleService
+import agentflow_core.app.endpoints.llm as llm_endpoint
+from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
+from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+from agentflow_core.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     resolve_reasoning,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import ResolvedTenantModel
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
-from framework.tenant_models.tenant_llm_service import TenantLLMService
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.tenant_models.tenant_llm_service import TenantLLMService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.tenant_model_policy import helper_assignments
 
@@ -302,7 +302,7 @@ async def _generate_title_with_helper(
     principal = authenticated_principal_fixture(user_id="title-owner", tenant_name="tenant-a")
     tenant_service = SimpleNamespace(resolve_helper_model=AsyncMock(return_value=SimpleNamespace(model=model)))
     monkeypatch.setattr(
-        "framework.agents.conversation_title_service.get_tenant_llm_service",
+        "agentflow_core.agents.conversation_title_service.get_tenant_llm_service",
         lambda: tenant_service,
     )
     completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
@@ -310,9 +310,9 @@ async def _generate_title_with_helper(
     service = ConversationTitleService(llm_service=llm_service)
     monkeypatch.setattr(service, "_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(service, "get_title", AsyncMock(return_value=None))
-    monkeypatch.setattr("framework.agents.conversation_title_service.get_auth_principal", lambda: principal)
+    monkeypatch.setattr("agentflow_core.agents.conversation_title_service.get_auth_principal", lambda: principal)
     monkeypatch.setattr(
-        "framework.database.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
+        "agentflow_core.database.conversation_title_store.write_generated_title", AsyncMock(return_value=True)
     )
 
     title = await service.generate_title(
@@ -329,11 +329,11 @@ async def test_title_sends_no_reasoning_control_to_a_helper_without_reasoning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "framework.llm.model_registry.get_model_spec",
+        "agentflow_core.llm.model_registry.get_model_spec",
         lambda model: _BEDROCK_HAIKU_SPEC if model == _BEDROCK_HAIKU else None,
     )
     monkeypatch.setattr(
-        "framework.llm.reasoning.get_model_spec",
+        "agentflow_core.llm.reasoning.get_model_spec",
         lambda model: _BEDROCK_HAIKU_SPEC if model == _BEDROCK_HAIKU else None,
     )
 
@@ -371,11 +371,11 @@ _BEDROCK_HAIKU_BUDGET_THINKING_SPEC = ModelSpec(
 
 async def test_title_turns_thinking_off_for_a_budget_thinking_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "framework.llm.model_registry.get_model_spec",
+        "agentflow_core.llm.model_registry.get_model_spec",
         lambda model: _BEDROCK_HAIKU_BUDGET_THINKING_SPEC if model == _BEDROCK_HAIKU else None,
     )
     monkeypatch.setattr(
-        "framework.llm.reasoning.get_model_spec",
+        "agentflow_core.llm.reasoning.get_model_spec",
         lambda model: _BEDROCK_HAIKU_BUDGET_THINKING_SPEC if model == _BEDROCK_HAIKU else None,
     )
 

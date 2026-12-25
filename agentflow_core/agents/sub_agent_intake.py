@@ -8,8 +8,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from framework.models.executable import ExecutionContext
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.utils.startup_slot import StartupSlot
 
 _intake_closure_observer: StartupSlot[Callable[[ExecutionContext], Awaitable[None]]] = StartupSlot(
     missing="No sub-agent intake closure observer is installed."

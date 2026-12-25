@@ -5,15 +5,15 @@ import sys
 
 from pydantic import TypeAdapter
 
-from config.settings import settings
-from framework.artifacts.defaults import get_artifact_defaults
-from framework.bootstrap.check_extensions import check
-from framework.content_sources.registry import ExtensionLoadError
-from framework.extension_settings import sections
-from framework.extensions.api.testing import ArtifactView, ExtensionCheckResult
-from framework.plugins.registry import plugin_registry
-from framework.plugins.scope_levels import management_levels
-from framework.security.redaction import redact_text
+from agentflow_core.artifacts.defaults import get_artifact_defaults
+from agentflow_core.bootstrap.check_extensions import check
+from agentflow_core.config.settings import settings
+from agentflow_core.content_sources.registry import ExtensionLoadError
+from agentflow_core.extension_settings import sections
+from agentflow_core.extensions.api.testing import ArtifactView, ExtensionCheckResult
+from agentflow_core.plugins.registry import plugin_registry
+from agentflow_core.plugins.scope_levels import management_levels
+from agentflow_core.security.redaction import redact_text
 
 
 def inspect_extension(module_name: str) -> ExtensionCheckResult:

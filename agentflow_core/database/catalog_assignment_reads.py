@@ -8,7 +8,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 
 async def lock_artifact_type_row(session: AsyncSession, artifact_type_id: str) -> None:

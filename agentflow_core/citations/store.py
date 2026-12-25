@@ -18,16 +18,20 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.citations.authority import CitationAuthority, validate_exact_id
-from framework.citations.handles import (
+from agentflow_core.citations.authority import CitationAuthority, validate_exact_id
+from agentflow_core.citations.handles import (
     Citation,
     CitationHandleContractError,
     CitationType,
     citation_from_json,
     citation_handle,
 )
-from framework.database.connection import require_canonical_tenant_session, tenant_session_scope, tenant_write_scope
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.database.connection import (
+    require_canonical_tenant_session,
+    tenant_session_scope,
+    tenant_write_scope,
+)
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

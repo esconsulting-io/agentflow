@@ -14,11 +14,13 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.batch.job_store import create_job, get_results, get_status
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.batch.job_store import create_job, get_results, get_status
+from agentflow_core.bundled.tools.internal.ask_question import ask_question
+from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
     get_auth_principal,
@@ -28,25 +30,23 @@ from framework.context.tool_context import (
     set_full_context,
     set_tenant_context,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
-from framework.execution.recording import ExecutionService
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.job_admission import JobMetadata
-from framework.models.approval_models import ApprovalStatus
-from framework.models.executable import Event, EventType
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.runtime_context import (
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control.job_identity import TOOL_ASYNC_JOB_ID_PREFIX, async_job_id
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.executable import Event, EventType
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.runtime_context import (
     ToolRuntimeContext,
     ToolRuntimeSnapshot,
     build_tool_runtime_context,
 )
-from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.background_execution import process_tool_job
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.workers.background_execution import process_tool_job
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.internal.ask_question import ask_question
-from tools.settings.edit_settings import edit_settings
 
 pytestmark = [
     pytest.mark.integration,

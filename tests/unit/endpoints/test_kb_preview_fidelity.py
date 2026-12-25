@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import UploadFile
 import pytest
 
-from app.endpoints.knowledge_bases import preview
+from agentflow_core.app.endpoints.knowledge_bases import preview
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -65,7 +65,7 @@ async def test_preview_and_ingestion_resolve_same_yaml_size_under_auto(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Auto sizing twin: preview and ingestion both resolve the .md YAML size (1000)."""
-    from framework.knowledge.sources import file as file_source
+    from agentflow_core.knowledge.sources import file as file_source
 
     real_resolve = file_source.resolve_chunking_config
     resolved_sizes: list[tuple[str, int]] = []
@@ -112,8 +112,8 @@ async def test_preview_surfaces_per_file_load_failure_as_warning() -> None:
 
 
 async def test_preview_load_failure_warning_redacts_exception_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    from framework.knowledge.sources import file as file_source
-    from framework.knowledge_errors import IndexingError
+    from agentflow_core.knowledge.sources import file as file_source
+    from agentflow_core.knowledge_errors import IndexingError
 
     redacted_value = "sk-" + "proj-" + "SECRET" * 5
 

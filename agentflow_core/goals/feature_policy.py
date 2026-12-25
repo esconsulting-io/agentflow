@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from config.settings import GOAL_FEATURE_TENANT_ALLOWLIST
+from agentflow_core.config.settings import GOAL_FEATURE_TENANT_ALLOWLIST
 
 
 class GoalFeatureDisabledError(PermissionError):

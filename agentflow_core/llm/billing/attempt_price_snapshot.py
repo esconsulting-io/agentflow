@@ -5,16 +5,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from decimal import Decimal
 
-from framework.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
+from agentflow_core.llm.billing.provider_rate_cards import (
     DYNAMIC_PROVIDER_RATE_DIMENSIONS,
     ProviderRateCard,
     ProviderRateCardAmbiguityError,
     ProviderRateEntry,
     canonical_provider_rate_card_model_id,
 )
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceRate, AttemptPriceSnapshot, _exact_dimensions
-from framework.usage_contracts.execution_charges import require_exact_string
+from agentflow_core.usage_contracts.attempt_price_snapshot import (
+    AttemptPriceRate,
+    AttemptPriceSnapshot,
+    _exact_dimensions,
+)
+from agentflow_core.usage_contracts.execution_charges import require_exact_string
 
 
 def snapshot_provider_rate_card(

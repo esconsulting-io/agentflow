@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import llm, llm_config_models
-from framework.llm.providers.bedrock_access import BedrockModelDiscoveryError
+from agentflow_core.app.endpoints import llm, llm_config_models
+from agentflow_core.llm.providers.bedrock_access import BedrockModelDiscoveryError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 _DISCOVERY_FAILED = (

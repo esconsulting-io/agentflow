@@ -7,26 +7,26 @@ from decimal import Decimal
 import hashlib
 import json
 
-from framework.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
-from framework.llm.billing.extension_model_pricing_authority import (
+from agentflow_core.llm.billing.bedrock_billing_dimensions import bedrock_pricing_model_id
+from agentflow_core.llm.billing.extension_model_pricing_authority import (
     ExtensionModelPricingNotEffectiveError,
     ExtensionModelPricingProvenanceMismatchError,
     build_extension_model_spec_rate_card,
     select_extension_model_pricing_authority,
 )
-from framework.llm.billing.model_spec_pricing import model_spec_rate_card_entries
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.model_spec_pricing import model_spec_rate_card_entries
+from agentflow_core.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateEntry,
 )
-from framework.llm.model_registry import (
+from agentflow_core.llm.model_registry import (
     get_canonical_model_id,
     get_code_catalog_digest,
     get_code_catalog_metadata,
     get_code_model_spec,
 )
-from framework.llm.operation_catalog import OPERATION_CATALOG_DIGEST, OPERATION_EFFECTIVE_FROM, OPERATION_PRICES
+from agentflow_core.llm.operation_catalog import OPERATION_CATALOG_DIGEST, OPERATION_EFFECTIVE_FROM, OPERATION_PRICES
 
 
 def _published_rate(rate: Decimal | None) -> Decimal:

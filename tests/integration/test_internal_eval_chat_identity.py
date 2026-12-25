@@ -7,11 +7,11 @@ from fastapi import FastAPI
 import httpx
 import pytest
 
-from app.endpoints import execution, internal_evals
-from app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
-from framework.conversation_management.conversation_service import ConversationService
-from framework.evals.actor import principal_for_eval_environment
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.endpoints import execution, internal_evals
+from agentflow_core.app.endpoints.principal_guards import MACHINE_EVAL_CHAT_SCOPE
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.evals.actor import principal_for_eval_environment
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

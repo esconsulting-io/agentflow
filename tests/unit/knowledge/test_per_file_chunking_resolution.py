@@ -2,13 +2,13 @@
 
 from pathlib import Path
 
-from framework.knowledge.chunking import (
+from agentflow_core.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
     get_document_type_config,
     resolve_chunking_config,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 MARKDOWN_TEXT = "# Guide\n\nIntro paragraph about the rollout.\n\n## Setup\n\nInstall the tool and run it once.\n"

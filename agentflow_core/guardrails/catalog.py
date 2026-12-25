@@ -14,13 +14,13 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
-from framework.database.connection import get_database, require_current_tenant
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.config import validate_guardrail_config
-from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
-from framework.guardrails.definition import (
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore, GuardrailInstanceRow
+from agentflow_core.database.connection import get_database, require_current_tenant
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.config import validate_guardrail_config
+from agentflow_core.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
+from agentflow_core.guardrails.definition import (
     GuardrailCadence,
     GuardrailDefinition,
     GuardrailEvaluatorType,
@@ -30,9 +30,9 @@ from framework.guardrails.definition import (
     empty_guardrail_config_schema,
     is_custom_guardrail_slug,
 )
-from framework.guardrails.definitions import get_guardrail_definition, load_guardrail_definitions
-from framework.guardrails.model_probe import probe_guardrail_model
-from framework.guardrails.validation import (
+from agentflow_core.guardrails.definitions import get_guardrail_definition, load_guardrail_definitions
+from agentflow_core.guardrails.model_probe import probe_guardrail_model
+from agentflow_core.guardrails.validation import (
     GuardrailInvalidError,
     validate_guardrail_cadence,
     validate_guardrail_check_every_n_messages,
@@ -42,13 +42,13 @@ from framework.guardrails.validation import (
     validate_guardrail_policy,
     validate_guardrail_replacement_message,
 )
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.llm.tenant_resolution import chat_model_waterfall, get_available_guardrail_model_ids
-from framework.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
-from framework.observability.enhanced_logger import get_logger
-from framework.resource_draft_creation import DraftCreation
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.llm.tenant_resolution import chat_model_waterfall, get_available_guardrail_model_ids
+from agentflow_core.llm.tenant_resolver import tenant_model_resolver as get_tenant_llm_service
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.resource_draft_creation import DraftCreation
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

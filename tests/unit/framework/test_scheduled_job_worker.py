@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.workers import scheduled_job_registry
+from agentflow_core.workers import scheduled_job_registry
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_WORKER_PATH = _REPO_ROOT / "framework" / "workers" / "scheduled_job_worker.py"
+_WORKER_PATH = _REPO_ROOT / "agentflow_core" / "workers" / "scheduled_job_worker.py"
 
 
 def _load_scheduled_job_worker():
@@ -71,7 +71,7 @@ def test_execution_key_normalizes_timezone_to_utc():
 
 
 async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeypatch):
-    from framework.workers import scheduled_job_worker
+    from agentflow_core.workers import scheduled_job_worker
 
     saved_handlers = dict(scheduled_job_worker.job_handlers)
     scheduled_job_worker.job_handlers.clear()
@@ -91,7 +91,7 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
 async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
     from unittest.mock import AsyncMock, MagicMock
 
-    from framework.workers import scheduled_job_worker as worker
+    from agentflow_core.workers import scheduled_job_worker as worker
 
     # Keep expected ownership independent of the production partition: widening
     # that partition must not silently move reporting or provider work to recovery.
@@ -450,8 +450,8 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     GraphQL authenticates), the DB-routing tenant survives for the bookkeeping
     writes, and the tool-context is restored once the job finishes."""
     scheduled_job_worker = _load_scheduled_job_worker()
-    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from agentflow_core.database.connection import get_current_tenant
 
     clear_context()
     seen: dict = {}
@@ -533,8 +533,8 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
     timeouts unwind through BaseException rather than the ordinary error path.
     """
     scheduled_job_worker = _load_scheduled_job_worker()
-    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from agentflow_core.database.connection import get_current_tenant
 
     clear_context()
     observed: list[tuple[str, str | None, str | None, str | None]] = []
@@ -615,8 +615,8 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
 
 async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
     scheduled_job_worker = _load_scheduled_job_worker()
-    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from agentflow_core.database.connection import get_current_tenant
 
     clear_context()
     both_started = asyncio.Event()

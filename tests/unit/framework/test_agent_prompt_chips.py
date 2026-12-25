@@ -5,11 +5,11 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 import pytest
 
-from framework.catalog.agent_mapping import agent_model_to_config
-from framework.database.migration_models import Agent
-from framework.memory_policy import MemoryPolicy
-from framework.models.agent_models import AgentConfig
-from framework.models.prompt_chips import (
+from agentflow_core.catalog.agent_mapping import agent_model_to_config
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
     PROMPT_CHIP_LABEL_MAX_LENGTH,
     PROMPT_CHIP_MAX_ITEMS,

@@ -1,10 +1,10 @@
-"""Unit tests for the ``framework/context/system_context.py`` wrappers."""
+"""Unit tests for the ``agentflow_core/context/system_context.py`` wrappers."""
 
 from __future__ import annotations
 
 from xml.etree import ElementTree
 
-from framework.context.system_context import (
+from agentflow_core.context.system_context import (
     named_context_block,
     system_event_block,
     wrap_system_reminders,
@@ -56,8 +56,8 @@ def test_external_element_text_preserves_ampersands_and_literal_entities():
 
 
 def test_resolved_mention_budget_counts_serialized_markup_without_splitting_entities():
-    from framework.context.entity_resolvers import ResolvedMention
-    from framework.context_aggregation import build_llm_input_with_context_tags
+    from agentflow_core.context.entity_resolvers import ResolvedMention
+    from agentflow_core.context_aggregation import build_llm_input_with_context_tags
 
     mention = ResolvedMention("crm", "record", "id", "id", "R&D", "<&" * 120 + "tail >")
     result = build_llm_input_with_context_tags(message="read", entities=[mention], max_entity_total_chars=150)

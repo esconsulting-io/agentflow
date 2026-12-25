@@ -2,11 +2,11 @@
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import ConversationRunData
-from framework.database.connection import get_database, require_canonical_tenant_session
-from framework.execution.run_writes import conversation_run_store
-from framework.guardrails.constants import GuardrailEvaluationStatus
-from framework.utils.json_types import JsonObject, json_object_arg
+from agentflow_core.database.base import ConversationRunData
+from agentflow_core.database.connection import get_database, require_canonical_tenant_session
+from agentflow_core.execution.run_writes import conversation_run_store
+from agentflow_core.guardrails.constants import GuardrailEvaluationStatus
+from agentflow_core.utils.json_types import JsonObject, json_object_arg
 
 
 async def record_run_guardrail_evaluation(

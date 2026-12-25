@@ -7,17 +7,17 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from framework.chat_runs import agent_chat_runtime
-from framework.chat_runs.agent_chat_runtime import error_payload_from_exception
-from framework.context.tool_context import get_auth_principal
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.access_control_service import require_conversation_access
-from framework.database.job_control import job_claim
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.response_write_fences import _identity, _response_root
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution_contract import RootTurnAuthorityLost
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.chat_runs.agent_chat_runtime import error_payload_from_exception
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.access_control_service import require_conversation_access
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.response_write_fences import _identity, _response_root
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution_contract import RootTurnAuthorityLost
 
 
 @contextmanager

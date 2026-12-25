@@ -5,17 +5,17 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents import goal_check_now_jobs
-from framework.agents.goal_check_now_jobs import (
+from agentflow_core.agents import goal_check_now_jobs
+from agentflow_core.agents.goal_check_now_jobs import (
     GOAL_CHECK_NOW_OPERATION,
     GoalCheckNowAlreadyQueuedError,
     enqueue_goal_check_now,
 )
-from framework.budget.providers import tenant_budget_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationData
-from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.workers.batch_worker import BatchJobWorker
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationData
+from agentflow_core.goals.models import GoalRunData, GoalSnapshot
+from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -92,7 +92,7 @@ async def test_enqueue_goal_check_now_rejects_existing_running_job(monkeypatch: 
 async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from framework.workers import agent_jobs as processor
+    from agentflow_core.workers import agent_jobs as processor
 
     user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('goal-editor')}")
     process_job = AsyncMock()

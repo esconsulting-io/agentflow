@@ -1,8 +1,8 @@
 """User-owned wiki memory surface."""
 
-from framework.utils.wiki_paths import MAX_WIKI_PATH_CHARS, validate_wiki_page_path
-from framework.wiki.cursors import MAX_WIKI_CURSOR_CHARS
-from framework.wiki.wiki_service import (
+from agentflow_core.utils.wiki_paths import MAX_WIKI_PATH_CHARS, validate_wiki_page_path
+from agentflow_core.wiki.cursors import MAX_WIKI_CURSOR_CHARS
+from agentflow_core.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
     MAX_WIKI_SEARCH_LINE_CHARS,
     MAX_WIKI_SEARCH_MATCHES,
@@ -37,7 +37,7 @@ from framework.wiki.wiki_service import (
     validate_wiki_search_limit,
     validate_wiki_search_query,
 )
-from framework.wiki_summaries import list_wiki_directory_summaries, list_wiki_page_summaries
+from agentflow_core.wiki_summaries import list_wiki_directory_summaries, list_wiki_page_summaries
 
 __all__ = [
     "MAX_WIKI_CURSOR_CHARS",

@@ -5,10 +5,10 @@ from datetime import date, timedelta
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from framework.conversation_topics.population import TOPIC_POPULATION_SQL
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import tenant_session_scope
-from framework.database.migration_models import visible_root_message_sql
+from agentflow_core.conversation_topics.population import TOPIC_POPULATION_SQL
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import tenant_session_scope
+from agentflow_core.database.migration_models import visible_root_message_sql
 
 
 class FeedbackCounts(BaseModel):

@@ -7,11 +7,14 @@ import uuid
 
 import pytest
 
-from app.artifacts import custom_artifact_service
-from framework.artifacts import custom_artifact_prompt
-from framework.artifacts.custom_renderer import CustomArtifactAuthoringContext, validate_custom_artifact_runtime_data
-from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tool_results.result_bounding import dumps_tool_message
+from agentflow_core.app.artifacts import custom_artifact_service
+from agentflow_core.artifacts import custom_artifact_prompt
+from agentflow_core.artifacts.custom_renderer import (
+    CustomArtifactAuthoringContext,
+    validate_custom_artifact_runtime_data,
+)
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
+from agentflow_core.tool_results.result_bounding import dumps_tool_message
 
 _SCORECARD_SOURCE = (
     "@surface renewal-scorecard catalog=basic\n\n"

@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from framework.execution.oauth_continuation import GrantIdentity
-    from framework.mcp_contract import McpServerRecord
+    from agentflow_core.execution.oauth_continuation import GrantIdentity
+    from agentflow_core.mcp_contract import McpServerRecord
 
 T = TypeVar("T")
 CacheKey = tuple[str | None, str | None, str | None, str | None, str]

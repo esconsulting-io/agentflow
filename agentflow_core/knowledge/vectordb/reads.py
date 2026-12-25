@@ -5,7 +5,7 @@ from typing import Any
 
 import asyncpg
 
-from framework.knowledge.file_access import managed_file_read_predicate
+from agentflow_core.knowledge.file_access import managed_file_read_predicate
 
 CHUNK_IDENTITY_COLUMNS = ("document_id", "chunk_index", "source_file", "s3_key")
 

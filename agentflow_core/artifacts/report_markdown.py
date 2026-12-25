@@ -9,7 +9,7 @@ from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 from mdit_py_plugins.footnote import footnote_plugin
 
-from framework.utils.json_types import JsonObject
+from agentflow_core.utils.json_types import JsonObject
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable("table").use(footnote_plugin)
 

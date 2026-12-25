@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.storage import bucket_lifecycle as lifecycle, s3_service as module
+from agentflow_core.storage import bucket_lifecycle as lifecycle, s3_service as module
 
 
 async def test_tenant_bucket_lifecycle_uses_the_extension_storage_factory(monkeypatch):
@@ -31,7 +31,7 @@ async def test_tenant_bucket_lifecycle_uses_the_extension_storage_factory(monkey
 @pytest.fixture(autouse=True)
 def storage_control_plane(monkeypatch):
     # This layer proves executor cancellation; real intent persistence is covered with PostgreSQL.
-    monkeypatch.setattr("framework.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.storage.s3_service.begin_kb_storage_write", AsyncMock(return_value=None))
 
 
 @pytest.mark.parametrize("original_filename", [None, "_Supplier résumé [final].txt"])

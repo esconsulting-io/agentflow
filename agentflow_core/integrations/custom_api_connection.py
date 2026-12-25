@@ -8,21 +8,24 @@ from urllib.parse import urljoin
 
 import aiohttp
 
-from framework.connections.workspace_keys import (
+from agentflow_core.connections.workspace_keys import (
     CUSTOM_API_KEY_FIELD,
     WorkspaceApiKeyUnavailable,
     resolve_tenant_workspace_api_key,
 )
-from framework.context.tool_context import get_auth_principal
-from framework.evals.context import guard_business_egress
-from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
-from framework.integrations import custom_api_catalog
-from framework.integrations.custom_api_models import custom_api_storage_integration_id, validate_custom_api_test_config
-from framework.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
-from framework.utils.http_client import create_http_session
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.evals.context import guard_business_egress
+from agentflow_core.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
+from agentflow_core.integrations import custom_api_catalog
+from agentflow_core.integrations.custom_api_models import (
+    custom_api_storage_integration_id,
+    validate_custom_api_test_config,
+)
+from agentflow_core.security.url_safety import PublicNetworkResolver, UnsafeUrlError, assert_url_fetch_allowed
+from agentflow_core.utils.http_client import create_http_session
 
 if TYPE_CHECKING:
-    from framework.integrations.custom_api_catalog import CustomApiRuntimeDefinition
+    from agentflow_core.integrations.custom_api_catalog import CustomApiRuntimeDefinition
 
 
 async def resolve_custom_api_key(definition: CustomApiRuntimeDefinition, tenant_id: str) -> str | None:

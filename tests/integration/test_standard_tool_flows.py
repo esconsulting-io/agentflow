@@ -8,29 +8,29 @@ from botocore.exceptions import ClientError
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.tool_executor import ToolExecutor
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import (
     get_auth_principal,
     get_tools,
     set_conversation_id,
     set_runtime_resources,
     set_tools,
 )
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
-from framework.execution.runtime_context import RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCreate
-from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-from framework.tools.discovery import import_tool_modules
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCreate
+from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
+from agentflow_core.tools.discovery import import_tool_modules
 from tests.fixtures.agent_assignments import replace_agent_tools
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
@@ -42,7 +42,7 @@ async def custom_agent(requires_database):
     import_tool_modules()
     db = await get_database()
     await create_tenant_tool_state().sync_system_tools_to_db(db)
-    from framework.skills.defaults import load_skill_defaults
+    from agentflow_core.skills.defaults import load_skill_defaults
 
     seeded_skill_ids = []
     seeded_artifact_ids = []
@@ -64,7 +64,7 @@ async def custom_agent(requires_database):
                 )
                 seeded_skill_ids.append(skill.id)
         await session.commit()
-    from framework.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
 
     async with db.async_session_factory() as session:
         for artifact in load_artifact_defaults():
@@ -110,8 +110,8 @@ async def custom_agent(requires_database):
 
 async def skill_body_with_files(db, skill):
     """What ``load_skill`` returns for a skill read without ``file_path``."""
-    from framework.skills import list_skill_file_entries
-    from framework.skills.skill import format_skill_body_with_files
+    from agentflow_core.skills import list_skill_file_entries
+    from agentflow_core.skills.skill import format_skill_body_with_files
 
     entries = (await list_skill_file_entries(db, [skill.id]))[skill.id]
     return format_skill_body_with_files(skill.require_body(), [entry.path for entry in entries])
@@ -176,13 +176,13 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
 
 
 async def test_new_agents_can_load_inline_visuals_and_document_specs(custom_agent):
-    from framework.agents.new_agent_template import (
+    from agentflow_core.agents.new_agent_template import (
         default_artifact_ids_for_new_agents,
         default_skill_ids_for_new_agents,
     )
-    from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.tool_catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.tool_catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, conversation_id, user_id = custom_agent
     tools = await ToolService.list_tools_by_names(sorted(NEW_AGENT_DEFAULT_TOOL_NAMES))
@@ -306,7 +306,7 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
 
     # The row predates stored text, so the first read extracts it once and stores it next to the original.
     monkeypatch.setattr(
-        "framework.attachments.ingestion.get_s3_service",
+        "agentflow_core.attachments.ingestion.get_s3_service",
         lambda _tenant: SimpleNamespace(
             download_file=download,
             download_bytes=download_stored,
@@ -345,7 +345,7 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
 async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(custom_agent, monkeypatch):
     db, agent, conversation_id, user_id = custom_agent
     monkeypatch.setattr(
-        "framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({get_current_tenant()})
+        "agentflow_core.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({get_current_tenant()})
     )
     snapshot = await GoalService.create_goal(
         GoalCreate(
@@ -360,14 +360,14 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     context = RuntimeContext(memory_enabled=True, goal_mode_active=True)
     names = prepared.resolve_selected_tool_names(None, request_context=context)
     assert "load_skill" in names
-    from framework.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
 
     assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
     loaded = await dispatch(
         prepared, conversation_id, user_id, "load_skill", {"skill_name": "goal-management"}, context
     )
-    from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import get_skill_by_id
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.skills.skill import get_skill_by_id
 
     goal_skill = await get_skill_by_id(db, UUID(skill_id_for("goal-management")), include_unavailable=False)
     assert goal_skill is not None
@@ -386,7 +386,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
         )
     # Old installations may retain a saved goal skill. It still cannot enter
     # an ordinary run's catalog after the default policy changes.
-    from framework.skills.defaults import skill_id_for
+    from agentflow_core.skills.defaults import skill_id_for
 
     async with db.async_session_factory() as session:
         await AgentCatalogStore(db).replace_agent_assignments_in_session(
@@ -465,10 +465,12 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
 
 
 async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_agent, monkeypatch):
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
-    monkeypatch.setattr("framework.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"}))
+    monkeypatch.setattr(
+        "agentflow_core.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"})
+    )
     rows = await ToolService.list_tools_by_names(["search_workflow_events"])
     await replace_agent_tools(db, agent._db_agent_id, [row.id for row in rows])
     assigned = await AgentFactory.create_from_db(agent._db_agent_id)
@@ -489,8 +491,8 @@ async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_
 
 
 async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
-    from framework.tool_catalog import GOAL_RUNTIME_TOOL_NAMES
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.tool_catalog import GOAL_RUNTIME_TOOL_NAMES
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))
@@ -504,8 +506,8 @@ async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(
 
 
 async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choices(custom_agent):
-    from framework.runtime_resources.skills import list_runtime_skills
-    from framework.skills.defaults import skill_id_for
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.skills.defaults import skill_id_for
 
     db, agent, conversation_id, user_id = custom_agent
     canvas = skill_id_for("html-canvas")
@@ -565,8 +567,8 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     content = await dispatch(
         assigned_agent, conversation_id, user_id, "load_skill", {"skill_name": "html-template-registry"}
     )
-    from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import get_skill_by_id
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.skills.skill import get_skill_by_id
 
     template_skill = await get_skill_by_id(db, UUID(skill_id_for("html-template-registry")), include_unavailable=False)
     assert template_skill is not None
@@ -606,10 +608,10 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
 async def test_selected_tool_includes_loadable_playbooks_without_persisting_skill_roots(
     custom_agent, tool_name, playbook, expected
 ):
-    from framework.runtime_resources.skills import list_runtime_skills
-    from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import get_skill_by_id
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.skills.skill import get_skill_by_id
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, conversation_id, user_id = custom_agent
     tool = (await ToolService.list_tools_by_names([tool_name]))[0]
@@ -621,7 +623,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     skill = await get_skill_by_id(db, UUID(skill_id_for(playbook)), include_unavailable=False)
     assert skill is not None
     assert json.loads(content) == await skill_body_with_files(db, skill)
-    from framework.runtime_resources.artifacts import list_runtime_artifacts
+    from agentflow_core.runtime_resources.artifacts import list_runtime_artifacts
 
     outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
     assert [output.name for output in outputs] == {
@@ -672,7 +674,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
 
 
 async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
-    from framework.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
 
     db, agent, conversation_id, user_id = custom_agent
     skill_id = str(uuid4())
@@ -693,8 +695,8 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
             "planning",
         }
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
-        from framework.skills.defaults import skill_id_for
-        from framework.skills.skill import get_skill_by_id
+        from agentflow_core.skills.defaults import skill_id_for
+        from agentflow_core.skills.skill import get_skill_by_id
 
         planning = await get_skill_by_id(db, UUID(skill_id_for("planning")), include_unavailable=False)
         assert planning is not None
@@ -717,17 +719,17 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
 async def test_playbook_requirement_changes_reconcile_indirect_consumers(
     custom_agent, owner, playbook, added_tool, added_playbooks
 ):
-    from framework.runtime_resources.skills import list_runtime_skills
-    from framework.skills.defaults import skill_id_for
-    from framework.skills.skill import get_skill_by_id
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.skills.skill import get_skill_by_id
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     if owner == "planning":
         planner = (await ToolService.list_tools_by_names(["planning"]))[0]
         await replace_agent_tools(db, agent._db_agent_id, [planner.id])
     else:
-        from framework.artifacts.catalog import get_artifact
+        from agentflow_core.artifacts.catalog import get_artifact
 
         output = await get_artifact(db, owner)
         assert output is not None
@@ -773,11 +775,11 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
     custom_agent, artifact_name, tool_name, skill_name
 ):
     """An output selection works end to end without turning its dependencies into saved choices."""
-    from framework.artifacts.catalog import get_artifact
-    from framework.runtime_resources.artifacts import list_runtime_artifacts, tool_artifact_spec
-    from framework.runtime_resources.skills import list_runtime_skills
-    from framework.skills.defaults import skill_id_for
-    from framework.tools.runtime_context import build_tool_runtime_context
+    from agentflow_core.artifacts.catalog import get_artifact
+    from agentflow_core.runtime_resources.artifacts import list_runtime_artifacts, tool_artifact_spec
+    from agentflow_core.runtime_resources.skills import list_runtime_skills
+    from agentflow_core.skills.defaults import skill_id_for
+    from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
     db, agent, conversation_id, user_id = custom_agent
     artifact = await get_artifact(db, artifact_name)
@@ -845,9 +847,9 @@ async def test_artifact_selection_loads_dependencies_and_releases_only_implicit_
 
 
 async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writing_grants(custom_agent):
-    from app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
-    from framework.artifacts.catalog import get_artifact
-    from framework.context.tool_context import get_auth_principal
+    from agentflow_core.app.endpoints.prompts import AgentPromptPreviewDefinition, _build_draft_preview_agent
+    from agentflow_core.artifacts.catalog import get_artifact
+    from agentflow_core.context.tool_context import get_auth_principal
 
     db, agent, _conversation_id, _user_id = custom_agent
     canvas = await get_artifact(db, "html_canvas")
@@ -880,11 +882,11 @@ async def test_unsaved_artifact_preview_composes_the_real_catalog_without_writin
 async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run_scopes(custom_agent, monkeypatch):
     from fastapi import HTTPException
 
-    from app import candidate_config
-    from app.endpoints import agent_lab
-    from framework.models.candidate_config_overrides import CandidateConfigOverrides
-    from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.app import candidate_config
+    from agentflow_core.app.endpoints import agent_lab
+    from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
@@ -930,13 +932,13 @@ async def test_agent_lab_accepts_derived_resource_ids_and_rejects_incomplete_run
 async def test_independent_resources_reject_tool_scopes_missing_prerequisites(custom_agent, monkeypatch, kind, name):
     from fastapi import HTTPException
 
-    from app import candidate_config
-    from app.endpoints import agent_lab
-    from framework.artifacts.defaults import artifact_id_for
-    from framework.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
-    from framework.models.candidate_config_overrides import CandidateConfigOverrides
-    from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.skills.defaults import skill_id_for
+    from agentflow_core.app import candidate_config
+    from agentflow_core.app.endpoints import agent_lab
+    from agentflow_core.artifacts.defaults import artifact_id_for
+    from agentflow_core.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
+    from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.skills.defaults import skill_id_for
 
     db, agent, _conversation_id, _user_id = custom_agent
     resource_id = artifact_id_for(name) if kind == "artifact" else skill_id_for(name)
@@ -984,8 +986,8 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
 
 @pytest.mark.parametrize("required_tool", ["retrieval", "ask_question", "update_goal_journal"])
 async def test_runtime_gates_hide_passive_skills_without_changing_assignments(custom_agent, required_tool):
-    from framework.execution.runtime_context import AgentInvocationMode
-    from framework.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.execution.runtime_context import AgentInvocationMode
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
 
     db, agent, _conversation_id, _user_id = custom_agent
     skill_id = uuid4()
@@ -1025,8 +1027,8 @@ async def test_runtime_gates_hide_passive_skills_without_changing_assignments(cu
 
 
 async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custom_agent, monkeypatch):
-    from framework.models.executable import EventType
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]
@@ -1064,11 +1066,11 @@ async def test_sdk_resource_scope_rejection_precedes_guardrails_and_memory(custo
 async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     custom_agent, monkeypatch, mutation, independent_updater
 ):
-    from framework.artifacts.defaults import artifact_id_for
-    from framework.execution.runtime_context import AgentInvocationMode
-    from framework.models.executable import EventType
-    from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.artifacts.defaults import artifact_id_for
+    from agentflow_core.execution.runtime_context import AgentInvocationMode
+    from agentflow_core.models.executable import EventType
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planning = await ContentCatalogStore(db).get_db_skill(name="planning", include_unavailable=True)
@@ -1169,8 +1171,8 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
 
 async def test_derived_resources_cannot_bypass_catalog_ownership(custom_agent):
     """An assigned creator cannot read a playbook or output owned by another scope."""
-    from framework.runtime_resources.composition import runtime_resource_catalog
-    from framework.tools.tool_service import ToolService
+    from agentflow_core.runtime_resources.composition import runtime_resource_catalog
+    from agentflow_core.tools.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
     planner = (await ToolService.list_tools_by_names(["planning"]))[0]

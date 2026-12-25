@@ -19,8 +19,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, StringConstraints, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode
 
-from config.agent_mcp_login import agent_mcp_login_issuer
-from config.auth_issuers import (
+from agentflow_core.config.agent_mcp_login import agent_mcp_login_issuer
+from agentflow_core.config.auth_issuers import (
     ASYMMETRIC_JWT_ALGORITHMS,
     M2M_ISSUERS_SETTING,
     TENANT_CLAIM_SETTING,
@@ -33,7 +33,7 @@ from config.auth_issuers import (
     parse_issuer_entries,
     parse_tenant_claim,
 )
-from config.auth_static import STATIC_ISSUER_SETTING, StaticKeyConfiguration, static_key_issuer
+from agentflow_core.config.auth_static import STATIC_ISSUER_SETTING, StaticKeyConfiguration, static_key_issuer
 
 DEFAULT_CLAIM_NAMESPACE = "https://useagentflow.co/"
 DEFAULT_CLAIM_KEY = "agentflow"

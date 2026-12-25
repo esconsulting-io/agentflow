@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from config.settings import settings
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database import clock as database_clock
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCheckpoint, GoalSnapshot
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.config.settings import settings
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database import clock as database_clock
+from agentflow_core.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, ConversationRunData
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCheckpoint, GoalSnapshot
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

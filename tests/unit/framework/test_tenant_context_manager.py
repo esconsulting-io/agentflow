@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.database.connection import (
+from agentflow_core.database.connection import (
     get_current_tenant,
     set_current_tenant,
     tenant_context,

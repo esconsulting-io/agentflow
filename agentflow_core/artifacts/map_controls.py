@@ -4,15 +4,15 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
 
-from framework.artifacts.inspection import INSPECT_OPERATION, InspectArtifact, VisualControls
-from framework.artifacts.map_content import (
+from agentflow_core.artifacts.inspection import INSPECT_OPERATION, InspectArtifact, VisualControls
+from agentflow_core.artifacts.map_content import (
     CustomMapBoundary,
     LayeredMapContent,
     MapBoundary,
     RegionMapLayer,
     validate_map_number,
 )
-from framework.artifacts.map_geography import is_ancestor, parent_key, region, region_key
+from agentflow_core.artifacts.map_geography import is_ancestor, parent_key, region, region_key
 
 
 class SetMapView(BaseModel):

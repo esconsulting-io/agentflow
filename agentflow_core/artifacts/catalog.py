@@ -14,13 +14,13 @@ from typing import Any
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
-from framework.catalog_ownership import catalog_owners
-from framework.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
-from framework.database.proposed_assignments import assignment_text
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import ScopeRef
-from framework.utils.db_session import session_scope
+from agentflow_core.artifacts.custom_renderer import CUSTOM_ARTIFACT_TITLE_GUIDANCE, is_generated_custom_artifact_type
+from agentflow_core.catalog_ownership import catalog_owners
+from agentflow_core.catalog_scope_policy import can_read_catalog_owner, catalog_owner_reader
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.db_session import session_scope
 
 logger = get_logger()
 

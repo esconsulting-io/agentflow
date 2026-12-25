@@ -10,14 +10,14 @@ from typing import Annotated, cast
 
 from pydantic import AfterValidator, Field
 
-from framework.guardrails.definition import (
+from agentflow_core.guardrails.definition import (
     GUARDRAIL_CADENCES,
     GUARDRAIL_VIOLATION_ACTIONS,
     GuardrailCadence,
     GuardrailStage,
     GuardrailViolationAction,
 )
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.validation import is_unpadded_str
 
 GUARDRAIL_POLICY_MAX_LENGTH = 8000
 GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH = 2000

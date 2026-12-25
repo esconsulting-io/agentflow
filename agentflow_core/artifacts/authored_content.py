@@ -6,26 +6,26 @@ from copy import deepcopy
 import json
 from typing import Any, Protocol
 
-from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
-from framework.artifacts.attachment_formats import artifact_default_export_format
-from framework.artifacts.data_views import validate_view_spec
-from framework.artifacts.dataset_views import dataset_view_name
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.generation_errors import AuthoredArtifactValidationError
-from framework.artifacts.inline_visuals import VisualDataset
-from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.reader import ArtifactReader as ArtifactService
-from framework.context.tool_context import get_tenant_context
-from framework.dataset_store import (
+from agentflow_core.artifacts.a2mdx_components import ViewRowLimitExceeded
+from agentflow_core.artifacts.attachment_formats import artifact_default_export_format
+from agentflow_core.artifacts.data_views import validate_view_spec
+from agentflow_core.artifacts.dataset_views import dataset_view_name
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.artifacts.inline_visuals import VisualDataset
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
+from agentflow_core.artifacts.reader import ArtifactReader as ArtifactService
+from agentflow_core.context.tool_context import get_tenant_context
+from agentflow_core.dataset_store import (
     DatasetSourceMismatchError,
     ResolvedDataset,
     resolve_dataset,
     resolve_datasets,
 )
-from framework.datasets import DatasetColumn
-from framework.utils.startup_slot import StartupSlot
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.datasets import DatasetColumn
+from agentflow_core.utils.startup_slot import StartupSlot
+from agentflow_core.utils.validation import is_unpadded_str
 
 MAX_ARTIFACT_ATTACHMENTS = 100
 

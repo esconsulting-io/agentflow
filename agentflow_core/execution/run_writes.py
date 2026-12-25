@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from framework.database.conversation_run_store import ConversationRunStore
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.response_write_fences import (
+from agentflow_core.database.conversation_run_store import ConversationRunStore
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.response_write_fences import (
     fence_run_admission_in_session,
     fence_run_owner_in_session,
     seal_root_writer_in_session,
 )
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 def _bound_root_turn_generation(conversation_id: str) -> int | None:

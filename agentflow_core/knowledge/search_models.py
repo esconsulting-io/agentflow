@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Literal, TypedDict
 
-from framework.knowledge.metadata_filters import validate_metadata_filters
-from framework.knowledge.search_config import get_fusion_config, get_global_default, validate_search_config
+from agentflow_core.knowledge.metadata_filters import validate_metadata_filters
+from agentflow_core.knowledge.search_config import get_fusion_config, get_global_default, validate_search_config
 
 
 class SearchType(Enum):

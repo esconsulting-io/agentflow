@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, cast as typing_cast
 
-from framework.database.migration_models import Attachment
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.database.migration_models import Attachment
+from agentflow_core.utils.validation import is_unpadded_str
 
 # SQL fragment that rewrites a bind-parameter query string into a tsquery
 # with OR semantics, with two guards baked in:

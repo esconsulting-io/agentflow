@@ -1,10 +1,10 @@
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
-from framework.context.tool_context import clear_context, get_auth_principal, get_bearer_token
-from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.identity.principal import DelegatedActor
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
+from agentflow_core.context.tool_context import clear_context, get_auth_principal, get_bearer_token
+from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+from agentflow_core.identity.principal import DelegatedActor
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 

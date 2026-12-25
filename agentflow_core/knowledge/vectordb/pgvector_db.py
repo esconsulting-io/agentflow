@@ -16,27 +16,27 @@ import uuid
 
 import asyncpg
 
-from config.settings import settings
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile_asyncpg
-from framework.database.connection import resolved_tenant_name, tenant_asyncpg_connection
-from framework.database.job_control.job_claim import BatchJobClaimLost
-from framework.domain_errors import SourceGenerationConflict
-from framework.knowledge.base import Document
-from framework.knowledge.file_access import managed_file_read_predicate
-from framework.knowledge.kb_config import KB_VECTOR_FIELDS, TextSearchConfiguration
-from framework.knowledge.kb_object_purge import request_object_purge_on_connection
-from framework.knowledge.metadata_filters import compile_metadata_filters
-from framework.knowledge.source_files import SourceRemoval, SourceVersion
-from framework.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
-from framework.knowledge_errors import IndexingError, VectorDBError
-from framework.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import safe_histogram
-from framework.storage.source_keys import validate_kb_source_object_key
-from framework.utils.lru_cache import LruCache
+from agentflow_core.config.settings import settings
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile_asyncpg
+from agentflow_core.database.connection import resolved_tenant_name, tenant_asyncpg_connection
+from agentflow_core.database.job_control.job_claim import BatchJobClaimLost
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.knowledge.base import Document
+from agentflow_core.knowledge.file_access import managed_file_read_predicate
+from agentflow_core.knowledge.kb_config import KB_VECTOR_FIELDS, TextSearchConfiguration
+from agentflow_core.knowledge.kb_object_purge import request_object_purge_on_connection
+from agentflow_core.knowledge.metadata_filters import compile_metadata_filters
+from agentflow_core.knowledge.source_files import SourceRemoval, SourceVersion
+from agentflow_core.knowledge.vectordb.reads import CHUNK_IDENTITY_COLUMNS, chunk_metadata
+from agentflow_core.knowledge_errors import IndexingError, VectorDBError
+from agentflow_core.llm.embedding_dimensions import EmbeddingDimensionError, pad_to_storage_dimension
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_histogram
+from agentflow_core.storage.source_keys import validate_kb_source_object_key
+from agentflow_core.utils.lru_cache import LruCache
 
 if TYPE_CHECKING:
-    from framework.database.job_control.job_claim import BatchJobOwnership
+    from agentflow_core.database.job_control.job_claim import BatchJobOwnership
 
 logger = get_logger()
 

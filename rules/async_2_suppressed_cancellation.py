@@ -31,14 +31,14 @@ RULE = Rule(
     id="ASYNC-2/suppressed-cancellation",
     title="streaming cleanup swallows cancellation",
     detector=Visitor(check),
-    scope=Scope(include=("framework/streaming/**",)),
+    scope=Scope(include=("agentflow_core/streaming/**",)),
     mode="block",
     fix=(
         "Drain owned tasks with `await cancel_and_drain([task])` and run durable cleanup through "
-        "`await_cancellation_safe(...)` (framework.utils.async_tasks); SSE disconnect cleanup goes through "
-        "`_shielded_bounded_cleanup` in framework/streaming/response.py."
+        "`await_cancellation_safe(...)` (agentflow_core.utils.async_tasks); SSE disconnect cleanup goes through "
+        "`_shielded_bounded_cleanup` in agentflow_core/streaming/response.py."
     ),
-    example="framework/streaming/response.py",
+    example="agentflow_core/streaming/response.py",
     rationale=(
         "A disconnect cancels the response task; `suppress(BaseException)` around the await hides that cancellation "
         "and an unshielded await is itself cancelled, so cleanup can be skipped or the request task left unwound."

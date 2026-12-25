@@ -28,9 +28,32 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import AGENT_AUTHOR, RESOURCE_ACCESS, authorize
-from app.endpoints.agent_assignment_routes import (
+from agentflow_core.agent_catalog.access import agent_is_accessible
+from agentflow_core.agent_configuration_errors import (
+    AgentConfigurationConflict,
+    AgentConfigurationTargetMissing,
+    AgentNotAssignableError,
+)
+from agentflow_core.agent_request_options import (
+    AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
+    AGENT_REQUEST_ID_LIST_MAX_ITEMS,
+    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+    validate_exact_non_empty_string,
+    validate_optional_id_list,
+)
+from agentflow_core.agent_tool_requirements import RequiredToolError
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.catalog import list_agent_catalog
+from agentflow_core.agents.configuration_service import (
+    AgentConfigurationService,
+    InvalidPromptCompositionError,
+    InvalidToolAssignmentsError,
+)
+from agentflow_core.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
+from agentflow_core.agents.resource_drafts import ResourceDraftCreation
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import AGENT_AUTHOR, RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import (
     AgentAssignmentSpec,
     AgentId,
     AgentIdPath,
@@ -40,81 +63,62 @@ from app.endpoints.agent_assignment_routes import (
     load_visible_agent_config,
     require_agent_configuration_access,
 )
-from app.endpoints.catalog_scope import bind_catalog_scope
-from app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
-from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, is_tenant_admin_principal, principal_has_scope
-from app.endpoints.prompt_block_scope import prompt_block_scope_invalid, prompt_block_scope_unavailable
-from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
-from app.endpoints.shared import (
+from agentflow_core.app.endpoints.catalog_scope import bind_catalog_scope
+from agentflow_core.app.endpoints.knowledge_bases.authorization import knowledge_base_assignment_authorizer
+from agentflow_core.app.endpoints.principal_guards import (
+    AGENT_IDENTITY_WRITE_SCOPE,
+    is_tenant_admin_principal,
+    principal_has_scope,
+)
+from agentflow_core.app.endpoints.prompt_block_scope import prompt_block_scope_invalid, prompt_block_scope_unavailable
+from agentflow_core.app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
+from agentflow_core.app.endpoints.shared import (
     PromptBlockCreateMutation,
     get_agent_registry,
     invalidate_runtime_caches_after_commit,
     validate_resource_uuid_ids,
 )
-from app.middleware.auth import get_current_user
-from config.agent_execution import DEFAULT_MAX_TURNS
-from config.agent_identity import is_main_agent
-from framework.agent_catalog.access import agent_is_accessible
-from framework.agent_configuration_errors import (
-    AgentConfigurationConflict,
-    AgentConfigurationTargetMissing,
-    AgentNotAssignableError,
-)
-from framework.agent_request_options import (
-    AGENT_REQUEST_ARTIFACT_TYPES_MAX_ITEMS,
-    AGENT_REQUEST_ID_LIST_MAX_ITEMS,
-    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-    validate_exact_non_empty_string,
-    validate_optional_id_list,
-)
-from framework.agent_tool_requirements import RequiredToolError
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.catalog import list_agent_catalog
-from framework.agents.configuration_service import (
-    AgentConfigurationService,
-    InvalidPromptCompositionError,
-    InvalidToolAssignmentsError,
-)
-from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
-from framework.agents.resource_drafts import ResourceDraftCreation
-from framework.catalog.agent_catalog_access import (
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.catalog.agent_catalog_access import (
     AgentCatalogAccessDenied,
     AgentNotConfigurable,
     AgentResourceNotVisible,
 )
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.agent_definition_history import AgentDefinitionRevisionConflict
-from framework.database.connection import get_database
-from framework.database.errors import AgentsNotFoundError
-from framework.database.prompt_block_ownership import PromptBlockOwnershipError
-from framework.database.session import DbSession
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.config.agent_execution import DEFAULT_MAX_TURNS
+from agentflow_core.config.agent_identity import is_main_agent
+from agentflow_core.database.agent_definition_history import AgentDefinitionRevisionConflict
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.errors import AgentsNotFoundError
+from agentflow_core.database.prompt_block_ownership import PromptBlockOwnershipError
+from agentflow_core.database.session import DbSession
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     executable_is_enabled_by_runtime_decisions,
     merge_runtime_effective_model_policy,
     runtime_resource_decisions,
 )
-from framework.icons.contracts import IconSelection
-from framework.identity.authorization import (
+from agentflow_core.icons.contracts import IconSelection
+from agentflow_core.identity.authorization import (
     principal_can_administer_agent_resources,
     principal_can_change_owned_resource,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.llm.llm_config import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.llm.llm_config import (
     build_llm_config,
     validate_llm_config_update,
 )
-from framework.llm.reasoning import (
+from agentflow_core.llm.reasoning import (
     ReasoningNotSupportedError,
 )
-from framework.llm.tenant_llm_types import ResolvedAgentLlmConfig
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.memory_policy import MemoryPolicy
-from framework.mentions.catalog import list_mention_types
-from framework.models.agent_models import DEFAULT_KEEP_MESSAGES
-from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
-from framework.personalization import (
+from agentflow_core.llm.tenant_llm_types import ResolvedAgentLlmConfig
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.mentions.catalog import list_mention_types
+from agentflow_core.models.agent_models import DEFAULT_KEEP_MESSAGES
+from agentflow_core.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
+from agentflow_core.personalization import (
     DEFAULT_SUB_AGENT_VERBOSITY,
     ResponseStyle,
     ResponseVerbosity,
@@ -123,13 +127,13 @@ from framework.personalization import (
     validate_verbosity,
     validate_voice,
 )
-from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
-from framework.tools.approval_policy import ApprovalWaiverDenied
-from framework.tools.assignment import ToolAssignmentOverrides
-from framework.tools.registry import tool_registry
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
+from agentflow_core.tools.approval_policy import ApprovalWaiverDenied
+from agentflow_core.tools.assignment import ToolAssignmentOverrides
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
 
 router = APIRouter(tags=["agents"])
 

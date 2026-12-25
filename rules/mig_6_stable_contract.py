@@ -19,13 +19,13 @@ merged history is exempt.
   tag it cannot read fails rather than passing. Stable releases cut before Core moved repository are in
   ``release-history/legacy-releases.json``: their tags are only in the legacy repository, so the rule reads the
   ``main`` commit the ledger records with a byte-identical tree (``main_commit``) instead.
-  A table that release lists in ``RETIRED_TABLES`` (``framework/database/sql_managed_schema.py``) is not mapped unless
+  A table listed in ``RETIRED_TABLES`` (``agentflow_core/database/sql_managed_schema.py``) is not mapped unless
   an ORM class names it or the schema contract lists it: its ``Table(...)`` shape is kept only so the schema-drift
   check matches the database, and DATA-6/unreferenced-table already holds that no application code names it.
   A revision may instead declare ``compatible_after = "<revision>"``: an already merged core revision that is an
   ancestor of it. The drops are then checked against the commit that added that revision's file rather than the
   stable tag, and at deploy ``pending_revisions`` reports the revision as backward compatible only on a database that
-  had already applied the named revision (``framework/extensions/migrations.py``). A database still behind it is
+  had already applied the named revision (``agentflow_core/extensions/migrations.py``). A database still behind it is
   being served by a release that predates the unmapping, so that deploy runs in strict maintenance. Merging the drop
   never waits for a release; each database decides at deploy.
 - MIG-6/incompatible-reason: a revision that declares ``backward_compatible = False`` also declares a module-level
@@ -53,7 +53,7 @@ REASON = "MIG-6/incompatible-reason"
 VERSIONS = "agentflow_core/migrations/versions"
 SCOPE = Scope(include=(f"{VERSIONS}/*.py",))
 CONTRACT = "agentflow_core/migrations/schema_contract.py"
-SQL_MANAGED = "framework/database/sql_managed_schema.py"
+SQL_MANAGED = "agentflow_core/database/sql_managed_schema.py"
 RETIRED_TABLES = "RETIRED_TABLES"
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 LEDGER = "release-history/legacy-releases.json"
@@ -635,7 +635,9 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
     trees = []
     try:
         for path in paths:
-            if PRODUCTION.matches(path):
+            if PRODUCTION.matches(path) or path.startswith(
+                ("framework/", "app/", "config/", "tools/", "agents/", "artifacts/")
+            ):
                 trees.append(ast.parse(_git(root, "show", f"{tag}:{path}"), filename=f"{tag}:{path}"))
         try:
             source = _git(root, "show", f"{tag}:{CONTRACT}")
@@ -649,7 +651,8 @@ def stable_schema(root: Path, tag: str) -> StableSchema:
     contract_tables, contract_columns = contract_objects(contract)
     retired: set[str] = set()
     try:
-        source = _git(root, "show", f"{tag}:{SQL_MANAGED}")
+        managed = SQL_MANAGED if SQL_MANAGED in paths else "framework/database/sql_managed_schema.py"
+        source = _git(root, "show", f"{tag}:{managed}")
     except subprocess.CalledProcessError:
         source = ""  # a release without the file retires nothing
     if source:

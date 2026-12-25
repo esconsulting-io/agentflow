@@ -27,15 +27,15 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.authorization import TENANT_ADMIN, authorize
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
-from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
-from app.middleware.auth import get_current_principal, security
-from framework.catalog_exposure import is_tool_exposed_in_catalog
-from framework.connections.key_provider import ConnectionSecretDecryptionError
-from framework.connections.workspace_keys import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.authorization import TENANT_ADMIN, authorize
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal
+from agentflow_core.app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
+from agentflow_core.app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
+from agentflow_core.app.middleware.auth import get_current_principal, security
+from agentflow_core.catalog_exposure import is_tool_exposed_in_catalog
+from agentflow_core.connections.key_provider import ConnectionSecretDecryptionError
+from agentflow_core.connections.workspace_keys import (
     INTEGRATION_STATUS_CONFIGURED,
     INTEGRATION_STATUS_ERROR,
     INTEGRATION_STATUS_UNCONFIGURED,
@@ -47,40 +47,40 @@ from framework.connections.workspace_keys import (
     resolve_workspace_api_key,
     save_workspace_api_key,
 )
-from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
-from framework.database.connection import get_database, tenant_context
-from framework.database.errors import ConstraintViolation
-from framework.error_codes import ErrorCode
-from framework.exceptions import ToolError
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.availability import get_integration_availability
-from framework.integrations.custom_api_catalog import CustomApiIntegrationRecord
-from framework.integrations.custom_api_connection import test_custom_api_connection
-from framework.integrations.custom_api_models import custom_api_storage_integration_id
-from framework.integrations.native_provisioning import (
+from agentflow_core.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.errors import ConstraintViolation
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.exceptions import ToolError
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.availability import get_integration_availability
+from agentflow_core.integrations.custom_api_catalog import CustomApiIntegrationRecord
+from agentflow_core.integrations.custom_api_connection import test_custom_api_connection
+from agentflow_core.integrations.custom_api_models import custom_api_storage_integration_id
+from agentflow_core.integrations.native_provisioning import (
     NativeIntegrationAuditUnavailable,
     NativeIntegrationInstallUnconfirmed,
     NativeIntegrationState,
     get_native_integration_provisioning_service,
 )
-from framework.integrations.probes import run_integration_probe
-from framework.integrations.shared_actions import execute_shared_integration_action
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import (
+from agentflow_core.integrations.probes import run_integration_probe
+from agentflow_core.integrations.shared_actions import execute_shared_integration_action
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import (
     INTEGRATION_SPECS,
     IntegrationField,
     IntegrationManifest,
     integration_providers_for_capability,
 )
-from framework.security.redaction import redact_text
-from framework.slack.slack_integration_service import get_slack_integration_service
-from framework.tools.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
-from framework.tools.registry import tool_registry
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.db_session import session_scope
-from framework.utils.display_name import resolve_tool_display_name
-from framework.utils.json_types import JsonObject
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.slack.slack_integration_service import get_slack_integration_service
+from agentflow_core.tools.custom_api_service import CustomApiRevisionConflict, get_custom_api_integration_service
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.display_name import resolve_tool_display_name
+from agentflow_core.utils.json_types import JsonObject
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 _TENANT_ADMIN_GATE = authorize(

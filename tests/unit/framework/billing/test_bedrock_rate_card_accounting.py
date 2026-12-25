@@ -5,9 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.billing.provider_charge_plan import capture_provider_charge_plan
-from framework.llm.billing.provider_rate_cards import (
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.billing.provider_charge_plan import capture_provider_charge_plan
+from agentflow_core.llm.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
     ProviderRateEntry,
@@ -111,7 +111,7 @@ def test_bedrock_rate_selection_isolated_by_source_region_and_routing_type():
 
 @pytest.mark.parametrize("model", ["us.anthropic.claude-sonnet-5-5", "bedrock/us.anthropic.claude-sonnet-5-5"])
 def test_bedrock_served_profile_resolves_using_captured_provider(model):
-    from framework.llm.billing.provider_usage_pricing import rate_card_accounting_model_name
+    from agentflow_core.llm.billing.provider_usage_pricing import rate_card_accounting_model_name
 
     plan = SimpleNamespace(
         rate_card=_card(_entry("input_tokens", "3")),
@@ -132,7 +132,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
     )
     get_rate_card = MagicMock(return_value=complete_card)
-    monkeypatch.setattr("framework.llm.billing.provider_charge_plan.code_catalog_rate_card", get_rate_card)
+    monkeypatch.setattr("agentflow_core.llm.billing.provider_charge_plan.code_catalog_rate_card", get_rate_card)
     credentials = SimpleNamespace(
         billing_scope_id="billing-scope-test",
         credential_version_id="credential-version-test",

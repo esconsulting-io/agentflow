@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from framework.llm.capacity import ProviderCapacity
-from framework.llm.model_registry import get_model_spec
-from framework.llm.providers.reasoning import fold_thinking_delta
-from framework.llm.reasoning import ReasoningConfig
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.llm.capacity import ProviderCapacity
+from agentflow_core.llm.model_registry import get_model_spec
+from agentflow_core.llm.providers.reasoning import fold_thinking_delta
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.fake_llm import in_memory_tenant_llm
 
@@ -32,8 +32,8 @@ BEDROCK_SONNET_5_5 = "bedrock/anthropic.claude-sonnet-5-5"
 @pytest.fixture()
 def bedrock_service():
     """Create a LiteLLMService with litellm global config writes suppressed."""
-    with patch("framework.llm.providers.litellm_transport.litellm"):
-        from framework.llm.litellm_service import LiteLLMService
+    with patch("agentflow_core.llm.providers.litellm_transport.litellm"):
+        from agentflow_core.llm.litellm_service import LiteLLMService
 
         svc = LiteLLMService.__new__(LiteLLMService)
         svc.default_model = "openai/gpt-5.4"
@@ -64,8 +64,8 @@ async def _native_service_io(*, stream_frames=None):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         with (
-            patch("framework.llm.providers.chat.get_shared_http_client", return_value=client),
-            patch("framework.llm.providers.litellm_transport.shared_request_client", return_value=None),
+            patch("agentflow_core.llm.providers.chat.get_shared_http_client", return_value=client),
+            patch("agentflow_core.llm.providers.litellm_transport.shared_request_client", return_value=None),
             in_memory_tenant_llm(
                 credentials=ResolvedLiteLLMCredentials(
                     params={"aws_region_name": "us-east-1", "api_key": "fictional-test-bearer"},
@@ -73,7 +73,7 @@ async def _native_service_io(*, stream_frames=None):
                     credential_version_id="protocol-credential",
                 )
             ),
-            patch("framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
+            patch("agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock()),
         ):
             yield captured
 

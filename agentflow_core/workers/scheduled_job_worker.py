@@ -18,15 +18,15 @@ from uuid import uuid4
 
 from sqlalchemy import CursorResult, text
 
-from framework.context.tool_context import service_principal_context
-from framework.database.connection import tenant_context, tenant_write_scope
-from framework.database.queue_claim import skip_locked_claim
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.metrics import MetricsClient
-from framework.security.redaction import exception_log_data
-from framework.utils.scheduled_job_time import calculate_next_run
-from framework.workers.scheduled_job_registry import job_handlers
-from framework.workers.scheduled_job_service import find_catalog_drift
+from agentflow_core.context.tool_context import service_principal_context
+from agentflow_core.database.connection import tenant_context, tenant_write_scope
+from agentflow_core.database.queue_claim import skip_locked_claim
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import MetricsClient
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.scheduled_job_time import calculate_next_run
+from agentflow_core.workers.scheduled_job_registry import job_handlers
+from agentflow_core.workers.scheduled_job_service import find_catalog_drift
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

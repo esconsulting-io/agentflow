@@ -13,26 +13,26 @@ from rules.engine.api import Finding, Rule, Scope, Script
 from rules.engine.repo import Repo
 
 _ID = "AF-3/icon-contract"
-CONTRACT = "framework/ui_icon_contract.py"
+CONTRACT = "agentflow_core/ui_icon_contract.py"
 PYTHON_PRODUCERS = Scope(
     include=(
         "agentflow_core/**",
-        "agents/**",
-        "app/**",
-        "artifacts/**",
-        "config/**",
-        "connection_providers/**",
-        "content_packs/**",
+        "agentflow_core/bundled/agents/**",
+        "agentflow_core/app/**",
+        "agentflow_core/bundled/artifacts/**",
+        "agentflow_core/config/**",
+        "agentflow_core/bundled/connection_providers/**",
+        "agentflow_core/bundled/content_packs/**",
         "examples/**",
-        "framework/**",
+        "agentflow_core/**",
         "toolkits/**",
-        "tools/**",
+        "agentflow_core/bundled/tools/**",
     ),
-    exclude=("**/__pycache__/**",),
+    exclude=("**/__pycache__/**", "agentflow_core/scripts/**", "agentflow_core/migrations/**"),
 )
 YAML_PRODUCERS = Scope(
-    include=("content_packs/**", "examples/**", "knowledge_bases/**"),
-    exclude=("**/__pycache__/**",),
+    include=("agentflow_core/bundled/content_packs/**", "examples/**", "agentflow_core/bundled/knowledge_bases/**"),
+    exclude=("**/__pycache__/**", "agentflow_core/scripts/**", "agentflow_core/migrations/**"),
     suffixes=(".yaml", ".yml"),
 )
 _YAML_NULL = "tag:yaml.org,2002:null"
@@ -136,9 +136,9 @@ RULE = Rule(
     waivers="none",
     scope=PYTHON_PRODUCERS,
     fix=(
-        "Emit an exact `UI_ICON_KEYS` key from framework/ui_icon_contract.py; never normalize or alias it. A new "
+        "Emit an exact `UI_ICON_KEYS` key from agentflow_core/ui_icon_contract.py; never normalize or alias it. A new "
         "key is a contract change every client must render."
     ),
-    example="framework/ui_icon_contract.py",
+    example="agentflow_core/ui_icon_contract.py",
     rationale="Clients map each icon key to a glyph; a key outside the contract renders as nothing or the wrong glyph.",
 )

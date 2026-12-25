@@ -6,7 +6,7 @@ a content-part list. They back the planning text view, so their behaviour on
 malformed / mixed input is load-bearing.
 """
 
-from framework.vision.content_parts import content_has_media, extract_text_from_content
+from agentflow_core.vision.content_parts import content_has_media, extract_text_from_content
 
 _IMAGE_PART = {
     "type": "image_url",

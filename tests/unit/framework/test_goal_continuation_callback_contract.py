@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from app.schemas.goals import GoalContinuationCallbackRequest
-from framework.agents.goal_continuation_runner import _winning_wait_config
-from framework.goals.models import GoalContinuationData, GoalContinuationRequest, GoalRunData
-from framework.goals.wake_types import WakeReason, continuation_wake_event_type
+from agentflow_core.agents.goal_continuation_runner import _winning_wait_config
+from agentflow_core.app.schemas.goals import GoalContinuationCallbackRequest
+from agentflow_core.goals.models import GoalContinuationData, GoalContinuationRequest, GoalRunData
+from agentflow_core.goals.wake_types import WakeReason, continuation_wake_event_type
 
 _ENVIRONMENT_PATH = Path(__file__).resolve().parents[2] / "fixtures" / "goal_continuation_callback.golden.json"
 

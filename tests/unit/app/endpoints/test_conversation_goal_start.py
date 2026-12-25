@@ -8,17 +8,17 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException, Request
 import pytest
 
-from app.endpoints import conversation_goals, conversation_views, conversations
-from app.schemas.goals import GoalStartRequest
-from framework.budget import tenant_budget_context
-from framework.database import clock as database_clock
-from framework.goals import feature_policy
-from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
-from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
-from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
+from agentflow_core.app.endpoints import conversation_goals, conversation_views, conversations
+from agentflow_core.app.schemas.goals import GoalStartRequest
+from agentflow_core.budget import tenant_budget_context
+from agentflow_core.database import clock as database_clock
+from agentflow_core.goals import feature_policy
+from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
+from agentflow_core.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
+from agentflow_core.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -223,7 +223,9 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
     record_failure = AsyncMock(return_value=snapshot)
     overview = AsyncMock()
     monkeypatch.setattr(conversation_goals, "require_goal_feature_enabled", lambda _tenant: None)
-    monkeypatch.setattr("app.endpoints.eval_environment.require_goal_seed_environment", lambda *_args: None)
+    monkeypatch.setattr(
+        "agentflow_core.app.endpoints.eval_environment.require_goal_seed_environment", lambda *_args: None
+    )
     monkeypatch.setattr(conversation_views, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(
         conversations.ConversationService,

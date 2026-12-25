@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.exceptions import ErrorInfo, FrameworkError
+from agentflow_core.exceptions import ErrorInfo, FrameworkError
 
 DomainFailureReason = Literal[
     "invalid_request", "access_denied", "not_found", "conflict", "validation", "capacity", "unavailable"

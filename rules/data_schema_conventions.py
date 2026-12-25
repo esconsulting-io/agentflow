@@ -53,8 +53,8 @@ LIFECYCLE_EXEMPT_CASES: dict[str, str] = {
 _EXEMPT_CASE = re.compile(r"(?P<case>[a-z-]+):\s*\S")
 
 # What the metadata is built from: the model modules and the schema contract.
-SCOPE = Scope(include=("framework/**", "agentflow_core/migrations/schema_contract.py"))
-EXAMPLE = "framework/database/migration_models.py"
+SCOPE = Scope(include=("agentflow_core/**", "agentflow_core/migrations/schema_contract.py"))
+EXAMPLE = "agentflow_core/database/migration_models.py"
 
 
 def _check_texts(table: sa.Table) -> list[str]:

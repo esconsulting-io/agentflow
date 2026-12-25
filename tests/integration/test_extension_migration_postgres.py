@@ -11,11 +11,15 @@ from alembic.config import Config
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core.database.migration_plan import _build_migration_plan
+from agentflow_core.extensions import AgentFlowExtension, ExtensionMigrationSet
+from agentflow_core.extensions.migrations import (
+    alembic_config_for_target,
+    extension_migration_schema,
+    run_migration_plan,
+)
+from agentflow_core.extensions.public_ddl_guard import PublicSchemaChangedError
 from agentflow_core.migrations.schema_contract import get_database_url
-from framework.database.migration_plan import _build_migration_plan
-from framework.extensions import AgentFlowExtension, ExtensionMigrationSet
-from framework.extensions.migrations import alembic_config_for_target, extension_migration_schema, run_migration_plan
-from framework.extensions.public_ddl_guard import PublicSchemaChangedError
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

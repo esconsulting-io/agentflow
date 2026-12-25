@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             /.github/actions/
-            /sandbox/sugarbun.ref
+            /agentflow_core/sandbox/sugarbun.ref
           sparse-checkout-cone-mode: false
           # code-changed compares the commit with its first parent.
           fetch-depth: 2
@@ -433,14 +433,14 @@ jobs:
         env:
           AGENTFLOW_ALLOW_NO_DATABASE: "true"
           # The first-party Brand module needs the [brand] extra, so a slim install leaves it out explicitly.
-          AGENTFLOW_FIRST_PARTY_MODULES: framework.first_party.model_council
+          AGENTFLOW_FIRST_PARTY_MODULES: agentflow_core.first_party.model_council
           REDIS_URL: redis://localhost:6379/0
           DD_TRACE_ENABLED: "true"
           ENVIRONMENT: test
           WORKER_MODE: web
         run: |
-          .venv/bin/python -c "import app.asgi"
-          .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
+          .venv/bin/python -c "import agentflow_core.app.asgi"
+          .venv/bin/python -m uvicorn agentflow_core.main:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
           for attempt in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/health; then echo; exit 0; fi
             sleep 2
@@ -511,7 +511,7 @@ jobs:
         run: uv run python -m scripts.check_import_contracts
       - name: The example extensions import Core only through the public API (LAYER-3 default-deny, the shipped checker)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        run: uv run python -m framework.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension
+        run: uv run python -m agentflow_core.extensions.check_imports examples/hello_extension/hello_extension examples/northwind_extension/northwind_extension
       - name: Dead-code candidates only shrink (ORG-3, vulture)
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
         run: uv run python scripts/check_dead_code.py
@@ -735,7 +735,7 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/postgres
         run: |
-          uv run --locked python -m framework.extensions.check_imports examples/northwind_extension/northwind_extension
+          uv run --locked python -m agentflow_core.extensions.check_imports examples/northwind_extension/northwind_extension
           uv run --locked python -m pytest -q tests/integration/test_northwind_extension.py --durations=3
 
       - uses: ./.github/actions/test-environment

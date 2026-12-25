@@ -15,7 +15,7 @@ from tests.fixtures.catalog_ownership import drain_receipt
 
 @pytest.mark.parametrize("failure", ["digest-mismatch", "secret-field"])
 def test_operator_cli_rejects_receipts_without_database_or_secret_echo(tmp_path, monkeypatch, failure):
-    from scripts import activate_catalog_ownership as operator
+    from agentflow_core.scripts import activate_catalog_ownership as operator
 
     document = drain_receipt("owned-test")
     if failure == "secret-field":
@@ -63,7 +63,7 @@ def test_operator_cli_help_cold_starts_without_database():
         DD_TRACE_ENABLED="false",
     )
     result = subprocess.run(
-        [sys.executable, "-m", "scripts.activate_catalog_ownership", "--help"],
+        [sys.executable, "-m", "agentflow_core.scripts.activate_catalog_ownership", "--help"],
         cwd=Path(__file__).resolve().parents[3],
         env=env,
         capture_output=True,

@@ -2,10 +2,10 @@
 
 from uuid import uuid4
 
-from framework.image_formats import VISION_FILE_TYPES
-from framework.models.enums import FileType
-from framework.vision.file_status import is_ready_vision_file, is_vision_file
-from framework.vision.message_formatter import create_vision_message
+from agentflow_core.image_formats import VISION_FILE_TYPES
+from agentflow_core.models.enums import FileType
+from agentflow_core.vision.file_status import is_ready_vision_file, is_vision_file
+from agentflow_core.vision.message_formatter import create_vision_message
 
 
 def test_vision_file_types_cover_supported_attachment_images():

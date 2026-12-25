@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework import conversation_access
-from framework.conversations import access_control_service
+from agentflow_core import conversation_access
+from agentflow_core.conversations import access_control_service
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -67,7 +67,7 @@ async def test_verify_conversation_access_rejects_missing_identity_before_databa
 
 @pytest.mark.parametrize("guard", ["conversation", "attachment_upload"])
 async def test_authorization_guards_raise_domain_denial_and_preserve_allowed_access(monkeypatch, guard):
-    from framework.agent_chat_error_classifier import classify_agent_chat_error
+    from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
 
     check = AsyncMock(return_value=False)
     db = SimpleNamespace(verify_conversation_access=check, verify_attachment_upload_access=check)

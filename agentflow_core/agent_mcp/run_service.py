@@ -18,8 +18,8 @@ import uuid
 
 from sqlalchemy import text as sa_text
 
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.queue_claim import skip_locked_claim
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.queue_claim import skip_locked_claim
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

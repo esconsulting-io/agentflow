@@ -7,7 +7,7 @@ list surfaces the flag for the frontend to exclude them from the picker.
 
 from __future__ import annotations
 
-from framework.agents.agent_factory import AgentFactory
+from agentflow_core.agents.agent_factory import AgentFactory
 
 
 def test_default_sub_agent_inherits_parent_tools() -> None:

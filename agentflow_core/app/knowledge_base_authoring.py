@@ -6,20 +6,20 @@ from typing import Literal, Self
 from fastapi import Request, UploadFile
 from pydantic import Field, model_validator
 
-from app.api_errors import ApiError
-from app.endpoints.attachment_access import get_authorized_attachment_metadata
-from app.endpoints.knowledge_bases.create_from_files import create_kb_from_files
-from app.endpoints.knowledge_bases.create_from_url import create_kb_from_url
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
-from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from app.resource_draft_context import request_with_resource_draft
-from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.agents.resource_drafts import ResourceDraftCreation
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.attachments import fetch_attachment_bytes
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.authoring import KnowledgeBaseCreateDefinition, WebsiteSource
+from agentflow_core.agents.resource_drafts import ResourceDraftCreation
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.attachment_access import get_authorized_attachment_metadata
+from agentflow_core.app.endpoints.knowledge_bases.create_from_files import create_kb_from_files
+from agentflow_core.app.endpoints.knowledge_bases.create_from_url import create_kb_from_url
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
+from agentflow_core.app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
+from agentflow_core.app.resource_draft_context import request_with_resource_draft
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.attachments import fetch_attachment_bytes
+from agentflow_core.config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.authoring import KnowledgeBaseCreateDefinition, WebsiteSource
 
 
 class KnowledgeBaseUpdateDefinition(UpdateKnowledgeBaseRequest):

@@ -15,8 +15,16 @@ import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
-from app.mcp_server.oauth.upstream import (
+from agentflow_core.agent_mcp.grant_service import (
+    AgentMcpGrant,
+    GrantAuthority,
+    GrantAuthorizationError,
+    RevokedGrant,
+    get_upstream_refresh_token,
+    replace_upstream_refresh_token,
+)
+from agentflow_core.app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
+from agentflow_core.app.mcp_server.oauth.upstream import (
     UpstreamDelegationError,
     UpstreamLoginError,
     UpstreamTokens,
@@ -25,20 +33,12 @@ from app.mcp_server.oauth.upstream import (
     resolve_upstream_user,
     revoke_upstream_refresh_token,
 )
-from config.agent_mcp_login import is_agent_mcp_login_issuer
-from config.settings import settings
-from framework.agent_mcp.grant_service import (
-    AgentMcpGrant,
-    GrantAuthority,
-    GrantAuthorizationError,
-    RevokedGrant,
-    get_upstream_refresh_token,
-    replace_upstream_refresh_token,
-)
-from framework.database.connection import set_current_tenant, tenant_write_scope
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.encryption import get_encryption_service
+from agentflow_core.config.agent_mcp_login import is_agent_mcp_login_issuer
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import set_current_tenant, tenant_write_scope
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.encryption import get_encryption_service
 
 logger = get_logger()
 

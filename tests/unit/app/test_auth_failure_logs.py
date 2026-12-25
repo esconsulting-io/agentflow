@@ -18,22 +18,22 @@ import jwt
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints import runtime_auth
-from app.middleware.auth import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import runtime_auth
+from agentflow_core.app.middleware.auth import (
     dependencies as auth_dependencies,
     runtime_session as auth_runtime_session,
     tenant as auth_tenant,
     trust as auth_trust,
 )
-import config.settings as config_settings
-from framework.budget import contributed_context
-from framework.budget.providers import tenant_budget_context
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_session_tokens import RuntimeSessionError
-from framework.extensions import runtime_session_service as runtime_sessions
-from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopeRef, TenantMapping
-from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
+from agentflow_core.budget import contributed_context
+from agentflow_core.budget.providers import tenant_budget_context
+import agentflow_core.config.settings as config_settings
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_session_tokens import RuntimeSessionError
+from agentflow_core.extensions import runtime_session_service as runtime_sessions
+from agentflow_core.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopeRef, TenantMapping
+from agentflow_core.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from tests.fixtures.signed_tokens import LegacyAuth0Issuer
 
 TOKEN = "opaque-credential-9f2c71"

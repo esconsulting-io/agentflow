@@ -6,13 +6,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.bootstrap.composition import composed_agent_relationships, validate_composition
-from framework.bootstrap.tenant_bootstrap import _sync_relationships
-from framework.extensions import contributions
-from framework.extensions.contributions import ExtensionContributionRegistry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.bootstrap.composition import composed_agent_relationships, validate_composition
+from agentflow_core.bootstrap.tenant_bootstrap import _sync_relationships
+from agentflow_core.extensions import contributions
+from agentflow_core.extensions.contributions import ExtensionContributionRegistry
 
 
 class FirstChild(SubAgent):

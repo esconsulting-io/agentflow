@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
-from framework.batch.upload_parser import parse_upload_file
-from framework.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
-from framework.llm.reasoning import ReasoningConfig
+from agentflow_core.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
+from agentflow_core.batch.upload_parser import parse_upload_file
+from agentflow_core.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
+from agentflow_core.llm.reasoning import ReasoningConfig
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "batch_upload_files"
 
@@ -312,7 +312,7 @@ def test_parse_metadata_dict_handles_dict_string_and_invalid_inputs():
     into `{}`."""
     import json
 
-    from framework.job_control.job_metadata import parse_metadata_dict
+    from agentflow_core.job_control.job_metadata import parse_metadata_dict
 
     payload = {"operation": "label", "config": {"webhook_url": "https://example.com/hook"}}
 

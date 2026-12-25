@@ -2,15 +2,15 @@
 
 from typing import Any
 
-from framework.artifacts.progress import (
+from agentflow_core.artifacts.progress import (
     ARTIFACT_DRAFT_CONTENT_TYPE as _ARTIFACT_DRAFT_CONTENT_TYPE,
     ARTIFACT_PROGRESS_CONTENT_TYPE as _ARTIFACT_PROGRESS_CONTENT_TYPE,
     ARTIFACT_RESULT_DELTA_CONTENT_TYPE as _ARTIFACT_RESULT_DELTA_CONTENT_TYPE,
     ArtifactProgress as _ArtifactProgress,
     ArtifactResultDelta as _ArtifactResultDelta,
 )
-from framework.artifacts.result_preview import is_private_artifact_read_result
-from framework.artifacts.view_models import ArtifactViewCommand
+from agentflow_core.artifacts.result_preview import is_private_artifact_read_result
+from agentflow_core.artifacts.view_models import ArtifactViewCommand
 
 STRUCTURED_PREVIEW_CONTENT_TYPE = "structured_preview"
 TOOL_PROGRESS_CONTENT_TYPE = "tool_progress"

@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.evals.regression import IncomparableRuns, ProductRunReceipt
+from agentflow_core.evals.regression import IncomparableRuns, ProductRunReceipt
 
 
 class _LabelIdentity(BaseModel):

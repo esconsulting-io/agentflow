@@ -6,11 +6,11 @@ import uuid
 
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_database
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_database
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

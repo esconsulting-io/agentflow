@@ -8,46 +8,49 @@ from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
-from app.api_errors import ApiError
-from app.conversations import root_turn
-from app.conversations.failed_turn_retry import admit_failed_turn_retry
-from app.endpoints.attachment_access import gather_authorized_attachment_contents
-from app.endpoints.cancellation import cancel_active_runs_for_conversation
-from app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
-from app.endpoints.chat_message_persistence import _build_persisted_turn_input, reserve_seq_and_persist_user_message
-from app.endpoints.chat_preparation_progress import PreparationProgress, _emit_preparation_timing
-from app.endpoints.context_loading_warnings import ContextLoadingWarning, ContextLoadingWarningSource
-from app.endpoints.shared import (
-    BaseAgentRequest,
-    _add_memory_recall_to_turn,
-    logger,
-    prompt_block_payloads_for_principal,
-)
-from framework import conversation_part_store
-from framework.agent_lab.tool_behavior import apply_lab_tool_behavior
-from framework.agents.conversation_system_prompts import (
+from agentflow_core import conversation_part_store
+from agentflow_core.agent_lab.tool_behavior import apply_lab_tool_behavior
+from agentflow_core.agents.conversation_system_prompts import (
     core_memory_withdrawal_revision,
     load_conversation_system_prompt,
     prompt_configuration_digest,
     request_scope_digest,
     system_prompt_scope,
 )
-from framework.agents.prompt_composition import (
+from agentflow_core.agents.prompt_composition import (
     _prompt_config_for_agent,
     compose_candidate_blocks,
     load_turn_prompt_configs,
 )
-from framework.agents.root_history import rebuild_root_history, root_history_checkpoint
-from framework.chat_runs import agent_chat_runtime
-from framework.chat_runs.agent_chat_runtime import conversation_run_freshness
-from framework.context.attached_document import attached_document
-from framework.context.entity_resolvers import (
+from agentflow_core.agents.root_history import rebuild_root_history, root_history_checkpoint
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.conversations import root_turn
+from agentflow_core.app.conversations.failed_turn_retry import admit_failed_turn_retry
+from agentflow_core.app.endpoints.attachment_access import gather_authorized_attachment_contents
+from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
+from agentflow_core.app.endpoints.chat_configuration_events import load_regenerated_root_agent_event_best_effort
+from agentflow_core.app.endpoints.chat_message_persistence import (
+    _build_persisted_turn_input,
+    reserve_seq_and_persist_user_message,
+)
+from agentflow_core.app.endpoints.chat_preparation_progress import PreparationProgress, _emit_preparation_timing
+from agentflow_core.app.endpoints.context_loading_warnings import ContextLoadingWarning, ContextLoadingWarningSource
+from agentflow_core.app.endpoints.shared import (
+    BaseAgentRequest,
+    _add_memory_recall_to_turn,
+    logger,
+    prompt_block_payloads_for_principal,
+)
+from agentflow_core.chat_runs import agent_chat_runtime
+from agentflow_core.chat_runs.agent_chat_runtime import conversation_run_freshness
+from agentflow_core.context.attached_document import attached_document
+from agentflow_core.context.entity_resolvers import (
     ResolvedMention,
     UnavailableContextRef,
     UnavailableReason,
     resolve_entities,
 )
-from framework.context.tool_context import (
+from agentflow_core.context.tool_context import (
     bind_goal_mode_active,
     ensure_request_cache,
     get_knowledge_base_scope,
@@ -57,11 +60,11 @@ from framework.context.tool_context import (
     set_conversation_metadata,
     set_tools,
 )
-from framework.context.turn_input import build_turn_input_artifact
-from framework.context_aggregation import build_llm_input_with_context_tags
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.conversation_records import format_conversation_recall_best_effort
-from framework.database.base import (
+from agentflow_core.context.turn_input import build_turn_input_artifact
+from agentflow_core.context_aggregation import build_llm_input_with_context_tags
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.conversation_records import format_conversation_recall_best_effort
+from agentflow_core.database.base import (
     EXPERIMENT_ORIGIN_TYPE,
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
     WORKFLOW_CHAT_ORIGIN_TYPE,
@@ -70,65 +73,69 @@ from framework.database.base import (
     ConversationTruncationBlocked,
     PromptBlockDefinition,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_store import ConversationStore
-from framework.error_codes import ErrorCode
-from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.evals.reference import eval_environment_guidance, eval_environment_timezone
-from framework.execution.request_preparation import build_request_context, fetch_user_profile, render_local_date_context
-from framework.execution.runtime_context import RuntimeContext, StoredSystemPrompt
-from framework.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
-from framework.file_inputs.user_content import build_user_content
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
-from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
-from framework.goals.turn_context import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.actor import eval_actor_email, eval_actor_name
+from agentflow_core.evals.context import eval_environment_prompt_catalog_scope
+from agentflow_core.evals.reference import eval_environment_guidance, eval_environment_timezone
+from agentflow_core.execution.request_preparation import (
+    build_request_context,
+    fetch_user_profile,
+    render_local_date_context,
+)
+from agentflow_core.execution.runtime_context import RuntimeContext, StoredSystemPrompt
+from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
+from agentflow_core.file_inputs.user_content import build_user_content
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
+from agentflow_core.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
+from agentflow_core.goals.turn_context import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.tool_access import validate_retrieval_tool_access
-from framework.llm.tenant_resolution import resolve_vision_model
-from framework.memory.auto_recall import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.tool_access import validate_retrieval_tool_access
+from agentflow_core.llm.tenant_resolution import resolve_vision_model
+from agentflow_core.memory.auto_recall import (
     AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import build_archival_recall_items
-from framework.memory_policy import MemoryPolicy
-from framework.model_requests.message_seq import without_input_seq
-from framework.observability import runtime_events
-from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import set_agent_id, set_agent_name
-from framework.personalization import response_preferences_override_block
-from framework.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
-from framework.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from framework.prompts.context_snapshots import build_context_snapshot_map
-from framework.prompts.db_blocks import (
+from agentflow_core.memory.recall import build_archival_recall_items
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.model_requests.message_seq import without_input_seq
+from agentflow_core.observability import runtime_events
+from agentflow_core.observability.metrics import safe_increment
+from agentflow_core.observability.usage_context import set_agent_id, set_agent_name
+from agentflow_core.personalization import response_preferences_override_block
+from agentflow_core.prompts.block_registry import CONTEXT_BLOCKS_TIMEOUT_SECONDS, prompt_block_registry
+from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+from agentflow_core.prompts.context_snapshots import build_context_snapshot_map
+from agentflow_core.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     build_registered_prompt_blocks,
     load_db_prompt_blocks,
     runtime_db_prompt_blocks,
 )
-from framework.prompts.runtime_blocks import (
+from agentflow_core.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
 )
-from framework.prompts.settings_authoring import settings_authoring_block
-from framework.prompts.user_templates import (
+from agentflow_core.prompts.settings_authoring import settings_authoring_block
+from agentflow_core.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.settings.settings_service import get_settings_service
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.inline_prompt_block import InlinePromptBlock
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_errors import PromptBlockContractError
-from framework.vision.file_status import is_ready_vision_file
-from framework.vision.image_parts import count_attachment_images
-from framework.vision.slide_selection import build_automatic_slide_context
+from agentflow_core.settings.settings_service import get_settings_service
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.inline_prompt_block import InlinePromptBlock
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_errors import PromptBlockContractError
+from agentflow_core.vision.file_status import is_ready_vision_file
+from agentflow_core.vision.image_parts import count_attachment_images
+from agentflow_core.vision.slide_selection import build_automatic_slide_context
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
 # (conversation history, attachments) have no timeout; enrichment tasks

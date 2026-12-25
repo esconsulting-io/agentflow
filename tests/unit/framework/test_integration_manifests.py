@@ -4,12 +4,12 @@ from typing import Any, cast
 
 import pytest
 
-from framework.integrations.manifests import (
+from agentflow_core.integrations.manifests import (
     register_integration_manifest,
     register_integration_manifest_bindings,
     validate_integration_manifest_agent_bindings,
 )
-from framework.provider_catalog.integrations import (
+from agentflow_core.provider_catalog.integrations import (
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_MANIFESTS,
     INTEGRATION_SPECS,
@@ -247,8 +247,8 @@ def test_manifest_dataclasses_reject_malformed_manifest_definitions() -> None:
 
 
 def test_manifest_agent_bindings_reference_registered_agents() -> None:
-    from agents import register_agent_implementations
-    from framework.agents.agent_factory import AgentFactory
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.bundled.agents import register_agent_implementations
 
     original_implementations = AgentFactory.list_implementations()
     try:
@@ -319,7 +319,7 @@ def test_manifest_tool_binding_validation_rejects_unknown_agent_references() -> 
 
 
 def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.integrations.manifests as manifests_module
+    import agentflow_core.integrations.manifests as manifests_module
 
     monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
     monkeypatch.setattr(
@@ -359,7 +359,7 @@ def test_customer_manifest_registration_updates_external_key_catalog(monkeypatch
 
 
 def test_extension_can_augment_existing_manifest_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.integrations.manifests as manifests_module
+    import agentflow_core.integrations.manifests as manifests_module
 
     monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
 
@@ -381,7 +381,7 @@ def test_extension_can_augment_existing_manifest_bindings(monkeypatch: pytest.Mo
 def test_manifest_binding_augmentation_rejects_duplicates_and_unknown_manifests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import framework.integrations.manifests as manifests_module
+    import agentflow_core.integrations.manifests as manifests_module
 
     monkeypatch.setattr(manifests_module, "INTEGRATION_MANIFESTS", dict(manifests_module.INTEGRATION_MANIFESTS))
     existing = IntegrationToolBinding(

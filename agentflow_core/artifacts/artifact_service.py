@@ -9,31 +9,31 @@ and user interaction state.
 from datetime import datetime, timezone
 from typing import Any, Literal, overload
 
-from framework.approval_config import validate_approval_timeout_seconds
-from framework.artifacts.artifact_store import ArtifactStore
-from framework.artifacts.defaults import (
+from agentflow_core.approval_config import validate_approval_timeout_seconds
+from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.defaults import (
     artifact_server_managed_state_keys,
 )
-from framework.artifacts.html_charts import HTML_CHART_RENDERER_VERSION, html_chart_source_hash
-from framework.artifacts.specs import (
+from agentflow_core.artifacts.html_charts import HTML_CHART_RENDERER_VERSION, html_chart_source_hash
+from agentflow_core.artifacts.specs import (
     ArtifactStateValidationError,
     artifact_tool_action_managed_state_keys,
 )
-from framework.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
-from framework.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX, ArtifactWriter, _content_write_target
-from framework.database.approval_artifact_store import list_pending_approval_artifacts
-from framework.database.artifact_read_store import ArtifactReadStore
-from framework.database.base import (
+from agentflow_core.artifacts.type_names import APPROVAL_ARTIFACT_TYPE
+from agentflow_core.artifacts.writer import ARTIFACT_CREATOR_PART_PREFIX, ArtifactWriter, _content_write_target
+from agentflow_core.database.approval_artifact_store import list_pending_approval_artifacts
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
+from agentflow_core.database.base import (
     ApprovalArtifactPersistenceProjection,
     ArtifactContentConflict,
     ArtifactData,
     ConversationMarkerData,
     PendingApprovalPosition,
 )
-from framework.database.connection import get_database
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_marker_store import ConversationMarkerStore
-from framework.models.approval_models import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_marker_store import ConversationMarkerStore
+from agentflow_core.models.approval_models import (
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStatus,
@@ -41,8 +41,8 @@ from framework.models.approval_models import (
     PendingApprovalPage,
     parse_approval_datetime,
 )
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_exact_str
 
 _APPROVAL_REQUEST_CONTENT_FIELDS = frozenset(
     {

@@ -11,19 +11,19 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app import agent_lab_sessions, candidate_config
-from app.conversations import conversation_trace_service
-from app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
-from framework.agent_lab.agent_lab_resource_reads import AgentLabResourceCatalog
-from framework.conversations.system_events import SystemEventStore
-from framework.database.base import ConversationData, ConversationPartData
-from framework.llm.model_registry import get_code_model_spec
-from framework.models.agent_lab_recommendations import AgentLabFeedback
-from framework.models.candidate_config_overrides import CandidateConfigOverrides
-from framework.models.tool_data import ToolData
-from framework.request_snapshots.llm_request_snapshot_service import RequestSnapshot
-from framework.streaming.artifact_draft_projection import ArtifactPrivacyContext
-from framework.workers.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
+from agentflow_core.agent_lab.agent_lab_resource_reads import AgentLabResourceCatalog
+from agentflow_core.app import agent_lab_sessions, candidate_config
+from agentflow_core.app.conversations import conversation_trace_service
+from agentflow_core.app.endpoints import agent_lab, agent_lab_evidence, agent_lab_session_state
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.base import ConversationData, ConversationPartData
+from agentflow_core.llm.model_registry import get_code_model_spec
+from agentflow_core.models.agent_lab_recommendations import AgentLabFeedback
+from agentflow_core.models.candidate_config_overrides import CandidateConfigOverrides
+from agentflow_core.models.tool_data import ToolData
+from agentflow_core.request_snapshots.llm_request_snapshot_service import RequestSnapshot
+from agentflow_core.streaming.artifact_draft_projection import ArtifactPrivacyContext
+from agentflow_core.workers.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from tests.fixtures.agent_lab_session_store import serve_agent_lab_sessions
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -72,8 +72,8 @@ _TRUNCATION_MARKER = re.compile(r"\.\.\.<truncated (\d+) chars>$")
 
 @pytest.fixture(autouse=True)
 def resource_read_boundary(monkeypatch):
-    monkeypatch.setattr("app.endpoints.agent_lab_evidence.AgentDefinitionStore", lambda db: db)
-    monkeypatch.setattr("app.candidate_config.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.endpoints.agent_lab_evidence.AgentDefinitionStore", lambda db: db)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.AgentDefinitionStore", lambda db: db)
 
     async def options(db, agent_id):
         skill_ids, artifact_ids = set(await db.get_skills(agent_id)), set(await db.get_artifacts(agent_id))
@@ -274,7 +274,7 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab_evidence, "require_conversation_access", require_access)
     monkeypatch.setattr(agent_lab_session_state, "require_conversation_access", require_access)
     monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", get_assignments)
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", get_assignments)
+    monkeypatch.setattr("agentflow_core.app.candidate_config.get_active_agent_tool_assignments", get_assignments)
     monkeypatch.setattr(agent_lab_evidence, "get_conversation_trace", get_trace)
     read_keys: list[str] = []
 
@@ -420,7 +420,7 @@ async def test_recommendation_evidence_keeps_exact_source_parts_beyond_transcrip
 async def test_generation_conflict_identifies_the_active_job_without_starting_another(monkeypatch):
     from fastapi import Request
 
-    from app.api_errors import ApiError
+    from agentflow_core.app.api_errors import ApiError
 
     conversation = _session_with_seed()
     conversation.metadata["agent_lab"]["auto"] = {
@@ -464,7 +464,7 @@ async def test_generation_losing_the_start_race_identifies_only_an_active_winner
     """A stale start must resume the winning job without replacing its feedback or enqueueing twice."""
     from fastapi import Request
 
-    from app.api_errors import ApiError
+    from agentflow_core.app.api_errors import ApiError
 
     conversation = _session_with_seed()
     conversation.metadata["agent_lab"]["auto"] = {"mode": "auto", "proposals": []}
@@ -798,21 +798,21 @@ async def test_recommendation_evidence_too_large_at_every_cap_is_unprocessable(m
 async def test_model_recommendation_override_preserves_inherited_format_when_tenant_validated(
     monkeypatch, format_type, target_model
 ):
-    from framework.resource_catalog import RuntimeResourceCatalog
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
-    from framework.model_requests.response_formats import strict_json_schema
+    from agentflow_core.model_requests.response_formats import strict_json_schema
 
     response_format = (
         {"type": "json_object"}
@@ -855,7 +855,9 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
     monkeypatch.setattr(candidate_config, "resolve_tenant_model", resolve_model)
     monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
 
     resolved = await agent_lab.resolve_candidate_overrides(
         CandidateConfigOverrides(
@@ -884,18 +886,18 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
 
 
 async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
-    from framework.resource_catalog import RuntimeResourceCatalog
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[SimpleNamespace(id="skill-1")], artifacts=[])),
     )
 
@@ -943,18 +945,18 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
 
 
 async def test_prompt_block_resolution_preserves_optional_fields_for_change_contract(monkeypatch):
-    from framework.resource_catalog import RuntimeResourceCatalog
+    from agentflow_core.resource_catalog import RuntimeResourceCatalog
 
     monkeypatch.setattr(
-        "framework.runtime_resources.composition.runtime_resource_catalog",
+        "agentflow_core.runtime_resources.composition.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.candidate_config.runtime_resource_catalog",
+        "agentflow_core.app.candidate_config.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
     monkeypatch.setattr(
-        "app.endpoints.prompts.runtime_resource_catalog",
+        "agentflow_core.app.endpoints.prompts.runtime_resource_catalog",
         AsyncMock(return_value=RuntimeResourceCatalog(skills=[], artifacts=[])),
     )
 
@@ -982,7 +984,9 @@ async def test_prompt_block_resolution_preserves_optional_fields_for_change_cont
     monkeypatch.setattr(candidate_config, "build_llm_config", lambda config, **_kwargs: config)
     monkeypatch.setattr(agent_lab_evidence.ToolService, "list_tools", AsyncMock(return_value=[]))
     monkeypatch.setattr(agent_lab_evidence, "get_active_agent_tool_assignments", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        "agentflow_core.app.candidate_config.get_active_agent_tool_assignments", AsyncMock(return_value={})
+    )
 
     resolved = await agent_lab.resolve_candidate_overrides(
         CandidateConfigOverrides(

@@ -12,12 +12,12 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
-from framework.batch.job_store import get_status
-from framework.batch.processor import process_kb_ingest_job
-from framework.database.connection import get_async_session
-from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-from framework.knowledge.source_files import read_source_file_page
-from framework.storage.s3_service import build_s3_key
+from agentflow_core.batch.job_store import get_status
+from agentflow_core.batch.processor import process_kb_ingest_job
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+from agentflow_core.knowledge.source_files import read_source_file_page
+from agentflow_core.storage.s3_service import build_s3_key
 from tests.fixtures.api_client import authenticated_client
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.vector_store import document_chunks
@@ -59,11 +59,11 @@ def update_world(processing_tenant, monkeypatch, tmp_path):
     store = Store()
     monkeypatch.chdir(tmp_path)
     for module in (
-        "app.endpoints.knowledge_bases.documents",
-        "framework.storage.s3_service",
-        "framework.knowledge.knowledge_base",
-        "framework.batch.refresh",
-        "framework.batch.kb_object_purge",
+        "agentflow_core.app.endpoints.knowledge_bases.documents",
+        "agentflow_core.storage.s3_service",
+        "agentflow_core.knowledge.knowledge_base",
+        "agentflow_core.batch.refresh",
+        "agentflow_core.batch.kb_object_purge",
     ):
         monkeypatch.setattr(module + ".get_s3_service", lambda _tenant: store)
 
@@ -239,8 +239,8 @@ async def test_remove_empty_source_invalidates_exact_generation_and_does_not_rem
         params={"generation": str(candidate.generation)},
     )
     assert response.status_code == 204, response.text
-    from framework.batch.kb_object_purge import process_kb_object_purge_job
-    from framework.database.migration_models import KnowledgeBaseObjectDeletion
+    from agentflow_core.batch.kb_object_purge import process_kb_object_purge_job
+    from agentflow_core.database.migration_models import KnowledgeBaseObjectDeletion
 
     deletion_id = UUID(response.headers["X-KB-Object-Deletion-Id"])
     async with get_async_session() as session:
@@ -310,7 +310,7 @@ async def test_lost_admission_acknowledgement_never_deletes_accepted_originals(
     update_world,
     monkeypatch,
 ):
-    from app.endpoints.knowledge_bases import documents
+    from agentflow_core.app.endpoints.knowledge_bases import documents
 
     kb, database = source_kb
     owner, store = update_world

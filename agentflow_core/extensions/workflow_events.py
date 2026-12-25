@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from framework.plugins.workflow_events import (
+from agentflow_core.plugins.workflow_events import (
     DuplicateWorkflowEventProviderError,
     DurableWorkflowEventProvider,
     GoalWorkflowPrimitiveType,

@@ -13,14 +13,14 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
-from framework.context.tool_context import get_tenant_id
-from framework.knowledge.query_prompts import HYDE_PROMPT, MULTI_QUERY_EXPANSION_PROMPT, QUERY_REWRITE_PROMPT
-from framework.knowledge.search_models import ConversationHistoryMessage, SearchParams
-from framework.knowledge_errors import SearchError
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.tenant_resolution import resolve_task_model
-from framework.model_requests.response_formats import strict_json_schema
-from framework.utils.service_registry import ServiceRegistry
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.knowledge.query_prompts import HYDE_PROMPT, MULTI_QUERY_EXPANSION_PROMPT, QUERY_REWRITE_PROMPT
+from agentflow_core.knowledge.search_models import ConversationHistoryMessage, SearchParams
+from agentflow_core.knowledge_errors import SearchError
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.llm.tenant_resolution import resolve_task_model
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.utils.service_registry import ServiceRegistry
 
 QUERY_REWRITE_MAX_TOKENS = 120
 HYDE_MAX_TOKENS = 400

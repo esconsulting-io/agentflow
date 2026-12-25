@@ -12,8 +12,8 @@ import re
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
-from framework.ui_icon_contract import UI_ICON_KEYS
-from framework.utils.validation import is_exact_str
+from agentflow_core.ui_icon_contract import UI_ICON_KEYS
+from agentflow_core.utils.validation import is_exact_str
 
 ConnectionAuthMethod = Literal["oauth2_authorization_code"]
 ConnectionOperation = Literal["read", "write", "egress"]

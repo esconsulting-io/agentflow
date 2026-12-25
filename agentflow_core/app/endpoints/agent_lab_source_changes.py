@@ -7,28 +7,28 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
-from app.api_errors import ApiError
-from app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
-from app.endpoints.agent_assignment_routes import load_configurable_agent_config
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.principal_guards import require_user_principal
-from app.middleware.auth import get_current_principal
-from framework.agent_configuration_errors import AgentConfigurationConflict
-from framework.agents.agent_lab_source_changes import (
+from agentflow_core.agent_configuration_errors import AgentConfigurationConflict
+from agentflow_core.agents.agent_lab_source_changes import (
     SourceChangeConflict,
     can_rollback_source_change,
     get_source_change,
     rollback_source_change,
     source_change_receipt,
 )
-from framework.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
-from framework.error_codes import ErrorCode
-from framework.evals.agent_lab_source_change import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import AGENT_AUTHOR, HUMAN_USER, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent_config
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.principal_guards import require_user_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog.evaluation_config_integrity import EvaluationConfigurationConflict, capture_configuration
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.agent_lab_source_change import (
     AgentLabSourceChangeReceipt,
     RetainedAssignmentRows,
     RetainedSourceConfiguration,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 router = APIRouter(prefix="/agents", tags=["Agent Lab source changes"])
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_principal)]

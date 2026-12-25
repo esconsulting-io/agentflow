@@ -8,10 +8,10 @@ from decimal import Decimal, InvalidOperation
 import json
 from typing import Any
 
-from framework.llm.model_registry import get_canonical_model_id
-from framework.llm.usage_helpers import usage_field
-from framework.llm.utils import extract_provider
-from framework.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.llm.model_registry import get_canonical_model_id
+from agentflow_core.llm.usage_helpers import usage_field
+from agentflow_core.llm.utils import extract_provider
+from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
 
 XAI_USD_TICKS_PER_DOLLAR = Decimal("10000000000")
 _EXACT_RECEIPT_PROVIDERS = frozenset({OPENROUTER_PROVIDER_ID, "xai"})

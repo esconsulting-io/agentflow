@@ -15,7 +15,7 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import (
+from agentflow_core.batch.job_store import (
     BatchJobAlreadyExists,
     create_job_in_session,
     get_status,
@@ -28,44 +28,48 @@ from framework.batch.job_store import (
     save_results,
     save_results_in_session,
 )
-from framework.batch.source_jobs import admit_reindex_sources_in_session
-from framework.context.tool_context import set_tenant_context
-from framework.database.connection import (
+from agentflow_core.batch.source_jobs import admit_reindex_sources_in_session
+from agentflow_core.context.tool_context import set_tenant_context
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
     set_current_tenant,
     tenant_write_scope,
 )
-from framework.database.job_control.job_claim import (
+from agentflow_core.database.job_control.job_claim import (
     BatchJobClaimLost,
     BatchJobOwnership,
     lock_processing_claim_in_session,
 )
-from framework.domain_errors import SourceGenerationConflict
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
-from framework.knowledge.kb_persistence import (
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
+from agentflow_core.knowledge.kb_persistence import (
     REMOVED_CONFIG_KEY,
     ConfigPath,
     apply_config_changes,
     build_kb_cache_fingerprint,
     update_knowledge_base_row_in_session,
 )
-from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
-from framework.knowledge.source_files import (
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.knowledge.processing_status import (
+    get_processing_status,
+    with_processing_status,
+    write_processing_status,
+)
+from agentflow_core.knowledge.source_files import (
     SourceFileRecord,
     SourceProcessingFailure,
     SourceVersion,
     begin_source_processing,
     fail_source_processing,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
-from framework.security.redaction import redact_text
-from framework.storage.s3_service import get_s3_service
-from framework.utils.db_session import write_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.storage.s3_service import get_s3_service
+from agentflow_core.utils.db_session import write_scope
 
 logger = get_logger()
 

@@ -1,11 +1,11 @@
 from datetime import datetime, timezone
 
-from app.endpoints.knowledge_bases.list_get import _catalog_fields
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
-from framework.database.base import AgentRef
-from framework.knowledge.kb_persistence import build_kb_config_dict
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
+from agentflow_core.app.endpoints.knowledge_bases.list_get import _catalog_fields
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
+from agentflow_core.database.base import AgentRef
+from agentflow_core.knowledge.kb_persistence import build_kb_config_dict
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 NOW = datetime(2026, 7, 18, tzinfo=timezone.utc)

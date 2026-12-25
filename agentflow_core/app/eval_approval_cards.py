@@ -11,16 +11,16 @@ from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.candidate_config import load_candidate_resolution_context
-from app.endpoints.eval_report_responses import (
+from agentflow_core.agents.agent_lab_source_changes import current_source_settings, restored_settings
+from agentflow_core.app.candidate_config import load_candidate_resolution_context
+from agentflow_core.app.endpoints.eval_report_responses import (
     EvaluationCandidateReportResponse,
     EvaluationReportMetricResponse,
     EvaluationRunReportResponse,
 )
-from app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
-from framework.agents.agent_lab_source_changes import current_source_settings, restored_settings
-from framework.database.connection import get_database, tenant_session_scope
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
+from agentflow_core.database.connection import get_database, tenant_session_scope
+from agentflow_core.database.migration_models import (
     ArtifactModel,
     ConversationPart,
     EvaluationQuestion,
@@ -30,18 +30,18 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
-from framework.evals.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
-from framework.evals.candidate_verdicts import candidate_slot_verdicts
-from framework.evals.improvement import LAUNCH_TOOL_NAME, launch_key_prefix
-from framework.evals.run_builder import question_texts
-from framework.evals.run_requests import EvaluationCandidateCreateRequest
-from framework.llm.llm_config import merge_inherited_llm_config
-from framework.llm.reasoning import ReasoningConfig, reasoning_in_use
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.models.candidate_config_overrides import AgentLabEvaluatedOverrides, EvaluationCandidateOverrides
-from framework.tenant_models.tenant_llm_service import resolved_agent_llm_config
-from framework.tools.registry import tool_registry
-from framework.utils.display_name import resolve_tool_display_name
+from agentflow_core.evals.agent_lab_source_change import RetainedSourceConfiguration, RetainedSourceSettings
+from agentflow_core.evals.candidate_verdicts import candidate_slot_verdicts
+from agentflow_core.evals.improvement import LAUNCH_TOOL_NAME, launch_key_prefix
+from agentflow_core.evals.run_builder import question_texts
+from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest
+from agentflow_core.llm.llm_config import merge_inherited_llm_config
+from agentflow_core.llm.reasoning import ReasoningConfig, reasoning_in_use
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.models.candidate_config_overrides import AgentLabEvaluatedOverrides, EvaluationCandidateOverrides
+from agentflow_core.tenant_models.tenant_llm_service import resolved_agent_llm_config
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.utils.display_name import resolve_tool_display_name
 
 Change = dict[str, JsonValue]
 _RESOURCE_MODELS: dict[str, Any] = {

@@ -4,8 +4,8 @@ import argparse
 import asyncio
 import json
 
-from framework.database.connection import close_database, tenant_context
-from framework.llm.llm_parameter_receipts import backfill_parameter_page
+from agentflow_core.database.connection import close_database, tenant_context
+from agentflow_core.llm.llm_parameter_receipts import backfill_parameter_page
 
 
 def parser() -> argparse.ArgumentParser:

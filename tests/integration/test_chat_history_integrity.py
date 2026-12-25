@@ -5,11 +5,11 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework import conversation_part_store
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.database.migration_models import ConversationPart
+from agentflow_core import conversation_part_store
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.migration_models import ConversationPart
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import _lease_owner, _run_row, chat  # noqa: F401
 
@@ -21,8 +21,8 @@ async def test_chat_and_hidden_follow_up_refuse_unavailable_root_before_input_or
     fake_lab_provider,  # noqa: F811
     processing_tenant,
 ):
-    from framework.agents.root_agent_follow_up_service import trigger_agent_follow_up
-    from framework.database.connection import get_database
+    from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
+    from agentflow_core.database.connection import get_database
     from tests.fixtures.principals import set_full_context_fixture
     from tests.integration.test_chat_turn_admission import OWNER
 

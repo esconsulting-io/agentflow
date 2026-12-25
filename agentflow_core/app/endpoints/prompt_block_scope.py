@@ -5,13 +5,13 @@ from contextlib import contextmanager
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
-from framework.context.tool_context import set_auth_principal
-from framework.database.prompt_block_ownership import PromptBlockOwnershipError
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import PluginProviderUnavailableError
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.database.prompt_block_ownership import PromptBlockOwnershipError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 
 
 def prompt_block_scope_unavailable() -> ApiError:

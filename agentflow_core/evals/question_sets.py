@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from framework.content_sources.registry import extension_registry
-from framework.evals.datasets import EvaluationQuestionInput, load_answered_questions
-from framework.evals.environment_registry import eval_environment_registry
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.evals.datasets import EvaluationQuestionInput, load_answered_questions
+from agentflow_core.evals.environment_registry import eval_environment_registry
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ def test_build_openapi_schema_rejects_unknown_prefix() -> None:
 
 def test_build_openapi_schema_exports_the_served_schema() -> None:
     """The export is the schema the application serves, so 422s document ``ApiErrorBody``."""
-    from main import app
+    from agentflow_core.main import app
 
     served = app.openapi()
     schema = build_openapi_schema(app, "/api/v1")
@@ -98,8 +98,8 @@ def test_build_openapi_schema_keeps_only_component_schemas_the_selected_paths_re
 
 
 def test_chat_and_run_replay_publish_the_same_decoded_sse_schema() -> None:
-    from app.asgi import app
-    from framework.models.executable import EventType
+    from agentflow_core.app.asgi import app
+    from agentflow_core.models.executable import EventType
 
     schema = build_openapi_schema(app, "/api/v1")
     chat = schema["paths"]["/api/v1/agents/{agent_id}/chat"]["post"]["responses"]

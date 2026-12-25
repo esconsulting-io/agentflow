@@ -18,15 +18,15 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from framework.artifacts import compute_artifact_preview
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.artifacts.specs import normalize_artifact_content
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.migration_models import SkillModel
+from agentflow_core.artifacts import compute_artifact_preview
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.artifacts.specs import normalize_artifact_content
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import SkillModel
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
 

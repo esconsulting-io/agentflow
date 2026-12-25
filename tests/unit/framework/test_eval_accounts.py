@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from framework.evals.eval_accounts import resolve_named_account_key
+from agentflow_core.evals.eval_accounts import resolve_named_account_key
 
 _ACCOUNTS = {
     "acc-acme-001": {"name": "Acme Corp", "search_queries": ["acme"]},

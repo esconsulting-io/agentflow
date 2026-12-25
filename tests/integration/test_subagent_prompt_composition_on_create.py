@@ -15,19 +15,19 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.configuration_service import AgentConfigurationService, InvalidPromptCompositionError
-from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.base import PromptRevisionConflict
-from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.database.prompt_store import PromptStore
-from framework.execution_contract import ExecutionType
-from framework.models.agent_models import AgentConfig
-from framework.prompts.catalog import default_prompt_block_ids
-from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.db_blocks import load_db_prompt_blocks
-from framework.prompts.prompt_config_service import get_prompt_config_service
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.configuration_service import AgentConfigurationService, InvalidPromptCompositionError
+from agentflow_core.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.base import PromptRevisionConflict
+from agentflow_core.database.connection import close_database, get_database, set_current_tenant
+from agentflow_core.database.prompt_store import PromptStore
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.prompts.catalog import default_prompt_block_ids
+from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
+from agentflow_core.prompts.db_blocks import load_db_prompt_blocks
+from agentflow_core.prompts.prompt_config_service import get_prompt_config_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
 # Mirror the CI-running integration suites (see tests/integration/api/

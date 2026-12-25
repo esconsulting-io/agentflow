@@ -8,50 +8,54 @@ from pydantic import TypeAdapter
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.json_contract import json_values_equal
-from framework.batch.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
-from framework.batch.internal_wake_jobs import run_internal_wake_job
-from framework.batch.job_store import create_job_in_session, get_status
-from framework.context.tool_context import build_internal_proxy_principal, build_service_principal, set_full_context
-from framework.database.connection import get_database, tenant_context, tenant_write_scope
-from framework.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
-from framework.database.migration_models import BatchJob
-from framework.exceptions import ToolError
-from framework.execution.runtime_budget_snapshot import (
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.batch.goal_timer_jobs import enqueue_goal_timer, timed_branch_configs
+from agentflow_core.batch.internal_wake_jobs import run_internal_wake_job
+from agentflow_core.batch.job_store import create_job_in_session, get_status
+from agentflow_core.context.tool_context import (
+    build_internal_proxy_principal,
+    build_service_principal,
+    set_full_context,
+)
+from agentflow_core.database.connection import get_database, tenant_context, tenant_write_scope
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership, lock_processing_claim_in_session
+from agentflow_core.database.migration_models import BatchJob
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_budget_snapshot import (
     capture_current_runtime_budget_context_payload,
     require_runtime_budget_context,
 )
-from framework.execution.runtime_scope_snapshot import (
+from agentflow_core.execution.runtime_scope_snapshot import (
     capture_current_runtime_scope_snapshot,
     require_runtime_scope_snapshot,
 )
-from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.errors import GoalServiceError
-from framework.goals.models import (
+from agentflow_core.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.errors import GoalServiceError
+from agentflow_core.goals.models import (
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
     GoalSnapshot,
     merge_json_objects,
 )
-from framework.goals.service_support import (
+from agentflow_core.goals.service_support import (
     GoalCheckpointMutation as _GoalCheckpointMutation,
     GoalContinuationMutation as _GoalContinuationMutation,
 )
-from framework.goals.store import GoalStore
-from framework.goals.wake_types import WakeReason
-from framework.job_admission import JobMetadata
-from framework.plugins.workflow_events import (
+from agentflow_core.goals.store import GoalStore
+from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.plugins.workflow_events import (
     GoalWorkflowPrimitiveType,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
     durable_workflow_event_provider,
 )
-from framework.utils.datetime_utils import as_utc_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import validate_exact_string
+from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import validate_exact_string
 
 GOAL_WAIT_SETUP_OPERATION = "goal_wait_setup"
 _TOOL_NAME = "goal_runtime_primitive"

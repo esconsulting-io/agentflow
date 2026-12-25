@@ -9,8 +9,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from redis.asyncio import Redis
 
-from app.middleware import rate_limit
-from app.middleware.auth import claims as auth_claims
+from agentflow_core.app.middleware import rate_limit
+from agentflow_core.app.middleware.auth import claims as auth_claims
 from tests.fixtures.prerequisites import require_env
 from tests.fixtures.signed_tokens import legacy_auth0  # noqa: F401 - pytest fixture
 

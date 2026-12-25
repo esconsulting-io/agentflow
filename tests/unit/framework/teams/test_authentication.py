@@ -8,8 +8,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import jwt
 import pytest
 
-from framework.teams import client
-from framework.teams.client import bot_framework_jwks, require_connector_url, validate_activity_token
+from agentflow_core.teams import client
+from agentflow_core.teams.client import bot_framework_jwks, require_connector_url, validate_activity_token
 
 
 async def test_microsoft_signature_bot_audience_and_connector_are_all_required(monkeypatch):
@@ -58,7 +58,7 @@ def test_connector_never_receives_credentials_at_unapproved_destinations(url):
 
 
 def test_token_validation_uses_the_teams_sdk_values_for_the_public_cloud():
-    """``framework/teams/client.py`` restates them so that a process can import it without the SDK."""
+    """``agentflow_core/teams/client.py`` restates them so that a process can import it without the SDK."""
     from microsoft_teams.api.auth.cloud_environment import PUBLIC
     from microsoft_teams.apps.auth import token_validator
 

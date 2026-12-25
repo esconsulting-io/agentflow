@@ -7,8 +7,9 @@ from fastapi import Request
 import pytest
 from sqlalchemy import delete, text
 
-from app.api_errors import ApiError
-from app.endpoints import (
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints import (
     agents,
     artifact_types,
     guardrails as guardrail_endpoints,
@@ -16,16 +17,15 @@ from app.endpoints import (
     prompts,
     skills,
 )
-from app.endpoints.agent_assignment_routes import load_assignment_agent
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
-from framework.catalog.agent_catalog_service import agent_metadata_read_session
-from framework.catalog.guardrail_assignments import GuardrailAssignmentStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import (
+from agentflow_core.app.endpoints.agent_assignment_routes import load_assignment_agent
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
+from agentflow_core.catalog.agent_catalog_service import agent_metadata_read_session
+from agentflow_core.catalog.guardrail_assignments import GuardrailAssignmentStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import (
     Agent,
     AgentArtifacts,
     AgentKnowledgeBases,
@@ -138,7 +138,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         session.add_all([SkillFile(skill_id=id, path="references/guide.md", content="guide") for id in resource_ids])
         await session.commit()
     await _sync_guardrail_catalog(db, get_current_tenant())
-    from framework.guardrails.definitions import load_guardrail_definitions
+    from agentflow_core.guardrails.definitions import load_guardrail_definitions
 
     definition = load_guardrail_definitions()[0]
     async with db.async_session_factory() as session:
@@ -156,7 +156,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
     monkeypatch.setattr(registry, "ensure_tenant_ready", AsyncMock())
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     # The fixture owns its root agent; the catalog's required-root check targets it.
-    from framework.catalog import agent_catalog_service
+    from agentflow_core.catalog import agent_catalog_service
 
     monkeypatch.setattr(agent_catalog_service, "MAIN_AGENT_NAME", f"SettingsRead{ids[0][:8]}0")
     engine = db.engine.sync_engine
@@ -187,7 +187,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
             assert engine.pool.checkedout() == 0
             return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
 
-        from framework.agents import catalog
+        from agentflow_core.agents import catalog
 
         with monkeypatch.context() as gating:
             gating.setattr(catalog, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
@@ -234,7 +234,7 @@ async def test_archived_skill_and_artifact_links_are_hidden_and_reassigning_rest
     """Fails when a skill or artifact link archived through ``archived_at`` still reaches a reader, when assigning
     the resource again does not restore the same row, or when the legacy ``is_active`` stops following
     ``archived_at`` (CQ-093)."""
-    from framework.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
+    from agentflow_core.agent_lab.agent_lab_resource_reads import get_agent_lab_resource_options
 
     db, [agent_id], [resource_id] = settings_rows
     user = authenticated_principal_fixture(

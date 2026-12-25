@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from framework.exceptions import MalformedSchemaError
-from framework.integrations.dependency_metadata import (
+from agentflow_core.exceptions import MalformedSchemaError
+from agentflow_core.integrations.dependency_metadata import (
     ToolIntegrationDependency,
     ToolIntegrationDependencyInput,
     catalog_visible_integration_dependencies,
@@ -14,7 +14,7 @@ from framework.integrations.dependency_metadata import (
 )
 
 if TYPE_CHECKING:
-    from framework.connections.requirements import Connection
+    from agentflow_core.connections.requirements import Connection
 
 
 def workspace_connection_dependencies(requirements: Iterable[Connection]) -> tuple[ToolIntegrationDependency, ...]:

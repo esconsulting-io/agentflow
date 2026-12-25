@@ -1,6 +1,6 @@
 import pytest
 
-from config import environment as envvars
+from agentflow_core.config import environment as envvars
 
 
 def test_values_are_read_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:

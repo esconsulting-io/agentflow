@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from framework.exceptions import ExtensionContributionError
-from framework.utils.single_provider import SingleProviderRegistry
-from framework.utils.validation import is_exact_str
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.utils.single_provider import SingleProviderRegistry
+from agentflow_core.utils.validation import is_exact_str
 
 
 @dataclass(frozen=True, slots=True)

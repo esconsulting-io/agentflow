@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import agents, shared
-from framework.context.tool_context import set_auth_principal
+from agentflow_core.app.endpoints import agents, shared
+from agentflow_core.context.tool_context import set_auth_principal
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -51,7 +51,7 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
 
 
 async def test_authoring_agent_rejects_customer_dispatch_before_execution():
-    from agents.resource_author_agent import ResourceAuthorAgent
+    from agentflow_core.bundled.agents.resource_author_agent import ResourceAuthorAgent
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session"
@@ -67,7 +67,7 @@ async def test_authoring_agent_rejects_customer_dispatch_before_execution():
 
 @pytest.mark.parametrize("resource_type,name", [("skill", "skill-authoring"), ("artifact_type", "draft_tool")])
 def test_core_customer_can_use_assigned_authoring_resources(resource_type, name):
-    from framework.execution.scoped_runtime import runtime_resource_is_enabled
+    from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer", tenant_name="tenant", token_use="runtime_session", token_scopes=("agentflow:*",)
@@ -79,9 +79,9 @@ def test_core_customer_can_use_assigned_authoring_resources(resource_type, name)
 async def test_customer_skill_creation_is_denied_before_database_access(monkeypatch):
     from fastapi.routing import APIRoute
 
-    from app.api_errors import ApiError
-    from app.authorization import POLICY_MARKER
-    from app.endpoints import skills
+    from agentflow_core.app.api_errors import ApiError
+    from agentflow_core.app.authorization import POLICY_MARKER
+    from agentflow_core.app.endpoints import skills
 
     def policy_gates(dependant):
         gates = [dependant.call] if getattr(dependant.call, POLICY_MARKER, None) is not None else []
@@ -110,7 +110,7 @@ async def test_customer_skill_creation_is_denied_before_database_access(monkeypa
 
 @pytest.mark.parametrize("scope", ["skills:write", "tools:write", "artifacts:write"])
 def test_runtime_resource_write_scope_cannot_authorize_creation(scope):
-    from app.endpoints.control_plane_permissions import require_resource_scope_for_machine
+    from agentflow_core.app.endpoints.control_plane_permissions import require_resource_scope_for_machine
 
     principal = authenticated_principal_fixture(
         user_id="auth0|customer",

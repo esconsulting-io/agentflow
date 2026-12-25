@@ -10,14 +10,14 @@ import re
 from typing import Any, Literal
 from uuid import UUID
 
-from framework.connections.store import delete_stored_workspace_connection
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import require_current_tenant
-from framework.exceptions import ExtensionContributionError
-from framework.installation.contributions import extension_contribution_registry, registering_owner
-from framework.plugins.contracts import ScopeRef
-from framework.plugins.scoped_config import ScopedConfigSectionHandler
-from framework.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.connections.store import delete_stored_workspace_connection
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import require_current_tenant
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.installation.contributions import extension_contribution_registry, registering_owner
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.plugins.scoped_config import ScopedConfigSectionHandler
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 
 TENANT = ScopeRef(provider="core:settings", scope_type="tenant", scope_id="tenant")
 _NAME = re.compile("[a-z][a-z0-9_]{0,63}")

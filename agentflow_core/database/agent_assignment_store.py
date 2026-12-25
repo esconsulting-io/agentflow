@@ -12,14 +12,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import AgentRef
-from framework.database.errors import AgentsNotFoundError
-from framework.database.proposed_assignments import assignment_text
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.database.base import AgentRef
+from agentflow_core.database.errors import AgentsNotFoundError
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 # Instance rows always join their catalog row (alias g) for the slug; the instance (alias a) holds only the
 # editable settings plus identity and audit columns.

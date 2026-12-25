@@ -10,18 +10,18 @@ from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import CursorResult
 
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.funder_admission import AdmissionLimit, read_admission_headroom
-from framework.budget.funder_runtime import runtime_authority
-from framework.budget.partitions import next_month_reset_utc
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE
-from framework.database.connection import get_async_session, get_database, tenant_context
-from framework.database.migration_models import BudgetWarningDelivery
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.funder_admission import AdmissionLimit, read_admission_headroom
+from agentflow_core.budget.funder_runtime import runtime_authority
+from agentflow_core.budget.partitions import next_month_reset_utc
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE
+from agentflow_core.database.connection import get_async_session, get_database, tenant_context
+from agentflow_core.database.migration_models import BudgetWarningDelivery
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

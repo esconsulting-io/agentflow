@@ -3,16 +3,16 @@ from __future__ import annotations
 from jsonschema import Draft202012Validator
 import pytest
 
-from agents.default_sub_agent import DefaultSubAgent
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.agents.sub_agent import SubAgent
-from framework.approval_config import ApprovalConfig
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.models.executable import Event
-from framework.tools.registry import tool_registry
-from framework.tools.tool import Tool
-import tools.internal.ask_question  # noqa: F401
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.bundled.agents.default_sub_agent import DefaultSubAgent
+import agentflow_core.bundled.tools.internal.ask_question  # noqa: F401
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.models.executable import Event
+from agentflow_core.tools.registry import tool_registry
+from agentflow_core.tools.tool import Tool
 
 
 class _NestedSubAgent(SubAgent):

@@ -9,14 +9,14 @@ from typing import TYPE_CHECKING, Literal
 from botocore.exceptions import BotoCoreError, ClientError
 import sqlalchemy as sa
 
-from framework.database.connection import get_database
-from framework.storage.s3_service import get_s3_service, is_s3_object_missing_error
-from framework.storage.source_keys import (
+from agentflow_core.database.connection import get_database
+from agentflow_core.storage.s3_service import get_s3_service, is_s3_object_missing_error
+from agentflow_core.storage.source_keys import (
     InvalidKBSourceObjectKeyError,
     validate_kb_source_object_key,
 )
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.db_session import session_scope
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

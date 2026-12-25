@@ -8,43 +8,43 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from framework.budget import funder_admission, funder_runtime
-from framework.budget.attempt_funding import AttemptFundingEvidence
-from framework.budget.errors import (
+from agentflow_core.budget import funder_admission, funder_runtime
+from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
+from agentflow_core.budget.errors import (
     BudgetEnforcementUnavailable,
     BudgetLimitReached,
     RunBudgetReached,
     UserBudgetLimitReached,
 )
-from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.budget.request_price_ceiling import estimate_provider_batch_reservation, request_output_limit
-from framework.budget.run_budget import RunReservationDenied
-from framework.budget.user_redis import UserReservationDenied
-from framework.context.tool_context import get_auth_principal
-from framework.context.usage import get_usage_principal_id, get_usage_principal_type
-from framework.database import connection
-from framework.database.connection import get_async_session
-from framework.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
-from framework.llm.billing.code_pricing import code_catalog_rate_card
-from framework.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
-from framework.llm.billing.model_spec_pricing import published_catalog_rate_card
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
-from framework.llm.billing.provider_rate_cards import ProviderRateCardPricingError
-from framework.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
-from framework.llm.billing.request_price_ceiling import image_request_estimate, price_request_reservation
-from framework.llm.billing.usage_recording import (
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+from agentflow_core.budget.provider_dispatch_attempt import ProviderDispatchAttempt
+from agentflow_core.budget.request_price_ceiling import estimate_provider_batch_reservation, request_output_limit
+from agentflow_core.budget.run_budget import RunReservationDenied
+from agentflow_core.budget.user_redis import UserReservationDenied
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.context.usage import get_usage_principal_id, get_usage_principal_type
+from agentflow_core.database import connection
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.llm.billing.attempt_price_snapshot import snapshot_provider_rate_card
+from agentflow_core.llm.billing.code_pricing import code_catalog_rate_card
+from agentflow_core.llm.billing.errors import LLMUsageAccountingError, ModelPricingMissingError
+from agentflow_core.llm.billing.model_spec_pricing import published_catalog_rate_card
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCardPricingError
+from agentflow_core.llm.billing.provider_receipts import requires_exact_provider_cost_receipt
+from agentflow_core.llm.billing.request_price_ceiling import image_request_estimate, price_request_reservation
+from agentflow_core.llm.billing.usage_recording import (
     _resolve_usage_conversation_id,
     require_provider_execution_accounting,
 )
-from framework.llm.model_registry import get_canonical_model_id, get_model_context_window
-from framework.llm.usage_helpers import count_local_tokens
-from framework.model_requests.provider_request import provider_request_digest
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext, get_current_budget_context
-from framework.usage_attribution import verified_provider_attribution
-from framework.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
-from framework.utils.decimal_format import canonical_decimal
+from agentflow_core.llm.model_registry import get_canonical_model_id, get_model_context_window
+from agentflow_core.llm.usage_helpers import count_local_tokens
+from agentflow_core.model_requests.provider_request import provider_request_digest
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext, get_current_budget_context
+from agentflow_core.usage_attribution import verified_provider_attribution
+from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
+from agentflow_core.utils.decimal_format import canonical_decimal
 
 logger = get_logger()
 

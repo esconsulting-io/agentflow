@@ -41,7 +41,7 @@ touch welcome/__init__.py
 cat > welcome/extension.py <<'PY'
 from pathlib import Path
 
-from framework.extensions import AgentFlowAPI, AgentFlowExtension, ScopeLevel, SettingsField, SettingsSection
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension, ScopeLevel, SettingsField, SettingsSection
 
 
 class Places:
@@ -71,7 +71,7 @@ extension = AgentFlowExtension(
 PY
 
 cat > check_welcome.py <<'PY'
-from framework.extensions.api.testing import check_extension
+from agentflow_core.extensions.api.testing import check_extension
 
 result = check_extension("welcome.extension", providers={"scope_directory": "places"})
 print(result.summary)
@@ -97,8 +97,8 @@ UUID once and keep it stable across installations.
 
 ```bash
 cat > welcome/greeter.py <<'PY'
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.tools import tool
 
 
 @tool(name="welcome_visitor", label="Welcome visitor", description="Greet a visitor by name.", icon="chat")
@@ -127,7 +127,7 @@ the view displays its message and the JSON supplies a sample for validation and 
 
 ```bash
 cat > welcome/content/artifacts/welcome_card/ARTIFACT.py <<'PY'
-from framework.extensions.api.artifacts import artifact
+from agentflow_core.extensions.api.artifacts import artifact
 
 
 @artifact(name="welcome_card", label="Welcome card", description="Show a greeting.", agent="Greeter")
@@ -155,7 +155,7 @@ directory containing `welcome` and that the first block created the `welcome_car
 ## Run the checks
 
 ```bash
-python -m framework.extensions.check_imports .
+python -m agentflow_core.extensions.check_imports .
 python check_welcome.py
 ```
 
@@ -173,7 +173,7 @@ from the extension module. These exports apply to this shell.
 ```bash
 export AGENTFLOW_EXTENSION_MODULES=welcome.extension
 export AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=places
-python -m framework.bootstrap.check_extensions
+python -m agentflow_core.bootstrap.check_extensions
 ```
 
 Expect the same welcome summary without an inactive-provider warning. Other built-in extensions may

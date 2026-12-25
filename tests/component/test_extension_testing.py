@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.extensions.api.testing import ExtensionCheckError, check_extension
+from agentflow_core.extensions.api.testing import ExtensionCheckError, check_extension
 
 
 def test_extension_checks_are_isolated_and_only_return_owned_declarations(tmp_path: Path, monkeypatch):

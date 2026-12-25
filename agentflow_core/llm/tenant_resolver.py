@@ -5,18 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.utils.startup_slot import StartupSlot
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from framework.database.migration_models import LLMConfigurationModel
-    from framework.identity.principal import AuthenticatedPrincipal
-    from framework.llm.helper_models import AgentFlowLLMHelper
-    from framework.llm.tenant_default_models import TenantProviderConfigurationSnapshot
-    from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-    from framework.llm.tenant_model_policy import TenantModelPolicy
-    from framework.llm.tenant_resolution import ResolvedTenantModel
+    from agentflow_core.database.migration_models import LLMConfigurationModel
+    from agentflow_core.identity.principal import AuthenticatedPrincipal
+    from agentflow_core.llm.helper_models import AgentFlowLLMHelper
+    from agentflow_core.llm.tenant_default_models import TenantProviderConfigurationSnapshot
+    from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+    from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
 
 
 class TenantModelResolver(Protocol):

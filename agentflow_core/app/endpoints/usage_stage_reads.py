@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from framework.database import PostgreSQLSessionPool
+from agentflow_core.database import PostgreSQLSessionPool
 
 
 @dataclass

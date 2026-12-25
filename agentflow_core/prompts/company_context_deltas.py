@@ -6,14 +6,14 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.context.system_context import escape_context_body
-from framework.models.system_prompt_provenance import PromptComponentProvenance, prompt_sha256
-from framework.prompts.block_registry import prompt_block_name_context, prompt_block_registry, wrap_prompt_block
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.utils.prompt_read_budget import prompt_database_reads
+from agentflow_core.context.system_context import escape_context_body
+from agentflow_core.models.system_prompt_provenance import PromptComponentProvenance, prompt_sha256
+from agentflow_core.prompts.block_registry import prompt_block_name_context, prompt_block_registry, wrap_prompt_block
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.utils.prompt_read_budget import prompt_database_reads
 
 if TYPE_CHECKING:
-    from framework.execution.runtime_context import RuntimeContext
+    from agentflow_core.execution.runtime_context import RuntimeContext
 
 COMPANY_CONTEXT_NAMES = frozenset({"company_context"})
 COMPANY_CONTEXT_COMPONENT = "dynamic_context:company_context"

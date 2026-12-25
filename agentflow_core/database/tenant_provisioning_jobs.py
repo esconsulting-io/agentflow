@@ -6,17 +6,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from framework.database.tenant_catalog import CATALOG_MARKER, CATALOG_QUERY, read_catalog
-from framework.database.tenant_provisioning_state import (
+from agentflow_core.database.tenant_catalog import CATALOG_MARKER, CATALOG_QUERY, read_catalog
+from agentflow_core.database.tenant_provisioning_state import (
     ProvisioningBusy,
     catalog_settings,
     read_receipt,
     write_receipt,
 )
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
 
 logger = get_logger()
 OPTIONS = ("run_migrations", "seed_data", "provision_s3_bucket")

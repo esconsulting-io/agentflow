@@ -8,31 +8,31 @@ from typing import cast
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.audit.catalog_audit_service import record_catalog_mutation
-from framework.database.connection import (
+from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
+from agentflow_core.database.connection import (
     get_current_tenant,
     get_database,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.service_tier import ServiceTier, validate_service_tier
-from framework.models.stored_settings import StoredSettings
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.web_search import validate_web_search_provider
-from framework.settings.tenant_config_store import (
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.service_tier import ServiceTier, validate_service_tier
+from agentflow_core.models.stored_settings import StoredSettings
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.web_search import validate_web_search_provider
+from agentflow_core.settings.tenant_config_store import (
     get_agent_display_name_overrides,
 )
-from framework.settings.tenant_web_search import (
+from agentflow_core.settings.tenant_web_search import (
     _CACHE_MAX_ENTRIES,
     _CACHE_TTL_SECONDS,
     _SINGLETON_ID,
     _cache_key,
     _web_search_provider_cache,
 )
-from framework.utils.db_session import session_scope, write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.local_ttl_cache import MISSING, TtlLruCache
-from framework.utils.settings_merge import merge_settings_objects
-from framework.utils.validation import is_unpadded_str
+from agentflow_core.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.local_ttl_cache import MISSING, TtlLruCache
+from agentflow_core.utils.settings_merge import merge_settings_objects
+from agentflow_core.utils.validation import is_unpadded_str
 
 logger = get_logger()
 

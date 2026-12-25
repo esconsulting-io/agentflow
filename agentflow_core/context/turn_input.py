@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
-from framework.image_formats import VISION_FILE_TYPES
+from agentflow_core.image_formats import VISION_FILE_TYPES
 
 TURN_INPUT_ENRICHMENT_KEY = "turn_input"
 

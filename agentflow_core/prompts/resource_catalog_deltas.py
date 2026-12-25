@@ -6,14 +6,14 @@ import json
 import re
 import xml.etree.ElementTree as ElementTree
 
-from framework.context.system_context import escape_context_body
-from framework.context.tool_context import get_runtime_resources
-from framework.evals.context import eval_environment_prompt_catalog_scope
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.system_prompt_provenance import PromptComponentProvenance, prompt_sha256
-from framework.prompts.block_registry import prompt_block_name_context, prompt_block_registry, wrap_prompt_block
-from framework.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
-from framework.utils.prompt_read_budget import prompt_database_reads
+from agentflow_core.context.system_context import escape_context_body
+from agentflow_core.context.tool_context import get_runtime_resources
+from agentflow_core.evals.context import eval_environment_prompt_catalog_scope
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.system_prompt_provenance import PromptComponentProvenance, prompt_sha256
+from agentflow_core.prompts.block_registry import prompt_block_name_context, prompt_block_registry, wrap_prompt_block
+from agentflow_core.prompts.errors import PromptBlockEmpty, SkipPromptBlockCache
+from agentflow_core.utils.prompt_read_budget import prompt_database_reads
 
 RESOURCE_CATALOG_NAMES = frozenset({"available_skills", "available_artifacts", "available_knowledge_bases"})
 RESOURCE_CATALOG_COMPONENT_PREFIX = "resource_catalog:"

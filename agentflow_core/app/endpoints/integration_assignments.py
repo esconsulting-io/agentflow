@@ -8,33 +8,37 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Path
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api_errors import ApiError
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.agent_assignment_routes import AgentIdPath
-from app.endpoints.mcp_server_contracts import _load_server
-from app.endpoints.mcp_server_provisioning import _discover, _import_mcp_discovery, _stored_catalog_discovery
-from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.shared import invalidate_agent_resource_runtime_cache
-from app.middleware.auth import get_current_user
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import get_async_session
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.integrations.action_completion import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.agent_assignment_routes import AgentIdPath
+from agentflow_core.app.endpoints.mcp_server_contracts import _load_server
+from agentflow_core.app.endpoints.mcp_server_provisioning import (
+    _discover,
+    _import_mcp_discovery,
+    _stored_catalog_discovery,
+)
+from agentflow_core.app.endpoints.principal_guards import is_tenant_admin_principal
+from agentflow_core.app.endpoints.shared import invalidate_agent_resource_runtime_cache
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.integrations.action_completion import (
     IntegrationActionConflict,
     IntegrationActionNotFound,
     complete_integration_action_in_session,
     validate_integration_action_in_session,
 )
-from framework.integrations.states import resolve_integration_states
-from framework.mcp.errors import McpClientError, McpTokenRefreshError
-from framework.mcp.notifications import McpServiceError
-from framework.mcp.server_assignment import assign_integration_to_agent, require_agent_mcp_manager
-from framework.mcp.service import McpService
-from framework.mcp_contract import McpServerRecord, credential_scope_for_auth_type
-from framework.provider_catalog.directory import get_integration_directory
-from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
-from framework.security.redaction import redact_text
+from agentflow_core.integrations.states import resolve_integration_states
+from agentflow_core.mcp.errors import McpClientError, McpTokenRefreshError
+from agentflow_core.mcp.notifications import McpServiceError
+from agentflow_core.mcp.server_assignment import assign_integration_to_agent, require_agent_mcp_manager
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp_contract import McpServerRecord, credential_scope_for_auth_type
+from agentflow_core.provider_catalog.directory import get_integration_directory
+from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
+from agentflow_core.security.redaction import redact_text
 
 router = APIRouter(tags=["integrations"])
 

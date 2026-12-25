@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context
-from framework.llm.tenant_llm_types import ResolvedLiteLLMCredentials
-from framework.tenant_scope import current_tenant_id
+from agentflow_core.context.tool_context import clear_context, set_auth_principal, set_tenant_context
+from agentflow_core.llm.tenant_llm_types import ResolvedLiteLLMCredentials
+from agentflow_core.tenant_scope import current_tenant_id
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -28,7 +28,7 @@ def _allow_configured_tenant_embedding_model():
     """Replace tenant eligibility I/O while preserving the configured model selection."""
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+        "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
         new_callable=AsyncMock,
         return_value=None,
     ):
@@ -38,7 +38,7 @@ def _allow_configured_tenant_embedding_model():
 @pytest.fixture(autouse=True)
 def _patch_provider_dispatch_attempt():
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+        "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
         new_callable=AsyncMock,
         return_value=None,
     ):
@@ -63,12 +63,12 @@ def _patch_provider_billing_identity():
     )
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new_callable=AsyncMock,
             return_value=credentials,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
+            "agentflow_core.knowledge.embedders.litellm_embedder.capture_provider_charge_plan",
             new_callable=AsyncMock,
             return_value=charge_plan,
         ),
@@ -77,7 +77,7 @@ def _patch_provider_billing_identity():
 
 
 async def test_embed_documents_records_embedding_spend_and_usage_event():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -94,20 +94,20 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             arm_dispatch,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             side_effect=provider_call,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
         ) as usage_event,
     ):
         result = await embedder.embed_documents(["hello"])
@@ -125,7 +125,7 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
 
 
 async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large", dimensions=1536)
@@ -137,21 +137,21 @@ async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
+            "agentflow_core.knowledge.embedders.litellm_embedder.validate_tenant_embedding_model",
             new_callable=AsyncMock,
             return_value=None,
         ) as validate_model,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ) as embedding_call,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new_callable=AsyncMock,
         ) as usage_event,
     ):
@@ -167,13 +167,13 @@ async def test_embed_documents_sends_its_own_model_after_the_tenant_policy_check
 
 
 async def test_embedding_failure_preserves_requested_and_resolved_model_identity():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     record_usage = AsyncMock(return_value=True)
     charge_plan = SimpleNamespace(provider="openai")
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
+        "agentflow_core.knowledge.embedders.litellm_embedder.record_llm_usage_event",
         record_usage,
     ):
         await LiteLLMEmbedder(model="openai/embedding-latest")._record_embedding_usage(
@@ -198,7 +198,7 @@ async def test_embedding_failure_preserves_requested_and_resolved_model_identity
 
 
 async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-ada-002", dimensions=1536)
@@ -209,15 +209,15 @@ async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ) as embedding_call,
-        patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
+        patch("agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
     ):
         await embedder.embed_documents(["hello"])
 
@@ -226,7 +226,7 @@ async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
 
 
 async def test_embed_documents_ignores_split_tool_context_user_id():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     set_tenant_context("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -237,32 +237,32 @@ async def test_embed_documents_ignores_split_tool_context_user_id():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
-        patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
+        patch("agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
     ):
         await embedder.embed_documents(["hello"])
 
 
 async def test_embed_documents_empty_input_skips_budget_and_provider_call():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
     ):
@@ -275,7 +275,7 @@ async def test_embed_documents_empty_input_skips_budget_and_provider_call():
 
 async def test_embed_documents_uses_one_rpm_admission_per_logical_request():
     """A request split across provider batches consumes one RPM slot and records usage per batch."""
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -288,16 +288,16 @@ async def test_embed_documents_uses_one_rpm_admission_per_logical_request():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             side_effect=_fake_aembedding,
         ) as aembedding,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
         ) as usage_event,
     ):
         result = await embedder.embed_documents(["one", "two", "three", "four", "five"], batch_size=2)
@@ -310,7 +310,7 @@ async def test_embed_documents_uses_one_rpm_admission_per_logical_request():
 
 
 async def test_embed_documents_waits_for_every_started_batch_before_raising_first_failure():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -332,19 +332,19 @@ async def test_embed_documents_waits_for_every_started_batch_before_raising_firs
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(return_value=True),
         ),
         pytest.raises(RuntimeError, match="Failed to generate embeddings"),
@@ -355,7 +355,7 @@ async def test_embed_documents_waits_for_every_started_batch_before_raising_firs
 
 
 async def test_embed_documents_stops_admitting_queued_batches_after_first_failure():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -376,19 +376,19 @@ async def test_embed_documents_stops_admitting_queued_batches_after_first_failur
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(return_value=True),
         ),
         pytest.raises(RuntimeError, match="Failed to generate embeddings"),
@@ -399,7 +399,7 @@ async def test_embed_documents_stops_admitting_queued_batches_after_first_failur
 
 
 async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -415,15 +415,15 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=settlement,
         ),
     ):
@@ -439,7 +439,7 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
 
 async def test_embed_query_cancellation_after_provider_success_waits_for_exact_accounting():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -459,14 +459,14 @@ async def test_embed_query_cancellation_after_provider_success_waits_for_exact_a
     )
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(return_value=response),
         ),
-        patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=_record),
+        patch("agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=_record),
     ):
         task = asyncio.create_task(embedder.embed_query("cancel after response"))
         await accounting_started.wait()
@@ -481,7 +481,7 @@ async def test_embed_query_cancellation_after_provider_success_waits_for_exact_a
 
 
 async def test_embed_documents_cancellation_settles_active_batches_and_never_starts_queued_batches():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -498,15 +498,15 @@ async def test_embed_documents_cancellation_settles_active_batches_and_never_sta
     settlement = AsyncMock(return_value=True)
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_provider),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=settlement,
         ),
     ):
@@ -522,12 +522,12 @@ async def test_embed_documents_cancellation_settles_active_batches_and_never_sta
 
 
 async def test_uncertain_embedding_settlement_failure_is_fail_closed():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.litellm_service import LLMUsageAccountingError
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(side_effect=ValueError("outbox unavailable")),
         ),
         pytest.raises(LLMUsageAccountingError, match="could not be durably recorded"),
@@ -546,8 +546,8 @@ async def test_uncertain_embedding_settlement_failure_is_fail_closed():
 
 
 async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.billing.errors import ModelPricingMissingError
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.llm.billing.errors import ModelPricingMissingError
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="custom/unpriced-embedder")
@@ -555,16 +555,16 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
     dispatches = []
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_llm_usage_event",
             new_callable=AsyncMock,
             return_value=True,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         pytest.raises(ModelPricingMissingError),
@@ -577,13 +577,15 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
 
 
 async def test_embedding_usage_recorder_rejects_positive_usage_without_captured_charge_plan():
-    from framework.llm.billing.errors import LLMUsageAccountingError
-    from framework.llm.billing.provider_usage_recording import record_raw_embedding_usage
+    from agentflow_core.llm.billing.errors import LLMUsageAccountingError
+    from agentflow_core.llm.billing.provider_usage_recording import record_raw_embedding_usage
 
     response = SimpleNamespace(usage={"prompt_tokens": 25})
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as usage_event,
         pytest.raises(LLMUsageAccountingError, match="captured provider charge plan"),
     ):
         await record_raw_embedding_usage(
@@ -598,7 +600,7 @@ async def test_embedding_usage_recorder_rejects_positive_usage_without_captured_
 
 
 async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -609,16 +611,16 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
         ) as usage_event,
     ):
         await embedder.embed_query("hello")
@@ -629,7 +631,7 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
 
 
 async def test_query_credential_resolution_failure_does_not_admit_or_record_provider_spend():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -637,20 +639,20 @@ async def test_query_credential_resolution_failure_does_not_admit_or_record_prov
     dispatches = []
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ) as budget,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new_callable=AsyncMock,
             side_effect=RuntimeError("tenant key missing"),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
         ) as usage_event,
         pytest.raises(RuntimeError, match="tenant key missing"),
     ):
@@ -663,7 +665,7 @@ async def test_query_credential_resolution_failure_does_not_admit_or_record_prov
 
 
 async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -671,11 +673,11 @@ async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(side_effect=RuntimeError("tenant budget exceeded")),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
         ) as aembedding,
         pytest.raises(RuntimeError, match="tenant budget exceeded"),
@@ -687,8 +689,8 @@ async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
 
 
 async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_recorded():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.litellm_service import LLMUsageAccountingError
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -699,16 +701,16 @@ async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_reco
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(side_effect=RuntimeError("outbox unavailable")),
         ) as usage_event,
         pytest.raises(LLMUsageAccountingError, match="durably recorded"),
@@ -719,8 +721,8 @@ async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_reco
 
 
 async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.litellm_service import LLMUsageAccountingError
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.llm.litellm_service import LLMUsageAccountingError
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -731,16 +733,16 @@ async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new_callable=AsyncMock,
             return_value=response,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new=AsyncMock(side_effect=RuntimeError("outbox unavailable")),
         ) as usage_event,
         pytest.raises(LLMUsageAccountingError, match="durably recorded"),
@@ -751,7 +753,7 @@ async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded
 
 
 async def test_uncertain_embedding_failure_does_not_manufacture_spend():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-large")
@@ -760,19 +762,19 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
+            "agentflow_core.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
             arm_dispatch,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=TimeoutError("provider timed out")),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
             new=AsyncMock(return_value=True),
         ) as settlement,
         pytest.raises(RuntimeError, match="Failed to embed query"),
@@ -794,7 +796,7 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
 
 
 async def test_receipt_settled_document_embeddings_preserve_requested_batch_size():
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openrouter/openai/text-embedding-3-small")
@@ -808,15 +810,15 @@ async def test_receipt_settled_document_embeddings_preserve_requested_batch_size
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt",
             new=AsyncMock(side_effect=_response),
         ) as provider_call,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
+            "agentflow_core.knowledge.embedders.litellm_embedder.record_raw_embedding_usage",
             new_callable=AsyncMock,
         ) as usage_event,
     ):
@@ -837,7 +839,7 @@ async def test_receipt_settled_document_embeddings_preserve_requested_batch_size
     ],
 )
 async def test_openrouter_embedding_settles_the_raw_decimal_charge(request_timeout_seconds, rows, expected):
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     exact_cost = "0.0000042000000007123456789"
@@ -857,19 +859,19 @@ async def test_openrouter_embedding_settles_the_raw_decimal_charge(request_timeo
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            "agentflow_core.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.llm.providers.openrouter.get_shared_http_client",
+            "agentflow_core.llm.providers.openrouter.get_shared_http_client",
             return_value=httpx.AsyncClient(transport=httpx.MockTransport(_provider)),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
+            "agentflow_core.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params={"api_key": "embedding-test"})),
         ),
         patch(
-            "framework.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new=AsyncMock(return_value=True)
         ) as usage,
     ):
         embedder = LiteLLMEmbedder(
@@ -889,15 +891,17 @@ async def test_openrouter_embedding_settles_the_raw_decimal_charge(request_timeo
 
 
 async def test_production_embedding_rejects_tenantless_dispatch_before_provider(monkeypatch):
-    from framework.knowledge.embedders import litellm_embedder
-    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm import litellm_service
+    from agentflow_core.knowledge.embedders import litellm_embedder
+    from agentflow_core.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+    from agentflow_core.llm import litellm_service
 
     monkeypatch.setattr(litellm_embedder, "get_tenant_id", lambda: None)
     provider_call = AsyncMock()
 
     with (
-        patch("framework.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider_call),
+        patch(
+            "agentflow_core.knowledge.embedders.litellm_embedder.aembedding_with_exact_provider_receipt", provider_call
+        ),
         pytest.raises(litellm_service.LLMUsageAccountingError, match="requires a tenant_id"),
     ):
         await LiteLLMEmbedder(model="openai/text-embedding-3-small").embed_query("hello")

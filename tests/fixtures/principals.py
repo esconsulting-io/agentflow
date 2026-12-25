@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from framework.budget.providers import tenant_budget_context
-from framework.identity.principal import (
+from agentflow_core.budget.providers import tenant_budget_context
+from agentflow_core.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
     local_dev_principal_ref,
 )
-from framework.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
+from agentflow_core.utils.principal_ref import PrincipalRef, parse_canonical_principal_id
 
 _TEST_PROVIDER = "agentflow-test"
 _TEST_ISSUER = "https://identity.agentflow.test"
@@ -73,7 +73,7 @@ def set_full_context_fixture(
     auth_principal: AuthenticatedPrincipal | None = None,
 ) -> AuthenticatedPrincipal:
     """Bind production context with a canonical principal for legacy-shaped tests."""
-    from framework.context.tool_context import set_full_context
+    from agentflow_core.context.tool_context import set_full_context
 
     principal = auth_principal or authenticated_principal_fixture(
         user_id=user_id,

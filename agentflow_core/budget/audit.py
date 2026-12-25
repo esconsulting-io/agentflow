@@ -13,7 +13,7 @@ import uuid
 
 import sqlalchemy as sa
 
-from framework.database import connection
+from agentflow_core.database import connection
 
 
 async def audit_budget_change(

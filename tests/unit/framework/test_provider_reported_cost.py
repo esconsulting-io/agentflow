@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.llm.billing import provider_usage_pricing, provider_usage_recording
-from framework.llm.billing.errors import ModelPricingMissingError, ProviderCostReceiptMissingError
-from framework.llm.billing.provider_charge_plan import ProviderChargePlan
+from agentflow_core.llm.billing import provider_usage_pricing, provider_usage_recording
+from agentflow_core.llm.billing.errors import ModelPricingMissingError, ProviderCostReceiptMissingError
+from agentflow_core.llm.billing.provider_charge_plan import ProviderChargePlan
 
 
 def _receipt_charge_plan(model: str):
-    from framework.llm.billing.provider_receipts import provider_for_model
+    from agentflow_core.llm.billing.provider_receipts import provider_for_model
 
     return ProviderChargePlan(
         installation_id="installation-test",
@@ -25,7 +25,7 @@ def _receipt_charge_plan(model: str):
 
 
 def _catalog_only_rate_card_plan():
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     model = "openai/catalog-only-runtime-model"
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)
@@ -87,7 +87,7 @@ def test_non_stream_rate_card_accounting_canonicalizes_catalog_only_bare_served_
 
 
 def test_runtime_rate_card_accounting_rejects_ambiguous_registered_variant() -> None:
-    from framework.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
+    from agentflow_core.llm.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 
     effective_at = datetime(2026, 8, 23, tzinfo=timezone.utc)
     models = ("openai/gpt-5.4-mini", "openai/gpt-5.4-mini-2026-03-17")
@@ -135,7 +135,9 @@ async def test_probe_accounting_records_catalog_only_bare_served_model_canonical
         model="catalog-only-runtime-model",
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
     )
-    with patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage:
+    with patch(
+        "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+    ) as record_usage:
         record_usage.return_value = True
         await provider_usage_recording.record_raw_chat_completion_usage(
             tenant_id="tenant-a",
@@ -153,13 +155,15 @@ async def test_probe_accounting_records_catalog_only_bare_served_model_canonical
 
 
 async def test_stream_accounting_records_catalog_only_bare_served_model_canonically() -> None:
-    from framework.llm import litellm_service
-    from framework.llm.usage_helpers import TokenUsage
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.llm.usage_helpers import TokenUsage
 
     service = litellm_service.LiteLLMService.__new__(litellm_service.LiteLLMService)
     service._extract_stream_usage_tokens = AsyncMock(return_value=TokenUsage(10, 5, 0, 0, 0, 0, False, 0, True))
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as record_usage,
     ):
         await service._record_stream_usage_accounting(
             response_metadata={
@@ -193,7 +197,7 @@ async def test_stream_accounting_records_catalog_only_bare_served_model_canonica
 
 
 def test_openrouter_receipt_prefers_exact_header_over_float_usage_cost():
-    from framework.llm.billing.provider_receipts import provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import provider_cost_receipt
 
     result = SimpleNamespace(
         _hidden_params={"additional_headers": {"llm_provider-x-litellm-response-cost": "0.0001234567890123456789"}}
@@ -219,7 +223,7 @@ def test_openrouter_receipt_prefers_exact_header_over_float_usage_cost():
     ],
 )
 def test_openrouter_receipt_rejects_invalid_usage_cost(usage):
-    from framework.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 
     with pytest.raises(InvalidProviderCostReceiptError, match="usage.cost"):
         provider_cost_receipt(
@@ -229,7 +233,7 @@ def test_openrouter_receipt_rejects_invalid_usage_cost(usage):
 
 
 def test_openrouter_float_usage_cost_is_not_exact():
-    from framework.llm.billing.provider_receipts import provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import provider_cost_receipt
 
     assert (
         provider_cost_receipt(
@@ -241,7 +245,7 @@ def test_openrouter_float_usage_cost_is_not_exact():
 
 
 def test_openrouter_receipt_rejects_conflicting_exact_sources():
-    from framework.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 
     result = SimpleNamespace(_hidden_params={"additional_headers": {"llm_provider-x-litellm-response-cost": "0.002"}})
 
@@ -256,7 +260,7 @@ def test_openrouter_receipt_rejects_conflicting_exact_sources():
 def test_real_pinned_litellm_xai_usage_preserves_exact_ticks():
     from litellm.types.utils import ModelResponse
 
-    from framework.llm.billing.provider_receipts import provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import provider_cost_receipt
 
     response = ModelResponse(
         id="xai-generation-1",
@@ -284,7 +288,7 @@ def test_real_pinned_litellm_xai_usage_preserves_exact_ticks():
 
 
 def test_persisted_provider_request_snapshot_removes_all_secret_values():
-    from framework.model_requests.provider_request import provider_request_snapshot as _provider_request_snapshot
+    from agentflow_core.model_requests.provider_request import provider_request_snapshot as _provider_request_snapshot
 
     secret = "sk-provider-secret-1234567890"  # pragma: allowlist secret
     snapshot = _provider_request_snapshot(
@@ -303,7 +307,7 @@ def test_persisted_provider_request_snapshot_removes_all_secret_values():
 
 
 def test_xai_receipt_rejects_conflicting_raw_and_adapted_ticks():
-    from framework.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
+    from agentflow_core.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 
     result = SimpleNamespace(
         usage=SimpleNamespace(cost_in_usd_ticks=100),
@@ -338,7 +342,7 @@ def test_openrouter_cost_breakdown_uses_requested_route_and_exact_receipt():
 
 
 def test_openrouter_pricing_basis_records_provider_reported_cost_source():
-    from framework.llm.billing.provider_receipts import with_openrouter_receipt
+    from agentflow_core.llm.billing.provider_receipts import with_openrouter_receipt
 
     result = SimpleNamespace(
         _hidden_params={
@@ -457,7 +461,7 @@ def test_exact_receipt_without_local_rate_table_persists_authoritative_total(mod
     ],
 )
 def test_exact_receipt_provider_fails_before_local_rate_calculation(model, usage):
-    from framework.llm.billing.errors import ProviderCostReceiptMissingError
+    from agentflow_core.llm.billing.errors import ProviderCostReceiptMissingError
 
     with pytest.raises(ProviderCostReceiptMissingError):
         provider_usage_pricing.cost_breakdown_for_exact_model(
@@ -481,7 +485,9 @@ async def test_raw_exact_receipt_completion_without_receipt_fails_without_record
         usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
     )
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as record_usage,
         pytest.raises(ProviderCostReceiptMissingError),
     ):
         await provider_usage_recording.record_raw_chat_completion_usage(
@@ -502,15 +508,17 @@ async def test_raw_exact_receipt_completion_without_receipt_fails_without_record
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4-nano", "xai/grok-4"])
 async def test_streaming_exact_receipt_completion_without_receipt_is_an_unknown_charge(model):
     """No receipt is not no charge: a completed turn with no ceiling basis stays unknown."""
-    from framework.llm import litellm_service
-    from framework.llm.litellm_service import ProviderChargeUnknownError
-    from framework.llm.usage_helpers import TokenUsage
+    from agentflow_core.llm import litellm_service
+    from agentflow_core.llm.litellm_service import ProviderChargeUnknownError
+    from agentflow_core.llm.usage_helpers import TokenUsage
 
     service = litellm_service.LiteLLMService.__new__(litellm_service.LiteLLMService)
     service._extract_stream_usage_tokens = AsyncMock(return_value=TokenUsage(0, 0, 0, 0, 0, 0, False, 0))
 
     with (
-        patch("framework.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        patch(
+            "agentflow_core.llm.billing.usage_recording.record_llm_usage_event", new_callable=AsyncMock
+        ) as record_usage,
         pytest.raises(ProviderChargeUnknownError),
     ):
         await service._record_stream_usage_accounting(
@@ -544,7 +552,7 @@ async def test_streaming_exact_receipt_completion_without_receipt_is_an_unknown_
 
 
 def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
-    from framework.llm.usage_helpers import extract_cache_tokens
+    from agentflow_core.llm.usage_helpers import extract_cache_tokens
 
     usage = SimpleNamespace(
         prompt_tokens_details=SimpleNamespace(cached_tokens=11, cache_write_tokens=7),
@@ -555,8 +563,8 @@ def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
 
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():
-    from framework.llm.billing.errors import ProviderServiceTierMissingError
-    from framework.llm.billing.provider_charge_plan import _code_catalog_rate_card
+    from agentflow_core.llm.billing.errors import ProviderServiceTierMissingError
+    from agentflow_core.llm.billing.provider_charge_plan import _code_catalog_rate_card
 
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     plan = ProviderChargePlan(

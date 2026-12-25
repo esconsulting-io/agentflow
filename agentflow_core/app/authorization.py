@@ -31,11 +31,11 @@ from typing import Any, Final
 from fastapi import Depends, status
 from fastapi.params import Depends as DependsParam
 
-from app.api_errors import ApiError
-from app.endpoints.control_plane_permissions import has_resource_scope_for_machine
-from app.middleware.auth import get_current_user
-from framework.error_codes import ErrorCode
-from framework.identity.authorization import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.control_plane_permissions import has_resource_scope_for_machine
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.authorization import (
     is_dev_bypass_principal,
     principal_can_administer_agent_resources,
     principal_can_author_agent_resources,
@@ -43,7 +43,7 @@ from framework.identity.authorization import (
     principal_is_signed_in_member,
     principal_is_tenant_admin,
 )
-from framework.identity.principal import AuthenticatedPrincipal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 POLICY_MARKER: Final = "__agentflow_authorization_policy__"
 

@@ -8,8 +8,8 @@ from dataclasses import dataclass
 import random
 from typing import TypeVar
 
-from framework.database.errors import DatabaseBusyError
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.observability.enhanced_logger import get_logger
 
 _Result = TypeVar("_Result")
 _retry_scope = ContextVar[str | None]("database_admission_retry_scope", default=None)

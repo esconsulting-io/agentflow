@@ -7,13 +7,13 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.file_inputs.attachment_images import image_parts_as_references
-from framework.llm.billing import dispatch_admission, usage_recording
-from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import reasoning_provenance
-from framework.model_requests.provider_request import provider_request_snapshot
-from framework.tenant_models import tenant_llm_service
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.file_inputs.attachment_images import image_parts_as_references
+from agentflow_core.llm.billing import dispatch_admission, usage_recording
+from agentflow_core.llm.litellm_service import LiteLLMService
+from agentflow_core.llm.reasoning import reasoning_provenance
+from agentflow_core.model_requests.provider_request import provider_request_snapshot
+from agentflow_core.tenant_models import tenant_llm_service
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 from tests.fixtures.bedrock_events import bedrock_event_frame
 from tests.fixtures.fake_llm import FakeTenantLLMService
 
@@ -168,8 +168,8 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: client)
-        monkeypatch.setattr("framework.request_capture.record_llm_request_snapshot", record)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: client)
+        monkeypatch.setattr("agentflow_core.request_capture.record_llm_request_snapshot", record)
         # This fixture owns wire/provenance behavior, not execution-charge settlement.
         monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock())
         tenant_llm = FakeTenantLLMService(
@@ -219,7 +219,7 @@ async def exercise_native_request_provenance(model, monkeypatch, *, persist=None
 
 
 async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
-    from framework.execution_contract import RootTurnAuthorityLost
+    from agentflow_core.execution_contract import RootTurnAuthorityLost
 
     captured = False
 
@@ -234,7 +234,7 @@ async def test_native_capture_rechecks_root_authority_before_http(monkeypatch):
     async def must_not_send(*args, **kwargs):
         pytest.fail("The expired root must not reach the HTTP transport")
 
-    monkeypatch.setattr("framework.database.job_control.root_turn_authority.check_current_root_turn", check)
+    monkeypatch.setattr("agentflow_core.database.job_control.root_turn_authority.check_current_root_turn", check)
     monkeypatch.setattr(httpx.AsyncClient, "send", must_not_send)
     with pytest.raises(RootTurnAuthorityLost, match="writer expired"):
         await exercise_native_request_provenance(

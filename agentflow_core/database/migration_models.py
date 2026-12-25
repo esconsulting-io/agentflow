@@ -33,9 +33,9 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, declarative_base, mapped_column, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.agent_execution import DEFAULT_MAX_TURNS
-from config.agent_identity import MAIN_AGENT_NAME
-from framework.database.base import (
+from agentflow_core.config.agent_execution import DEFAULT_MAX_TURNS
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
     VISIBILITY_TRUTHY_STRING_FLAG_VALUES,
@@ -43,7 +43,7 @@ from framework.database.base import (
     ConversationGrantGranteeType,
     WikiPageVersionOp,
 )
-from framework.database.closed_vocabularies import (
+from agentflow_core.database.closed_vocabularies import (
     AUDIT_ACTOR_PRINCIPAL_TYPE_VALUES,
     BATCH_JOB_ITEM_STATUS_VALUES,
     BATCH_JOB_STATUS_VALUES,
@@ -55,7 +55,7 @@ from framework.database.closed_vocabularies import (
     USAGE_PRINCIPAL_TYPE_VALUES,
     in_check,
 )
-from framework.database.goal_vocabulary import (
+from agentflow_core.database.goal_vocabulary import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTOR_TYPE_VALUES,
     GOAL_CRITERION_STATUS_VALUES,
@@ -65,8 +65,8 @@ from framework.database.goal_vocabulary import (
     GoalContinuationStatus,
     GoalContinuationWaitKind,
 )
-from framework.database.nul_characters import replace_nul_characters_in_row
-from framework.database.sql_managed_schema import declare_sql_managed_tables
+from agentflow_core.database.nul_characters import replace_nul_characters_in_row
+from agentflow_core.database.sql_managed_schema import declare_sql_managed_tables
 
 Base = declarative_base()
 declare_sql_managed_tables(Base.metadata)

@@ -9,15 +9,15 @@ from typing import TYPE_CHECKING, Any
 
 from typing_extensions import TypeIs
 
-from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
-from framework.execution.executable import Executable
-from framework.execution_contract import ExecutionType
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
-from framework.tools.argument_locks import ArgumentOwner, configured_locked_arguments
+from agentflow_core.approval_config import ApprovalConfig, validate_approval_timeout_seconds
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.tools.argument_locks import ArgumentOwner, configured_locked_arguments
 
 if TYPE_CHECKING:
-    from framework.approval_config import ApprovalConfig
+    from agentflow_core.approval_config import ApprovalConfig
 
 logger = get_logger()
 

@@ -16,10 +16,10 @@ from httpx import ASGITransport, AsyncClient, Response
 import pytest
 import pytest_asyncio
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import wiki
-from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from framework.database.connection import tenant_context
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import wiki
+from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from agentflow_core.database.connection import tenant_context
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant
 
@@ -288,12 +288,12 @@ async def test_wiki_read_citation_preserves_revision_and_personal_scope(
 
     import sqlalchemy as sa
 
-    from framework.database.connection import get_database
-    from framework.database.migration_models import ConversationCitationHandle, WikiPageVersion
-    from framework.execution.runtime_partition import PersonalScopePartition
-    from framework.wiki.history_service import read_wiki_citation
+    from agentflow_core.bundled.tools.wiki.wiki_tools import load_wiki
+    from agentflow_core.database.connection import get_database
+    from agentflow_core.database.migration_models import ConversationCitationHandle, WikiPageVersion
+    from agentflow_core.execution.runtime_partition import PersonalScopePartition
+    from agentflow_core.wiki.history_service import read_wiki_citation
     from tests.integration.tools.memory_wiki_harness import tool_result
-    from tools.wiki.wiki_tools import load_wiki
 
     path = "citations/" + "🧭" * 485 + ".md"
     await tenant.seed_page(path, 'Original fact\n<cite ref="c999"/>')
@@ -330,7 +330,7 @@ async def test_wiki_read_citation_preserves_revision_and_personal_scope(
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", count_read)
     assert len(queries) == 1
-    from framework.citations.handles import citation_from_json
+    from agentflow_core.citations.handles import citation_from_json
 
     assert dict(citation_from_json(stored).attributes()) == {"url": source, "file": original.path}
     assert first.status_code == 200, first.text

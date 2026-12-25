@@ -5,8 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.skill_preview import SkillPreviewRun
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.skill_preview import SkillPreviewRun
 
 
 class EvaluationConfigurationCounts(BaseModel):

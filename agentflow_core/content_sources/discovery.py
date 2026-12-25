@@ -6,18 +6,18 @@ import importlib
 from pathlib import Path
 import re
 
-from framework.content_sources.descriptors import (
+from agentflow_core.content_sources.descriptors import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
     SUPPORTED_EXTENSION_CONTENT_SUBDIRS,
     AgentFlowExtension,
 )
-from framework.content_sources.registry import (
+from agentflow_core.content_sources.registry import (
     ExtensionLoadError,
     ExtensionLoadResult,
     LoadedExtension,
 )
-from framework.security.redaction import redact_text
+from agentflow_core.security.redaction import redact_text
 
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 

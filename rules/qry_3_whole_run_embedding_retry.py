@@ -65,7 +65,7 @@ RULE = Rule(
         "Call `embed_documents` once and let the embedder retry each provider batch: construct it with "
         "`LiteLLMEmbedder(..., batch_retries=N)`. Only the failed batch is re-sent."
     ),
-    example="framework/knowledge/embedders/litellm_embedder.py:368",
+    example="agentflow_core/knowledge/embedders/litellm_embedder.py:368",
     rationale=(
         "`embed_documents` fans one request out to many provider batches. A retry around the whole call re-embeds "
         "(and re-bills) every batch that already succeeded, and re-takes the request's admission slot, when one batch "

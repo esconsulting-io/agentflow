@@ -10,26 +10,26 @@ import asyncio
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.child_message_wake_jobs import child_message_wake_job_id
-from framework.batch import background_follow_up_jobs, job_store
-from framework.batch.internal_wake_jobs import INTERNAL_WAKE_JOB_MAX_ATTEMPTS
-from framework.batch.wake_throttle import (
+from agentflow_core.agents.child_message_wake_jobs import child_message_wake_job_id
+from agentflow_core.batch import background_follow_up_jobs, job_store
+from agentflow_core.batch.internal_wake_jobs import INTERNAL_WAKE_JOB_MAX_ATTEMPTS
+from agentflow_core.batch.wake_throttle import (
     conversation_wake_budget,
     interim_wake_concurrency,
     interim_wake_slot,
 )
-from framework.cancellation import _cancel_key, queue_call_cancellation
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session, get_database
-from framework.database.conversation_call_store import ConversationCallStore
-from framework.database.job_control import job_claim
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.execution.runtime_partition import bound_scope_partition
-from framework.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.redis_pool import get_shared_redis
+from agentflow_core.cancellation import _cancel_key, queue_call_cancellation
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.conversation_call_store import ConversationCallStore
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.execution.runtime_partition import bound_scope_partition
+from agentflow_core.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.redis_pool import get_shared_redis
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable, queue_follow_up
 from tests.integration.test_background_completion_follow_up_recovery import run_queued_jobs

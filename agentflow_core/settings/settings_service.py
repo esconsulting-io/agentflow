@@ -8,20 +8,23 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from config.settings import settings as app_settings
-from framework.content_sources.registry import extension_registry
-from framework.models.settings_patch import SettingsPatch
-from framework.observability.enhanced_logger import get_logger
-from framework.personalization import (
+from agentflow_core.config.settings import settings as app_settings
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.models.settings_patch import SettingsPatch
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.personalization import (
     DETECTED_TIMEZONE_FIELD,
     validate_timezone,
 )
-from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache, invalidate_user_prompt_block_cache
-from framework.security.redaction import exception_log_data
-from framework.settings import reader
-from framework.settings.tenant_config_service import update_tenant_chat_settings
-from framework.utils.async_tasks import fire_and_forget
-from framework.utils.json_types import JsonObject
+from agentflow_core.prompts.block_registry import (
+    invalidate_tenant_prompt_block_cache,
+    invalidate_user_prompt_block_cache,
+)
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.settings import reader
+from agentflow_core.settings.tenant_config_service import update_tenant_chat_settings
+from agentflow_core.utils.async_tasks import fire_and_forget
+from agentflow_core.utils.json_types import JsonObject
 
 logger = get_logger()
 

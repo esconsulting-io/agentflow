@@ -10,8 +10,8 @@ from typing import Any
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
-from framework.content_sources import SUPPORTED_CONTENT_SUBDIRS
-from framework.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
+from agentflow_core.content_sources import SUPPORTED_CONTENT_SUBDIRS
+from agentflow_core.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
 
 EXTENSION_API_VERSION = 2
 EXTENSION_EXPORT_NAME = "extension"

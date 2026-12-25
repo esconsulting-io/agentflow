@@ -22,28 +22,28 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import row_mapping
-from framework.database.base import (
+from agentflow_core.database import row_mapping
+from agentflow_core.database.base import (
     ATTENTION_REMINDERS_METADATA_KEY,
     CONVERSATION_ATTENTION_PRIORITIES,
     GOAL_MARKER_SOURCE_TYPE,
     ConversationMarkerData,
 )
-from framework.database.conversation_pages import ConversationPagePosition
-from framework.database.conversation_stream_notifications import (
+from agentflow_core.database.conversation_pages import ConversationPagePosition
+from agentflow_core.database.conversation_stream_notifications import (
     notify_conversation_stream_changed,
 )
-from framework.database.legacy_offset import with_legacy_offset
-from framework.database.migration_models import (
+from agentflow_core.database.legacy_offset import with_legacy_offset
+from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ConversationMarker,
     GoalRun,
 )
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import session_scope, write_scope
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import session_scope, write_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 
 @dataclass(frozen=True, slots=True)

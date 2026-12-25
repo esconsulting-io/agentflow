@@ -6,26 +6,26 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.agent_lab.conversations import agent_lab_lane_job_id
-from framework.batch import job_store
-from framework.batch.job_store import claim_job_in_session, create_job_in_session, parse_job_metadata
-from framework.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
-from framework.database.base import ConversationData, ConversationGrantData
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.conversation_grant_store import ConversationGrantStore
-from framework.database.conversation_store import ConversationStore
-from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.database.job_control.job_claim import BatchJobOwnership
-from framework.domain_errors import DomainOperationError
-from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.job_admission import JobMetadata
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.startup_slot import StartupSlot
-from framework.workers.batch_capacity import (
+from agentflow_core.agent_lab.conversations import agent_lab_lane_job_id
+from agentflow_core.batch import job_store
+from agentflow_core.batch.job_store import claim_job_in_session, create_job_in_session, parse_job_metadata
+from agentflow_core.database.agent_lab_approvals import grant_lane_editor, save_recommendation_approval
+from agentflow_core.database.base import ConversationData, ConversationGrantData
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+from agentflow_core.database.job_control.job_claim import BatchJobOwnership
+from agentflow_core.domain_errors import DomainOperationError
+from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+from agentflow_core.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.startup_slot import StartupSlot
+from agentflow_core.workers.batch_capacity import (
     BatchJobCapacityLease,
     get_batch_job_background_capacity,
 )

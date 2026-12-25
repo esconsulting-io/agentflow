@@ -13,33 +13,33 @@ from typing import Annotated, Any, NoReturn
 import httpx
 from pydantic import Field
 
-from framework.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
-from framework.content_provenance import UNTRUSTED_WEB
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_current_tenant
-from framework.exceptions import ToolError
-from framework.integrations.web_search import (
+from agentflow_core.connections.workspace_keys import WorkspaceApiKeyUnavailable, resolve_tenant_workspace_api_key
+from agentflow_core.content_provenance import UNTRUSTED_WEB
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.exceptions import ToolError
+from agentflow_core.integrations.web_search import (
     WebSearchProviderUnresolved,
     resolve_web_search_provider,
 )
-from framework.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
-from framework.integrations.web_search_providers.contract import (
+from agentflow_core.integrations.web_search_providers import WEB_SEARCH_PROVIDERS
+from agentflow_core.integrations.web_search_providers.contract import (
     WebSearchProvider,
     WebSearchResponseShapeError,
     WebSearchSource,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.provider_catalog.integrations import integration_error_details
-from framework.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
-from framework.result_cache.registry import TTL_REALTIME
-from framework.security.redaction import redact_text
-from framework.settings.tenant_web_search import get_tenant_web_search_provider
-from framework.utils.client_registry import ClientRegistry, client_pool_closers
-from framework.utils.http_client import create_http_client
-from framework.utils.http_headers import parse_retry_after
-from framework.utils.loop_local import LoopKeyed
-from framework.utils.single_flight_cache import SingleFlightTtlCache
-from framework.utils.validation import require_int_range, trimmed_str_or_none
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.provider_catalog.integrations import integration_error_details
+from agentflow_core.provider_catalog.web_search import WEB_SEARCH_CAPABILITY
+from agentflow_core.result_cache.registry import TTL_REALTIME
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.settings.tenant_web_search import get_tenant_web_search_provider
+from agentflow_core.utils.client_registry import ClientRegistry, client_pool_closers
+from agentflow_core.utils.http_client import create_http_client
+from agentflow_core.utils.http_headers import parse_retry_after
+from agentflow_core.utils.loop_local import LoopKeyed
+from agentflow_core.utils.single_flight_cache import SingleFlightTtlCache
+from agentflow_core.utils.validation import require_int_range, trimmed_str_or_none
 
 logger = get_logger()
 

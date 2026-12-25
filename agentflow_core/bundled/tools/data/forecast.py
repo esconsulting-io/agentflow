@@ -19,9 +19,9 @@ import warnings
 import numpy as np
 from pydantic import Field
 
-from framework import ToolRuntimeContext
-from framework.artifacts.a2mdx_components import CHART_ROW_LIMIT
-from framework.artifacts.forecast_views import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.artifacts.a2mdx_components import CHART_ROW_LIMIT
+from agentflow_core.artifacts.forecast_views import (
     ACTUAL_COLUMN,
     DATE_COLUMN,
     FORECAST_COLUMN,
@@ -30,13 +30,13 @@ from framework.artifacts.forecast_views import (
     forecast_report_chart,
     forecast_view_tag,
 )
-from framework.dataset_store import DatasetUnavailableError, resolve_dataset
-from framework.datasets import parse_dataset
-from framework.decorators import tool
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.tools.datasets import profile_dataset
-from framework.tools.result_summarizers import register_cached_tool
+from agentflow_core.dataset_store import DatasetUnavailableError, resolve_dataset
+from agentflow_core.datasets import parse_dataset
+from agentflow_core.decorators import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.tools.datasets import profile_dataset
+from agentflow_core.tools.result_summarizers import register_cached_tool
 
 logger = get_logger()
 

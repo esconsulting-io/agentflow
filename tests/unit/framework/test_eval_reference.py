@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from framework.evals.reference import (
+from agentflow_core.evals.reference import (
     CORE_EVAL_REFERENCE_DATETIME,
     eval_environment_guidance,
     eval_environment_reference_datetime,
@@ -25,6 +25,8 @@ def test_eval_environment_guidance_supplies_clock_without_coaching_tool_paths(en
     assert "2026-07-15T12:00:00Z" in reminder
     assert "user's timezone" in reminder
     root = Path(__file__).resolve().parents[3]
-    data = json.loads((root / "eval_environments" / environment / "ENVIRONMENT.json").read_text())
+    data = json.loads(
+        (root / "agentflow_core/bundled/eval_environments" / environment / "ENVIRONMENT.json").read_text()
+    )
     assert all(interaction["tool"] not in reminder for interaction in data["interactions"])
     assert eval_environment_guidance("demo") is None

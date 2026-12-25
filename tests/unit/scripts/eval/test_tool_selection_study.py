@@ -8,14 +8,14 @@ from urllib.parse import quote
 import httpx
 import pytest
 
-from framework.evals.regression import IncomparableRuns
+from agentflow_core.bundled.tools.basic.calculator import calculator
+from agentflow_core.evals.regression import IncomparableRuns
 from scripts.eval import tool_selection_study as study
 from scripts.eval.product import ProductEvalClient
 from tests.unit.scripts.eval.test_product_regression import receipt
-from tools.basic.calculator import calculator
 
 ROOT = Path(__file__).resolve().parents[4]
-DATASET = ROOT / "eval_datasets/local/bundled_tool_selection.json"
+DATASET = ROOT / "agentflow_core/bundled/eval_datasets/local/bundled_tool_selection.json"
 
 
 MODELS = {
@@ -28,10 +28,10 @@ MODELS = {
 
 
 def native_snapshot(definitions, wire="chat", *, revised=False):
-    from framework.llm.providers.anthropic import anthropic_request_body
-    from framework.llm.providers.bedrock import _converse_payload
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.responses import tools_to_responses_format
+    from agentflow_core.llm.providers.anthropic import anthropic_request_body
+    from agentflow_core.llm.providers.bedrock import _converse_payload
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.responses import tools_to_responses_format
 
     tools = copy.deepcopy(definitions)
     model = MODELS[wire]
@@ -76,14 +76,14 @@ def contract(tmp_path):
         "api_origin": "https://baseline.test",
         "source_revision": "a" * 40,
         "source_files": {
-            "tools/basic/calculator.py": "b" * 64,
-            "eval_environments/tool_selection/ENVIRONMENT.json": "e" * 64,
+            "agentflow_core/bundled/tools/basic/calculator.py": "b" * 64,
+            "agentflow_core/bundled/eval_environments/tool_selection/ENVIRONMENT.json": "e" * 64,
         },
         "tools": {"calculator": copy.deepcopy(calculator.get().get_tool_definition())},
     }
     after = copy.deepcopy(before)
     after.update(api_origin="https://candidate.test", source_revision="c" * 40)
-    after["source_files"]["tools/basic/calculator.py"] = "d" * 64
+    after["source_files"]["agentflow_core/bundled/tools/basic/calculator.py"] = "d" * 64
     after["tools"]["calculator"]["function"]["description"] += " Revised arithmetic guidance."
     before_path, after_path = tmp_path / "before.json", tmp_path / "after.json"
     before_path.write_text(json.dumps(before))
@@ -468,7 +468,7 @@ def test_study_refuses_missing_source_or_predicate_evidence_instead_of_reporting
         state["live_tools"] = ["calculator"]
         expected = "mock-only environments"
     elif invalid == "changed_fixture":
-        after["source_files"]["eval_environments/tool_selection/ENVIRONMENT.json"] = "0" * 64
+        after["source_files"]["agentflow_core/bundled/eval_environments/tool_selection/ENVIRONMENT.json"] = "0" * 64
         args.candidate_catalog.write_text(json.dumps(after))
         expected = "Fixture source"
     elif invalid == "incomplete_trace":

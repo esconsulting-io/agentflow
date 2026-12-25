@@ -18,55 +18,55 @@ from uuid import uuid4
 
 import pytest
 
-from app import agent_chat_execution
-from app.endpoints.detached_stream import agent_turn_http_response
-from app.endpoints.shared import BaseAgentRequest
-from framework.agent_catalog import shared_registry
-from framework.agents.agent import Agent
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.approval_config import ApprovalConfig
-from framework.batch.job_store import get_job
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import clear_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import rebuild
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.exceptions import ToolExecutionError
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_context import RuntimeContext
-from framework.execution_contract import build_execution_part_id, build_execution_response_part_id
-from framework.first_party.model_council.tool import MemberConversation, _run_member_model_turn
-from framework.llm.reasoning import ReasoningConfig
-from framework.models.approval_models import ApprovalStatus
-from framework.models.call_overrides import LLMCallOverrides
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.tools import executable_approval
-from framework.tools.approval_manager import get_approval_manager
-from framework.tools.argument_locks import (
+from agentflow_core.agent_catalog import shared_registry
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.batch.job_store import get_job
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.bundled.tools.internal.list_models import list_models
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import rebuild
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolExecutionError
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.execution_contract import build_execution_part_id, build_execution_response_part_id
+from agentflow_core.first_party.model_council.tool import MemberConversation, _run_member_model_turn
+from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.models.approval_models import ApprovalStatus
+from agentflow_core.models.call_overrides import LLMCallOverrides
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.tools import executable_approval
+from agentflow_core.tools.approval_manager import get_approval_manager
+from agentflow_core.tools.argument_locks import (
     ModelArgumentUnavailableError,
     chat_model_choices,
     resolve_chat_model_argument,
 )
-from framework.utils.kwargs_utils import build_call_id
-from framework.utils.service_registry import ServiceRegistry
-from framework.workers.background_execution import (
+from agentflow_core.utils.kwargs_utils import build_call_id
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.workers.background_execution import (
     _approved_sub_agent_runner,
     _stored_sub_agent_arguments,
     process_sub_agent_job,
 )
-from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.utils.mock_services import MockLLMService
-from tools.internal.list_models import list_models
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("platform_credentials")]
 
@@ -257,7 +257,7 @@ async def test_delegation_rejects_model_controls_before_running_the_child(
 def test_agent_authoring_rejects_retired_delegation_settings() -> None:
     from pydantic import ValidationError
 
-    from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
+    from agentflow_core.app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 
     for request, values in (
         (AgentCreateRequest, {"name": "Research", "description": "Research tasks"}),

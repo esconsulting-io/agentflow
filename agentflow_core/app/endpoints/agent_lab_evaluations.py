@@ -8,38 +8,41 @@ from fastapi import APIRouter, Depends, Header
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator, model_validator
 from starlette.requests import Request
 
-from app import agent_lab_sessions
-from app.agent_lab_winner import _execution_config, _selected_configuration
-from app.api_errors import ApiError
-from app.authorization import AGENT_AUTHOR, authorize
-from app.candidate_config import load_candidate_resolution_context, resolve_candidate_overrides
-from app.candidate_setup import require_current_setup
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_responses, evals
-from app.endpoints.agent_assignment_routes import load_configurable_agent_config
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.shared import AgentRuntimeOverrides
-from app.middleware.auth import get_current_principal
-from framework.catalog.evaluation_config_integrity import configuration_fingerprint, require_configuration_fingerprint
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
-from framework.database.connection import get_database
-from framework.error_codes import ErrorCode
-from framework.evals.datasets import EvaluationQuestionInput
-from framework.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
-from framework.evals.run_models import EvaluationModelConfig
-from framework.evals.run_requests import EvaluationJudgeCreateRequest
-from framework.evaluation_runs.evaluation_run_service import EvaluationRunService
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.llm_parameter_receipts import get_parameters
-from framework.model_requests.parameters import response_format_digest
-from framework.models.candidate_config_overrides import (
+from agentflow_core.app import agent_lab_sessions
+from agentflow_core.app.agent_lab_winner import _execution_config, _selected_configuration
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.authorization import AGENT_AUTHOR, authorize
+from agentflow_core.app.candidate_config import load_candidate_resolution_context, resolve_candidate_overrides
+from agentflow_core.app.candidate_setup import require_current_setup
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints import agent_lab as lab, agent_lab_session_state, eval_run_responses, evals
+from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent_config
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.shared import AgentRuntimeOverrides
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.catalog.evaluation_config_integrity import (
+    configuration_fingerprint,
+    require_configuration_fingerprint,
+)
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
+from agentflow_core.database.connection import get_database
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.datasets import EvaluationQuestionInput
+from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
+from agentflow_core.evals.run_models import EvaluationModelConfig
+from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest
+from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.llm_parameter_receipts import get_parameters
+from agentflow_core.model_requests.parameters import response_format_digest
+from agentflow_core.models.candidate_config_overrides import (
     candidate_resource_overrides,
     recorded_setup,
     request_settings,
 )
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration
-from framework.utils.invariants import present
+from agentflow_core.models.evaluation_configuration import EvaluationAgentConfiguration
+from agentflow_core.utils.invariants import present
 
 router = APIRouter(tags=["Agent Lab evaluations"])
 

@@ -9,17 +9,17 @@ import uuid
 
 import pytest
 
-from config.settings import settings
-from framework.database.connection import get_current_tenant, tenant_context
-from framework.slack import http_dispatcher, turn_job
-from framework.slack.http_dispatcher import SlackHttpDispatcher, configured_slack_event_tenants
-from framework.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
+from agentflow_core.config.settings import settings
+from agentflow_core.database.connection import get_current_tenant, tenant_context
+from agentflow_core.slack import http_dispatcher, turn_job
+from agentflow_core.slack.http_dispatcher import SlackHttpDispatcher, configured_slack_event_tenants
+from agentflow_core.slack.interactive import SlackRegenerateRequest, encode_regenerate_value
 
 pytestmark = [pytest.mark.asyncio]
 
 
 class FakeSlackIntegrationService:
-    from framework.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
+    from agentflow_core.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
 
     def __init__(self, *, dedupe_allows_processing: bool = True) -> None:
         self.dedupe_allows_processing = dedupe_allows_processing
@@ -370,7 +370,7 @@ async def test_dispatch_event_callback_marks_receipt_failed_when_turn_handler_ra
 
 
 async def test_event_callback_outbox_queues_the_turn_in_the_outbox_session(monkeypatch):
-    from framework.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID
+    from agentflow_core.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID
 
     captured = []
     outbox_session = object()
@@ -396,7 +396,7 @@ async def test_event_callback_outbox_queues_the_turn_in_the_outbox_session(monke
 
 
 async def test_event_callback_outbox_rejects_a_row_for_another_tenant(monkeypatch):
-    from framework.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID
+    from agentflow_core.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID
 
     async def queue(**_kwargs):
         raise AssertionError("a row for another tenant must not use this tenant's outbox session")

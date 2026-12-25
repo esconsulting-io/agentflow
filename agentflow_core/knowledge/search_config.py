@@ -12,9 +12,9 @@ from typing import Any
 
 import yaml
 
-from framework.core_paths import CONFIG_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
+from agentflow_core.core_paths import CONFIG_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 MAX_NEIGHBORING_CHUNKS = 10

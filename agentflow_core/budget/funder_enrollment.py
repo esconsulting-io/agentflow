@@ -6,33 +6,33 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from config.settings import settings as config
-from framework.budget import funder_rebuild
-from framework.budget.active_policy import get_active_budget_policy_in_session
-from framework.budget.contributed_context import (
+from agentflow_core.budget import funder_rebuild
+from agentflow_core.budget.active_policy import get_active_budget_policy_in_session
+from agentflow_core.budget.contributed_context import (
     resolve_budget_primary_context,
     resolve_scoped_budget_funding,
 )
-from framework.budget.deployment_activation import inspect_tenant_activation
-from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
-from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
-from framework.budget.funder_opening import opening_settled_in_session
-from framework.budget.funder_rebuild import RebuildPending, _operator_text
-from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
-from framework.budget.funder_runtime import claim_funding_provider
-from framework.budget.identity import (
+from agentflow_core.budget.deployment_activation import inspect_tenant_activation
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
+from agentflow_core.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
+from agentflow_core.budget.funder_opening import opening_settled_in_session
+from agentflow_core.budget.funder_rebuild import RebuildPending, _operator_text
+from agentflow_core.budget.funder_reconciliation import RECONCILIATION_ACTOR
+from agentflow_core.budget.funder_runtime import claim_funding_provider
+from agentflow_core.budget.identity import (
     TenantShardIdentity,
     canonical_budget_subject_key,
     canonical_budget_subject_key_for,
 )
-from framework.budget.policy import require_single_funder_policy
-from framework.budget.recovery_role import require_recovery_role
-from framework.database.connection import get_current_tenant
-from framework.database.scoped_config_lock import lock_scoped_config
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.contracts import AuthPrincipal, ScopeRef
-from framework.plugins.registry import DEFAULT_PROVIDER_ID
-from framework.usage_contracts.canonical_json import canonical_json_digest
+from agentflow_core.budget.policy import require_single_funder_policy
+from agentflow_core.budget.recovery_role import require_recovery_role
+from agentflow_core.config.settings import settings as config
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.database.scoped_config_lock import lock_scoped_config
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopeRef
+from agentflow_core.plugins.registry import DEFAULT_PROVIDER_ID
+from agentflow_core.usage_contracts.canonical_json import canonical_json_digest
 
 
 async def enroll_funder(

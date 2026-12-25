@@ -5,10 +5,10 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.connection import tenant_session_scope, tenant_write_scope
-from framework.database.migration_models import ConversationPart
-from framework.evals.judge_input import artifact_evidence
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
+from agentflow_core.database.migration_models import ConversationPart
+from agentflow_core.evals.judge_input import artifact_evidence
 
 
 async def save_turn_artifacts(

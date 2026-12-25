@@ -8,8 +8,8 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_async_session, get_database
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_async_session, get_database
 from tests.fixtures.provider_http import block_external_provider_http  # noqa: F401
 from tests.integration.test_agent_lab_durable_dispatch import fake_lab_provider  # noqa: F401
 from tests.integration.test_chat_turn_admission import _events, _run_row, chat  # noqa: F401
@@ -26,10 +26,10 @@ pytestmark = [
 async def test_accepted_native_error_never_reopens_generation(chat, fake_lab_provider, monkeypatch, failure_mode):  # noqa: F811
     client, agent_id, conversation_id = chat
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-accepted-stream-key")
-    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001)
-    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001)
-    monkeypatch.setattr("config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 2)
-    monkeypatch.setattr("config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_RETRY_BASE_DELAY", 0.001)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_DELAY", 0.001)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_RETRY_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_STREAM_IDLE_TIMEOUT", 0.02)
     await AgentCatalogStore(await get_database()).update_agent(
         agent_id, {"llm_config": {"model": "anthropic/claude-sonnet-4-6"}}
     )
@@ -78,7 +78,7 @@ async def test_accepted_native_error_never_reopens_generation(chat, fake_lab_pro
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as provider:
-        monkeypatch.setattr("framework.llm.providers.chat.get_shared_http_client", lambda: provider)
+        monkeypatch.setattr("agentflow_core.llm.providers.chat.get_shared_http_client", lambda: provider)
         message_id = str(uuid4())
         response = await client.post(
             f"/api/v1/agents/{agent_id}/chat",

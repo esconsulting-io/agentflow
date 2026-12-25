@@ -23,10 +23,10 @@ from pydantic import (
     model_validator,
 )
 
-from framework.approval_config import ApprovalTimeoutSeconds
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.canonical_json import canonical_json_bytes
-from framework.utils.validation import is_exact_str
+from agentflow_core.approval_config import ApprovalTimeoutSeconds
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.canonical_json import canonical_json_bytes
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

@@ -4,8 +4,8 @@ from contextlib import contextmanager
 
 import pytest
 
-from framework.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
-from scripts.audit_tenant_migration_heads import (
+from agentflow_core.extensions.migrations import MigrationPlan, MigrationTarget, extension_migration_schema
+from agentflow_core.scripts.audit_tenant_migration_heads import (
     audit_tenant_heads,
     classify_target_state,
 )

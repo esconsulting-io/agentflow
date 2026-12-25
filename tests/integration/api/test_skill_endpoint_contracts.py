@@ -16,13 +16,13 @@ from httpx import AsyncClient
 import pytest
 from sqlalchemy import text
 
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_authoring.content_catalog_store import ContentCatalogStore
-from framework.database.agent_assignment_store import AgentAssignmentStore
-from framework.database.connection import get_database
-from framework.models.agent_models import AgentConfig
-from framework.skills import get_skill_by_id, list_skills
-from framework.skills.defaults import skill_id_for
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.agent_assignment_store import AgentAssignmentStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.skills import get_skill_by_id, list_skills
+from agentflow_core.skills.defaults import skill_id_for
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

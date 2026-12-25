@@ -15,41 +15,44 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from config.agent_identity import MAIN_AGENT_NAME, is_main_agent, is_main_agent_name
-from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
-from framework.agent_registry_errors import (
+from agentflow_core.agent_registry_errors import (
     DATABASE_UNAVAILABLE_ERRORS,
     AgentRegistryUnavailable,
     TenantRegistryUnavailable,
 )
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
-from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog.agent_relationship_authority_service import (
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory, AgentNotFoundError
+from agentflow_core.bootstrap import tenant_bootstrap
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
     get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,
 )
-from framework.catalog.agent_tool_assignment_service import (
+from agentflow_core.catalog.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     active_tool_authority,
     get_active_agent_tool_assignments,
 )
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.catalog_exposure import exposed_tool_name_count
-from framework.context.tool_context import ensure_request_cache
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.database.proposed_assignments import active_proposed_setup
-from framework.integrations.availability import filter_required_integration_tools
-from framework.models.agent_models import AgentConfig
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.tracing import start_span
-from framework.security.redaction import exception_log_data
-from framework.utils.async_tasks import bounded_gather
-from framework.utils.db_session import session_scope
-from framework.utils.validation import is_exact_str
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.catalog_exposure import exposed_tool_name_count
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME, is_main_agent, is_main_agent_name
+from agentflow_core.config.settings import (
+    AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED,
+    AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
+)
+from agentflow_core.context.tool_context import ensure_request_cache
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.database.proposed_assignments import active_proposed_setup
+from agentflow_core.integrations.availability import filter_required_integration_tools
+from agentflow_core.models.agent_models import AgentConfig
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.tracing import start_span
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.async_tasks import bounded_gather
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger(__name__)
 

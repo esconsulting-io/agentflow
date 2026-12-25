@@ -1,7 +1,7 @@
 """Slack integration helpers for inbound AgentFlow runtime surfaces."""
 
-from framework.slack.file_ingest import SlackFileIngestError, ingest_slack_file
-from framework.slack.mrkdwn import (
+from agentflow_core.slack.file_ingest import SlackFileIngestError, ingest_slack_file
+from agentflow_core.slack.mrkdwn import (
     SlackBroadMentionBlockedError,
     SlackMention,
     parse_slack_mrkdwn_mentions,

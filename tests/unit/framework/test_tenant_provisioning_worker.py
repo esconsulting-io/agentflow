@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.workers import supervision, tenant_provisioning_worker
+from agentflow_core.workers import supervision, tenant_provisioning_worker
 
 
 async def test_worker_advances_the_cursor_page_by_page_and_survives_a_failed_page(monkeypatch):

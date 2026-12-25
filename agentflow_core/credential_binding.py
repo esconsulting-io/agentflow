@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from framework.database.connection import require_matching_tenant_identity, require_resolved_tenant_name
+from agentflow_core.database.connection import require_matching_tenant_identity, require_resolved_tenant_name
 
 SecretDomain = Literal["mcp_server", "mcp_credential", "mcp_registration", "mcp_flow", "llm_configuration"]
 

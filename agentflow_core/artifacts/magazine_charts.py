@@ -31,9 +31,9 @@ import math
 import re
 from typing import Any
 
-from framework.artifacts.markers import HTML_ATTRIBUTE_PATTERN, RESULT_CACHE_ID_PATTERN, json_for_xml
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
+from agentflow_core.artifacts.markers import HTML_ATTRIBUTE_PATTERN, RESULT_CACHE_ID_PATTERN, json_for_xml
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 

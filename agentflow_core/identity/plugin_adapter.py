@@ -6,9 +6,9 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import AuthPrincipal, PrincipalType
-from framework.utils.principal_ref import PrincipalKind
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.plugins.contracts import AuthPrincipal, PrincipalType
+from agentflow_core.utils.principal_ref import PrincipalKind
 
 #: Plugin principal type for each principal kind a plugin may see. System principals have none.
 _PLUGIN_PRINCIPAL_TYPES: Mapping[PrincipalKind, PrincipalType] = MappingProxyType(

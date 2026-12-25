@@ -9,28 +9,31 @@ import uuid as _uuid
 from fastapi import Depends, File, Form, Request, UploadFile, status
 from pydantic import ValidationError
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import RESOURCE_ACCESS, authorize
-from app.endpoints.execution_principal import get_execution_principal
-from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.authorization import KnowledgeBaseIdPath, get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
-from app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
-from app.middleware.auth import get_current_user
-from framework.batch.job_store import BatchJobAlreadyExists
-from framework.batch.source_jobs import submit_uploaded_source_job
-from framework.citations.document_source import FILE_SOURCE_TYPES
-from framework.domain_errors import SourceGenerationConflict
-from framework.error_codes import ErrorCode
-from framework.execution.scoped_runtime import (
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
+from agentflow_core.app.endpoints.execution_principal import get_execution_principal
+from agentflow_core.app.endpoints.knowledge_bases import logger, router
+from agentflow_core.app.endpoints.knowledge_bases.authorization import (
+    KnowledgeBaseIdPath,
+    get_authorized_kb_from_database,
+)
+from agentflow_core.app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
+from agentflow_core.app.endpoints.knowledge_bases.source_actions import SourceRetryTarget
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.batch.job_store import BatchJobAlreadyExists
+from agentflow_core.batch.source_jobs import submit_uploaded_source_job
+from agentflow_core.citations.document_source import FILE_SOURCE_TYPES
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
 )
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.source_files import SourceFileInput, SourceVersion
-from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
-from framework.storage.s3_service import build_s3_key, get_s3_service
-from framework.utils.async_tasks import await_cancellation_safe
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.source_files import SourceFileInput, SourceVersion
+from agentflow_core.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
+from agentflow_core.storage.s3_service import build_s3_key, get_s3_service
+from agentflow_core.utils.async_tasks import await_cancellation_safe
 
 
 def _rename_to_unique_name(file_path: str) -> str:

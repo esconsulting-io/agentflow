@@ -7,9 +7,9 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.budget.funder_admission import admit_prepared_attempt
-from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.user_redis import UserCounter, UserRedisCounter
+from agentflow_core.budget.funder_admission import admit_prepared_attempt
+from agentflow_core.budget.funder_authority import AuthorityUnavailable, ReservationDenied
+from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
 from tests.fixtures.funder_redis_scripts import around_redis_scripts
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import recovery_stack
@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 async def test_user_baseline_rounds_legacy_receipts_without_changing_ledger(monkeypatch):
-    from framework.budget.user_reconciliation import reconcile_users
+    from agentflow_core.budget.user_reconciliation import reconcile_users
 
     amount = Decimal("0.1234567891234567890123456789")
     async with recovery_stack(monkeypatch, opening_amounts=((str(amount), "qa"),)) as (
@@ -118,8 +118,8 @@ async def test_user_admission_never_reads_historical_ledger(monkeypatch):
 
 
 async def test_delivery_worker_recovers_missing_user_projection_without_losing_charge(monkeypatch):
-    from config import settings as config
-    from framework.workers import funder_recovery_worker as worker
+    from agentflow_core.config import settings as config
+    from agentflow_core.workers import funder_recovery_worker as worker
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, database, context, fence, authority):

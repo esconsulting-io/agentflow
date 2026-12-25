@@ -2,9 +2,9 @@ from datetime import datetime, timezone
 
 from pydantic import BaseModel
 
-from framework.models.executable import Event
-from framework.streaming.event_json import event_to_base_dict
-from framework.utils.serialization import safe_json_serialize
+from agentflow_core.models.executable import Event
+from agentflow_core.streaming.event_json import event_to_base_dict
+from agentflow_core.utils.serialization import safe_json_serialize
 
 # Mark all tests in this module
 

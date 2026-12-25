@@ -14,17 +14,17 @@ from typing import Annotated, Any
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework import tool
-from framework.attachments.reader import ATTACHMENT_READER_TOOL_NAME
-from framework.context.entity_resolvers import resolve_entities
-from framework.context.system_context import data_provenance_disclosure
-from framework.context_aggregation import CONNECTED_SOURCE_PROVENANCE, render_resolved_mention
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
-from framework.mentions.catalog import get_mention_type
-from framework.mentions.models import MentionDefinition
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.attachments.reader import ATTACHMENT_READER_TOOL_NAME
+from agentflow_core.context.entity_resolvers import resolve_entities
+from agentflow_core.context.system_context import data_provenance_disclosure
+from agentflow_core.context_aggregation import CONNECTED_SOURCE_PROVENANCE, render_resolved_mention
+from agentflow_core.database.connection import get_database
+from agentflow_core.decorators.tool import tool
+from agentflow_core.exceptions import ToolError
+from agentflow_core.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
+from agentflow_core.mentions.catalog import get_mention_type
+from agentflow_core.mentions.models import MentionDefinition
+from agentflow_core.observability.enhanced_logger import get_logger
 
 logger = get_logger()
 

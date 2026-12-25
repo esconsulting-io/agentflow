@@ -17,7 +17,7 @@ from typing import Protocol
 
 from pydantic import SecretStr
 
-from config.auth_issuers import (
+from agentflow_core.config.auth_issuers import (
     ASYMMETRIC_JWT_ALGORITHMS,
     is_unpadded,
     issuer_key,

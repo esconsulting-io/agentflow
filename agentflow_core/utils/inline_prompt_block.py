@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.utils.prompt_validation import (
+from agentflow_core.utils.prompt_validation import (
     default_prompt_block_message,
     default_prompt_block_mode,
     validate_prompt_block_name,

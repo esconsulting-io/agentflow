@@ -18,34 +18,34 @@ from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.approval_dispatch_queries import foreground_successor_query
-from framework.database.base import compare_variant_group
-from framework.database.connection import require_canonical_tenant_session, resolved_tenant_name
-from framework.database.job_control import job_claim
-from framework.database.job_control.job_claim_fence import (
+from agentflow_core.database.approval_dispatch_queries import foreground_successor_query
+from agentflow_core.database.base import compare_variant_group
+from agentflow_core.database.connection import require_canonical_tenant_session, resolved_tenant_name
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.job_control.job_claim_fence import (
     fence_active_job_claim_in_session,
     lock_job_claim_row,
     require_claim_row,
 )
-from framework.database.job_control.job_identity import (
+from agentflow_core.database.job_control.job_identity import (
     is_internal_wake_operation,
 )
-from framework.database.job_control.root_turn_authority import (
+from agentflow_core.database.job_control.root_turn_authority import (
     RootTurnAuthority,
     RootTurnAuthorityUnavailable,
     current_root_turn,
     fence_root_turn_transaction,
 )
-from framework.database.outbox_contract import WriterIntentTarget
-from framework.execution_contract import (
+from agentflow_core.database.outbox_contract import WriterIntentTarget
+from agentflow_core.execution_contract import (
     RootTurnAuthorityLost,
     build_terminal_agent_text_part_id,
 )
-from framework.utils.canonical_json import canonical_json_bytes
-from framework.utils.validation import is_exact_str
+from agentflow_core.utils.canonical_json import canonical_json_bytes
+from agentflow_core.utils.validation import is_exact_str
 
 if TYPE_CHECKING:
-    from framework.database.job_control.job_claim import BatchJobOwnership
+    from agentflow_core.database.job_control.job_claim import BatchJobOwnership
 
 RUN_WRITER_KEY = "_writer_fence"
 JOB_INTENTS_KEY = "_writer_intents"

@@ -5,11 +5,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BeforeValidator, Field
 
-from framework import ToolRuntimeContext
-from framework.context.tool_context import current_auth_principal, get_auth_principal
-from framework.context.usage import LLMUsageContext
-from framework.decisions.jobs import submit_decisions
-from framework.decisions.models import (
+from agentflow_core import ToolRuntimeContext
+from agentflow_core.context.tool_context import current_auth_principal, get_auth_principal
+from agentflow_core.context.usage import LLMUsageContext
+from agentflow_core.decisions.jobs import submit_decisions
+from agentflow_core.decisions.models import (
     ChoiceQuestion,
     DecisionItem,
     DecisionModel,
@@ -18,7 +18,7 @@ from framework.decisions.models import (
     ScoreQuestion,
     Text,
 )
-from framework.decorators.tool import tool
+from agentflow_core.decorators.tool import tool
 
 
 class ProbabilityQuestion(DecisionModel):

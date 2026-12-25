@@ -5,7 +5,7 @@ import json
 import resource
 import sys
 
-from framework.spreadsheets.models import MAX_CELLS, MAX_COLUMNS, MAX_ROWS
+from agentflow_core.spreadsheets.models import MAX_CELLS, MAX_COLUMNS, MAX_ROWS
 
 
 def calculate(workbook: dict) -> dict:

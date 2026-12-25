@@ -8,11 +8,18 @@ from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Response
 
-from app.api_errors import ApiError, api_error_responses
-from app.authorization import HUMAN_USER, authorize
-from app.endpoints.eval_environment_responses import EvaluationEnvironmentListResponse, EvaluationEnvironmentResponse
-from app.endpoints.eval_question_set_listing import evaluation_page_context, list_evaluation_question_sets
-from app.endpoints.eval_question_sets import (
+from agentflow_core.agent_lab.evaluation_dataset_sources import DatasetSourceChanged
+from agentflow_core.app.api_errors import ApiError, api_error_responses
+from agentflow_core.app.authorization import HUMAN_USER, authorize
+from agentflow_core.app.endpoints.eval_environment_responses import (
+    EvaluationEnvironmentListResponse,
+    EvaluationEnvironmentResponse,
+)
+from agentflow_core.app.endpoints.eval_question_set_listing import (
+    evaluation_page_context,
+    list_evaluation_question_sets,
+)
+from agentflow_core.app.endpoints.eval_question_sets import (
     EvaluationQuestionSetItemRequest,
     EvaluationQuestionSetListResponse,
     EvaluationQuestionSetPageResponse,
@@ -22,24 +29,26 @@ from app.endpoints.eval_question_sets import (
     evaluation_question_set_response,
     question_set_input,
 )
-from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
-from app.endpoints.evals_question_set_access import require_question_set_editor
-from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
-from app.middleware.auth import get_current_principal
-from framework.agent_lab.evaluation_dataset_sources import DatasetSourceChanged
-from framework.conversations.access_control_service import ConversationAccessDenied
-from framework.error_codes import ErrorCode
-from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
-from framework.evals.environment_registry import eval_environment_registry
-from framework.evals.question_set_persistence import (
+from agentflow_core.app.endpoints.eval_tool_behavior import validate_question_tool_mocks
+from agentflow_core.app.endpoints.evals_question_set_access import require_question_set_editor
+from agentflow_core.app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.conversations.access_control_service import ConversationAccessDenied
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
+from agentflow_core.evals.environment_registry import eval_environment_registry
+from agentflow_core.evals.question_set_persistence import (
     EvaluationQuestionSetCreateConflictError,
     EvaluationQuestionSetCreateGoneError,
 )
-from framework.evals.question_sets import find_packaged_question_set
-from framework.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
-from framework.evaluation_runs.evaluation_run_service import EvaluationQuestionSetConflictError, EvaluationRunService
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
+from agentflow_core.evals.question_sets import find_packaged_question_set
+from agentflow_core.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
+from agentflow_core.evaluation_runs.evaluation_run_service import (
+    EvaluationQuestionSetConflictError,
+    EvaluationRunService,
+)
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import decode_timestamptz_cursor, encode_timestamp_cursor
 
 router = APIRouter()
 

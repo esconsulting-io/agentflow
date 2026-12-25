@@ -20,10 +20,10 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
-from framework.content_frontmatter import parse_frontmatter_text
-from framework.document_parsing.office_package import OfficePackageError
-from framework.knowledge.utils import get_document_type_from_extension, parse_chunk_timestamp
-from framework.utils import pdf_pages
+from agentflow_core.content_frontmatter import parse_frontmatter_text
+from agentflow_core.document_parsing.office_package import OfficePackageError
+from agentflow_core.knowledge.utils import get_document_type_from_extension, parse_chunk_timestamp
+from agentflow_core.utils import pdf_pages
 
 if TYPE_CHECKING:
     from bs4 import BeautifulSoup
@@ -458,7 +458,7 @@ class MetadataExtractor:
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
-            from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, for a failure only
+            from agentflow_core.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, for a failure only
                 ChunkingError,
             )
 
@@ -505,11 +505,11 @@ metadata_extractor = MetadataExtractor()
 
 async def extract_document_metadata(file_path: str, content: str) -> DocumentMetadata:
     """Core ingestion's killable metadata reader; retain the standalone extractor API."""
-    from framework.document_parsing.native_parser import (  # noqa: PLC0415  # LAYER-1[parser-worker]: the worker imports this module and never launches a parser
+    from agentflow_core.document_parsing.native_parser import (  # noqa: PLC0415  # LAYER-1[parser-worker]: the worker imports this module and never launches a parser
         NativeDocumentParseError,
         run_native_parser,
     )
-    from framework.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, which the worker does not need
+    from agentflow_core.knowledge_errors import (  # noqa: PLC0415  # LAYER-1[parser-worker]: loads settings and logging, which the worker does not need
         ChunkingError,
     )
 

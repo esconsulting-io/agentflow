@@ -11,9 +11,9 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 
-from framework.database.connection import get_async_session
-from framework.knowledge import kb_lookup
-from framework.knowledge.knowledge_base import KnowledgeBase
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.knowledge import kb_lookup
+from agentflow_core.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.knowledge_bases import make_knowledge_base
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

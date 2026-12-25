@@ -20,26 +20,26 @@ from uuid import uuid4
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.response_write_fences import bind_response_root, standalone_conversation_writer
-from framework.chat_runs.agent_chat_runtime import settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversation_part_store import ConversationPartStore
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
-from framework.database.postgresql import PostgreSQLSessionPool
-from framework.execution.recording import ExecutionService
-from framework.execution_contract import (
+from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
+from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversation_part_store import ConversationPartStore
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactModel, Conversation, ConversationPart
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
+from agentflow_core.execution.recording import ExecutionService
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     build_execution_part_id,
     build_execution_response_part_id,
 )
-from framework.guardrails.response_remediation import PublishedAnswer, replace_published_answer
-from framework.observability.usage_context import get_agent_id
-from framework.outbox_service import enqueue_outbox_and_apply
-from framework.utils.datetime_utils import utc_now_aware
-from framework.workers.outbox_handlers import register_default_outbox_handlers
+from agentflow_core.guardrails.response_remediation import PublishedAnswer, replace_published_answer
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.outbox_service import enqueue_outbox_and_apply
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.workers.outbox_handlers import register_default_outbox_handlers
 from tests.utils.response_replacement import mark_conversation_parts_replaced_by_root_call_ids
 
 pytestmark = [
@@ -238,7 +238,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts(owned_agent_runtime
     turn must not be.
     """
     # Imported lazily to avoid the artifact_service import cycle at module load.
-    from framework.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
+    from agentflow_core.artifacts.artifact_service import ArtifactService, artifact_creator_part_id
 
     database = await _make_database()
     suffix = uuid4().hex

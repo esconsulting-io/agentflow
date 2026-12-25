@@ -6,9 +6,9 @@ import json
 import re
 from typing import Any
 
-from config.settings import settings
-from framework.slack.citations import render_slack_citations
-from framework.slack.mrkdwn import apply_slack_broad_mention_policy
+from agentflow_core.config.settings import settings
+from agentflow_core.slack.citations import render_slack_citations
+from agentflow_core.slack.mrkdwn import apply_slack_broad_mention_policy
 
 MAX_SLACK_BLOCKS = 50
 

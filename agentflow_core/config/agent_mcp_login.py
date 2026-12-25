@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Protocol
 
-from config.auth_issuers import issuer_key
+from agentflow_core.config.auth_issuers import issuer_key
 
 OIDC_LOGIN_SETTINGS = (
     "AGENT_MCP_OIDC_ISSUER",

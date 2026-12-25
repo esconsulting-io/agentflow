@@ -17,7 +17,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
-from app.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
+from agentflow_core.app.middleware.compression_middleware import SelectiveGZipMiddleware, _is_compressible
 
 _LARGE_PAYLOAD = {"items": [{"id": i, "name": f"item-{i}" * 20} for i in range(200)]}
 

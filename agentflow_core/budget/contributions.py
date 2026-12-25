@@ -12,11 +12,11 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from framework.budget.policy import BudgetPolicyDocument
-from framework.content_sources.registry import registering_report
-from framework.exceptions import ExtensionContributionError
-from framework.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
-from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
+from agentflow_core.budget.policy import BudgetPolicyDocument
+from agentflow_core.content_sources.registry import registering_report
+from agentflow_core.exceptions import ExtensionContributionError
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject
+from agentflow_core.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
 
 
 class BudgetPrimaryContextProvider(Protocol):

@@ -7,10 +7,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import slack_user_links
-from app.middleware.auth import get_current_principal
-from framework.slack.user_links import SlackUserLinkConflictError
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import slack_user_links
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.slack.user_links import SlackUserLinkConflictError
 from tests.fixtures.principals import authenticated_principal_fixture
 
 

@@ -31,8 +31,8 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context
-from framework.database.connection import get_database, set_current_tenant
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.connection import get_database, set_current_tenant
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
@@ -742,7 +742,7 @@ class TestPromptConfigIsolation:
         read/write paths these tests exist to exercise.
         """
 
-        from framework.identity.authorization import TENANT_ADMIN_SCOPE
+        from agentflow_core.identity.authorization import TENANT_ADMIN_SCOPE
         import tests.security.conftest as security_conftest
 
         build = security_conftest.authenticated_principal_fixture
@@ -809,7 +809,7 @@ class TestPromptConfigIsolation:
         async def forbidden_runtime(*_args, **_kwargs):
             raise AssertionError("Prompt settings writes must not build an execution graph")
 
-        monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
+        monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompt-blocks")
         assert config_resp.status_code == 200, (

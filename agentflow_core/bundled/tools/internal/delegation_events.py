@@ -4,9 +4,9 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.agents.delegation_events import park_current_delegation_for_event
-from framework.decorators import tool
-from framework.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.agents.delegation_events import park_current_delegation_for_event
+from agentflow_core.decorators import tool
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
 
 
 @tool(

@@ -45,7 +45,7 @@ RULES = [
             "diagnostic context in details through `redact_text(...)` / `redact_value(...)`, and log the exception "
             "server-side."
         ),
-        example="app/endpoints/tools.py:1005",
+        example="agentflow_core/app/endpoints/tools.py:1005",
         rationale=(
             "Exception text (pydantic dumps, provider and driver errors, SQL) leaks internals, row values and "
             "secrets to clients, and is not a stable message they can show."
@@ -62,7 +62,7 @@ RULES = [
             'type(exc).__name__, "error": redact_text(str(exc), max_chars=500)}`, or pass `exc_info=True`. Or wrap '
             "the interpolation in `redact_text(...)`."
         ),
-        example="framework/streaming/response.py:304",
+        example="agentflow_core/streaming/response.py:304",
         rationale=(
             "Raw exception text can carry row values, prompts and tokens into log storage, and a message that "
             "varies per failure cannot be grouped or alerted on."

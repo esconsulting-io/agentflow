@@ -1,6 +1,6 @@
 """Manifest rules for tenant web search provider selection."""
 
-from framework.provider_catalog.integrations import integration_providers_for_capability
+from agentflow_core.provider_catalog.integrations import integration_providers_for_capability
 
 WEB_SEARCH_CAPABILITY = "web_search"
 

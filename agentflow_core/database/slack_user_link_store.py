@@ -5,9 +5,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.dml import ReturningInsert
 
-from framework.database._sqlstate import constraint_name
-from framework.database.migration_models import SlackUserLink
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.database._sqlstate import constraint_name
+from agentflow_core.database.migration_models import SlackUserLink
+from agentflow_core.utils.datetime_utils import utc_now_aware
 
 # The archived_at index and, until the contract revision drops it, the is_active index cover the same rows.
 _LIVE_PRINCIPAL_INDEXES = frozenset({"uq_slack_user_links_live_principal", "uq_slack_user_links_active_principal"})

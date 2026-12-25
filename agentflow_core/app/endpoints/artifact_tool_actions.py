@@ -15,20 +15,23 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
-from app.api_errors import ApiError, legacy_detail_message
-from app.conversation_access import require_conversation_access
-from app.endpoints.artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
-from app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
-from framework.artifacts.action_specs import ArtifactToolActionConfig
-from framework.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.specs import (
+from agentflow_core.app.api_errors import ApiError, legacy_detail_message
+from agentflow_core.app.conversation_access import require_conversation_access
+from agentflow_core.app.endpoints.artifact_action_helpers import (
+    RequireArtifact,
+    queue_goal_progress_for_artifact_state_actions,
+)
+from agentflow_core.app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
+from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
+from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from agentflow_core.artifacts.json_contract import json_values_equal
+from agentflow_core.artifacts.specs import (
     ArtifactContentValidationError,
     artifact_tool_action_configs_for_type,
     get_artifact_tool_action_config,
     normalize_artifact_content,
 )
-from framework.artifacts.tool_action_execution import (
+from agentflow_core.artifacts.tool_action_execution import (
     ArtifactToolActionConfigurationError,
     ArtifactToolActionConflictError,
     ArtifactToolActionContentChangedError,
@@ -42,15 +45,15 @@ from framework.artifacts.tool_action_execution import (
     mark_artifact_tool_action_outcome_unknown,
     release_artifact_tool_action_claim,
 )
-from framework.database.base import ArtifactData
-from framework.database.errors import DatabaseError
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
-from framework.tools.artifact_actions import execute_artifact_tool
-from framework.utils.json_types import JsonObject
-from framework.utils.validation import is_exact_str
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.database.errors import DatabaseError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.tools.artifact_actions import execute_artifact_tool
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.validation import is_exact_str
 
 logger = get_logger()
 

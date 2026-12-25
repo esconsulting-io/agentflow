@@ -1,4 +1,4 @@
-# path: framework/streaming/rules_fixture.py
+# path: agentflow_core/streaming/rules_fixture.py
 import contextlib
 
 

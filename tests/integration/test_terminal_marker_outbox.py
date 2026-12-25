@@ -5,17 +5,17 @@ import time
 import pytest
 import sqlalchemy as sa
 
-from framework.agents.response_write_fences import bind_response_root
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
-from framework.database.job_control.root_turn_authority import RootTurnLease
-from framework.database.response_write_fences import revoke_response_writers_in_session
-from framework.execution.executable import Executable
-from framework.execution.root_turn_authority import bind_root_turn
-from framework.execution.root_turn_leases import acquire_root_turn, release_root_turn
-from framework.execution_contract import ExecutionType, RootTurnAuthorityLost
-from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-from framework.outbox_service import drain_outbox, enqueue_outbox
+from agentflow_core.agents.response_write_fences import bind_response_root
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.job_control.root_turn_authority import RootTurnLease
+from agentflow_core.database.response_write_fences import revoke_response_writers_in_session
+from agentflow_core.execution.executable import Executable
+from agentflow_core.execution.root_turn_authority import bind_root_turn
+from agentflow_core.execution.root_turn_leases import acquire_root_turn, release_root_turn
+from agentflow_core.execution_contract import ExecutionType, RootTurnAuthorityLost
+from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
+from agentflow_core.outbox_service import drain_outbox, enqueue_outbox
 from tests.integration import test_root_turn_ownership as ownership
 
 conversation = ownership.conversation
@@ -53,7 +53,7 @@ async def test_terminal_marker_replays_after_terminal_producer_and_release(
         seq_block_end=end,
     )
     # Kill the fast-apply wake, preserving the actual protected durable intent.
-    monkeypatch.setattr("framework.outbox_service.schedule_outbox_apply", lambda *_args: None)
+    monkeypatch.setattr("agentflow_core.outbox_service.schedule_outbox_apply", lambda *_args: None)
     agent = MarkerAgent(name="marker-agent")
     metadata = {"cancelled": True, "terminal_outcome": "user_stopped"} if status == "cancelled" else {"is_error": True}
     content = "" if status == "cancelled" else "**Error**: Agent run failed."

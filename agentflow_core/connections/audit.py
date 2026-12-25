@@ -15,9 +15,9 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.connections.store import ConnectionRecord
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.connection import get_current_tenant
+from agentflow_core.connections.store import ConnectionRecord
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.connection import get_current_tenant
 
 ConnectionLifecycleAction = Literal[
     "connection.connected",

@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from framework import extensions
+from agentflow_core import extensions
 
 if TYPE_CHECKING:
-    from framework.extensions.api.agents import Agent
+    from agentflow_core.extensions.api.agents import Agent
 
 
 class _Agents:
@@ -21,7 +21,7 @@ class _Agents:
     @staticmethod
     def add(agent_name: str, implementation_class: type[Agent], *, tools: Iterable[str] | None = None) -> None:
         """Register an implementation, then optionally assign its default tools."""
-        from framework.extensions.api import agents  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import agents  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         agents.AgentFactory.register_implementation(agent_name, implementation_class)
         if tools is not None:
@@ -49,7 +49,7 @@ class _Tools:
 
     @property
     def cached(self):
-        from framework.extensions.api import tools  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import tools  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return tools.register_cached_tool
 
@@ -115,19 +115,19 @@ class _Mentions:
 
     @property
     def definitions(self):
-        from framework.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return mentions.register_mention_definitions
 
     @property
     def provider(self):
-        from framework.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return mentions.register_mention_provider
 
     @property
     def placeholder_provider(self):
-        from framework.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import mentions  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return mentions.register_placeholder_mention_provider
 
@@ -157,13 +157,13 @@ class _Integrations:
 
     @property
     def shared_requirement(self):
-        from framework.extensions.api import integrations  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import integrations  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return integrations.register_shared_integration_requirement
 
     @property
     def availability_resolver(self):
-        from framework.extensions.api import integrations  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import integrations  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return integrations.register_integration_availability_resolver
 
@@ -265,7 +265,7 @@ class _Slack:
 
     @property
     def action(self):
-        from framework.extensions.api import slack  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+        from agentflow_core.extensions.api import slack  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
 
         return slack.register_slack_action
 

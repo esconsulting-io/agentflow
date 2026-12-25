@@ -9,8 +9,8 @@ from pathlib import Path
 import shutil
 from types import ModuleType
 
-from config.settings import settings
-from framework.core_paths import SANDBOX_ROOT
+from agentflow_core.config.settings import settings
+from agentflow_core.core_paths import SANDBOX_ROOT
 
 AGENTFLOW_SANDBOX_MODULE = "@agentflow/sandbox"
 # Installs a ``fetch`` that sends every request to the host as ``http.request``; every toolkit bundle imports it.

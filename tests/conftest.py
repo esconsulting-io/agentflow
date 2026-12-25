@@ -97,13 +97,13 @@ if parent_dir not in sys.path:
 
 def _reset_loaded_runtime_state() -> None:
     """A module first imported by a test starts clean; reset it if it exists by teardown."""
-    context = sys.modules.get("framework.context.tool_context")
+    context = sys.modules.get("agentflow_core.context.tool_context")
     if context is not None:
         context.clear_context()
     for name, reset in (
-        ("framework.utils.redis_pool", "reset_shared_redis"),
-        ("framework.execution.request_lock", "_reset_for_testing"),
-        ("framework.execution.detached_run_state", "_reset_for_testing"),
+        ("agentflow_core.utils.redis_pool", "reset_shared_redis"),
+        ("agentflow_core.execution.request_lock", "_reset_for_testing"),
+        ("agentflow_core.execution.detached_run_state", "_reset_for_testing"),
     ):
         module = sys.modules.get(name)
         if module is not None:
@@ -116,7 +116,7 @@ def _prepare_clean_test_environment() -> None:
 
 def _finish_clean_test_environment() -> None:
     _reset_loaded_runtime_state()
-    registry = sys.modules.get("framework.utils.service_registry")
+    registry = sys.modules.get("agentflow_core.utils.service_registry")
     if registry is not None:
         registry.ServiceRegistry.clear()
 
@@ -125,9 +125,9 @@ async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
     async with AsyncExitStack() as clients:
         for module_name, close in (
-            ("framework.llm.http_client", "close_shared_http_client"),
-            ("framework.llm.counter_redis", "close_llm_counter_redis"),
-            ("framework.utils.redis_pool", "close_shared_redis"),
+            ("agentflow_core.llm.http_client", "close_shared_http_client"),
+            ("agentflow_core.llm.counter_redis", "close_llm_counter_redis"),
+            ("agentflow_core.utils.redis_pool", "close_shared_redis"),
         ):
             module = sys.modules.get(module_name)
             if module is not None:
@@ -140,13 +140,13 @@ async def _stop_leftover_background_tasks() -> None:
     Left to the loop's own close, a cancelled task that settles its run reopens the tenant registry, whose new
     reaper then outlives the loop and fails the next test's teardown.
     """
-    module = sys.modules.get("framework.utils.async_tasks")
+    module = sys.modules.get("agentflow_core.utils.async_tasks")
     if module is not None:
         await module.drain_background_tasks(timeout=0)
 
 
 async def _close_initialized_test_database() -> None:
-    database = sys.modules.get("framework.database.connection")
+    database = sys.modules.get("agentflow_core.database.connection")
     # Fixtures may detach their final tenant while the registry reaper still owns this loop.
     if database is not None:
         await database.close_database()
@@ -155,7 +155,7 @@ async def _close_initialized_test_database() -> None:
 @asynccontextmanager
 async def _clean_loop_environment(monkeypatch):
     """Isolate process-external clients and dispose loop-bound resources."""
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     # Ordinary tests exercise the deterministic local cache/lock fallback.
     # Tests of Redis itself opt in by restoring the configured URL. This
@@ -163,7 +163,7 @@ async def _clean_loop_environment(monkeypatch):
     # and prevents stable test IDs from sharing locks/counters across runs.
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
-    counter_redis = sys.modules.get("framework.llm.counter_redis")
+    counter_redis = sys.modules.get("agentflow_core.llm.counter_redis")
     if counter_redis is not None:
         monkeypatch.setattr(counter_redis, "REDIS_URL", None)
     await _close_loop_bound_test_clients()
@@ -191,17 +191,17 @@ async def _module_environment(monkeypatch):
 @pytest.fixture
 def _service_free_environment(monkeypatch):
     """Reset process-local state and keep ordinary tests off real Redis."""
-    from config import settings as config_settings
+    from agentflow_core.config import settings as config_settings
 
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(config_settings.settings, "REDIS_URL", None)
-    counter_redis = sys.modules.get("framework.llm.counter_redis")
+    counter_redis = sys.modules.get("agentflow_core.llm.counter_redis")
     if counter_redis is not None:
         monkeypatch.setattr(counter_redis, "REDIS_URL", None)
     _prepare_clean_test_environment()
     yield
     _finish_clean_test_environment()
-    database = sys.modules.get("framework.database.connection")
+    database = sys.modules.get("agentflow_core.database.connection")
     if database is not None:
         database._reset_tenant_registry_for_testing()
 
@@ -234,8 +234,8 @@ async def _knowledge_base_record_exists(
 
     import sqlalchemy as sa
 
-    from framework.database.connection import get_current_tenant, get_database, set_current_tenant
-    from framework.database.migration_models import KnowledgeBaseModel
+    from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant
+    from agentflow_core.database.migration_models import KnowledgeBaseModel
 
     previous_tenant = get_current_tenant()
     set_current_tenant(tenant)
@@ -264,10 +264,10 @@ async def cleanup_created_knowledge_bases(monkeypatch):
     Tracking requires the session database to distinguish inserted rows from updates.
     Tests without one have no persisted KB rows to clean up.
     """
-    from framework.database.connection import get_current_tenant, set_current_tenant
-    from framework.knowledge import kb_registry
-    from framework.knowledge.knowledge_base import KnowledgeBase
-    from framework.knowledge_bases.kb_lifecycle import delete_kb_resources
+    from agentflow_core.database.connection import get_current_tenant, set_current_tenant
+    from agentflow_core.knowledge import kb_registry
+    from agentflow_core.knowledge.knowledge_base import KnowledgeBase
+    from agentflow_core.knowledge_bases.kb_lifecycle import delete_kb_resources
 
     created_kbs: dict[str, str | None] = {}
     original_save_to_database = KnowledgeBase.save_to_database
@@ -309,7 +309,7 @@ async def cleanup_created_knowledge_bases(monkeypatch):
 @pytest.fixture
 def isolate_tool_registry():
     """Call it to drop, when the test ends, every code tool the global tool registry gains from that point on."""
-    from framework.tools.registry import tool_registry
+    from agentflow_core.tools.registry import tool_registry
 
     snapshots = []
 
@@ -324,8 +324,8 @@ def isolate_tool_registry():
 @pytest.fixture
 def register_model_specs():
     """Register extension-owned model specs for one test, restoring the registry afterwards."""
-    from framework.extensions import register_platform_model_policy
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions import register_platform_model_policy
+    from agentflow_core.extensions.contributions import extension_contribution_registry
 
     snapshot = extension_contribution_registry.snapshot()
     registered = 0
@@ -351,10 +351,10 @@ def _restore_app_dependency_overrides():
     which restore on their own; this backstop stops an override a test forgot from authenticating every later
     test in the worker. An app first imported during the test starts from no overrides.
     """
-    asgi = sys.modules.get("app.asgi")
+    asgi = sys.modules.get("agentflow_core.app.asgi")
     snapshot = dict(asgi.app.dependency_overrides) if asgi is not None else {}
     yield
-    asgi = sys.modules.get("app.asgi")
+    asgi = sys.modules.get("agentflow_core.app.asgi")
     if asgi is not None and asgi.app.dependency_overrides != snapshot:
         asgi.app.dependency_overrides.clear()
         asgi.app.dependency_overrides.update(snapshot)
@@ -365,7 +365,7 @@ def _clear_skill_defaults_cache():
     """Rescan skill content per test: tests patch content roots and scanners."""
 
     def clear_if_loaded():
-        module = sys.modules.get("framework.skills.defaults")
+        module = sys.modules.get("agentflow_core.skills.defaults")
         if module is not None:
             module.clear_skill_defaults_cache()
 
@@ -393,14 +393,14 @@ def _restore_artifact_defaults():
     """
     import copy
 
-    from framework.artifacts.defaults import _DEFAULTS
+    from agentflow_core.artifacts.defaults import _DEFAULTS
 
     yield
 
     if _ARTIFACT_DEFAULTS_BASELINE is not None:
         _DEFAULTS.clear()
         _DEFAULTS.update(copy.deepcopy(_ARTIFACT_DEFAULTS_BASELINE))
-        parsers = sys.modules.get("framework.streaming.artifact_parsers")
+        parsers = sys.modules.get("agentflow_core.streaming.artifact_parsers")
         if parsers is not None:
             parsers.invalidate_artifact_type_caches()
 
@@ -412,7 +412,7 @@ def isolated_service_registry():
 
     Use this when you need to ensure no services are registered initially.
     """
-    from framework.utils.service_registry import ServiceRegistry
+    from agentflow_core.utils.service_registry import ServiceRegistry
 
     return ServiceRegistry
 
@@ -455,7 +455,7 @@ def _nested_lease_baselined(key: str) -> bool:
 @pytest.fixture(autouse=True)
 def _no_new_nested_leases():
     """Fail a test whose task opens a second session on a tenant it already holds, unless the holder is listed."""
-    from framework.database.nested_leases import recorded_sites, site_key
+    from agentflow_core.database.nested_leases import recorded_sites, site_key
 
     before = recorded_sites()
     yield
@@ -525,7 +525,7 @@ def pytest_configure(config):
         _resume_garbage_collection()
         return
 
-    from framework.database.nested_leases import set_nested_lease_policy
+    from agentflow_core.database.nested_leases import set_nested_lease_policy
     from tests.fixtures.network_guard import NetworkGuard
 
     config.pluginmanager.register(NetworkGuard(), "network-guard")
@@ -534,13 +534,13 @@ def pytest_configure(config):
     # ``AGENTFLOW_TEST_NESTED_LEASES=raise`` raises at the site instead, which helps when tracing one down.
     set_nested_lease_policy(os.environ.get("AGENTFLOW_TEST_NESTED_LEASES", "record"))
 
-    from agents import register_agent_implementations
+    from agentflow_core.bundled.agents import register_agent_implementations
 
     # Import-owned prompt registrations must precede tests that replace their registry.
     register_agent_implementations()
 
-    from framework.extensions.loader import load_configured_extensions
-    from framework.tools.discovery import import_tool_modules
+    from agentflow_core.extensions.loader import load_configured_extensions
+    from agentflow_core.tools.discovery import import_tool_modules
 
     # Extension tools and discovered tool modules otherwise register lazily, on the first
     # tenant bootstrap or tool-state load. When that first load runs inside a test that
@@ -549,7 +549,7 @@ def pytest_configure(config):
     load_configured_extensions()
     import_tool_modules()
 
-    from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+    from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
     load_artifact_defaults()
     _ARTIFACT_DEFAULTS_BASELINE = copy.deepcopy(_DEFAULTS)
@@ -581,7 +581,7 @@ def pytest_unconfigure(config):  # noqa: ARG001
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):  # noqa: ARG001
     """List every call site that took a nested tenant session (QRY-2), and save them for CI."""
-    from framework.database.nested_leases import recorded_sites
+    from agentflow_core.database.nested_leases import recorded_sites
 
     sites = recorded_sites()
     if not sites:
@@ -782,16 +782,19 @@ def admitted_budget_context(monkeypatch):
     provider without a trusted context is a real defect, and admitting
     everywhere would hide exactly the class of bug this gate exists to catch.
     """
-    from framework.budget.providers import tenant_budget_context
-    from framework.plugins.budget_context import budget_context_scope
+    from agentflow_core.budget.providers import tenant_budget_context
+    from agentflow_core.plugins.budget_context import budget_context_scope
 
     async def _admit_without_reservation(**_kwargs):
         return None
 
     # The chat service reaches both through their billing modules; the embedder imports them by name.
-    for module in ("framework.llm.billing.dispatch_admission", "framework.knowledge.embedders.litellm_embedder"):
+    for module in (
+        "agentflow_core.llm.billing.dispatch_admission",
+        "agentflow_core.knowledge.embedders.litellm_embedder",
+    ):
         monkeypatch.setattr(f"{module}.arm_provider_dispatch_accounting", _admit_without_reservation)
-    for module in ("framework.llm.billing.usage_recording", "framework.knowledge.embedders.litellm_embedder"):
+    for module in ("agentflow_core.llm.billing.usage_recording", "agentflow_core.knowledge.embedders.litellm_embedder"):
         monkeypatch.setattr(f"{module}.require_provider_execution_accounting", lambda **_kwargs: None)
 
     with budget_context_scope(tenant_budget_context("test-tenant")):
@@ -819,8 +822,8 @@ def stream_pricing_stub(monkeypatch):
             None,
         )
 
-    monkeypatch.setattr("framework.llm.billing.provider_usage_pricing.priced_execution_breakdown", price)
-    from framework.llm.billing import usage_recording
+    monkeypatch.setattr("agentflow_core.llm.billing.provider_usage_pricing.priced_execution_breakdown", price)
+    from agentflow_core.llm.billing import usage_recording
 
     monkeypatch.setattr(usage_recording, "record_llm_usage_event", AsyncMock(return_value=True))
 
@@ -831,9 +834,9 @@ def litellm_chat_transport(monkeypatch):
 
     Native provider wire tests do not request this fixture and exercise the production selector.
     """
-    from framework.llm.providers.litellm_transport import LiteLLMChatAdapter
+    from agentflow_core.llm.providers.litellm_transport import LiteLLMChatAdapter
 
     def select_transport(_model):
         return LiteLLMChatAdapter()
 
-    monkeypatch.setattr("framework.llm.providers.selection.chat_adapter_for_model", select_transport)
+    monkeypatch.setattr("agentflow_core.llm.providers.selection.chat_adapter_for_model", select_transport)

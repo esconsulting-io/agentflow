@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.artifacts import compute_artifact_preview, validate_preview
-from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
-from framework.artifacts.summarizers import _SUMMARIZERS
+from agentflow_core.artifacts import compute_artifact_preview, validate_preview
+from agentflow_core.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+from agentflow_core.artifacts.summarizers import _SUMMARIZERS
 from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
 
 # These restored summaries expose excerpts under the common ``preview`` key.
@@ -139,8 +139,12 @@ def test_report_preview_uses_visible_markdown_text_without_changing_literal_valu
 def test_every_registered_artifact_produces_valid_preview(artifact_type: str):
     """Contract test: every framework-registered artifact summarizer returns
     a preview dict with a non-empty ``title`` when given minimal content."""
-    from framework.artifacts.inline_visuals import VisualModel
-    from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema, normalize_artifact_content
+    from agentflow_core.artifacts.inline_visuals import VisualModel
+    from agentflow_core.artifacts.specs import (
+        ArtifactContentValidationError,
+        get_content_schema,
+        normalize_artifact_content,
+    )
 
     content = MINIMAL_CONTENT_BY_TYPE[artifact_type]
     schema = get_content_schema(artifact_type)

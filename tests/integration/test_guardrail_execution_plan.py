@@ -10,18 +10,18 @@ import uuid
 
 import pytest
 
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import set_auth_principal
-from framework.database.connection import get_database, require_resolved_tenant_name
-from framework.guardrails.catalog import assign_agent_guardrail, set_guardrail_setting
-from framework.guardrails.catalog_store import GuardrailCatalogStore
-from framework.guardrails.constants import (
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.database.connection import get_database, require_resolved_tenant_name
+from agentflow_core.guardrails.catalog import assign_agent_guardrail, set_guardrail_setting
+from agentflow_core.guardrails.catalog_store import GuardrailCatalogStore
+from agentflow_core.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
-from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.execution import resolve_guardrail_execution_plan
+from agentflow_core.guardrails.definitions import load_guardrail_definitions
+from agentflow_core.guardrails.execution import resolve_guardrail_execution_plan
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 from tests.fixtures.principals import authenticated_principal_fixture
 

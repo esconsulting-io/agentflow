@@ -9,20 +9,20 @@ import asyncio
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from framework.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
-from framework.document_parsing.image_reader import ImageMetadata
-from framework.document_parsing.native_parser import read_native_document, run_native_parser
-from framework.document_parsing.preview import (
+from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_SIZE_BYTES
+from agentflow_core.document_parsing.image_reader import ImageMetadata
+from agentflow_core.document_parsing.native_parser import read_native_document, run_native_parser
+from agentflow_core.document_parsing.preview import (
     MAX_TEXT_LENGTH,
     _mark_preview_truncated,
     truncate_context_text,
 )
-from framework.image_formats import MAX_IMAGE_SIZE
-from framework.knowledge.sources import docx as docx_source, pptx as pptx_source, xlsx as xlsx_source
-from framework.models.enums import FileType
-from framework.observability.enhanced_logger import get_logger
-from framework.vision.analyzer import VisionAnalysisError, VisionAnalyzer
-from framework.vision.image_utils import inspect_image_file_async
+from agentflow_core.image_formats import MAX_IMAGE_SIZE
+from agentflow_core.knowledge.sources import docx as docx_source, pptx as pptx_source, xlsx as xlsx_source
+from agentflow_core.models.enums import FileType
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.vision.analyzer import VisionAnalysisError, VisionAnalyzer
+from agentflow_core.vision.image_utils import inspect_image_file_async
 
 logger = get_logger()
 

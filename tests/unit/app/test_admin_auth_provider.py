@@ -9,18 +9,18 @@ from pydantic import SecretStr
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.middleware.auth import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.middleware.auth import (
     claims as auth_claims,
     dependencies as auth_dependencies,
     routing as auth_routing,
     tenant as auth_tenant,
     verifiers as auth_verifiers,
 )
-import config.settings as settings_module
-from framework.error_codes import ErrorCode
-from framework.plugins.contracts import AuthPrincipal
-from framework.plugins.registry import plugin_registry
+import agentflow_core.config.settings as settings_module
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.plugins.contracts import AuthPrincipal
+from agentflow_core.plugins.registry import plugin_registry
 
 
 @pytest.fixture
@@ -163,7 +163,7 @@ async def test_provider_denial_status_is_preserved(configured):
 @pytest.mark.parametrize("depth", [1, 2, 3])
 @pytest.mark.parametrize("has_control_tenant", [True, False])
 async def test_mapping_receives_verified_provider_principal(configured, monkeypatch, depth, has_control_tenant):
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
     if not has_control_tenant:
         configured.authenticate.return_value = configured.authenticate.return_value.model_copy(
@@ -234,7 +234,7 @@ def test_custom_provider_production_config_does_not_require_auth0(configured, mo
 
 @pytest.mark.protected_behavior("security-0126")
 async def test_missing_provider_fails_closed(configured, monkeypatch):
-    from framework.plugins.registry import PluginProviderNotFoundError
+    from agentflow_core.plugins.registry import PluginProviderNotFoundError
 
     def unavailable(_name):
         raise PluginProviderNotFoundError("missing")
@@ -343,7 +343,7 @@ async def test_provider_key_network_failure_remains_retryable(configured):
 
 @pytest.fixture
 def mapped_admin(configured, monkeypatch):
-    from framework.plugins.contracts import TenantMapping
+    from agentflow_core.plugins.contracts import TenantMapping
 
     configured.authenticate.return_value = configured.authenticate.return_value.model_copy(update={"tenant_name": None})
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
@@ -454,7 +454,7 @@ async def test_an_invalid_tenant_mapping_never_authorizes_a_tenant_override(conf
 
 @pytest.mark.protected_behavior("security-0129")
 async def test_optional_tenant_mapping_outage_is_retryable(configured, mapped_admin):
-    from framework.plugins.contracts import PluginProviderUnavailableError
+    from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 
     mapper, req = mapped_admin
     mapper.resolve_tenant_mapping.side_effect = PluginProviderUnavailableError("offline")
@@ -498,7 +498,7 @@ def test_production_still_requires_enabled_legacy_trust(configured, monkeypatch,
     ],
 )
 async def test_descendant_tenant_mapping_rejects_unverified_ancestry(configured, monkeypatch, failure):
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")
@@ -587,7 +587,7 @@ async def test_admin_tenant_mapping_outage_is_retryable_and_rejection_is_forbidd
 
 
 def _scoped_override(monkeypatch):
-    from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
+    from agentflow_core.plugins.contracts import ScopeOption, ScopePath, ScopeRef, TenantMapping
 
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "example")
     monkeypatch.setattr(settings_module.settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "example")

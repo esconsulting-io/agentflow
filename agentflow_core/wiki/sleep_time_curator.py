@@ -10,23 +10,23 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.context.tool_context import get_tenant_id
-from framework.conversations.system_events import write_system_event
-from framework.database.base import WikiPageSummaryData
-from framework.execution.runtime_partition import PersonalScopePartition
-from framework.llm import tenant_resolution
-from framework.llm.billing.errors import ModelPricingMissingError
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
-from framework.model_requests.response_formats import strict_json_schema
-from framework.models.system_events import OpenWikiPageSystemEventAction, SystemEventKind
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import main_agent_usage_attribution
-from framework.security.redaction import exception_log_data
-from framework.utils.service_registry import ServiceRegistry
-from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
-from framework.utils.wiki_paths import validate_wiki_page_path
-from framework.wiki.wiki_service import (
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.conversations.system_events import write_system_event
+from agentflow_core.database.base import WikiPageSummaryData
+from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.billing.errors import ModelPricingMissingError
+from agentflow_core.llm.reasoning import background_reasoning_for_model
+from agentflow_core.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
+from agentflow_core.model_requests.response_formats import strict_json_schema
+from agentflow_core.models.system_events import OpenWikiPageSystemEventAction, SystemEventKind
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import main_agent_usage_attribution
+from agentflow_core.security.redaction import exception_log_data
+from agentflow_core.utils.service_registry import ServiceRegistry
+from agentflow_core.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
+from agentflow_core.utils.wiki_paths import validate_wiki_page_path
+from agentflow_core.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
     edit_wiki_page,
     get_wiki_page,
@@ -37,7 +37,7 @@ from framework.wiki.wiki_service import (
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from framework.maintenance_progress import MaintenanceClaim
+    from agentflow_core.maintenance_progress import MaintenanceClaim
 
 MAX_WIKI_CURATOR_PATHS = 40
 MAX_WIKI_CURATOR_PATCH_CHARS = 12_000

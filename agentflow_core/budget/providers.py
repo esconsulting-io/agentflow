@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.plugins.registry import DEFAULT_PROVIDER_ID
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.plugins.registry import DEFAULT_PROVIDER_ID
 
 
 def tenant_budget_context(tenant_name: str) -> BudgetContext:

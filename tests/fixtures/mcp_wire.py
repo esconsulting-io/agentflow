@@ -9,7 +9,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 import mcp_types as types
 
-from framework.mcp import client as client_module
+from agentflow_core.mcp import client as client_module
 
 
 class RecordingTransport(httpx2.AsyncBaseTransport):

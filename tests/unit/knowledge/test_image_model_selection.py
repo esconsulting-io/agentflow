@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.document_parsing.image_text_policy import PdfRegionImageTextConfig
-from framework.knowledge.sources import image_text
-from framework.knowledge.sources.image_text import default_file_image_text_config
-from framework.llm import tenant_resolution
-from framework.llm.provider_model_access import ProviderModelAccess
-from framework.llm.tenant_model_policy import TenantModelPolicy
-from framework.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
+from agentflow_core.document_parsing.image_text_policy import PdfRegionImageTextConfig
+from agentflow_core.knowledge.sources import image_text
+from agentflow_core.knowledge.sources.image_text import default_file_image_text_config
+from agentflow_core.llm import tenant_resolution
+from agentflow_core.llm.provider_model_access import ProviderModelAccess
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
+from agentflow_core.tenant_models.model_settings import SUPPORTED_PROVIDER_IDS
 
 OPENAI = "openai/gpt-5.4-mini"
 ANTHROPIC = "anthropic/claude-sonnet-4-6"

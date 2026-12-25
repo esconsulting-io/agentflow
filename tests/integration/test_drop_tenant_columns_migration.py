@@ -8,7 +8,7 @@ import psycopg
 import pytest
 
 from agentflow_core._migration_imports import migration_imports
-from framework.tenant_discovery import build_tenant_database_url
+from agentflow_core.tenant_discovery import build_tenant_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

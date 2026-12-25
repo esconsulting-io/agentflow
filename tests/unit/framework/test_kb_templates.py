@@ -2,12 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from app.endpoints.knowledge_bases import templates as templates_endpoint
-from framework import content_paths
-from framework.batch import refresh as refresh_service
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_templates import default_kb_template_root, scan_kb_template_root
-from framework.knowledge.sources.website import WebsiteIngestionError
+from agentflow_core import content_paths
+from agentflow_core.app.endpoints.knowledge_bases import templates as templates_endpoint
+from agentflow_core.batch import refresh as refresh_service
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_templates import default_kb_template_root, scan_kb_template_root
+from agentflow_core.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -326,7 +326,7 @@ def test_kb_template_rejects_repaired_manifest_values(
 
 
 def test_load_kb_templates_raises_on_an_invalid_entry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from framework.knowledge import kb_templates
+    from agentflow_core.knowledge import kb_templates
 
     default_root = tmp_path / "empty_default"
     default_root.mkdir()
@@ -353,8 +353,8 @@ source:
 
 
 def test_kb_template_composition_keeps_first_definition_and_adds_extension_entries(monkeypatch, tmp_path):
-    from framework.content_sources import ContentCollisionError
-    from framework.knowledge import kb_templates
+    from agentflow_core.content_sources import ContentCollisionError
+    from agentflow_core.knowledge import kb_templates
 
     roots = {layer: tmp_path / layer / "knowledge_bases" for layer in ("base", "framework", "extension")}
     for layer, name in (

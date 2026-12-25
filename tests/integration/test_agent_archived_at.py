@@ -11,10 +11,10 @@ import pytest
 from sqlalchemy import text
 
 from agentflow_core._migration_imports import migration_imports
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

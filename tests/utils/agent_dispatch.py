@@ -4,12 +4,12 @@ from collections.abc import AsyncIterator
 import json
 from typing import Any
 
-from framework.agents.agent import Agent
-from framework.agents.tool_executor import ToolExecutor
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, ExecutionContext
-from framework.tools.tool import Tool
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import Event, ExecutionContext
+from agentflow_core.tools.tool import Tool
+from agentflow_core.utils.kwargs_utils import build_call_id
 
 
 def _tool_call(name: str, arguments: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:

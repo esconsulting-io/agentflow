@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.batch.job_store import create_job
-from framework.database.connection import get_current_tenant
-from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.budget_context import BudgetContext
 
 GOAL_START_FOLLOW_UP_OPERATION = "goal_start_follow_up"
 logger = get_logger()

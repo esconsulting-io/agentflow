@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints.conversation_views import _build_timeline_from_parts, _timeline_approval_states
-from framework.artifacts.artifact_service import ArtifactService
-from framework.database.base import ConversationPartData, ConversationRunData
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.utils.datetime_utils import utc_now_aware
+from agentflow_core.app.endpoints.conversation_views import _build_timeline_from_parts, _timeline_approval_states
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.database.base import ConversationPartData, ConversationRunData
+from agentflow_core.models.approval_models import ApprovalRequest, ApprovalStatus
+from agentflow_core.utils.datetime_utils import utc_now_aware
 from tests.utils.approval_artifacts import install_approval_artifact_store
 
 
@@ -666,7 +666,7 @@ def test_timeline_does_not_warn_for_missing_metrics_while_root_run_is_open(monke
         updated_at=started_at,
     )
     monkeypatch.setattr(
-        "app.conversations.timeline_service.logger.warning",
+        "agentflow_core.app.conversations.timeline_service.logger.warning",
         lambda message, **_kwargs: warnings.append(str(message)),
     )
 
@@ -695,7 +695,7 @@ def test_timeline_warns_for_missing_metrics_after_root_run_is_terminal(monkeypat
         completed_at=started_at,
     )
     monkeypatch.setattr(
-        "app.conversations.timeline_service.logger.warning",
+        "agentflow_core.app.conversations.timeline_service.logger.warning",
         lambda message, **kwargs: warnings.append((str(message), kwargs)),
     )
 
@@ -723,7 +723,7 @@ def test_timeline_marks_rehydrated_root_error_assistant_message(monkeypatch):
         warnings.append(str(message))
 
     monkeypatch.setattr(
-        "app.conversations.timeline_service.logger.warning",
+        "agentflow_core.app.conversations.timeline_service.logger.warning",
         record_warning,
     )
 

@@ -5,19 +5,19 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
-from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
-from framework.mentions.http_provider import HttpMentionProvider
-from framework.mentions.models import (
+from agentflow_core.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
+from agentflow_core.mentions.http_provider import HttpMentionProvider
+from agentflow_core.mentions.models import (
     MentionDataObject,
     MentionDefinition,
     MentionHydrationResult,
     MentionOption,
     MentionSearchContext,
 )
-from framework.mentions.provider_contract import MentionProviderError, MentionSearchProvider
-from framework.mentions.templates import render_mention_template
-from framework.provider_catalog.availability_types import IntegrationAvailability
-from framework.provider_catalog.integrations import get_integration_manifest, is_integration_provider_id
+from agentflow_core.mentions.provider_contract import MentionProviderError, MentionSearchProvider
+from agentflow_core.mentions.templates import render_mention_template
+from agentflow_core.provider_catalog.availability_types import IntegrationAvailability
+from agentflow_core.provider_catalog.integrations import get_integration_manifest, is_integration_provider_id
 
 
 @runtime_checkable

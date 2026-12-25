@@ -29,14 +29,14 @@ import zlib
 
 from pydantic import JsonValue
 
-from framework.content_layout import is_bytecode_only_directory, split_order_prefix
-from framework.content_paths import content_sources
-from framework.content_sources import ContentLayer, ContentSource, validate_extension_collision
-from framework.content_sources.registry import content_report
-from framework.core_paths import BUNDLED_ROOT
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contributed_resources import contributed_resources
-from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
+from agentflow_core.content_layout import is_bytecode_only_directory, split_order_prefix
+from agentflow_core.content_paths import content_sources
+from agentflow_core.content_sources import ContentLayer, ContentSource, validate_extension_collision
+from agentflow_core.content_sources.registry import content_report
+from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contributed_resources import contributed_resources
+from agentflow_core.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
 
 logger = get_logger()
 

@@ -40,15 +40,15 @@ def _run(root: Path, report: dict, baseline: list[dict]) -> int:
     return check_pyright_baseline.main([str(root / "report.json"), "--root", str(root)])
 
 
-_BASELINE = [{"path": "framework/x.py", "rule": "reportCallIssue", "message": "Argument missing", "count": 2}]
+_BASELINE = [{"path": "agentflow_core/x.py", "rule": "reportCallIssue", "message": "Argument missing", "count": 2}]
 
 
 def test_warnings_moving_to_new_helpers_in_the_same_file_pass(tmp_path: Path) -> None:
     # The same two warnings, now on different lines inside newly extracted functions.
     report = _report(
         tmp_path,
-        ("framework/x.py", 140, "reportCallIssue", "Argument missing"),
-        ("framework/x.py", 310, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 140, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 310, "reportCallIssue", "Argument missing"),
     )
     assert _run(tmp_path, report, _BASELINE) == 0
 
@@ -56,23 +56,23 @@ def test_warnings_moving_to_new_helpers_in_the_same_file_pass(tmp_path: Path) ->
 @pytest.mark.parametrize(
     "extra",
     [
-        ("framework/x.py", 5, "reportCallIssue", "Argument missing"),  # count rises
-        ("framework/x.py", 5, "reportCallIssue", "Another message"),  # new message
-        ("framework/y.py", 5, "reportCallIssue", "Argument missing"),  # moved to another file
+        ("agentflow_core/x.py", 5, "reportCallIssue", "Argument missing"),  # count rises
+        ("agentflow_core/x.py", 5, "reportCallIssue", "Another message"),  # new message
+        ("agentflow_core/y.py", 5, "reportCallIssue", "Argument missing"),  # moved to another file
     ],
 )
 def test_new_warnings_fail(tmp_path: Path, extra: tuple[str, int, str, str]) -> None:
     report = _report(
         tmp_path,
-        ("framework/x.py", 1, "reportCallIssue", "Argument missing"),
-        ("framework/x.py", 2, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 2, "reportCallIssue", "Argument missing"),
         extra,
     )
     assert _run(tmp_path, report, _BASELINE) == 1
 
 
 def test_resolved_warnings_must_be_removed_from_the_baseline(tmp_path: Path) -> None:
-    report = _report(tmp_path, ("framework/x.py", 1, "reportCallIssue", "Argument missing"))
+    report = _report(tmp_path, ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"))
     assert _run(tmp_path, report, _BASELINE) == 1
 
 
@@ -85,8 +85,8 @@ def test_baseline_entries_carry_only_the_key_fields(tmp_path: Path) -> None:
 def test_write_baseline_round_trips(tmp_path: Path) -> None:
     report = _report(
         tmp_path,
-        ("framework/x.py", 1, "reportCallIssue", "Argument missing"),
-        ("framework/x.py", 9, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 9, "reportCallIssue", "Argument missing"),
     )
     (tmp_path / "verification").mkdir()
     (tmp_path / "report.json").write_text(json.dumps(report))
@@ -107,9 +107,9 @@ def _write_baseline(root: Path, report: dict, baseline: list[dict]) -> int:
 def test_write_baseline_refuses_to_record_a_new_warning(tmp_path: Path) -> None:
     report = _report(
         tmp_path,
-        ("framework/x.py", 1, "reportCallIssue", "Argument missing"),
-        ("framework/x.py", 2, "reportCallIssue", "Argument missing"),
-        ("framework/y.py", 3, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/x.py", 2, "reportCallIssue", "Argument missing"),
+        ("agentflow_core/y.py", 3, "reportCallIssue", "Argument missing"),
     )
     assert _write_baseline(tmp_path, report, _BASELINE) == 1
     written = check_pyright_baseline.load_baseline(tmp_path / "verification/pyright_warning_baseline.json")
@@ -117,14 +117,14 @@ def test_write_baseline_refuses_to_record_a_new_warning(tmp_path: Path) -> None:
 
 
 def test_write_baseline_records_a_resolved_warning(tmp_path: Path) -> None:
-    report = _report(tmp_path, ("framework/x.py", 1, "reportCallIssue", "Argument missing"))
+    report = _report(tmp_path, ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"))
     assert _write_baseline(tmp_path, report, _BASELINE) == 0
     written = check_pyright_baseline.load_baseline(tmp_path / "verification/pyright_warning_baseline.json")
     assert written == Counter({check_pyright_baseline._key(_BASELINE[0]): 1})
 
 
 def test_an_empty_baseline_blocks_every_warning(tmp_path: Path) -> None:
-    report = _report(tmp_path, ("framework/x.py", 1, "reportCallIssue", "Argument missing"))
+    report = _report(tmp_path, ("agentflow_core/x.py", 1, "reportCallIssue", "Argument missing"))
     assert _run(tmp_path, _report(tmp_path), []) == 0
     assert _run(tmp_path, report, []) == 1
     assert _write_baseline(tmp_path, report, []) == 1

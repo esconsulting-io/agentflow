@@ -1,6 +1,6 @@
 """Check the selected tool graph before persisting a resumable foreground join."""
 
-from framework.tools.tool import Tool
+from agentflow_core.tools.tool import Tool
 
 
 def foreground_catalog_is_resumable(agent, selected_tools: list[str]) -> bool:

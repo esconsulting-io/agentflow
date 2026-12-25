@@ -9,19 +9,19 @@ from typing import Protocol, TypeVar
 
 from fastapi import Request
 
-from app.api_errors import ApiError
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_partition import current_runtime_scope_partition
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.listing_cursor import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database.conversation_pages import ConversationPageFilters, ConversationPagePosition
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.listing_cursor import (
     decode_keyset_cursor,
     decode_timestamp_cursor,
     encode_keyset_cursor,
     encode_timestamp_cursor,
 )
-from framework.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.datetime_utils import as_utc_aware
 
 _ORDER = "updated_at:desc,id:desc"
 _SEQ_ORDER = "seq:asc"

@@ -10,20 +10,20 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import agent_start_service as execution
-from app.endpoints import budget, conversations, usage
-from app.middleware.auth import get_current_principal
-from framework.budget.contributions import BudgetReportingEntitlement
-from framework.context.tool_context import set_auth_principal
-from framework.conversation_visibility import ConversationReadVisibility
-from framework.database.connection import get_database
-from framework.database.migration_models import Conversation
-from framework.database.principal_display_backfill import backfill_profile_page
-from framework.extensions.runtime_session_service import _persist_runtime_snapshot
-from framework.identity.display import ProfileObservation, load_principal_displays, record_profiles
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.budget_context import BudgetContext, BudgetSubject
-from framework.utils.principal_ref import PrincipalRef
+from agentflow_core.app import agent_start_service as execution
+from agentflow_core.app.endpoints import budget, conversations, usage
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.budget.contributions import BudgetReportingEntitlement
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.conversation_visibility import ConversationReadVisibility
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Conversation
+from agentflow_core.database.principal_display_backfill import backfill_profile_page
+from agentflow_core.extensions.runtime_session_service import _persist_runtime_snapshot
+from agentflow_core.identity.display import ProfileObservation, load_principal_displays, record_profiles
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
+from agentflow_core.utils.principal_ref import PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]

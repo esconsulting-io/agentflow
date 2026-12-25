@@ -18,17 +18,17 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.asgi import app as production_app
-from app.endpoints import (
+from agentflow_core.app.asgi import app as production_app
+from agentflow_core.app.endpoints import (
     budget as budget_endpoint,
     execution as execution_routes,
     llm as llm_endpoint,
     shared as shared_endpoint,
 )
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
-from framework.database.connection import get_database
-from framework.utils.async_tasks import drain_background_tasks
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.budget.funder_runtime import load_runtime_fence, runtime_authority
+from agentflow_core.database.connection import get_database
+from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
@@ -149,7 +149,7 @@ async def _assert_llm_chat_refused(client: httpx.AsyncClient, *, refusal: str) -
 async def test_admin_budgets_refuse_chat_before_provider_dispatch_and_hold_nothing(budget_chat, monkeypatch):
     client, state, context = budget_chat
     completion = AsyncMock(side_effect=AssertionError("a refused request reached the provider SDK"))
-    monkeypatch.setattr("framework.llm.providers.litellm_transport.litellm.acompletion", completion)
+    monkeypatch.setattr("agentflow_core.llm.providers.litellm_transport.litellm.acompletion", completion)
 
     accepted = await _chat(client, state, stream=False)
     assert accepted.status_code == 200, accepted.text

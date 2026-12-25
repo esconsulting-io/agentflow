@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from framework.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
+from agentflow_core.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
 _ECHO = "import sys; data = sys.stdin.buffer.read(); sys.stdout.buffer.write(data); sys.stderr.buffer.write(b'e' * 7)"
 _FLOOD = "import sys\nwhile True:\n    sys.{pipe}.buffer.write(b'x' * 65536)\n    sys.{pipe}.buffer.flush()\n"

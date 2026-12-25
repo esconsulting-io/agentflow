@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from framework.llm.litellm_service import (
+from agentflow_core.llm.litellm_service import (
     _tool_catalog_diagnostics,
     _validate_tool_support,
 )
-from framework.llm.model_registry import ModelSpec
+from agentflow_core.llm.model_registry import ModelSpec
 
 pytestmark = pytest.mark.usefixtures("isolate_accounting_admission_for_provider_protocol")
 
@@ -47,7 +47,7 @@ def test_tool_catalog_diagnostics_reject_non_json_tool_schemas() -> None:
 async def test_tool_schema_validation_precedes_capacity_reservation(
     method_name: str, fake_tenant_llm, recorded_admission
 ) -> None:
-    from framework.llm.litellm_service import LiteLLMService
+    from agentflow_core.llm.litellm_service import LiteLLMService
 
     service = LiteLLMService.__new__(LiteLLMService)
     service.default_model = "openai/gpt-5.5"

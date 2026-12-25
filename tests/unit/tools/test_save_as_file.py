@@ -19,14 +19,14 @@ import html5lib
 from openpyxl import load_workbook
 import pytest
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.attachment_formats import artifact_default_export_format
-from framework.artifacts.reader import ArtifactReader
-from framework.attachments import artifact_export, ingestion as ingestion_module
-from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.tools.runtime_context import build_tool_runtime_context
-from tools.attachments import save_as_file as save_as_file_module
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.attachment_formats import artifact_default_export_format
+from agentflow_core.artifacts.reader import ArtifactReader
+from agentflow_core.attachments import artifact_export, ingestion as ingestion_module
+from agentflow_core.bundled.tools.attachments import save_as_file as save_as_file_module
+from agentflow_core.database.base import ArtifactData
+from agentflow_core.exceptions import ToolError
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -161,12 +161,12 @@ def memory_attachments(monkeypatch: pytest.MonkeyPatch) -> tuple[_MemoryS3, _Mem
 
     monkeypatch.setattr(ingestion_module, "AttachmentStore", lambda db: db)
     monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: s3)
-    monkeypatch.setattr("framework.database.connection.get_database", _fake_get_database)
+    monkeypatch.setattr("agentflow_core.database.connection.get_database", _fake_get_database)
     # ingest_bytes calls save_attachment_metadata, which imports get_database
     # lazily; the patch above covers it. _optional_tenant_context calls
     # framework.database.connection.tenant_context, which we want to remain a
     # no-op so we don't touch real DB pools.
-    monkeypatch.setattr("framework.database.connection.tenant_context", _noop_async_ctx)
+    monkeypatch.setattr("agentflow_core.database.connection.tenant_context", _noop_async_ctx)
     return s3, db
 
 
@@ -225,7 +225,7 @@ async def test_spreadsheet_saved_file_round_trip(
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
     output_format: str,
 ) -> None:
-    from framework.spreadsheets.engine import prepare_spreadsheet
+    from agentflow_core.spreadsheets.engine import prepare_spreadsheet
 
     _patch_tool_context(monkeypatch)
     content = await prepare_spreadsheet(
@@ -363,7 +363,7 @@ async def test_magazine_pdf_round_trip(
     monkeypatch: pytest.MonkeyPatch,
     memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
 ) -> None:
-    from framework.utils import pdf_pages
+    from agentflow_core.utils import pdf_pages
 
     _patch_tool_context(monkeypatch)
     artifact = _make_artifact(
@@ -1064,8 +1064,8 @@ async def test_infer_default_format(artifact_type: str, expected: str | None) ->
 
 async def test_infer_default_format_agrees_with_artifact_formats() -> None:
     """Every default format must be a legal pair for save_as_file."""
-    from framework.artifacts.attachment_formats import artifact_export_formats
-    from framework.artifacts.defaults import load_artifact_defaults
+    from agentflow_core.artifacts.attachment_formats import artifact_export_formats
+    from agentflow_core.artifacts.defaults import load_artifact_defaults
 
     for default in load_artifact_defaults():
         if default.default_export_format is None:

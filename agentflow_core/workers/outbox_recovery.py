@@ -8,16 +8,16 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from framework.database.admin_audit_store import record_audit_event_in_session
-from framework.database.bounded_transaction import TimeoutProfile, apply_profile
-from framework.database.connection import (
+from agentflow_core.database.admin_audit_store import record_audit_event_in_session
+from agentflow_core.database.bounded_transaction import TimeoutProfile, apply_profile
+from agentflow_core.database.connection import (
     require_resolved_tenant_name,
     tenant_session_scope,
     tenant_write_scope,
 )
-from framework.outbox_service import get_outbox_retry_policy, get_registered_handlers
-from framework.security.redaction import redact_text
-from framework.utils.principal_ref import PrincipalKind
+from agentflow_core.outbox_service import get_outbox_retry_policy, get_registered_handlers
+from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.principal_ref import PrincipalKind
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

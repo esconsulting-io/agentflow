@@ -1,10 +1,10 @@
 """Apply a truncation under the caller's lease or acquire a temporary one."""
 
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import resolved_tenant_name
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.execution.root_turn import hold_root_turn
-from framework.execution.root_turn_authority import bind_root_turn
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import resolved_tenant_name
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.execution.root_turn import hold_root_turn
+from agentflow_core.execution.root_turn_authority import bind_root_turn
 
 
 async def truncate_from_user_part(

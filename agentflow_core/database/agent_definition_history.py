@@ -7,8 +7,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import DefinitionDocumentData
-from framework.database.migration_models import AgentDefinitionVersion
+from agentflow_core.database.base import DefinitionDocumentData
+from agentflow_core.database.migration_models import AgentDefinitionVersion
 
 AGENT_DEFINITION_FIELDS = (
     "name",

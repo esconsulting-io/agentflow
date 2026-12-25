@@ -11,7 +11,7 @@ from tests.fixtures.process_settings import configure_process_settings, reset_pr
 
 @pytest.fixture(autouse=True)
 def declared_platform_secret_source(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
 
@@ -31,7 +31,7 @@ async def test_platform_provider_key_resolution_prefers_secrets_manager(
     provider,
     environment_name,
 ):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setenv(environment_name, "environment-key")
     manager = AsyncMock()
@@ -58,7 +58,7 @@ async def test_platform_provider_key_resolution_falls_back_to_environment(
     provider,
     environment_name,
 ):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setenv(environment_name, "environment-key")
     manager = AsyncMock()
@@ -82,7 +82,7 @@ class _FakeSecretsClient:
 
 
 def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     created_clients = []
 
@@ -98,7 +98,7 @@ def test_secrets_manager_does_not_create_boto_client_on_init(monkeypatch):
 
 
 def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     created_clients = []
     fake_client = object()
@@ -128,7 +128,7 @@ def test_secrets_manager_creates_client_only_when_fetching(monkeypatch):
     ],
 )
 def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix, expected_secret_id):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     if configured_prefix is None:
         monkeypatch.delenv("AGENTFLOW_SECRET_PREFIX", raising=False)
@@ -148,7 +148,7 @@ def test_secrets_manager_normalizes_secret_prefix(monkeypatch, configured_prefix
 async def test_platform_key_rotation_respects_configured_expiry(monkeypatch):
     from types import SimpleNamespace
 
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("SECRETS_CACHE_TTL_SEC", "10")
     monkeypatch.setattr(module, "settings", type(module.settings)(_env_file=None))
@@ -176,7 +176,7 @@ def _botocore_unavailable_errors():
 
 @pytest.mark.parametrize("boto_error", _botocore_unavailable_errors())
 def test_secrets_manager_raises_when_aws_unavailable(boto_error):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     class _UnavailableClient:
         def get_secret_value(self, *, SecretId: str):
@@ -192,7 +192,7 @@ def test_secrets_manager_raises_when_aws_unavailable(boto_error):
 
 @pytest.mark.parametrize("secret_value", ["sk-shared", None])
 async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch, secret_value):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     fetch_calls = []
     service = module.SecretsManagerService()
@@ -211,7 +211,7 @@ async def test_secrets_manager_coalesces_concurrent_uncached_fetches(monkeypatch
 
 
 async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation():
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     task = asyncio.create_task(asyncio.sleep(0, result="sk-stale"))
@@ -226,7 +226,7 @@ async def test_secrets_manager_ignores_inflight_result_after_cache_invalidation(
 
 
 async def test_secrets_manager_inflight_cleanup_waits_for_lock():
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     task = asyncio.create_task(asyncio.sleep(0, result="sk-fresh"))
@@ -248,7 +248,7 @@ async def test_secrets_manager_inflight_cleanup_waits_for_lock():
 
 
 def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     class _ClosedLoop:
         def is_closed(self) -> bool:
@@ -264,7 +264,7 @@ def test_secrets_manager_cleanup_scheduler_handles_closed_loop():
 
 
 def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     class _OpenLoop:
         def is_closed(self) -> bool:
@@ -288,8 +288,8 @@ def test_secrets_manager_cleanup_scheduler_closes_unscheduled_coroutine(monkeypa
 
 
 async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
-    from framework.utils import async_tasks
+    from agentflow_core.llm.providers import secrets_manager as module
+    from agentflow_core.utils import async_tasks
 
     service = module.SecretsManagerService()
     fetch = asyncio.get_running_loop().create_future()
@@ -305,7 +305,7 @@ async def test_secrets_manager_cleanup_scheduler_keeps_cleanup_task_referenced(m
 
 
 async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_request(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     service = module.SecretsManagerService()
     started = threading.Event()
@@ -329,7 +329,7 @@ async def test_secrets_manager_cache_invalidation_does_not_cancel_waiting_reques
 
 
 def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     created_clients = []
 
@@ -346,7 +346,7 @@ def test_s3_service_does_not_create_boto_client_on_init(monkeypatch):
 
 @pytest.mark.parametrize("configured_prefix", [None, ""])
 def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configured_prefix):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     configure_process_settings(monkeypatch, ENVIRONMENT="dev")
     if configured_prefix is None:
@@ -358,7 +358,7 @@ def test_s3_service_uses_agentflow_bucket_prefix_by_default(monkeypatch, configu
 
 
 def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     configure_process_settings(monkeypatch, ENVIRONMENT="dev")
     configure_process_settings(monkeypatch, BUCKET_PREFIX="agentflow")
@@ -378,7 +378,7 @@ def test_s3_service_normalizes_bucket_unsafe_tenant_name_without_client_init(mon
 
 
 def test_s3_service_rejects_traversal_key_parts():
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     service = module.S3Service("tenant-a")
 
@@ -392,13 +392,13 @@ def test_s3_service_rejects_traversal_key_parts():
 
 
 def test_s3_service_sanitizes_unicode_metadata():
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     assert module._sanitize_s3_metadata({"café": "résumé", "plain": "ok"}) == {"cafe": "resume", "plain": "ok"}
 
 
 def test_s3_service_creates_client_on_first_use(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     # Clear any ambient AWS credentials from .env so the test exercises the
     # credential-less boto3.client(...) branch deterministically regardless
@@ -423,7 +423,7 @@ def test_s3_service_creates_client_on_first_use(monkeypatch):
 
 
 def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake-key")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake-secret")
@@ -452,7 +452,7 @@ def test_s3_service_passes_explicit_credentials_when_set(monkeypatch):
 
 
 def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     # Clear any ambient AWS / S3 endpoint config so this test exercises the
     # default branch deterministically regardless of the developer's .env.
@@ -479,7 +479,7 @@ def test_s3_service_omits_endpoint_url_when_unset(monkeypatch):
 
 
 def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -508,7 +508,7 @@ def test_s3_service_passes_endpoint_url_from_env(monkeypatch):
 
 
 def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -537,7 +537,7 @@ def test_s3_service_falls_back_to_aws_endpoint_url_s3_env(monkeypatch):
 
 
 def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -566,7 +566,7 @@ def test_s3_service_constructor_endpoint_url_overrides_env(monkeypatch):
 
 
 def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
     monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
@@ -598,7 +598,7 @@ def test_s3_service_endpoint_url_combines_with_credentials(monkeypatch):
 
 
 def test_s3_key_pair_replaces_the_aws_credentials_for_s3(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(name, "hosted")
@@ -614,7 +614,7 @@ def test_s3_key_pair_replaces_the_aws_credentials_for_s3(monkeypatch):
 
 
 def test_download_links_for_a_custom_endpoint_use_signature_version_4(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     monkeypatch.setenv("S3_ACCESS_KEY_ID", "local-key")
     monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "local-secret")
@@ -625,7 +625,7 @@ def test_download_links_for_a_custom_endpoint_use_signature_version_4(monkeypatc
 
 
 def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
-    from framework.storage import s3_service as module
+    from agentflow_core.storage import s3_service as module
 
     # Clear ambient credentials and set S3_ENDPOINT_URL to the empty string
     # (what `make s3-create-bucket TENANT=foo S3_ENDPOINT_URL=` produces).
@@ -658,7 +658,7 @@ def test_s3_service_empty_string_endpoint_falls_back(monkeypatch):
 
 
 async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "")
     service = module.SecretsManagerService()
@@ -670,7 +670,7 @@ async def test_platform_bedrock_role_auth_does_not_probe_secrets_manager(monkeyp
 
 
 async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
@@ -684,7 +684,7 @@ async def test_platform_bedrock_explicit_secret_uses_configured_id(monkeypatch):
 async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch, caplog):
     from botocore.exceptions import ClientError
 
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "BEDROCK_API_KEY_SECRET_ID", "installation/bedrock-api-key")
     service = module.SecretsManagerService()
@@ -707,7 +707,7 @@ async def test_explicit_bedrock_secret_access_denial_remains_visible(monkeypatch
 async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure(monkeypatch, caplog, failure):
     from botocore.exceptions import ClientError, EndpointConnectionError, PartialCredentialsError
 
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", "secrets_manager_then_environment")
@@ -756,7 +756,7 @@ async def test_platform_secret_failure_never_selects_env_payer_or_caches_failure
 async def test_platform_secret_source_selection_and_true_absence_cache(monkeypatch, source, expected, calls):
     from botocore.exceptions import ClientError
 
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setattr(module.settings, "PLATFORM_LLM_API_KEY_SOURCE", source)
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
@@ -790,7 +790,7 @@ def _events(caplog, name):
 
 
 async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(monkeypatch, caplog):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     monkeypatch.setenv("OPENAI_API_KEY", "environment-payer-key")
     monkeypatch.setattr(module, "NO_AWS_CREDENTIALS_WARNED", threading.Event())
@@ -813,7 +813,7 @@ async def test_no_aws_credentials_skips_secrets_manager_for_the_environment_key(
 async def test_no_aws_credentials_stays_unavailable_without_an_allowed_environment_key(
     monkeypatch, caplog, source, environment_key
 ):
-    from framework.llm.providers import secrets_manager as module
+    from agentflow_core.llm.providers import secrets_manager as module
 
     if environment_key is None:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)

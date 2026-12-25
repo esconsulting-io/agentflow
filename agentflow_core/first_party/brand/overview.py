@@ -7,16 +7,16 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import text as sa_text
 
-from framework.context.tool_context import get_auth_principal
-from framework.database.connection import get_database
-from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.settings.tenant_config_store import (
+from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.connection import get_database
+from agentflow_core.execution.scoped_runtime import has_runtime_scope_context, runtime_configuration_document
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.settings.tenant_config_store import (
     apply_runtime_brand_assets,
 )
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
-from framework.utils.prompt_read_budget import prompt_database_read
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
+from agentflow_core.utils.prompt_read_budget import prompt_database_read
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

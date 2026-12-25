@@ -1,6 +1,6 @@
 """Public contract for an install-time AgentFlow extension."""
 
-from framework.content_sources.descriptors import (
+from agentflow_core.content_sources.descriptors import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
     SUPPORTED_EXTENSION_CONTENT_SUBDIRS,
@@ -9,7 +9,7 @@ from framework.content_sources.descriptors import (
     ExtensionMigrationSet,
     InvalidExtensionError,
 )
-from framework.exceptions import ExtensionContributionError
+from agentflow_core.exceptions import ExtensionContributionError
 
 __all__ = [
     "EXTENSION_API_VERSION",

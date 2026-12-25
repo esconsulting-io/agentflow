@@ -1,14 +1,14 @@
 # Optional first-party contributions
 
 Model Council and managed Brand rendering/autofill have one implementation/content
-owner under `framework.first_party`. They ship in the Core wheel as selectable
+owner under `agentflow_core.first_party`. They ship in the Core wheel as selectable
 `AgentFlowExtension` contributions. They use the existing loader, registration,
 content discovery and tenant convergence contracts.
 
 | Contribution module | Owned behavior | Retained Core contracts |
 | --- | --- | --- |
-| `framework.first_party.model_council` | Hidden Council agent, orchestration, personas, role/prompts, tool/default grants and artifact definition | Generic model/panel configuration, execution, artifacts/history and published agent/tool import facades |
-| `framework.first_party.brand` | Website extraction, managed renderer and Brand skill/templates | Structured profile/assets, manual editing, authorization/routes and published service imports |
+| `agentflow_core.first_party.model_council` | Hidden Council agent, orchestration, personas, role/prompts, tool/default grants and artifact definition | Generic model/panel configuration, execution, artifacts/history and published agent/tool import facades |
+| `agentflow_core.first_party.brand` | Website extraction, managed renderer and Brand skill/templates | Structured profile/assets, manual editing, authorization/routes and published service imports |
 
 `AGENTFLOW_FIRST_PARTY_MODULES` is an ordered comma-separated selection of those
 exact module paths. Omitted selects both, Brand then Council. An explicit empty

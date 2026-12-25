@@ -5,14 +5,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.artifacts.catalog import Artifact
-from framework.context.tool_context import clear_context, get_runtime_artifact_types, set_runtime_resources, set_tools
-from framework.exceptions import ToolError
-from framework.resource_catalog import RuntimeResourceCatalog
-from framework.skills import filter_skills_for_runtime
+from agentflow_core.artifacts.catalog import Artifact
+from agentflow_core.bundled.tools.internal import load_skill
+from agentflow_core.context.tool_context import (
+    clear_context,
+    get_runtime_artifact_types,
+    set_runtime_resources,
+    set_tools,
+)
+from agentflow_core.exceptions import ToolError
+from agentflow_core.resource_catalog import RuntimeResourceCatalog
+from agentflow_core.skills import filter_skills_for_runtime
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill
-from tools.internal import load_skill
 
 
 def test_filter_skills_keeps_unrestricted_and_satisfied_skills() -> None:

@@ -7,21 +7,21 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from framework.artifacts.json_contract import canonical_json_hash
-from framework.catalog_authoring.catalog_draft_service import lock_catalog_draft, require_catalog_draft
-from framework.conversations.system_events import SystemEventStore
-from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, ConversationPart
-from framework.domain_errors import CatalogDraftError
-from framework.identity.authorization import principal_can_author_agent_resources
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
-from framework.tools.draft_preview import ToolDraftPreviewReceipt
-from framework.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
-from framework.tools.sandbox.sugarbun_executor import execute_sugarbun_export
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.db_session import write_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.artifacts.json_contract import canonical_json_hash
+from agentflow_core.catalog_authoring.catalog_draft_service import lock_catalog_draft, require_catalog_draft
+from agentflow_core.conversations.system_events import SystemEventStore
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import ArtifactInstance, ConversationPart
+from agentflow_core.domain_errors import CatalogDraftError
+from agentflow_core.identity.authorization import principal_can_author_agent_resources
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.security.redaction import is_sensitive_key, redact_known_secrets, redact_text, redact_value
+from agentflow_core.tools.draft_preview import ToolDraftPreviewReceipt
+from agentflow_core.tools.sandbox.host_bridge import SandboxHostBridge, SandboxHostContext
+from agentflow_core.tools.sandbox.sugarbun_executor import execute_sugarbun_export
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.db_session import write_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

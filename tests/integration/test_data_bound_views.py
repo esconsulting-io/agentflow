@@ -33,53 +33,53 @@ import pytest
 import sqlalchemy as sa
 import tiktoken
 
-from app.conversations.conversation_trace_service import get_conversation_trace
-from app.endpoints import (
+from agentflow_core import conversation_part_store
+from agentflow_core.app.conversations.conversation_trace_service import get_conversation_trace
+from agentflow_core.app.endpoints import (
     conversation_streams,
     conversations,
     execution as execution_routes,
     shared as shared_endpoint,
     skills as skills_endpoint,
 )
-from app.endpoints.conversation_principal import resolve_conversation_principal
-from app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
-from framework import conversation_part_store
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT, validate_html_canvas_document
-from framework.artifacts.markers import iter_artifact_markers
-from framework.artifacts.report_charts import ReportChartError, validate_report_charts
-from framework.artifacts.report_markdown import render_markdown_to_html
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.attachments.docx_export import markdown_to_docx
-from framework.attachments.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
-from framework.attachments.pdf_export import prepare_report_pdf, render_report_pdf
-from framework.bootstrap.database_registry import DatabaseBackedRegistry
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.context.tool_context import current_auth_principal, set_tenant_context
-from framework.conversation_management.conversation_service import ConversationService
-from framework.conversations.history_rebuilder import invalidate_history_caches
-from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, tenant_context
-from framework.database.conversation_store import ConversationStore
-from framework.database.migration_models import ArtifactInstance, TenantConfigModel
-from framework.dataset_store import resolve_dataset
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.mention_resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
-from framework.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
-from framework.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
-from framework.tools.datasets import series_entry
-from framework.tools.result_cache import get_result_cache
-from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
-from framework.tools.tool_service import ToolService
-from framework.utils import pdf_pages
-from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.principal_ref import PrincipalRef
-from framework.utils.service_registry import ServiceRegistry
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.app.endpoints.conversation_principal import resolve_conversation_principal
+from agentflow_core.app.endpoints.principal_guards import MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.html_safety import HTML_SANDBOX_CONTRACT, validate_html_canvas_document
+from agentflow_core.artifacts.markers import iter_artifact_markers
+from agentflow_core.artifacts.report_charts import ReportChartError, validate_report_charts
+from agentflow_core.artifacts.report_markdown import render_markdown_to_html
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.attachments.docx_export import markdown_to_docx
+from agentflow_core.attachments.markdown_render import CHART_PLACEHOLDER_TEXT, extract_chart_file_id
+from agentflow_core.attachments.pdf_export import prepare_report_pdf, render_report_pdf
+from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.context.tool_context import current_auth_principal, set_tenant_context
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.conversations.history_rebuilder import invalidate_history_caches
+from agentflow_core.database.base import ConversationPartData
+from agentflow_core.database.connection import get_database, tenant_context
+from agentflow_core.database.conversation_store import ConversationStore
+from agentflow_core.database.migration_models import ArtifactInstance, TenantConfigModel
+from agentflow_core.dataset_store import resolve_dataset
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.mention_resolvers.agentflow_output import ARTIFACT_REF_TYPE, resolve_agentflow_output_entities
+from agentflow_core.result_cache.sources import CACHED_RESULTS_TABLE, get_sources
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.streaming.artifact_middleware import INLINE_REVISION_UNSUPPORTED, ArtifactMiddleware
+from agentflow_core.tools.datasets import series_entry
+from agentflow_core.tools.result_cache import get_result_cache
+from agentflow_core.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from agentflow_core.tools.tool_service import ToolService
+from agentflow_core.utils import pdf_pages
+from agentflow_core.utils.async_tasks import drain_background_tasks
+from agentflow_core.utils.datetime_utils import utc_now_aware
+from agentflow_core.utils.principal_ref import PrincipalRef
+from agentflow_core.utils.service_registry import ServiceRegistry
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.data_views import sales as sales_fixture
 from tests.fixtures.data_views.chart_tags import (
@@ -1109,7 +1109,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(dat
     assert saved_line.content["dataset"]["source"]["cache_id"] == cache_id
     assert "ref" not in saved_line.content
     await durable_tool_response(conversation_id, cache_id)
-    from framework.database.migration_models import ConversationPart
+    from agentflow_core.database.migration_models import ConversationPart
 
     db = await get_database()
     parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
@@ -1160,9 +1160,9 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(dat
 
     # Revoked, ambiguous, private and incomplete owners cannot be resurrected by
     # either dataset reader, even when a contradictory live cache copy survives.
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-    from framework.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
-    from framework.dataset_store import DatasetUnavailableError, resolve_datasets
+    from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from agentflow_core.artifacts.result_preview import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
+    from agentflow_core.dataset_store import DatasetUnavailableError, resolve_datasets
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
@@ -1276,7 +1276,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(dat
     assert (await ArtifactService.get_artifact(saved_bar.id)).content == saved_bar.content
 
     # The real resolver is conversation-bound; knowing the source ID never authorizes another chat.
-    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
 
     foreign = await data_view_harness.new_conversation()
     with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
@@ -1366,7 +1366,7 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(data_view_harn
     broken = broken_ref.cache_id if broken_ref is not None else None
     # These cache copies represent completed owned outputs, not source-less
     # data. Preserve the schema-negative boundary behind real source authority.
-    from framework.database.base import ConversationPartData
+    from agentflow_core.database.base import ConversationPartData
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     sources = await get_sources(conversation_id, [undeclared, broken])
@@ -1661,7 +1661,7 @@ async def test_stream_ending_mid_view_tag_leaves_no_raw_text_in_message_or_histo
 
 
 async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(data_view_harness):
-    from framework.skills import get_skill_by_id
+    from agentflow_core.skills import get_skill_by_id
 
     conversation_id = await data_view_harness.new_conversation()
     response = await data_view_harness.client.get("/api/v1/skills")
@@ -1725,10 +1725,10 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
         lambda cache_id: f'<warehouse_query_result ref="{cache_id}" />',
         "came from get_sales_timeseries",
     )
-    from framework import dataset_store as dataset_service
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
-    from framework.database.base import ConversationPartData
-    from framework.database.migration_models import ConversationPart
+    from agentflow_core import dataset_store as dataset_service
+    from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from agentflow_core.database.base import ConversationPartData
+    from agentflow_core.database.migration_models import ConversationPart
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     db = await get_database()
@@ -2966,9 +2966,9 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     """A real saved map owns its data after cache deletion; layers never rebind by array position."""
     from copy import deepcopy
 
-    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-    from framework.artifacts.writer import ArtifactContentPermissionError
-    from framework.dataset_store import resolve_datasets
+    from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from agentflow_core.artifacts.writer import ArtifactContentPermissionError
+    from agentflow_core.dataset_store import resolve_datasets
 
     conversation_id = await data_view_harness.new_conversation()
     set_tenant_context(os.environ["TENANT"])
@@ -2998,11 +2998,11 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
         cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is not None
         cache_ids.append(cache_id)
-    from framework import dataset_store as dataset_service
-    from framework.database.base import ConversationPartData
-    from framework.database.conversation_stream_notifications import notify_conversation_stream_changed
-    from framework.database.migration_models import ConversationPart
-    from framework.dataset_store import DatasetUnavailableError
+    from agentflow_core import dataset_store as dataset_service
+    from agentflow_core.database.base import ConversationPartData
+    from agentflow_core.database.conversation_stream_notifications import notify_conversation_stream_changed
+    from agentflow_core.database.migration_models import ConversationPart
+    from agentflow_core.dataset_store import DatasetUnavailableError
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     sources = await get_sources(conversation_id, cache_ids)
@@ -3154,7 +3154,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     assert saved.content["datasets"]["a"]["source"]["cache_id"] == cache_ids[0]
     # Mixed sources are atomic at the authoring boundary: an otherwise valid
     # layer cannot smuggle a private completed result into a new snapshot.
-    from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
+    from agentflow_core.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
 
     async with db.async_session_factory() as session:
         await session.execute(
@@ -3224,10 +3224,10 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", observe)
     assert reloaded.content["geography_snapshot"] == saved.content["geography_snapshot"]
-    from framework.artifacts.writer import _validate_a2mdx_assets_for_content
+    from agentflow_core.artifacts.writer import _validate_a2mdx_assets_for_content
 
     source = '@surface saved-map catalog=basic\n@root\n<Map id="saved-map" artifact_id="{{/map_artifact_id}}" />'
-    from framework.artifacts.custom_renderer import (
+    from agentflow_core.artifacts.custom_renderer import (
         CustomArtifactDefinition,
         a2mdx_map_artifact_references,
         custom_artifact_maps,

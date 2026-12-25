@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from framework.models.approval_models import (
+from agentflow_core.models.approval_models import (
     ApprovalDecisionOutcome,
     ApprovalDeniedError,
     ApprovalNotFoundError,
@@ -13,7 +13,7 @@ from framework.models.approval_models import (
     ApprovalStatus,
     ApprovalTimeoutError,
 )
-from framework.tools.approval_manager import ApprovalManager
+from agentflow_core.tools.approval_manager import ApprovalManager
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory

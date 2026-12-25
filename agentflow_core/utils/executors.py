@@ -25,7 +25,7 @@ import functools
 import threading
 from typing import TypeVar
 
-from config.settings import DEFAULT_EXECUTOR_MAX_WORKERS, S3_EXECUTOR_MAX_WORKERS
+from agentflow_core.config.settings import DEFAULT_EXECUTOR_MAX_WORKERS, S3_EXECUTOR_MAX_WORKERS
 
 T = TypeVar("T")
 

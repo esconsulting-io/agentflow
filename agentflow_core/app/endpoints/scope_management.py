@@ -7,8 +7,8 @@ from uuid import uuid4
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
-from app.api_errors import ApiError
-from app.endpoints.admin_scopes import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.admin_scopes import (
     ScopeAdmin,
     _configured_provider_id,
     _get_directory_provider,
@@ -17,15 +17,21 @@ from app.endpoints.admin_scopes import (
     _plugin_principal,
     _require_session_prefix,
 )
-from framework.database.admin_audit_store import record_audit_event
-from framework.database.connection import get_current_tenant, tenant_context
-from framework.error_codes import ErrorCode
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping, ValidatedScopePathResolver
-from framework.plugins.registry import is_builtin_provider
-from framework.plugins.scope_levels import ScopeLevel, management_levels
-from framework.plugins.scope_management import (
+from agentflow_core.database.admin_audit_store import record_audit_event
+from agentflow_core.database.connection import get_current_tenant, tenant_context
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.plugins.contracts import (
+    AuthPrincipal,
+    ScopePath,
+    ScopeRef,
+    TenantMapping,
+    ValidatedScopePathResolver,
+)
+from agentflow_core.plugins.registry import is_builtin_provider
+from agentflow_core.plugins.scope_levels import ScopeLevel, management_levels
+from agentflow_core.plugins.scope_management import (
     ManagedScope,
     ScopeCreate,
     ScopeGrantChange,

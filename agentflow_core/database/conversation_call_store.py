@@ -10,26 +10,26 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database import conversation_part_queries
-from framework.database.base import (
+from agentflow_core.database import conversation_part_queries
+from agentflow_core.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
 )
-from framework.database.migration_models import (
+from agentflow_core.database.migration_models import (
     ConversationPart,
     ConversationRun,
     active_parts_filter,
 )
-from framework.execution_contract import (
+from agentflow_core.execution_contract import (
     CACHED_TOOL_RESULT_KEY,
     EXECUTION_RESPONSE_PART_TYPES,
     PENDING_EXECUTION_STATUSES,
 )
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.db_session import session_scope
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
-    from framework.database.postgresql import PostgreSQLSessionPool
+    from agentflow_core.database.postgresql import PostgreSQLSessionPool
 
 logger = get_logger()
 

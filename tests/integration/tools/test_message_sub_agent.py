@@ -195,7 +195,7 @@ async def test_a_failed_child_delivers_one_failed_notice_with_its_error(children
         if call.agent == "MainAgent" and "- status: failed" in call.all_text():
             import sqlalchemy as sa
 
-            from framework.database.connection import get_async_session
+            from agentflow_core.database.connection import get_async_session
 
             async with get_async_session() as session:
                 cleanup_id = await session.scalar(

@@ -15,11 +15,11 @@ from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
 from agentflow_core._migration_imports import migration_imports
-from config.settings import settings as config_settings
-from framework.content_sources.descriptors import _KEBAB_NAME_RE
-from framework.content_sources.discovery import discover_extensions
-from framework.content_sources.registry import ExtensionLoadError
-from framework.core_paths import MIGRATIONS_ROOT, PACKAGE_ROOT
+from agentflow_core.config.settings import settings as config_settings
+from agentflow_core.content_sources.descriptors import _KEBAB_NAME_RE
+from agentflow_core.content_sources.discovery import discover_extensions
+from agentflow_core.content_sources.registry import ExtensionLoadError
+from agentflow_core.core_paths import MIGRATIONS_ROOT, PACKAGE_ROOT
 
 _CORE_TARGET_ID = "core"
 _SCHEMA_PREFIX = "agentflow_ext_"

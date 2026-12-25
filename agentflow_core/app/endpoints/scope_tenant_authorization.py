@@ -1,12 +1,12 @@
 """Bind validated external scope ancestry to the authenticated tenant."""
 
-from app.api_errors import ApiError
-from framework.error_codes import ErrorCode
-from framework.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopeRef
-from framework.plugins.registry import (
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.plugins.contracts import AuthPrincipal, PluginProviderUnavailableError, ScopeRef
+from agentflow_core.plugins.registry import (
     PluginProviderNotFoundError,
 )
-from framework.scoping.scope_tenant_authorization import require_scope_tenant_mapping as require_tenant_mapping
+from agentflow_core.scoping.scope_tenant_authorization import require_scope_tenant_mapping as require_tenant_mapping
 
 
 async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> None:

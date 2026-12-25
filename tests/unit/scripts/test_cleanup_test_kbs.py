@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.cleanup_test_kbs import _looks_like_test_kb_name
+from agentflow_core.scripts.cleanup_test_kbs import _looks_like_test_kb_name
 
 
 @pytest.mark.parametrize(

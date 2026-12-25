@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_auth_principal
-from framework.llm import counter_redis, litellm_service
-from framework.llm.litellm_service import LLMRateLimitExceeded, admit_llm_request
+from agentflow_core.context.tool_context import clear_context, set_auth_principal
+from agentflow_core.llm import counter_redis, litellm_service
+from agentflow_core.llm.litellm_service import LLMRateLimitExceeded, admit_llm_request
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.redis_scripts import RegisteredScriptRedis
 
@@ -15,8 +15,8 @@ _ALICE_USER_ID = canonical_test_user_id("auth0|alice")
 def _isolate_rate_limit_state(monkeypatch):
     clear_context()
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|alice", tenant_name="tenant-a"))
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None)
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", None)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_USER", None)
     monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: None)
     yield
     clear_context()
@@ -44,7 +44,7 @@ class _RateLimitRedis(RegisteredScriptRedis):
 async def test_preflight_uses_authenticated_user_id(monkeypatch):
     redis = _RateLimitRedis()
     set_auth_principal(authenticated_principal_fixture(user_id="auth0|subject-user", tenant_name="tenant-a"))
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", 1)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_USER", 1)
 
     monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     await admit_llm_request("tenant-a")
@@ -57,8 +57,8 @@ async def test_preflight_uses_authenticated_user_id(monkeypatch):
 
 async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
     redis = _RateLimitRedis()
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_USER", 2)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_USER", 2)
 
     monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     await admit_llm_request("tenant-a")
@@ -71,7 +71,7 @@ async def test_rate_limit_blocks_and_rolls_back_user_capacity(monkeypatch):
 
 
 async def test_configured_rate_limit_requires_shared_redis(monkeypatch):
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
     with pytest.raises(litellm_service.BudgetEnforcementUnavailable, match="REDIS_URL"):
         await admit_llm_request("tenant-a")
 
@@ -92,7 +92,7 @@ async def test_rate_limit_reservation_trace_survives_admit_and_block(monkeypatch
     probe that disappears exactly when the limiter bites is worthless.
     """
     redis = _RateLimitRedis()
-    monkeypatch.setattr("config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
+    monkeypatch.setattr("agentflow_core.config.settings.LLM_RATE_LIMIT_RPM_PER_TENANT", 1)
     monkeypatch.setattr(counter_redis, "get_llm_counter_redis", lambda: redis)
     admitted: dict = {}
     await admit_llm_request("tenant-a", response_metadata=admitted)

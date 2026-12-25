@@ -2,11 +2,14 @@ from typing import Annotated
 
 from fastapi import Depends, Query
 
-from app.endpoints.knowledge_bases import router
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseTemplateResponse, KnowledgeBaseTemplateSource
-from app.middleware.auth import get_current_user
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_templates import load_kb_templates
+from agentflow_core.app.endpoints.knowledge_bases import router
+from agentflow_core.app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseTemplateResponse,
+    KnowledgeBaseTemplateSource,
+)
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_templates import load_kb_templates
 
 # Code-managed KB recipes.
 KB_TEMPLATE_LIST_LIMIT = 100

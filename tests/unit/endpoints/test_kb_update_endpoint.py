@@ -8,12 +8,12 @@ from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError
-from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
-from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
-from framework.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
+from agentflow_core.app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.knowledge.kb_persistence import apply_config_changes, build_kb_config_dict
+from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -80,7 +80,7 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
 
 
 async def test_disabled_reranker_is_rejected_without_persisting_or_changing_model(monkeypatch):
-    from framework.llm.tenant_model_policy import TenantModelPolicyError
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
     monkeypatch.setattr(
@@ -372,7 +372,7 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
 
 
 async def test_unavailable_explicit_image_model_preserves_existing_configuration(monkeypatch):
-    from framework.llm.tenant_model_policy import TenantModelPolicyError
+    from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
     principal = _auth_user()

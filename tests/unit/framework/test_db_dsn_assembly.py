@@ -24,14 +24,14 @@ import pytest
 from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.bootstrap import readiness
-from framework.database import base as database_base, connection as connection_module
-from framework.database.connection import (
+from agentflow_core.bootstrap import readiness
+from agentflow_core.database import base as database_base, connection as connection_module
+from agentflow_core.database.connection import (
     _build_healthcheck_database_url,
     _build_tenant_database_url,
     parse_database_url,
 )
-from framework.tenant_scope import CURRENT_TENANT
+from agentflow_core.tenant_scope import CURRENT_TENANT
 
 
 def _reset_connection_state() -> None:
@@ -342,7 +342,7 @@ async def test_get_database_enforces_capacity_across_concurrent_new_tenants(monk
     failures = [result for result in results if isinstance(result, RuntimeError)]
     assert len(successes) == 1
     assert len(failures) == 1
-    from framework.database.errors import DatabaseBusyError
+    from agentflow_core.database.errors import DatabaseBusyError
 
     assert isinstance(failures[0], DatabaseBusyError)
     assert failures[0].scope == "instance"
@@ -600,8 +600,8 @@ def test_parse_database_url_rejects_malformed_pool_config(monkeypatch, env_name,
 
 @pytest.mark.parametrize("mode", ["aurora", "url", "postgres"])
 def test_runtime_migrations_and_provisioning_share_one_endpoint(monkeypatch, mode):
-    from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.tenant_discovery import build_tenant_database_url
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.tenant_discovery import build_tenant_database_url
 
     for key in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD"):
         monkeypatch.delenv(key, raising=False)
@@ -627,8 +627,8 @@ def test_runtime_migrations_and_provisioning_share_one_endpoint(monkeypatch, mod
 
 @pytest.mark.parametrize("builder", ["runtime", "migration", "provisioning"])
 def test_conflicting_legacy_provisioning_override_fails_before_any_connection(monkeypatch, builder):
-    from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.tenant_discovery import build_tenant_database_url
+    from agentflow_core.database.tenant_provisioning import TenantProvisioner
+    from agentflow_core.tenant_discovery import build_tenant_database_url
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@runtime.internal/customer")
     monkeypatch.setenv("POSTGRES_HOST", "different.internal")

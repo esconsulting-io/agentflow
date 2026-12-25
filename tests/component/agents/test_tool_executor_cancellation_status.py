@@ -6,20 +6,20 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
-from framework.context.message_roles import MessageRole
-from framework.context.tool_context import clear_context
-from framework.database.job_control.job_identity import async_job_id
-from framework.execution_contract import (
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutionPersistenceError, ToolExecutor
+from agentflow_core.context.message_roles import MessageRole
+from agentflow_core.context.tool_context import clear_context
+from agentflow_core.database.job_control.job_identity import async_job_id
+from agentflow_core.execution_contract import (
     HANDLER_COMPLETE_EXECUTION_PART,
     TERMINAL_OUTCOME_USER_STOPPED,
     ExecutionType,
     build_execution_part_id,
 )
-from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
-from framework.tool_results.response_content import format_tool_response_content
-from framework.tool_results.result_serialization import completed_without_output_tool_result
+from agentflow_core.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from agentflow_core.tool_results.response_content import format_tool_response_content
+from agentflow_core.tool_results.result_serialization import completed_without_output_tool_result
 from tests.fixtures.internal_proxy import configure_test_internal_proxy
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -228,11 +228,11 @@ async def test_non_blocking_tool_marked_cancelled_when_root_cancelled(background
     ]
 
     with (
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_1"),
         ) as enqueue_mock,
     ):
@@ -304,9 +304,9 @@ async def test_tool_completion_persistence_failure_fails_the_turn():
     ]
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(side_effect=RuntimeError("database write failed")),
         ),
     ):
@@ -369,8 +369,10 @@ async def test_terminal_projection_matches_live_history_outbox_and_replay(
     ]
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")) as enqueue_mock,
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch(
+            "agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_1")
+        ) as enqueue_mock,
     ):
         async for _ in executor.execute(tool_calls=tool_calls, context=context, content="hi"):
             pass
@@ -588,9 +590,9 @@ async def test_mixed_malformed_and_valid_tool_calls_stay_consistent():
     ]
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_mixed"),
         ),
     ):
@@ -675,11 +677,11 @@ async def test_blocking_tool_awaits_execution_start_before_running_tool():
 
     with (
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(side_effect=_start_part),
         ) as start_part,
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_start_gate"),
         ),
     ):
@@ -717,14 +719,14 @@ async def test_non_blocking_tool_returns_queued_handle_for_worker_processing(bac
     ]
 
     with (
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
-        patch("framework.agents.tool_runners.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
+        patch("agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value=None)) as get_status_mock,
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_part,
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_2"),
         ) as enqueue_mock,
     ):
@@ -792,16 +794,16 @@ async def test_non_blocking_tool_returns_existing_handle_without_new_execution_p
     ]
 
     with (
-        patch("framework.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
+        patch("agentflow_core.agents.tool_runners.create_job", new=AsyncMock(return_value=None)) as create_job_mock,
         patch(
-            "framework.agents.tool_runners.get_status", new=AsyncMock(return_value={"status": "running"})
+            "agentflow_core.agents.tool_runners.get_status", new=AsyncMock(return_value={"status": "running"})
         ) as get_status_mock,
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ) as start_part,
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_existing"),
         ) as enqueue_mock,
     ):
@@ -860,11 +862,11 @@ async def test_blocking_tool_preserves_cancelled_persisted_status():
 
     with (
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_3"),
         ) as enqueue_mock,
     ):
@@ -913,11 +915,11 @@ async def test_blocking_tool_is_interrupted_when_root_token_is_cancelled_mid_cal
 
     with (
         patch(
-            "framework.execution.recording.ExecutionService.start_execution_part",
+            "agentflow_core.execution.recording.ExecutionService.start_execution_part",
             new=AsyncMock(),
         ),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox",
+            "agentflow_core.agents.tool_executor.enqueue_outbox",
             new=AsyncMock(return_value="outbox_row_mid_cancel"),
         ) as enqueue_mock,
     ):
@@ -982,8 +984,8 @@ async def test_cancelled_batch_keeps_one_terminal_result_for_each_admitted_call(
         return [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="hi")]
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
-        patch("framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_batch")),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_batch")),
     ):
         collect_task = asyncio.create_task(_collect_events())
         await asyncio.wait_for(tool.started.wait(), timeout=1.0)
@@ -1082,9 +1084,9 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
         return events
 
     with (
-        patch("framework.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
+        patch("agentflow_core.execution.recording.ExecutionService.start_execution_part", new=AsyncMock()),
         patch(
-            "framework.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")
+            "agentflow_core.agents.tool_executor.enqueue_outbox", new=AsyncMock(return_value="outbox_row_flood")
         ) as enqueue_mock,
     ):
         collect_task = asyncio.create_task(_collect_events())
@@ -1128,7 +1130,8 @@ async def test_force_cancel_records_result_even_when_terminal_put_is_blocked(mon
 async def test_tool_dispatch_failure_before_single_tool_does_not_stall_queue(monkeypatch):
     # The first step of every single-tool dispatch is the root-turn check; failing it fails dispatch before the tool.
     monkeypatch.setattr(
-        "framework.agents.tool_executor.check_current_root_turn", Mock(side_effect=RuntimeError("dispatch unavailable"))
+        "agentflow_core.agents.tool_executor.check_current_root_turn",
+        Mock(side_effect=RuntimeError("dispatch unavailable")),
     )
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(),
@@ -1377,12 +1380,12 @@ class _RecheckDb:
 
 @pytest.fixture(autouse=True)
 def _active_tool_assignment_authority(monkeypatch):
-    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
-    monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
-    monkeypatch.setattr("framework.agents.tool_executor.execution_start_guard", _noop_execution_guard)
-    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.execution_start_guard", _noop_execution_guard)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        "agentflow_core.agents.tool_executor.require_active_sub_agent_relationships",
         AsyncMock(return_value=None),
     )
 
@@ -1400,7 +1403,7 @@ async def test_slow_consumer_receives_terminal_failure_and_batch_does_not_stall(
                 sentinel_attempted.set()
             return super().put_nowait(item)
 
-    monkeypatch.setattr("framework.agents.tool_executor.asyncio.Queue", ObservedQueue)
+    monkeypatch.setattr("agentflow_core.agents.tool_executor.asyncio.Queue", ObservedQueue)
     executor = ToolExecutor(
         tool_manager=_FakeToolManager(), memory_manager=_FakeMemoryManager(), agent_name="MainAgent"
     )

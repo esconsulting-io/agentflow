@@ -6,8 +6,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from framework.slack.events import SlackTurn
-from framework.slack.http_events import SlackHttpRequestError
+from agentflow_core.slack.events import SlackTurn
+from agentflow_core.slack.http_events import SlackHttpRequestError
 
 
 class SlackCommand(BaseModel):

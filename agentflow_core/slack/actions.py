@@ -12,7 +12,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from slack_sdk.web.async_client import AsyncWebClient
 
-from framework.slack.events import SlackTurn, slack_message_id, slack_origin_id
+from agentflow_core.slack.events import SlackTurn, slack_message_id, slack_origin_id
 
 SlackId = Annotated[str, Field(strict=True, pattern=r"^[A-Z][A-Z0-9]{1,30}$")]
 SlackTimestamp = Annotated[str, Field(strict=True, pattern=r"^[0-9]{1,12}\.[0-9]{1,9}$")]

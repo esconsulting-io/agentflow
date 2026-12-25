@@ -3,10 +3,10 @@
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from framework.llm.utils import extract_provider
+from agentflow_core.llm.utils import extract_provider
 
 if TYPE_CHECKING:
-    from framework.llm.providers.chat import ChatOutput
+    from agentflow_core.llm.providers.chat import ChatOutput
 
 
 def is_gemini_model(model: str) -> bool:

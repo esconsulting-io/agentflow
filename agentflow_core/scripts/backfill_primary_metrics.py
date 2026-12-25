@@ -13,8 +13,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from framework.database.connection import get_database
-from framework.llm.model_registry import get_model_context_window
+from agentflow_core.database.connection import get_database
+from agentflow_core.llm.model_registry import get_model_context_window
 
 REQUIRED_KEYS = (
     "primary_model",

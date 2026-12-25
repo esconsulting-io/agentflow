@@ -5,16 +5,16 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from framework.batch.job_store import create_job
-from framework.database.connection import get_current_tenant
-from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
-from framework.job_admission import JobMetadata
-from framework.observability.enhanced_logger import get_logger
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.database.connection import get_current_tenant
+from agentflow_core.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.observability.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.goals.service_support import GoalContinuationRequestRecord
+    from agentflow_core.goals.service_support import GoalContinuationRequestRecord
 
 GOAL_CONTINUATION_FOLLOW_UP_OPERATION = "goal_continuation_follow_up"
 logger = get_logger()

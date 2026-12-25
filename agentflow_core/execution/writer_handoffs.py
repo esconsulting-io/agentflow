@@ -7,18 +7,18 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from config.settings import settings
-from framework.database.job_control import job_claim
-from framework.database.job_control.job_claim_fence import lock_job_claim_row
-from framework.database.job_control.root_turn_authority import current_root_turn
-from framework.database.migration_models import (
+from agentflow_core.config.settings import settings
+from agentflow_core.database.job_control import job_claim
+from agentflow_core.database.job_control.job_claim_fence import lock_job_claim_row
+from agentflow_core.database.job_control.root_turn_authority import current_root_turn
+from agentflow_core.database.migration_models import (
     ApprovalDispatchWait,
     ArtifactInstance,
     BatchJob,
     ForegroundApprovalCheckpoint,
     ForegroundContinuation,
 )
-from framework.database.response_write_fences import (
+from agentflow_core.database.response_write_fences import (
     RUN_WRITER_KEY,
     _lock_live_root,
     _lost,
@@ -26,10 +26,10 @@ from framework.database.response_write_fences import (
     lock_current_processing_claim_in_session,
     register_root_writer_in_session,
 )
-from framework.execution.background_errors import BackgroundTurnDeferred
-from framework.execution.foreground_step_recovery import ForegroundStepRecovery
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
-from framework.utils.canonical_json import canonical_json_bytes
+from agentflow_core.execution.background_errors import BackgroundTurnDeferred
+from agentflow_core.execution.foreground_step_recovery import ForegroundStepRecovery
+from agentflow_core.models.approval_models import ApprovalRequest, ApprovalStatus
+from agentflow_core.utils.canonical_json import canonical_json_bytes
 
 
 async def park_root_writer_for_approval_in_session(session: Any, job_id: str) -> str:

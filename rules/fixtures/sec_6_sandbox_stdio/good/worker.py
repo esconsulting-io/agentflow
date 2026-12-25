@@ -1,5 +1,5 @@
-# path: framework/tools/sandbox/example_worker.py
-from framework.tools.sandbox.sugarbun_sdk import import_sugarbun
+# path: agentflow_core/tools/sandbox/example_worker.py
+from agentflow_core.tools.sandbox.sugarbun_sdk import import_sugarbun
 
 
 async def call(bundle, export_name, args):

@@ -58,8 +58,8 @@ def _renew_job_claim_owners(module) -> None:
 # First-party modules that create an identity for their process when imported, and what gives a forked child its own.
 # Two children that shared one could renew each other's leases, which the crash tests exist to rule out.
 _PROCESS_IDENTITIES = {
-    "framework.batch.job_store": _renew_job_claim_owners,
-    "framework.storage.kb_storage_writes": lambda _module: None,  # compares os.getpid() on use and renews itself
+    "agentflow_core.batch.job_store": _renew_job_claim_owners,
+    "agentflow_core.storage.kb_storage_writes": lambda _module: None,  # compares os.getpid() on use and renews itself
 }
 
 
@@ -233,7 +233,7 @@ def _import_entry_point(argv: list[str], varies: list[str]) -> str | None:
     if argv[0] == "-m":
         # Run as ``__main__`` it executes again, as it would after any import of it.
         sys.modules.pop(argv[1], None)
-    if (settings := sys.modules.get("config.settings")) is not None:
+    if (settings := sys.modules.get("agentflow_core.config.settings")) is not None:
         fields = settings.Settings.model_fields
         fields = {*fields, *(str(field.validation_alias).upper() for field in fields.values())}
         read.update(f"{name} in config.settings" for name in varies if name.upper() in fields)

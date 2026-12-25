@@ -33,14 +33,14 @@ from typing import Any
 from dotenv import load_dotenv
 import sqlalchemy as sa
 
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.maintenance_progress import (
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.maintenance_progress import (
     _NO_PROGRESS_ACCOUNTING_SQL,
     OPERATIONS,
     STUCK_CLAIM_OBSERVATIONS,
     _no_progress_params,
 )
-from framework.tenant_discovery import resolve_tenants
+from agentflow_core.tenant_discovery import resolve_tenants
 
 RELEASE_OUTCOME = "released_stuck_claim"
 

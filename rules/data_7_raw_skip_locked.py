@@ -1,4 +1,4 @@
-"""DATA-7/raw-skip-locked: a ``SKIP LOCKED`` claim that does not go through ``framework.database.queue_claim``.
+"""DATA-7/raw-skip-locked: a ``SKIP LOCKED`` claim that does not go through ``agentflow_core.database.queue_claim``.
 
 ``skip_locked_claim(sql)`` and ``skip_locked_select(stmt)`` check every claim once: ordered, bounded, and naming the
 relation it locks when it joins (CQ-033). A claim spelled by hand skips those checks, so it is flagged wherever it is
@@ -57,12 +57,13 @@ RULE = Rule(
     detector=Visitor(check),
     mode="block",
     # The helper module is where the clause is checked and applied.
-    scope=PRODUCTION.but(exclude=["framework/database/queue_claim.py"]),
+    scope=PRODUCTION.but(exclude=["agentflow_core/database/queue_claim.py"]),
     fix=(
         "Wrap the SQL in `skip_locked_claim(...)` (`by_key=True` for a claim of one row by its key), or lock a "
-        "SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in framework/database/queue_claim.py."
+        "SQLAlchemy select with `skip_locked_select(stmt, of=Model)`; both live in "
+        "agentflow_core/database/queue_claim.py."
     ),
-    example="framework/outbox_service.py",
+    example="agentflow_core/outbox_service.py",
     rationale=(
         "A hand-written SKIP LOCKED claim without ORDER BY starves old rows, one without LIMIT locks a whole backlog "
         "in one transaction, and one over a join without OF locks rows it does not own (CQ-033)."

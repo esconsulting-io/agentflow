@@ -13,8 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import TextClause
 
-from framework.billing.usage_rows import USAGE_ROWS_CTE
-from framework.billing.usage_summary import reporting_windows_cte
+from agentflow_core.billing.usage_rows import USAGE_ROWS_CTE
+from agentflow_core.billing.usage_summary import reporting_windows_cte
 
 ReportQuery: TypeAlias = TextClause
 """A built usage report statement, with bind parameters still to supply."""

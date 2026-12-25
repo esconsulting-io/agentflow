@@ -18,8 +18,8 @@ from typing import Any
 from dotenv import load_dotenv
 import sqlalchemy as sa
 
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.tenant_discovery import resolve_tenants
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.tenant_discovery import resolve_tenants
 
 COUNT_TOOL_KEYS_SQL = """
 SELECT

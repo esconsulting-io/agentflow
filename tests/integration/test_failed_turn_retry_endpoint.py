@@ -6,9 +6,9 @@ import json
 import pytest
 import sqlalchemy as sa
 
-from app import agent_chat_execution
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_async_session
+from agentflow_core.app import agent_chat_execution
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_async_session
 from tests.integration.test_failed_turn_retry import (  # noqa: F401
     _body,
     _failed_turn,
@@ -36,7 +36,7 @@ async def test_canonical_retry_preserves_unset_input_and_rejects_execution_overr
         captured.append((kwargs["id"], set(kwargs["request"].model_fields_set)))
         return await start(**kwargs)
 
-    monkeypatch.setattr("app.agent_chat_execution.start_agent_chat", capture)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.start_agent_chat", capture)
     refused = await client.post(_path(conversation, message), json={"stream": False, "message": "Changed"})
     assert refused.status_code == 422
     assert captured == []
@@ -93,7 +93,7 @@ async def test_concurrent_canonical_retries_admit_one_successor(chat, monkeypatc
         await release.wait()
         raise RuntimeError("controlled guardrail store failure")
 
-    monkeypatch.setattr("app.agent_chat_execution.prepare_prompt_guardrails", pause)
+    monkeypatch.setattr("agentflow_core.app.agent_chat_execution.prepare_prompt_guardrails", pause)
     first = asyncio.create_task(client.post(_path(conversation, message), json={"stream": False}))
     try:
         async with asyncio.timeout(5):
@@ -113,7 +113,7 @@ async def test_concurrent_canonical_retries_admit_one_successor(chat, monkeypatc
 async def test_canonical_retry_requires_original_actor_even_for_conversation_editor(chat, monkeypatch):  # noqa: F811
     import httpx
 
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.database.connection import get_current_tenant
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.integration.test_failed_turn_retry import _app
 
@@ -135,8 +135,8 @@ async def test_canonical_retry_requires_original_actor_even_for_conversation_edi
 async def test_canonical_retry_preserves_machine_chat_scope_and_owned_turn(chat, monkeypatch):  # noqa: F811
     import httpx
 
-    from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-    from framework.database.connection import get_current_tenant
+    from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
+    from agentflow_core.database.connection import get_current_tenant
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.integration.test_failed_turn_retry import _app
 

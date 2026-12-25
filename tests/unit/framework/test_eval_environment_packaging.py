@@ -4,7 +4,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 import tomllib
 
-from framework.evals.builtin_environments import builtin_eval_environments
+from agentflow_core.evals.builtin_environments import builtin_eval_environments
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -24,9 +24,11 @@ def test_core_wheel_ships_exactly_the_builtin_eval_environment_files() -> None:
     runtime_files = _runtime_files()
 
     shipped: set[Path] = set()
-    for package in {path.parts[0] for path in runtime_files}:
+    for package in {".".join(path.parts[:3]) for path in runtime_files}:
         assert any(fnmatchcase(package, pattern) for pattern in package_patterns), package
         for pattern in package_data[package]:
-            shipped.update(path.relative_to(_REPO_ROOT) for path in (_REPO_ROOT / package).glob(pattern))
+            shipped.update(
+                path.relative_to(_REPO_ROOT) for path in _REPO_ROOT.joinpath(*package.split(".")).glob(pattern)
+            )
 
     assert shipped == runtime_files

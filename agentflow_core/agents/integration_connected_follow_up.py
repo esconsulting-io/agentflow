@@ -6,30 +6,30 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from framework.agents.goal_background_run_guard import ensure_goal_background_run_slot
-from framework.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.batch.job_store import create_job
-from framework.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
-from framework.context.tool_context import get_user_id
-from framework.conversation_management.conversation_service import ConversationService
-from framework.database.connection import get_current_tenant, get_database
-from framework.database.migration_models import visible_root_message_sql
-from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
-from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
-from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.integrations.action_completion import (
+from agentflow_core.agents.goal_background_run_guard import ensure_goal_background_run_slot
+from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from agentflow_core.batch.job_store import create_job
+from agentflow_core.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
+from agentflow_core.context.tool_context import get_user_id
+from agentflow_core.conversation_management.conversation_service import ConversationService
+from agentflow_core.database.connection import get_current_tenant, get_database
+from agentflow_core.database.migration_models import visible_root_message_sql
+from agentflow_core.execution.model_policy_snapshot import require_runtime_model_policy_overlay
+from agentflow_core.execution.runtime_budget_snapshot import require_runtime_budget_context
+from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from agentflow_core.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
+from agentflow_core.integrations.action_completion import (
     INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION,
     integration_follow_up_call_id,
     integration_follow_up_seed_id,
 )
-from framework.integrations.action_requests import parse_action_request_id
-from framework.integrations.integration_follow_up_tasks import _running_follow_ups
-from framework.integrations.oauth_continuation import _mint_oauth_continuation_authority
-from framework.job_admission import JobMetadata
-from framework.settings.run_preferences import load_follow_up_memory_capabilities
-from framework.utils.db_session import session_scope
-from framework.utils.json_types import JsonObject
+from agentflow_core.integrations.action_requests import parse_action_request_id
+from agentflow_core.integrations.integration_follow_up_tasks import _running_follow_ups
+from agentflow_core.integrations.oauth_continuation import _mint_oauth_continuation_authority
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.settings.run_preferences import load_follow_up_memory_capabilities
+from agentflow_core.utils.db_session import session_scope
+from agentflow_core.utils.json_types import JsonObject
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession

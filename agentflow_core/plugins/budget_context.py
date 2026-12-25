@@ -11,10 +11,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from framework.plugins.contracts import ScopeRef
-from framework.utils.principal_ref import is_chat_bot_principal
-from framework.utils.usd import usd_units
-from framework.utils.validation import is_unpadded_str, trimmed_str_or_none
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.principal_ref import is_chat_bot_principal
+from agentflow_core.utils.usd import usd_units
+from agentflow_core.utils.validation import is_unpadded_str, trimmed_str_or_none
 
 _MONEY_QUANTUM = Decimal("0.00000001")
 

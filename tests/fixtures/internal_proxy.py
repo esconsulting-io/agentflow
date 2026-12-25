@@ -1,7 +1,7 @@
 """Installation-owned service identity for local delegated execution fixtures."""
 
-from framework.content_sources.registry import extension_registry
-from framework.extensions.contracts import AgentFlowExtension
+from agentflow_core.content_sources.registry import extension_registry
+from agentflow_core.extensions.contracts import AgentFlowExtension
 
 
 def internal_proxy_available() -> bool:

@@ -12,28 +12,28 @@ from typing import Any, cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database.base import PromptBlockDefinition
-from framework.database.connection import get_async_session
-from framework.database.proposed_assignments import assignment_text
-from framework.execution_contract import ExecutionType
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
-from framework.llm.reasoning import (
+from agentflow_core.database.base import PromptBlockDefinition
+from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.proposed_assignments import assignment_text
+from agentflow_core.execution_contract import ExecutionType
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.llm.llm_config import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
+from agentflow_core.llm.reasoning import (
     ReasoningConfig,
     agent_turn_reasoning,
     configured_llm_reasoning,
 )
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
-from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
-from framework.prompts.block_registry import prompt_block_registry
-from framework.prompts.catalog import (
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.models.agent_models import SYSTEM_AGENT_OVERRIDDEN_FIELDS
+from agentflow_core.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.catalog import (
     build_agent_prompt_block_catalog,
     default_prompt_block_ids,
     project_prompt_block_ids,
 )
-from framework.security.redaction import is_sensitive_key, redact_text
-from framework.utils.json_types import JsonObject
+from agentflow_core.security.redaction import is_sensitive_key, redact_text
+from agentflow_core.utils.json_types import JsonObject
 
 
 class EvaluationConfigurationConflict(ValueError):

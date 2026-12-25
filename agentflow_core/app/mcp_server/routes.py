@@ -17,18 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.chat_only_access import require_full_member
-from app.endpoints.request_context import resolve_request_tool_context_admin, set_resolved_request_tool_context
-from app.endpoints.shared import get_agent_by_id
-from app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
-from app.mcp_server.server import agent_mcp_session_manager
-from app.middleware.auth.claims import place_tenant_claim, tenant_claim_path
-from app.middleware.auth.principals import build_user_principal
-from app.middleware.auth.tenant import _apply_tenant_context
-from app.middleware.auth.trust import user_trusted_issuers
-from config.agent_mcp_login import agent_mcp_login_issuer, is_agent_mcp_login_issuer
-from config.settings import settings
-from framework.agent_mcp.contract import (
+from agentflow_core.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     GET_AGENT_RUN_TOOL,
     MCP_ROUTE_PREFIX,
@@ -42,12 +31,26 @@ from framework.agent_mcp.contract import (
     agent_mcp_resource_url,
     protected_resource_metadata_url,
 )
-from framework.agent_mcp.grant_service import get_active_grant_for_exposure
-from framework.agent_mcp.tokens import McpAccessClaims, McpTokenError, agent_mcp_issuer, verify_access_token
-from framework.context.tool_context import set_auth_principal
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.observability.enhanced_logger import get_logger
-from framework.security.redaction import exception_log_data
+from agentflow_core.agent_mcp.grant_service import get_active_grant_for_exposure
+from agentflow_core.agent_mcp.tokens import McpAccessClaims, McpTokenError, agent_mcp_issuer, verify_access_token
+from agentflow_core.app.chat_only_access import require_full_member
+from agentflow_core.app.endpoints.request_context import (
+    resolve_request_tool_context_admin,
+    set_resolved_request_tool_context,
+)
+from agentflow_core.app.endpoints.shared import get_agent_by_id
+from agentflow_core.app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
+from agentflow_core.app.mcp_server.server import agent_mcp_session_manager
+from agentflow_core.app.middleware.auth.claims import place_tenant_claim, tenant_claim_path
+from agentflow_core.app.middleware.auth.principals import build_user_principal
+from agentflow_core.app.middleware.auth.tenant import _apply_tenant_context
+from agentflow_core.app.middleware.auth.trust import user_trusted_issuers
+from agentflow_core.config.agent_mcp_login import agent_mcp_login_issuer, is_agent_mcp_login_issuer
+from agentflow_core.config.settings import settings
+from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 

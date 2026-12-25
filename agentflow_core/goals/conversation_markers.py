@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import cast
 import uuid
 
-from framework.database.base import (
+from agentflow_core.database.base import (
     GOAL_MARKER_SOURCE_TYPE,
     ConversationMarkerData,
     ConversationMarkerKind,
 )
-from framework.goals.models import GoalCheckpoint, GoalRunData
+from agentflow_core.goals.models import GoalCheckpoint, GoalRunData
 
 ATTENTION_REMINDER_ACTOR_ID = "attention_reminder"
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from framework.plugins.contributed_resources import contributed_resources
+from agentflow_core.plugins.contributed_resources import contributed_resources
 
 # Implementations remain callable for already-saved direct executions, not new model calls or assignments.
 REPLAY_ONLY_TOOL_NAMES = frozenset({"message_parent", "message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"})

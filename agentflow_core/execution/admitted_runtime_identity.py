@@ -7,13 +7,13 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
 
-from framework.context import tool_context
-from framework.database.job_control import job_claim, job_identity, root_turn_authority
-from framework.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
-from framework.identity.scope_partition import canonical_scope_partition
-from framework.plugins.contracts import ScopeRef
-from framework.utils.principal_ref import parse_canonical_principal_id
-from framework.utils.validation import is_exact_str
+from agentflow_core.context import tool_context
+from agentflow_core.database.job_control import job_claim, job_identity, root_turn_authority
+from agentflow_core.execution.runtime_partition import current_runtime_scope_partition, verified_scope_path
+from agentflow_core.identity.scope_partition import canonical_scope_partition
+from agentflow_core.plugins.contracts import ScopeRef
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
+from agentflow_core.utils.validation import is_exact_str
 
 
 class AdmittedRuntimeIdentity(BaseModel):

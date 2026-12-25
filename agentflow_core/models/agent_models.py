@@ -11,14 +11,14 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
-from config.agent_execution import DEFAULT_MAX_TURNS
-from config.agent_identity import MAIN_AGENT_NAME, is_main_agent_name
-from framework.knowledge.kb_retrieval_options import KBRetrievalOptions
-from framework.llm.llm_config import build_llm_config
-from framework.memory_policy import MemoryPolicy
-from framework.models.core_models import BaseAgentInfo
-from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
-from framework.personalization import (
+from agentflow_core.config.agent_execution import DEFAULT_MAX_TURNS
+from agentflow_core.config.agent_identity import MAIN_AGENT_NAME, is_main_agent_name
+from agentflow_core.knowledge.kb_retrieval_options import KBRetrievalOptions
+from agentflow_core.llm.llm_config import build_llm_config
+from agentflow_core.memory_policy import MemoryPolicy
+from agentflow_core.models.core_models import BaseAgentInfo
+from agentflow_core.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
+from agentflow_core.personalization import (
     DEFAULT_STYLE,
     DEFAULT_VERBOSITY,
     DEFAULT_VOICE,
@@ -26,7 +26,7 @@ from framework.personalization import (
     normalize_verbosity,
     normalize_voice,
 )
-from framework.utils.prompt_validation import validate_prompt_block_ids
+from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments that are visible in the client catalog; "

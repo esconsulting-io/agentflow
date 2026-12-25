@@ -8,13 +8,13 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
-from config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS
-from config.auth_issuers import is_private_host, parse_configured_url, validate_issuer
-from config.settings import local_development_features_enabled, settings, settings as settings_module
-from framework.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.encryption import get_encryption_service
-from framework.utils.principal_ref import normalize_issuer
+from agentflow_core.agent_mcp.tokens import agent_mcp_issuer, agent_mcp_token_secret
+from agentflow_core.config.agent_mcp_login import DEPRECATED_LOGIN_SETTINGS
+from agentflow_core.config.auth_issuers import is_private_host, parse_configured_url, validate_issuer
+from agentflow_core.config.settings import local_development_features_enabled, settings, settings as settings_module
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.encryption import get_encryption_service
+from agentflow_core.utils.principal_ref import normalize_issuer
 
 logger = get_logger()
 

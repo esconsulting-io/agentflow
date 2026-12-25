@@ -8,25 +8,25 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.context.tool_context import get_tenant_id
-from framework.database.connection import get_database
-from framework.exceptions import ToolError
-from framework.first_party.model_council.agent import MODEL_COUNCIL_AGENT_NAME
-from framework.llm.council_models import (
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.context.tool_context import get_tenant_id
+from agentflow_core.database.connection import get_database
+from agentflow_core.exceptions import ToolError
+from agentflow_core.first_party.model_council.agent import MODEL_COUNCIL_AGENT_NAME
+from agentflow_core.llm.council_models import (
     COUNCIL_SIZE_MAX,
     COUNCIL_SIZE_MIN,
     CouncilModels,
     WorkspaceDefaultCouncilModels,
 )
-from framework.llm.reasoning import ReasoningConfig, agent_turn_reasoning
-from framework.llm.tenant_model_policy import TenantModelPolicyError
-from framework.llm.tenant_resolution import resolve_tenant_model
-from framework.tenant_models.tenant_llm_service import get_tenant_llm_service
-from framework.tools.argument_locks import resolve_chat_model_argument
-from framework.utils.validation import trimmed_str_or_none
+from agentflow_core.llm.reasoning import ReasoningConfig, agent_turn_reasoning
+from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
+from agentflow_core.llm.tenant_resolution import resolve_tenant_model
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
+from agentflow_core.tools.argument_locks import resolve_chat_model_argument
+from agentflow_core.utils.validation import trimmed_str_or_none
 
 PANEL_QUESTION_MAX_CHARS = 4000
 PanelQuestion = Annotated[str, Field(max_length=PANEL_QUESTION_MAX_CHARS)]

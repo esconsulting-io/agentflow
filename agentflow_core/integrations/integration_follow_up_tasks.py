@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from framework.database.connection import get_current_tenant
+from agentflow_core.database.connection import get_current_tenant
 
 
 class _RunningFollowUps:

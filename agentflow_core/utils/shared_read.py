@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Generic, TypeVar
 
-from framework.utils.async_tasks import cancel_and_drain
+from agentflow_core.utils.async_tasks import cancel_and_drain
 
 T = TypeVar("T")
 

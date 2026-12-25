@@ -9,22 +9,22 @@ import httpx
 import pytest
 from sqlalchemy import event, text
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import integration_assignments
-from app.middleware.auth import get_current_user
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import Agent
-from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
-from framework.mcp.server_assignment import (
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import integration_assignments
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.database.migration_models import Agent
+from agentflow_core.mcp.client import DiscoveredMcpTool, McpDiscoveryResult
+from agentflow_core.mcp.server_assignment import (
     assign_integration_to_agent,
     list_assigned_mcp_server_ids,
     load_assigned_mcp_server,
 )
-from framework.mcp.service import McpService
-from framework.tools.discovery import import_tool_modules
-from framework.tools.tool_service import ToolService
+from agentflow_core.mcp.service import McpService
+from agentflow_core.tools.discovery import import_tool_modules
+from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -150,7 +150,7 @@ async def test_owner_adds_installed_server_member_is_denied_and_audit_is_atomic(
 
 
 async def test_resource_only_oauth_assignment_appears_in_my_connections_without_loading_secrets(owned_tenant):
-    from framework.agents.mcp_user_connections import list_user_connections
+    from agentflow_core.agents.mcp_user_connections import list_user_connections
 
     await _seed_tools()
     principal = authenticated_principal_fixture(user_id="resource-member", tenant_name=owned_tenant)
@@ -172,8 +172,8 @@ async def test_resource_only_oauth_assignment_appears_in_my_connections_without_
 
 
 async def test_connection_add_assigns_only_declared_provider_tools_to_requested_agent(owned_tenant, monkeypatch):
-    from connection_providers.notion.provider import PROVIDER
-    from framework.provider_catalog.integrations import CONNECTION_PROVIDERS
+    from agentflow_core.bundled.connection_providers.notion.provider import PROVIDER
+    from agentflow_core.provider_catalog.integrations import CONNECTION_PROVIDERS
 
     monkeypatch.setitem(CONNECTION_PROVIDERS, "notion", PROVIDER)
     __import__("connection_providers.notion.tools")
@@ -206,8 +206,8 @@ async def test_connection_add_assigns_only_declared_provider_tools_to_requested_
 
 
 async def test_add_with_card_for_another_agent_rolls_back_assignments_and_audit(owned_tenant):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.migration_models import IntegrationActionRequest
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.migration_models import IntegrationActionRequest
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="card-owner", tenant_name=owned_tenant)
@@ -353,8 +353,8 @@ async def test_pending_add_assigns_the_first_catalog_once_and_preserves_later_to
 
 
 async def test_card_adds_uncatalogued_oauth_server_before_connecting_without_resolving_card(owned_tenant):
-    from framework.conversation_management.conversation_service import ConversationService
-    from framework.database.migration_models import IntegrationActionRequest
+    from agentflow_core.conversation_management.conversation_service import ConversationService
+    from agentflow_core.database.migration_models import IntegrationActionRequest
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="first-connect-owner", tenant_name=owned_tenant)
@@ -415,10 +415,10 @@ async def test_card_adds_uncatalogued_oauth_server_before_connecting_without_res
 async def test_initial_import_convergence_and_tool_execution_share_lock_order(owned_tenant, monkeypatch):
     import asyncio
 
-    from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-    import framework.catalog.execution_guard as guard_module
-    import framework.database.catalog_locks as locks_module
-    from framework.mcp import service as service_module
+    from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+    import agentflow_core.catalog.execution_guard as guard_module
+    import agentflow_core.database.catalog_locks as locks_module
+    from agentflow_core.mcp import service as service_module
 
     await _seed_tools()
     owner = authenticated_principal_fixture(user_id="initial-lock-owner", tenant_name=owned_tenant).user_id
@@ -505,7 +505,7 @@ async def test_archived_server_grant_is_hidden_from_readers_and_reassigning_rest
 ):
     """Fails when a grant archived through ``archived_at`` still reaches a reader, when assigning the server again
     does not restore the same row, or when the legacy ``is_active`` stops following ``archived_at`` (CQ-093)."""
-    from framework.mcp.initial_assignment import pending_initial_server_agents
+    from agentflow_core.mcp.initial_assignment import pending_initial_server_agents
 
     await _seed_tools()
     owner = "grant-owner"

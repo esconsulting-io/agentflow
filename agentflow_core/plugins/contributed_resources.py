@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 import threading
 
-from framework.plugins.scoped_config import ScopedConfigSectionHandler
+from agentflow_core.plugins.scoped_config import ScopedConfigSectionHandler
 
 
 @dataclass(frozen=True, slots=True)

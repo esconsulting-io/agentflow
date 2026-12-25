@@ -10,11 +10,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from starlette.requests import Request
 
-from app.api_errors import ApiError, api_error_handler
-from app.endpoints import admin_scopes, budget
-from app.middleware.auth import get_current_principal
-from framework.budget.active_policy import ActiveBudgetPolicy
-from framework.budget.policy import BudgetPolicyDocument
+from agentflow_core.app.api_errors import ApiError, api_error_handler
+from agentflow_core.app.endpoints import admin_scopes, budget
+from agentflow_core.app.middleware.auth import get_current_principal
+from agentflow_core.budget.active_policy import ActiveBudgetPolicy
+from agentflow_core.budget.policy import BudgetPolicyDocument
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -132,11 +132,11 @@ async def test_legacy_budget_update_merges_locked_current_policy_and_passes_audi
     authority = SimpleNamespace(
         read=AsyncMock(return_value=SimpleNamespace(settled_usd=Decimal(0), reserved_usd=Decimal(0)))
     )
-    monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
-    monkeypatch.setattr("app.foreground_approval_runtime.runtime_authority", lambda: authority)
-    monkeypatch.setattr("app.endpoints.budget.runtime_authority", lambda: authority)
-    monkeypatch.setattr("framework.budget.funder_policy_changes.finish_context_policy_change", finish)
-    monkeypatch.setattr("app.endpoints.budget.finish_context_policy_change", finish)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("agentflow_core.app.foreground_approval_runtime.runtime_authority", lambda: authority)
+    monkeypatch.setattr("agentflow_core.app.endpoints.budget.runtime_authority", lambda: authority)
+    monkeypatch.setattr("agentflow_core.budget.funder_policy_changes.finish_context_policy_change", finish)
+    monkeypatch.setattr("agentflow_core.app.endpoints.budget.finish_context_policy_change", finish)
     request = Request({"type": "http", "headers": [], "state": {"request_id": "request-123"}})
     response = await budget.update_budget(budget.BudgetUpdateRequest(tenant_cap_usd=25), request, principal)
     # The response is the freshly read, merged policy rather than the pre-update snapshot.

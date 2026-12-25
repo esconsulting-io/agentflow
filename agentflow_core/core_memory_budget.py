@@ -11,10 +11,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from framework.utils.token_count import count_text_tokens
+from agentflow_core.utils.token_count import count_text_tokens
 
 if TYPE_CHECKING:
-    from framework.database.base import MemoryData
+    from agentflow_core.database.base import MemoryData
 
 # About 20,000 characters of English prose: cl100k_base averages roughly four characters per token.
 CORE_MEMORY_SCOPE_MAX_TOKENS = 5_000

@@ -7,8 +7,8 @@ import json
 import pytest
 from starlette.requests import Request
 
-from app.middleware import rate_limit
-from app.middleware.rate_limit import (
+from agentflow_core.app.middleware import rate_limit
+from agentflow_core.app.middleware.rate_limit import (
     HeavyRouteRateLimitMiddleware,
     _bucket_identity,
 )
@@ -86,7 +86,7 @@ async def test_bucket_identity_anonymous_without_client(monkeypatch):
 
 
 def test_costly_routes_declare_admission_on_the_mounted_api():
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     guarded = {route.path for route in HeavyRouteRateLimitMiddleware(app, routes=app.routes).routes}
     assert guarded == {
@@ -131,7 +131,7 @@ async def test_forged_claim_rotation_shares_one_bucket_and_throttles(monkeypatch
     async def _receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     middleware = HeavyRouteRateLimitMiddleware(_app, routes=app.routes, limit_per_minute=1)
 
@@ -202,10 +202,10 @@ async def test_rate_limit_redis_outage_obeys_environment_policy(monkeypatch, env
     monkeypatch.setattr(rate_limit, "verified_tenant_from_token", _verified)
     monkeypatch.setattr(rate_limit, "safe_increment", lambda metric, tags=None: calls.append((metric, tags)))
 
-    from config.settings import settings
+    from agentflow_core.config.settings import settings
 
     monkeypatch.setattr(settings, "ENVIRONMENT", environment)
-    from app.asgi import app
+    from agentflow_core.app.asgi import app
 
     middleware = HeavyRouteRateLimitMiddleware(_app, routes=app.routes)
     await middleware(

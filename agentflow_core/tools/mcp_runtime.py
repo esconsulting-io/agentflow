@@ -15,28 +15,28 @@ from jsonschema import ValidationError
 from mcp.shared.dispatcher import ProgressFnT
 from referencing.exceptions import Unresolvable
 
-from framework.approval_config import ApprovalConfig, validate_approval_timeout_seconds
-from framework.cancellation import await_with_cancellation
-from framework.catalog.reserved_parameters import reject_reserved_tool_parameters
-from framework.exceptions import ToolExecutionError, ToolValidationError
-from framework.integrations.failure_actions import clear_integration_transport_failures
-from framework.mcp.client import StreamableHttpMcpClient
-from framework.mcp.credentials import (
+from agentflow_core.approval_config import ApprovalConfig, validate_approval_timeout_seconds
+from agentflow_core.cancellation import await_with_cancellation
+from agentflow_core.catalog.reserved_parameters import reject_reserved_tool_parameters
+from agentflow_core.exceptions import ToolExecutionError, ToolValidationError
+from agentflow_core.integrations.failure_actions import clear_integration_transport_failures
+from agentflow_core.mcp.client import StreamableHttpMcpClient
+from agentflow_core.mcp.credentials import (
     McpCredentialError,
     McpCredentialRecord,
     headers_for_credential,
 )
-from framework.mcp.errors import (
+from agentflow_core.mcp.errors import (
     McpClientError,
     McpReauthRequiredError,
     McpRequestTimeoutError,
     McpTokenRefreshError,
     McpToolResultError,
 )
-from framework.mcp.service import McpService
-from framework.mcp.session_pool import McpSessionScope
-from framework.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
-from framework.mcp_contract import (
+from agentflow_core.mcp.service import McpService
+from agentflow_core.mcp.session_pool import McpSessionScope
+from agentflow_core.mcp.token_refresh import oauth_token_needs_refresh, refresh_oauth_credential
+from agentflow_core.mcp_contract import (
     CredentialScope,
     McpServerRecord,
     McpToolConfiguration,
@@ -44,15 +44,15 @@ from framework.mcp_contract import (
     mcp_schema_validator,
     parse_mcp_tool_configuration,
 )
-from framework.models.executable import ExecutionContext
-from framework.provider_catalog.directory import directory_entry_id_for_server
-from framework.security.redaction import redact_text, redact_value
-from framework.tool_arguments import compact_tool_schema
-from framework.tools.content_trust import UNTRUSTED_EXTERNAL
-from framework.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
-from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool
+from agentflow_core.models.executable import ExecutionContext
+from agentflow_core.provider_catalog.directory import directory_entry_id_for_server
+from agentflow_core.security.redaction import redact_text, redact_value
+from agentflow_core.tool_arguments import compact_tool_schema
+from agentflow_core.tools.content_trust import UNTRUSTED_EXTERNAL
+from agentflow_core.tools.progress import PROGRESS_UPDATE_INTERVAL_SECONDS, ToolProgress
+from agentflow_core.tools.runtime_context import ToolRuntimeContext
+from agentflow_core.tools.streaming import AwaitableToolStream
+from agentflow_core.tools.tool import Tool
 
 T = TypeVar("T")
 

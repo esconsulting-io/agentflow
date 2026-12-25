@@ -8,12 +8,12 @@ from uuid import UUID, uuid4
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.batch.job_store import BatchJobAlreadyExists, create_job_in_session
-from framework.database.connection import get_current_tenant, tenant_write_scope
-from framework.domain_errors import SourceGenerationConflict
-from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
-from framework.job_admission import JobMetadata
-from framework.knowledge.source_files import (
+from agentflow_core.batch.job_store import BatchJobAlreadyExists, create_job_in_session
+from agentflow_core.database.connection import get_current_tenant, tenant_write_scope
+from agentflow_core.domain_errors import SourceGenerationConflict
+from agentflow_core.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from agentflow_core.job_admission import JobMetadata
+from agentflow_core.knowledge.source_files import (
     SourceFileInput,
     SourceIngestItem,
     SourceVersion,
@@ -21,7 +21,7 @@ from framework.knowledge.source_files import (
     lock_kb_source_custody_in_session,
     register_source_files_in_session,
 )
-from framework.plugins.budget_context import BudgetContext
+from agentflow_core.plugins.budget_context import BudgetContext
 
 
 @dataclass(frozen=True)

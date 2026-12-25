@@ -8,24 +8,24 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from framework.agents.agent_factory import AgentFactory
-from framework.approval_config import ApprovalConfig
-from framework.artifacts.artifact_service import ArtifactService
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.specs import ArtifactContentValidationError
-from framework.artifacts.summarizers import get_summarizer
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import get_async_session, get_database
-from framework.execution.runtime_context import RuntimeContext
-from framework.goal_runs.goal_service import GoalService
-from framework.goals.models import GoalCreate
-from framework.models.executable import EventType
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import Tool
-from scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.specs import ArtifactContentValidationError
+from agentflow_core.artifacts.summarizers import get_summarizer
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import get_async_session, get_database
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.goal_runs.goal_service import GoalService
+from agentflow_core.goals.models import GoalCreate
+from agentflow_core.models.executable import EventType
+from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
+from agentflow_core.streaming.artifact_middleware import ArtifactMiddleware
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from agentflow_core.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("bootstrapped_tenant")]

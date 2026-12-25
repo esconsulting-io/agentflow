@@ -4,17 +4,17 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from app.api_errors import ApiError
-from app.endpoints.chat_preparation import PreparedActiveGoal, prepare_active_goal
-from app.endpoints.shared import BaseAgentRequest
-from framework.approval_config import ApprovalConfig
-from framework.approvals.tool_pre_authorization import effective_pre_authorized_tools
-from framework.context.tool_context import set_tool_approval_policies, set_tools
-from framework.database.base import ConversationData
-from framework.error_codes import ErrorCode
-from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.tools.registry import tool_registry
+from agentflow_core.app.api_errors import ApiError
+from agentflow_core.app.endpoints.chat_preparation import PreparedActiveGoal, prepare_active_goal
+from agentflow_core.app.endpoints.shared import BaseAgentRequest
+from agentflow_core.approval_config import ApprovalConfig
+from agentflow_core.approvals.tool_pre_authorization import effective_pre_authorized_tools
+from agentflow_core.context.tool_context import set_tool_approval_policies, set_tools
+from agentflow_core.database.base import ConversationData
+from agentflow_core.error_codes import ErrorCode
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
+from agentflow_core.tools.registry import tool_registry
 
 
 class _ToolCatalogResolver(Protocol):

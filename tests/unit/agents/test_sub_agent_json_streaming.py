@@ -23,13 +23,13 @@ import json
 import pytest
 
 # Framework imports
-from framework.agents.agent import Agent
-from framework.agents.sub_agent import SubAgent
-from framework.agents.tool_executor import ToolExecutor
-from framework.execution.runtime_context import RuntimeContext
-from framework.models.executable import Event, EventType, ExecutionContext
-from framework.observability.enhanced_logger import get_logger
-from framework.utils.kwargs_utils import build_call_id
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.sub_agent import SubAgent
+from agentflow_core.agents.tool_executor import ToolExecutor
+from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.models.executable import Event, EventType, ExecutionContext
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.utils.kwargs_utils import build_call_id
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 logger = get_logger()

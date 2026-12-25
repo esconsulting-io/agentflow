@@ -5,8 +5,8 @@ from typing import Any
 
 import pytest
 
-from framework.batch import provider_batches
-from framework.batch.models import CompletionRequest
+from agentflow_core.batch import provider_batches
+from agentflow_core.batch.models import CompletionRequest
 
 pytestmark = [pytest.mark.asyncio]
 

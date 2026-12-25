@@ -5,14 +5,14 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 import pytest
 
-from framework.extensions.api_routes import mount_extension_api_routers
-from framework.extensions.contributions import (
+from agentflow_core.extensions.api_routes import mount_extension_api_routers
+from agentflow_core.extensions.contributions import (
     ExtensionApiRouterMount,
     ExtensionContributionError,
     ExtensionContributionRegistry,
     extension_contribution_registry,
 )
-from framework.observability.backend import NO_BACKEND, use_observability_backend
+from agentflow_core.observability.backend import NO_BACKEND, use_observability_backend
 from tests.fixtures.process_settings import configure_process_settings
 
 
@@ -210,8 +210,8 @@ def test_extension_api_router_rejects_non_http_and_empty_routers() -> None:
 
 @pytest.mark.asyncio
 async def test_application_lifespan_mounts_routes_registered_during_application_initialization(monkeypatch) -> None:
-    from app import lifespan as lifespan_module
-    from app.extension_api import get_current_user
+    from agentflow_core.app import lifespan as lifespan_module
+    from agentflow_core.app.extension_api import get_current_user
 
     app = _app()
     router = APIRouter(prefix="/customer", dependencies=[Depends(get_current_user)])
@@ -241,25 +241,25 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
 
     snapshot = extension_contribution_registry.snapshot()
     configure_process_settings(monkeypatch, CUSTOMER_TOOLKITS_ENABLED=False)
-    monkeypatch.setattr("app.lifespan.prewarm_provider_connections", no_async_cleanup)
-    monkeypatch.setattr("framework.budget.funder_runtime.start_funder_runtime", no_async_cleanup)
-    monkeypatch.setattr("app.lifespan.start_funder_runtime", no_async_cleanup)
-    monkeypatch.setattr("framework.budget.funder_runtime.close_funder_runtime", no_async_cleanup)
-    monkeypatch.setattr("app.lifespan.close_funder_runtime", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.app.lifespan.prewarm_provider_connections", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.start_funder_runtime", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.app.lifespan.start_funder_runtime", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.budget.funder_runtime.close_funder_runtime", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.app.lifespan.close_funder_runtime", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "resolve_worker_mode", lambda: "web")
     monkeypatch.setattr(lifespan_module, "drain_background_tasks", no_async_cleanup)
-    monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_cleanup)
-    monkeypatch.setattr("app.lifespan.run_extension_shutdown_hooks", no_async_cleanup)
-    monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
-    monkeypatch.setattr("app.lifespan.get_application", get_application)
-    monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
-    monkeypatch.setattr("app.lifespan.init_tool_pools", lambda: None)
-    monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_cleanup)
-    monkeypatch.setattr("app.lifespan.shutdown_tool_pools", no_async_cleanup)
-    monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
-    monkeypatch.setattr("app.lifespan.mark_sse_shutting_down", lambda: None)
-    monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
-    monkeypatch.setattr("app.lifespan.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr("agentflow_core.extensions.shutdown.run_extension_shutdown_hooks", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.app.lifespan.run_extension_shutdown_hooks", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.bootstrap.startup.get_application", get_application)
+    monkeypatch.setattr("agentflow_core.app.lifespan.get_application", get_application)
+    monkeypatch.setattr("agentflow_core.tools.tool_pool.init_tool_pools", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.init_tool_pools", lambda: None)
+    monkeypatch.setattr("agentflow_core.tools.tool_pool.shutdown_tool_pools", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.app.lifespan.shutdown_tool_pools", no_async_cleanup)
+    monkeypatch.setattr("agentflow_core.streaming.capacity.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("agentflow_core.app.endpoints.shared.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr("agentflow_core.app.lifespan.set_agent_registry", lambda _registry: None)
 
     try:
         with use_observability_backend(NO_BACKEND):
@@ -374,7 +374,7 @@ def test_hello_extension_router_mounts_with_the_host_principal_check(monkeypatch
     """The documented example passes the real mount-time check and refuses anonymous requests."""
     from pathlib import Path
 
-    from app.extension_api import get_current_principal, get_current_user
+    from agentflow_core.app.extension_api import get_current_principal, get_current_user
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "examples" / "hello_extension"))
     from hello_extension import api

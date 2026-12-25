@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from framework import ToolRuntimeContext, tool
-from framework.artifacts import ProgressPhrase
-from framework.conversations.agent_message_service import send_parent_message
-from framework.conversations.sub_agent_messaging_service import (
+from agentflow_core import ToolRuntimeContext, tool
+from agentflow_core.artifacts import ProgressPhrase
+from agentflow_core.conversations.agent_message_service import send_parent_message
+from agentflow_core.conversations.sub_agent_messaging_service import (
     AgentMessage,
 )
 

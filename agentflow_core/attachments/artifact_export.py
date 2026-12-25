@@ -9,24 +9,28 @@ import json
 import re
 from typing import Any
 
-from framework.artifacts.attachment_formats import (
+from agentflow_core.artifacts.attachment_formats import (
     artifact_export_formats,
     artifact_source_tag,
     exportable_artifact_types,
 )
-from framework.artifacts.authored_content import draft_attachments
-from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
-from framework.artifacts.reader import ArtifactReader
-from framework.attachments import get_attachment_metadata, ingest_bytes, search_attachment_files
-from framework.attachments.html_chart_export import html_canvas_export_source
-from framework.attachments.html_pdf_export import html_to_pdf
-from framework.attachments.saved_file import SavedFileResult
-from framework.exceptions import ToolError
-from framework.observability.enhanced_logger import get_logger
-from framework.observability.usage_context import get_agent_id
-from framework.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
-from framework.utils.validation import trimmed_str_or_none
+from agentflow_core.artifacts.authored_content import draft_attachments
+from agentflow_core.artifacts.defaults import get_artifact_default
+from agentflow_core.artifacts.html_sandbox_document import (
+    EXPORT_SANDBOX_POLICIES,
+    HtmlSandboxPolicy,
+    build_sandboxed_html,
+)
+from agentflow_core.artifacts.reader import ArtifactReader
+from agentflow_core.attachments import get_attachment_metadata, ingest_bytes, search_attachment_files
+from agentflow_core.attachments.html_chart_export import html_canvas_export_source
+from agentflow_core.attachments.html_pdf_export import html_to_pdf
+from agentflow_core.attachments.saved_file import SavedFileResult
+from agentflow_core.exceptions import ToolError
+from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.usage_context import get_agent_id
+from agentflow_core.spreadsheets.export import escape_spreadsheet_formula, workbook_csv, workbook_xlsx
+from agentflow_core.utils.validation import trimmed_str_or_none
 
 logger = get_logger()
 _TOOL_NAME = "save_as_file"
@@ -271,7 +275,7 @@ async def _build_report_docx(
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
 
-    from framework.attachments.docx_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the DOCX renderer loads only when a report is exported as DOCX
+    from agentflow_core.attachments.docx_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the DOCX renderer loads only when a report is exported as DOCX
         markdown_to_docx,
     )
 
@@ -287,7 +291,7 @@ async def _build_report_pdf(
     conversation_id: str | None = None,
 ) -> tuple[bytes, str, str]:
 
-    from framework.attachments.pdf_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the PDF renderer loads only when a report is exported as PDF
+    from agentflow_core.attachments.pdf_export import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: the PDF renderer loads only when a report is exported as PDF
         markdown_to_pdf,
     )
 

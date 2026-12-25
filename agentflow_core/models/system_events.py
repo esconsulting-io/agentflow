@@ -9,9 +9,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, ValidationInfo, field_validator
 
-from framework.context.system_context import system_event_block
-from framework.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
-from framework.utils.validation import is_exact_str
+from agentflow_core.context.system_context import system_event_block
+from agentflow_core.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
+from agentflow_core.utils.validation import is_exact_str
 
 SYSTEM_EVENT_VERSION = 1
 

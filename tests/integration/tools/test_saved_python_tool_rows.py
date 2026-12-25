@@ -12,12 +12,12 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core._migration_imports import migration_imports
-from framework.bootstrap.tenant_tools import create_tenant_tool_state
-from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentTools, ToolModel
-from framework.tools import tenant_registry as registry_module
-from framework.tools.persistence import UnsupportedPythonToolError
-from framework.tools.tool_service import ToolService, tool_runtime_from_data
+from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
+from agentflow_core.database.connection import get_database
+from agentflow_core.database.migration_models import Agent, AgentTools, ToolModel
+from agentflow_core.tools import tenant_registry as registry_module
+from agentflow_core.tools.persistence import UnsupportedPythonToolError
+from agentflow_core.tools.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 

@@ -3,9 +3,9 @@
 from collections.abc import Mapping, Sequence
 from typing import Literal, Protocol, cast
 
-from framework.connections.requirements import Connection
-from framework.goals import GOAL_STATE_TOOL_NAMES
-from framework.utils.startup_slot import StartupSlot
+from agentflow_core.connections.requirements import Connection
+from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
+from agentflow_core.utils.startup_slot import StartupSlot
 
 KB_CAPABILITY_TOOL_NAMES = ("retrieval", "read_kb_document", "view_file")
 LOCKED_ARGUMENTS_KEY = "locked_arguments"

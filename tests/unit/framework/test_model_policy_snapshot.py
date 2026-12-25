@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from framework.execution.model_policy_snapshot import (
+from agentflow_core.execution.model_policy_snapshot import (
     RuntimeModelPolicyOverlay,
     require_runtime_model_policy_overlay,
 )
-from framework.job_admission import JobMetadata
+from agentflow_core.job_admission import JobMetadata
 
 
 def test_queued_projection_preserves_restrictions_and_explicit_unrestricted_scope() -> None:

@@ -13,7 +13,7 @@ UVICORN_LOG_CONFIG = Path(__file__).parents[3] / "config" / "uvicorn_logging.jso
 
 
 def test_uvicorn_errors_are_emitted_as_single_structured_error_events() -> None:
-    uvicorn.Config("main:app", log_config=str(UVICORN_LOG_CONFIG))
+    uvicorn.Config("agentflow_core.main:app", log_config=str(UVICORN_LOG_CONFIG))
     original_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
 
     try:

@@ -3,8 +3,8 @@
 import httpx
 import pytest
 
-from framework.llm.providers.errors import ProviderRateLimitError, provider_rejection_proves_no_spend
-from framework.llm.providers.http import open_provider_response
+from agentflow_core.llm.providers.errors import ProviderRateLimitError, provider_rejection_proves_no_spend
+from agentflow_core.llm.providers.http import open_provider_response
 
 
 @pytest.mark.asyncio
@@ -34,7 +34,7 @@ async def test_rejected_response_closes_owned_client_even_if_response_cleanup_fa
 
 @pytest.mark.asyncio
 async def test_pre_send_observer_failure_proves_no_spend_and_closes_owned_client():
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     async def must_not_send(request):
         pytest.fail("A failed pre-send observer must not dispatch")
@@ -61,9 +61,9 @@ async def test_pre_send_observer_failure_proves_no_spend_and_closes_owned_client
 
 
 async def test_native_http_timeout_keeps_category_without_replaying_an_accepted_stream():
-    from framework.agent_chat_error_classifier import classify_agent_chat_error
-    from framework.llm.provider_stream import _read_provider_stream_chunk
-    from framework.llm.providers.errors import ProviderAcceptedStreamError, interactive_retryable_errors
+    from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+    from agentflow_core.llm.provider_stream import _read_provider_stream_chunk
+    from agentflow_core.llm.providers.errors import ProviderAcceptedStreamError, interactive_retryable_errors
 
     async def timeout(request):
         raise httpx.ReadTimeout("provider read timed out", request=request)
@@ -94,8 +94,8 @@ async def test_native_http_timeout_keeps_category_without_replaying_an_accepted_
 
 
 async def test_native_redirect_cannot_create_a_second_dispatch_on_a_shared_client(monkeypatch):
-    from framework.llm import http_client
-    from framework.llm.providers.errors import ProviderRequestError
+    from agentflow_core.llm import http_client
+    from agentflow_core.llm.providers.errors import ProviderRequestError
 
     seen = []
     real_client = httpx.AsyncClient
@@ -130,9 +130,9 @@ async def test_native_redirect_cannot_create_a_second_dispatch_on_a_shared_clien
 )
 @pytest.mark.parametrize("stream", [False, True])
 async def test_native_credentials_cannot_be_replaced_by_extra_headers(model, header, stream):
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.errors import ProviderRequestNotSent
-    from framework.llm.providers.selection import chat_adapter_for_model
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.selection import chat_adapter_for_model
 
     async def must_not_send(request):
         pytest.fail("An alternate credential must not dispatch under the resolved payer")
@@ -165,8 +165,8 @@ async def test_native_credentials_cannot_be_replaced_by_extra_headers(model, hea
 @pytest.mark.parametrize("operation", ["decision", "embedding"])
 @pytest.mark.parametrize("credential_header", ["authorization", "X-API-Key", None])
 async def test_native_openrouter_operations_keep_the_resolved_account(monkeypatch, operation, credential_header):
-    from framework.llm.providers import openrouter
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers import openrouter
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     sent = []
 
@@ -219,8 +219,8 @@ async def test_native_openrouter_operations_keep_the_resolved_account(monkeypatc
     "model", ["anthropic/claude-sonnet-4-6", "openrouter/anthropic/claude-sonnet-4.6", "xai/grok-4"]
 )
 async def test_unread_native_stream_close_releases_response_and_preserves_shared_client(model):
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.selection import chat_adapter_for_model
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.selection import chat_adapter_for_model
 
     class Body(httpx.AsyncByteStream):
         closed = False
@@ -265,8 +265,8 @@ async def test_unread_native_stream_close_releases_response_and_preserves_shared
     ],
 )
 def test_chat_transport_rejects_malformed_local_shape_before_dispatch(parameters):
-    from framework.llm.providers.chat import ChatRequest
-    from framework.llm.providers.errors import ProviderRequestNotSent
+    from agentflow_core.llm.providers.chat import ChatRequest
+    from agentflow_core.llm.providers.errors import ProviderRequestNotSent
 
     with pytest.raises(ProviderRequestNotSent) as rejected:
         ChatRequest("xai/grok-4", parameters)
