@@ -20,6 +20,38 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.23.0rc1] - 2026-12-25
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`; leaves fewer rows in `agent_tools`.
+>
+> - From `0.20.0.dev2`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`.
+>
+> - From `0.20.0.dev3`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`.
+>
+> - From `0.22.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.23.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.22.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/14
+* Block web-dev releases incompatible with the live Agents API by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/15
+* Adopt Acorn 0.87.149 for the web theme, tool decisions and feedback by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/16
+* Default related charts to a carousel and bundle read-only artifact views by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/17
+* Adopt Acorn 0.87.150 for chat events, charts and artifact actions by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/19
+* Exercise the waterfall preview through its View data button by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/20
+* [ES-1224] Move Core Python and bundled content under agentflow_core by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/21
+* [ES-1224] Read packaged artifact views from their new folder in the web snapshot test by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/23
+* [ES-1225] Reject old import names in Core code and tests by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/22
+* Keep knowledge base filenames readable at 320px by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/24
+* Support named local tenants and present recommendations in Acorn by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/25
+* Add a workspace PDF vision default and expose Automatic resolution by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/26
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.22.0rc1...v0.23.0rc1
+
 ## [0.22.0rc1] - 2026-12-24
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
