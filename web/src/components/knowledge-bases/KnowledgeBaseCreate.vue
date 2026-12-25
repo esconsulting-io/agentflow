@@ -181,18 +181,18 @@ watch(()=>props.validationAttempt,async()=>{
       <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
        <div data-acorn-inline-alert-message>{{ modelError }}</div>
       </AcornInlineAlert>
-      <template v-if="showVision && vision">
+      <template v-if="showVision && (vision || readImages)">
        <AcornSwitch>
-        <input id="kb-read-images" v-model="readImages" type="checkbox" role="switch" :disabled="!vision.choices.length" aria-labelledby="kb-read-title" aria-describedby="kb-read-help">
+        <input id="kb-read-images" v-model="readImages" type="checkbox" role="switch" :disabled="!readImages && !vision?.choices.length" aria-labelledby="kb-read-title" aria-describedby="kb-read-help">
         <label for="kb-read-images">
          <span id="kb-read-title">Read images in PDFs</span>
-         <span id="kb-read-help" data-switch-description>{{ vision.choices.length ? 'Make text in images and scans searchable. Model usage may incur charges.' : 'Enable a vision model in Model Access to read images.' }}</span>
+         <span id="kb-read-help" data-switch-description>{{ vision?.choices.length ? 'Make text in images and scans searchable. Model usage may incur charges.' : 'Enable a vision model in Model Access to read images.' }}</span>
         </label>
        </AcornSwitch>
-       <AcornFormField v-if="readImages" label="PDF vision model" help-text="Changing this model affects only this knowledge base.">
-        <AcornSelect :value="draft.imageTextModel || null">
+       <AcornFormField v-if="readImages && vision?.choices.length" label="PDF vision model" help-text="Changing this model affects only this knowledge base.">
+        <AcornSelect :value="missingVision ? null : draft.imageTextModel">
          <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
-          <option v-if="missingVision" disabled :value="draft.imageTextModel || null">Choose an available model</option>
+          <option v-if="missingVision" disabled selected value="">Choose an available model</option>
           <option v-for="choice in vision.choices" :key="choice.id" :value="choice.id">{{ choice.name }} ({{ choice.provider }}){{ choice.id===preferredVisionModel(vision)?' · Default':'' }}</option>
          </select>
         </AcornSelect>
