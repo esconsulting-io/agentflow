@@ -12,7 +12,9 @@ services:
     volumes:
       - local_postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", 'pg_isready -U postgres -d "$${POSTGRES_DB}"']
+      # The temporary init server accepts socket connections before migrations can use TCP.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "${AGENTFLOW_LOCAL_TENANT:-agentflow}"]
+      start_period: 2m
       interval: 2s
       timeout: 3s
       retries: 30
