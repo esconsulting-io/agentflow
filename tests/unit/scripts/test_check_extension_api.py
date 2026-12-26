@@ -118,6 +118,7 @@ def test_setup_exposes_every_public_registration_function_with_its_signature():
         "register_agent_tool_defaults": af.agents.tool_defaults,
         "register_agent_artifact_defaults": af.agents.artifact_defaults,
         "register_agent_relationship_defaults": af.agents.relationship_defaults,
+        "register_agent_team_wiki": af.agents.team_wiki,
         "register_client": af.tools.client,
         "register_cached_tool": af.tools.cached,
         "register_tool_runtime_policy": af.tools.runtime_policy,

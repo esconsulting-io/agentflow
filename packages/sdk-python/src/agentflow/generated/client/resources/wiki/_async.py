@@ -91,6 +91,7 @@ class AsyncWikiResource:
         *,
         path: str,
         expected_updated_at: AwareDatetime,
+        scope: models.ApiV1WikiPageDeleteQueryScopeParameter | UNSET = UNSET,
         options: RequestOptions | None = None,
     ) -> DeleteWikiPageEndpointApiV1WikiPageDeleteResponse:
         """
@@ -99,7 +100,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_549,
-                (path, expected_updated_at),
+                (path, expected_updated_at, scope),
                 options=options,
             )
         ).data
@@ -108,6 +109,7 @@ class AsyncWikiResource:
         self,
         *,
         path: str,
+        scope: models.ApiV1WikiPageGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> GetWikiPageEndpointApiV1WikiPageGetResponse:
@@ -117,7 +119,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_550,
-                (path,),
+                (path, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -126,6 +128,7 @@ class AsyncWikiResource:
     async def save_wiki_page_endpoint_api_v1_wiki_page_put(
         self,
         *,
+        scope: models.ApiV1WikiPagePutQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageSaveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -137,7 +140,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_551,
-                (),
+                (scope,),
                 body=body,
                 media_type=media_type,
                 options=options,
@@ -148,6 +151,7 @@ class AsyncWikiResource:
     async def move_wiki_page_endpoint_api_v1_wiki_page_move_post(
         self,
         *,
+        scope: models.ApiV1WikiPageMovePostQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageMoveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -159,7 +163,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_552,
-                (),
+                (scope,),
                 body=body,
                 media_type=media_type,
                 options=options,
@@ -173,6 +177,7 @@ class AsyncWikiResource:
         path: str,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiPageVersionsGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> ListWikiPageVersionsEndpointApiV1WikiPageVersionsGetResponse:
@@ -182,7 +187,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_553,
-                (path, cursor, limit),
+                (path, cursor, limit, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -195,6 +200,8 @@ class AsyncWikiResource:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 20,
+        mode: models.ApiV1WikiSearchGetQueryModeParameter | UNSET = UNSET,
+        scope: models.ApiV1WikiSearchGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> SearchWikiEndpointApiV1WikiSearchGetResponse:
@@ -204,7 +211,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_554,
-                (query, directory, cursor, limit),
+                (query, directory, cursor, limit, mode, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -215,6 +222,7 @@ class AsyncWikiResource:
         *,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTrashGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> ListWikiTrashEndpointApiV1WikiTrashGetResponse:
@@ -224,7 +232,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_555,
-                (cursor, limit),
+                (cursor, limit, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -236,6 +244,7 @@ class AsyncWikiResource:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTreeGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> ListWikiTreeEndpointApiV1WikiTreeGetResponse:
@@ -245,7 +254,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_556,
-                (directory, cursor, limit),
+                (directory, cursor, limit, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -255,6 +264,7 @@ class AsyncWikiResource:
         self,
         *,
         version_id: UUID,
+        scope: models.ApiV1WikiVersionsVersionIdGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponse:
@@ -264,7 +274,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_557,
-                (version_id,),
+                (version_id, scope),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -274,6 +284,9 @@ class AsyncWikiResource:
         self,
         *,
         version_id: UUID,
+        scope: (
+            models.ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter | UNSET
+        ) = UNSET,
         body: models.WikiPageRestoreRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -285,7 +298,7 @@ class AsyncWikiResource:
         return (
             await self._core.execute(
                 OPERATION_558,
-                (version_id,),
+                (version_id, scope),
                 body=body,
                 media_type=media_type,
                 options=options,
@@ -324,6 +337,7 @@ class AsyncWikiWithResponse:
         *,
         path: str,
         expected_updated_at: AwareDatetime,
+        scope: models.ApiV1WikiPageDeleteQueryScopeParameter | UNSET = UNSET,
         options: RequestOptions | None = None,
     ) -> Response[DeleteWikiPageEndpointApiV1WikiPageDeleteResponse]:
         """
@@ -331,7 +345,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_549,
-            (path, expected_updated_at),
+            (path, expected_updated_at, scope),
             options=options,
         )
 
@@ -339,6 +353,7 @@ class AsyncWikiWithResponse:
         self,
         *,
         path: str,
+        scope: models.ApiV1WikiPageGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[GetWikiPageEndpointApiV1WikiPageGetResponse]:
@@ -347,7 +362,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_550,
-            (path,),
+            (path, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -355,6 +370,7 @@ class AsyncWikiWithResponse:
     async def save_wiki_page_endpoint_api_v1_wiki_page_put(
         self,
         *,
+        scope: models.ApiV1WikiPagePutQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageSaveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -365,7 +381,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_551,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -375,6 +391,7 @@ class AsyncWikiWithResponse:
     async def move_wiki_page_endpoint_api_v1_wiki_page_move_post(
         self,
         *,
+        scope: models.ApiV1WikiPageMovePostQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageMoveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -385,7 +402,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_552,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -398,6 +415,7 @@ class AsyncWikiWithResponse:
         path: str,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiPageVersionsGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[ListWikiPageVersionsEndpointApiV1WikiPageVersionsGetResponse]:
@@ -406,7 +424,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_553,
-            (path, cursor, limit),
+            (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -418,6 +436,8 @@ class AsyncWikiWithResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 20,
+        mode: models.ApiV1WikiSearchGetQueryModeParameter | UNSET = UNSET,
+        scope: models.ApiV1WikiSearchGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[SearchWikiEndpointApiV1WikiSearchGetResponse]:
@@ -426,7 +446,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_554,
-            (query, directory, cursor, limit),
+            (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -436,6 +456,7 @@ class AsyncWikiWithResponse:
         *,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTrashGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[ListWikiTrashEndpointApiV1WikiTrashGetResponse]:
@@ -444,7 +465,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_555,
-            (cursor, limit),
+            (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -455,6 +476,7 @@ class AsyncWikiWithResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTreeGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[ListWikiTreeEndpointApiV1WikiTreeGetResponse]:
@@ -463,7 +485,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_556,
-            (directory, cursor, limit),
+            (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -472,6 +494,7 @@ class AsyncWikiWithResponse:
         self,
         *,
         version_id: UUID,
+        scope: models.ApiV1WikiVersionsVersionIdGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponse]:
@@ -480,7 +503,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_557,
-            (version_id,),
+            (version_id, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -489,6 +512,9 @@ class AsyncWikiWithResponse:
         self,
         *,
         version_id: UUID,
+        scope: (
+            models.ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter | UNSET
+        ) = UNSET,
         body: models.WikiPageRestoreRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -501,7 +527,7 @@ class AsyncWikiWithResponse:
         """
         return await self._core.execute(
             OPERATION_558,
-            (version_id,),
+            (version_id, scope),
             body=body,
             media_type=media_type,
             options=options,
@@ -539,6 +565,7 @@ class AsyncWikiWithRawResponse:
         *,
         path: str,
         expected_updated_at: AwareDatetime,
+        scope: models.ApiV1WikiPageDeleteQueryScopeParameter | UNSET = UNSET,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
         """
@@ -546,7 +573,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_549,
-            (path, expected_updated_at),
+            (path, expected_updated_at, scope),
             options=options,
         )
 
@@ -554,6 +581,7 @@ class AsyncWikiWithRawResponse:
         self,
         *,
         path: str,
+        scope: models.ApiV1WikiPageGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -562,7 +590,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_550,
-            (path,),
+            (path, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -570,6 +598,7 @@ class AsyncWikiWithRawResponse:
     async def save_wiki_page_endpoint_api_v1_wiki_page_put(
         self,
         *,
+        scope: models.ApiV1WikiPagePutQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageSaveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -580,7 +609,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_551,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -590,6 +619,7 @@ class AsyncWikiWithRawResponse:
     async def move_wiki_page_endpoint_api_v1_wiki_page_move_post(
         self,
         *,
+        scope: models.ApiV1WikiPageMovePostQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageMoveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -600,7 +630,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_552,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -613,6 +643,7 @@ class AsyncWikiWithRawResponse:
         path: str,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiPageVersionsGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -621,7 +652,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_553,
-            (path, cursor, limit),
+            (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -633,6 +664,8 @@ class AsyncWikiWithRawResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 20,
+        mode: models.ApiV1WikiSearchGetQueryModeParameter | UNSET = UNSET,
+        scope: models.ApiV1WikiSearchGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -641,7 +674,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_554,
-            (query, directory, cursor, limit),
+            (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -651,6 +684,7 @@ class AsyncWikiWithRawResponse:
         *,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTrashGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -659,7 +693,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_555,
-            (cursor, limit),
+            (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -670,6 +704,7 @@ class AsyncWikiWithRawResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTreeGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -678,7 +713,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_556,
-            (directory, cursor, limit),
+            (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -687,6 +722,7 @@ class AsyncWikiWithRawResponse:
         self,
         *,
         version_id: UUID,
+        scope: models.ApiV1WikiVersionsVersionIdGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -695,7 +731,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_557,
-            (version_id,),
+            (version_id, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -704,6 +740,9 @@ class AsyncWikiWithRawResponse:
         self,
         *,
         version_id: UUID,
+        scope: (
+            models.ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter | UNSET
+        ) = UNSET,
         body: models.WikiPageRestoreRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -714,7 +753,7 @@ class AsyncWikiWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_558,
-            (version_id,),
+            (version_id, scope),
             body=body,
             media_type=media_type,
             options=options,
@@ -752,6 +791,7 @@ class AsyncWikiWithStreamingResponse:
         *,
         path: str,
         expected_updated_at: AwareDatetime,
+        scope: models.ApiV1WikiPageDeleteQueryScopeParameter | UNSET = UNSET,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
         """
@@ -759,7 +799,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_549,
-            (path, expected_updated_at),
+            (path, expected_updated_at, scope),
             options=options,
         )
 
@@ -767,6 +807,7 @@ class AsyncWikiWithStreamingResponse:
         self,
         *,
         path: str,
+        scope: models.ApiV1WikiPageGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -775,7 +816,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_550,
-            (path,),
+            (path, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -783,6 +824,7 @@ class AsyncWikiWithStreamingResponse:
     def save_wiki_page_endpoint_api_v1_wiki_page_put(
         self,
         *,
+        scope: models.ApiV1WikiPagePutQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageSaveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -793,7 +835,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_551,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -803,6 +845,7 @@ class AsyncWikiWithStreamingResponse:
     def move_wiki_page_endpoint_api_v1_wiki_page_move_post(
         self,
         *,
+        scope: models.ApiV1WikiPageMovePostQueryScopeParameter | UNSET = UNSET,
         body: models.WikiPageMoveRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -813,7 +856,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_552,
-            (),
+            (scope,),
             body=body,
             media_type=media_type,
             options=options,
@@ -826,6 +869,7 @@ class AsyncWikiWithStreamingResponse:
         path: str,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiPageVersionsGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -834,7 +878,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_553,
-            (path, cursor, limit),
+            (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -846,6 +890,8 @@ class AsyncWikiWithStreamingResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 20,
+        mode: models.ApiV1WikiSearchGetQueryModeParameter | UNSET = UNSET,
+        scope: models.ApiV1WikiSearchGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -854,7 +900,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_554,
-            (query, directory, cursor, limit),
+            (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -864,6 +910,7 @@ class AsyncWikiWithStreamingResponse:
         *,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTrashGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -872,7 +919,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_555,
-            (cursor, limit),
+            (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -883,6 +930,7 @@ class AsyncWikiWithStreamingResponse:
         directory: str | None | UNSET = UNSET,
         cursor: str | None | UNSET = UNSET,
         limit: int = 100,
+        scope: models.ApiV1WikiTreeGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -891,7 +939,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_556,
-            (directory, cursor, limit),
+            (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -900,6 +948,7 @@ class AsyncWikiWithStreamingResponse:
         self,
         *,
         version_id: UUID,
+        scope: models.ApiV1WikiVersionsVersionIdGetQueryScopeParameter | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -908,7 +957,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_557,
-            (version_id,),
+            (version_id, scope),
             options=options,
             response_media_type=response_media_type,
         )
@@ -917,6 +966,9 @@ class AsyncWikiWithStreamingResponse:
         self,
         *,
         version_id: UUID,
+        scope: (
+            models.ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter | UNSET
+        ) = UNSET,
         body: models.WikiPageRestoreRequest,
         media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
@@ -927,7 +979,7 @@ class AsyncWikiWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_558,
-            (version_id,),
+            (version_id, scope),
             body=body,
             media_type=media_type,
             options=options,

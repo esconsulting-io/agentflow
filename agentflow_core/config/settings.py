@@ -460,6 +460,13 @@ SLACK_EVENT_RECEIPT_RETENTION_DAYS = _positive_int_env("SLACK_EVENT_RECEIPT_RETE
 # a client_call_id after the window gets a fresh, un-stopped fence.
 CLIENT_REQUEST_FENCE_RETENTION_DAYS = _positive_int_env("CLIENT_REQUEST_FENCE_RETENTION_DAYS", "7")
 
+# ============ TEAM WIKI HISTORY ============
+# Team (tenant-owned) wiki pages keep this many replace/edit versions per page; personal pages keep 5.
+WIKI_TEAM_EDIT_VERSIONS_PER_PAGE = _positive_int_env("WIKI_TEAM_EDIT_VERSIONS_PER_PAGE", "50")
+# Days team wiki history and trash entries stay restorable before the wiki_page_version_reaper purges them; personal
+# entries keep 30 days.
+WIKI_TEAM_VERSION_RETENTION_DAYS = _positive_int_env("WIKI_TEAM_VERSION_RETENTION_DAYS", "365")
+
 # ============ TRACE PHASES ============
 # Waterfall/debug rows are profiling data, not conversation history.
 # Datadog carries long-tail operational observability; this sidecar keeps

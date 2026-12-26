@@ -1,8 +1,11 @@
-"""Personal wiki service.
+"""Wiki service for personal and team wikis.
 
-Wiki pages are user-owned markdown documents stored in ``wiki_pages``. They
-hold synthesized, living knowledge; uploaded attachments remain the raw source
-layer and do not need a wiki citation.
+Wiki pages are markdown documents stored in ``wiki_pages``: a user's personal
+wiki (in one scope partition), or the tenant's shared team wiki. They hold
+synthesized, living knowledge; uploaded attachments remain the raw source
+layer and do not need a wiki citation. Callers pass a ``PersonalScopePartition``
+for the personal wiki or ``TEAM_WIKI`` for the team wiki; who may use the team
+wiki is decided by the caller (``agentflow_core.wiki.team_access``).
 """
 
 from __future__ import annotations
@@ -12,26 +15,29 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import AfterValidator, BeforeValidator
 
+from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.database.base import (
+    WikiAuthorData,
+    WikiOwnerKind,
     WikiPageData,
     WikiPageSummaryData,
     WikiPageWriteStatus,
     WikiTreeEntryData,
 )
 from agentflow_core.database.connection import get_database
-from agentflow_core.database.wiki_store import WikiStore
-from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.database.wiki_store import WikiFulltextKey, WikiStore
 from agentflow_core.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from agentflow_core.observability.enhanced_logger import get_logger
-from agentflow_core.prompts.block_registry import invalidate_user_prompt_block_cache
+from agentflow_core.prompts.block_registry import invalidate_prompt_block_cache, invalidate_user_prompt_block_cache
 from agentflow_core.utils.datetime_utils import as_utc_aware
 from agentflow_core.utils.text_edits import replace_exact_text
 from agentflow_core.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
 from agentflow_core.wiki.cursors import MAX_WIKI_CURSOR_CHARS, decode_wiki_cursor, encode_wiki_cursor
+from agentflow_core.wiki_spaces import WikiSpace, WikiStorageOwner, wiki_space_scope, wiki_storage_owner
 from agentflow_core.wiki_summaries import validate_wiki_list_limit
 
 MAX_WIKI_PAGE_CHARS = 64_000
@@ -79,6 +85,8 @@ _CURATION_STOP_WORDS = frozenset(
     }
 )
 MAX_WIKI_CURATION_QUERY_TERMS = 12
+TEAM_WIKI_PROMPT_BLOCK = "available_team_wiki"
+WikiSearchMode = Literal["substring", "fulltext"]
 
 logger = get_logger()
 
@@ -273,9 +281,7 @@ def _bounded_line(text: str) -> str:
     return f"{text[: MAX_WIKI_SEARCH_LINE_CHARS - 3]}..."
 
 
-def _tree_cursor_position(
-    cursor: str, *, prefix: str, user_id: str, partition: PersonalScopePartition
-) -> tuple[str, str]:
+def _tree_cursor_position(cursor: str, *, prefix: str, user_id: str, partition: WikiSpace) -> tuple[str, str]:
     position = decode_wiki_cursor(
         validate_wiki_cursor(cursor), user_id=user_id, partition=partition, listing="tree", filters=(prefix,)
     )
@@ -296,7 +302,7 @@ def _tree_cursor_position(
 
 
 def _search_cursor_position(
-    cursor: str, *, query: str, prefix: str, user_id: str, partition: PersonalScopePartition
+    cursor: str, *, query: str, prefix: str, user_id: str, partition: WikiSpace
 ) -> tuple[str, int]:
     position = decode_wiki_cursor(
         validate_wiki_cursor(cursor), user_id=user_id, partition=partition, listing="search", filters=(query, prefix)
@@ -336,15 +342,34 @@ def _page_search_matches(page: WikiPageData, query_lower: str) -> list[WikiSearc
     return matches
 
 
-def invalidate_wiki_prompt_cache(user_id: str) -> None:
+class _OwnerKwargs(TypedDict):
+    scope_partition_key: str | None
+    owner_kind: WikiOwnerKind
 
+
+def _owner(user_id: str, partition: WikiSpace) -> WikiStorageOwner:
+    return wiki_storage_owner(user_id, partition)
+
+
+def _owner_kwargs(user_id: str, partition: WikiSpace) -> _OwnerKwargs:
+    owner = wiki_storage_owner(user_id, partition)
+    return {"scope_partition_key": owner.scope_partition_key, "owner_kind": owner.owner_kind}
+
+
+def invalidate_wiki_prompt_cache(user_id: str, partition: WikiSpace) -> None:
+    """Evict the prompt maps a change shows in: the writer's own blocks, and every member's team block."""
+    if wiki_space_scope(partition) == "team":
+        invalidate_prompt_block_cache(TEAM_WIKI_PROMPT_BLOCK, tenant_id=get_tenant_id())
+        return
     invalidate_user_prompt_block_cache(user_id=user_id)
 
 
-async def get_wiki_page(user_id: str, path: str, *, partition: PersonalScopePartition) -> WikiPageData | None:
+async def get_wiki_page(user_id: str, path: str, *, partition: WikiSpace) -> WikiPageData | None:
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
-    return await WikiStore(db).get_wiki_page(user_id, validated_path, scope_partition_key=partition.scope_partition_key)
+    return await WikiStore(db).get_wiki_page(
+        _owner(user_id, partition).owner_user_id, validated_path, **_owner_kwargs(user_id, partition)
+    )
 
 
 def select_wiki_curation_terms(conversation_text: str) -> list[str]:
@@ -368,7 +393,7 @@ async def list_relevant_wiki_page_summaries(
     conversation_text: str,
     *,
     limit: int,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> list[WikiPageSummaryData]:
     """List only pages lexically related to the settled conversation."""
     validate_wiki_list_limit(limit)
@@ -377,10 +402,10 @@ async def list_relevant_wiki_page_summaries(
         return []
     db = await get_database()
     return await WikiStore(db).list_relevant_wiki_page_summaries(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         terms=terms,
         limit=limit,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
     )
 
 
@@ -390,7 +415,7 @@ async def list_wiki_tree_page(
     directory: str | None = None,
     cursor: str | None = None,
     limit: int,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiTreePage:
     validate_wiki_list_limit(limit)
     prefix = _directory_prefix(directory)
@@ -401,8 +426,8 @@ async def list_wiki_tree_page(
     )
     db = await get_database()
     rows = await WikiStore(db).list_wiki_tree_entries(
-        user_id,
-        scope_partition_key=partition.scope_partition_key,
+        _owner(user_id, partition).owner_user_id,
+        **_owner_kwargs(user_id, partition),
         prefix=prefix,
         after_kind=after[0] if after is not None else None,
         after_path=after[1] if after is not None else None,
@@ -431,8 +456,17 @@ async def search_wiki(
     directory: str | None = None,
     limit: int,
     cursor: str | None = None,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
+    mode: WikiSearchMode = "substring",
 ) -> WikiSearchPage:
+    """Search a wiki: ``substring`` (default) matches exact text case-insensitively in path order; ``fulltext``
+    ranks pages with PostgreSQL full-text search and returns their matching lines best first."""
+    if mode == "fulltext":
+        return await _search_wiki_fulltext(
+            user_id, query, directory=directory, limit=limit, cursor=cursor, partition=partition
+        )
+    if mode != "substring":
+        raise ValueError("mode must be 'substring' or 'fulltext'")
     validated_query = validate_wiki_search_query(query)
     query_lower = validated_query.lower()
     validated_limit = validate_wiki_search_limit(limit)
@@ -445,9 +479,9 @@ async def search_wiki(
 
     db = await get_database()
     candidates = await WikiStore(db).search_wiki_page_candidates(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         validated_query,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
         prefix=prefix,
         after_path=after[0] if after is not None else None,
         limit=validated_limit + 2,
@@ -494,6 +528,96 @@ async def search_wiki(
     return WikiSearchPage(matches=page_matches, next_cursor=next_cursor, has_more=has_more)
 
 
+def _fulltext_cursor_key(
+    cursor: str, *, query: str, prefix: str, user_id: str, partition: WikiSpace
+) -> WikiFulltextKey:
+    position = decode_wiki_cursor(
+        validate_wiki_cursor(cursor),
+        user_id=user_id,
+        partition=partition,
+        listing="fulltext_search",
+        filters=(query, prefix),
+    )
+    rank, path, row = position.get("rank"), position.get("path"), position.get("row")
+    if set(position) != {"rank", "path", "row"} or type(rank) is not str or type(path) is not str:
+        raise ValueError("cursor is invalid")
+    if type(row) is not int or row < 1:
+        raise ValueError("cursor is invalid")
+    try:
+        page_rank = float(rank)
+    except ValueError as exc:
+        raise ValueError("cursor is invalid") from exc
+    # Only the exact encoding this service issues: a finite non-negative rank in its shortest round-trip form.
+    if repr(page_rank) != rank or not 0.0 <= page_rank < float("inf"):
+        raise ValueError("cursor is invalid")
+    return WikiFulltextKey(page_rank=page_rank, path=validate_wiki_page_path(path), row_order=row)
+
+
+async def _search_wiki_fulltext(
+    user_id: str,
+    query: str,
+    *,
+    directory: str | None,
+    limit: int,
+    cursor: str | None,
+    partition: WikiSpace,
+) -> WikiSearchPage:
+    """Ranked full-text matches, paged by the keyset of the last match (rank, path, position in its page)."""
+    validated_query = validate_wiki_search_query(query)
+    validated_limit = validate_wiki_search_limit(limit)
+    prefix = _directory_prefix(directory)
+    after = (
+        _fulltext_cursor_key(cursor, query=validated_query, prefix=prefix, user_id=user_id, partition=partition)
+        if cursor is not None
+        else None
+    )
+    db = await get_database()
+    rows = await WikiStore(db).search_wiki_fulltext_matches(
+        _owner(user_id, partition).owner_user_id,
+        validated_query,
+        **_owner_kwargs(user_id, partition),
+        prefix=prefix,
+        after=after,
+        limit=validated_limit + 1,
+    )
+    page_rows = rows[:validated_limit]
+    page_matches = [
+        WikiSearchMatch(
+            path=row.path,
+            line_number=row.line_number,
+            snippet=_bounded_line(row.text),
+            match_type="path" if row.line_number == 0 else "content",
+        )
+        for row in page_rows
+    ]
+    has_more = len(rows) > validated_limit
+    next_cursor = (
+        encode_wiki_cursor(
+            {"rank": repr(page_rows[-1].page_rank), "path": page_rows[-1].path, "row": page_rows[-1].row_order},
+            user_id=user_id,
+            partition=partition,
+            listing="fulltext_search",
+            filters=(validated_query, prefix),
+        )
+        if has_more
+        else None
+    )
+    logger.info(
+        "Wiki full-text search completed",
+        event="wiki_fulltext_search",
+        data={
+            "scope": wiki_space_scope(partition),
+            "query_length": len(validated_query),
+            "directory_prefix": prefix,
+            "result_count": len(page_matches),
+            "limit": validated_limit,
+            "has_cursor": after is not None,
+            "has_more": has_more,
+        },
+    )
+    return WikiSearchPage(matches=page_matches, next_cursor=next_cursor, has_more=has_more)
+
+
 async def upsert_wiki_page(
     user_id: str,
     path: str,
@@ -501,27 +625,32 @@ async def upsert_wiki_page(
     *,
     expected_updated_at: datetime | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     agent_id: str | None = None,
+    author: WikiAuthorData | None = None,
 ) -> WikiPageData:
-    """Create a page (no ``expected_updated_at``), or replace one, recording its prior content in the page history."""
+    """Create a page (no ``expected_updated_at``), or replace one, recording its prior content in the page history.
+
+    ``author`` is recorded as the writer of the new content; ``None`` records no author.
+    """
     validated_path = validate_wiki_page_path(path)
     validated_content = validate_wiki_page_content(content)
     db = await get_database()
     result = await WikiStore(db).upsert_wiki_page(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         validated_path,
         validated_content,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
         expected_updated_at=expected_updated_at,
         on_saved=partial(record_maintenance_application_in_session, claim=maintenance_claim, outcome="wiki_updated")
         if maintenance_claim is not None
         else None,
         history_op="replaced",
         agent_id=agent_id,
+        author=author,
     )
     page = await _require_saved_wiki_page(result, user_id, validated_path, partition)
-    invalidate_wiki_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id, partition)
     return page
 
 
@@ -534,8 +663,9 @@ async def edit_wiki_page(
     expected_updated_at: datetime,
     replace_all: bool = False,
     maintenance_claim: MaintenanceClaim | None = None,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     agent_id: str | None = None,
+    author: WikiAuthorData | None = None,
 ) -> tuple[WikiPageData, int]:
     """Replace an exact passage, recording the page's prior content in its history.
 
@@ -549,7 +679,7 @@ async def edit_wiki_page(
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
     current = await WikiStore(db).get_wiki_page(
-        user_id, validated_path, scope_partition_key=partition.scope_partition_key
+        _owner(user_id, partition).owner_user_id, validated_path, **_owner_kwargs(user_id, partition)
     )
     if current is None:
         raise WikiPageNotFound(validated_path)
@@ -559,28 +689,29 @@ async def edit_wiki_page(
     updated_content, replacements = replace_exact_text(current.content, old_text, new_text, replace_all=replace_all)
     validate_wiki_page_content(updated_content)
     result = await WikiStore(db).upsert_wiki_page(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         validated_path,
         updated_content,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
         expected_updated_at=expected_updated_at,
         on_saved=partial(record_maintenance_application_in_session, claim=maintenance_claim, outcome="wiki_updated")
         if maintenance_claim is not None
         else None,
         history_op="edited",
         agent_id=agent_id,
+        author=author,
     )
     page = await _require_saved_wiki_page(result, user_id, validated_path, partition)
-    invalidate_wiki_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id, partition)
     return page, replacements
 
 
-async def lost_write_race_error(
-    user_id: str, path: str, partition: PersonalScopePartition
-) -> WikiPageConflict | WikiPageNotFound:
+async def lost_write_race_error(user_id: str, path: str, partition: WikiSpace) -> WikiPageConflict | WikiPageNotFound:
     """Describe a lost CAS race by the page's current version, or as not found when it is gone by now."""
     db = await get_database()
-    current = await WikiStore(db).get_wiki_page(user_id, path, scope_partition_key=partition.scope_partition_key)
+    current = await WikiStore(db).get_wiki_page(
+        _owner(user_id, partition).owner_user_id, path, **_owner_kwargs(user_id, partition)
+    )
     if current is None:
         return WikiPageNotFound(path)
     return WikiPageConflict(path, current.updated_at)
@@ -590,7 +721,7 @@ async def _require_saved_wiki_page(
     result: tuple[WikiPageWriteStatus, WikiPageData | None],
     user_id: str,
     path: str,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiPageData:
     write_status, page = result
     if write_status == "not_found":
@@ -610,7 +741,7 @@ async def move_wiki_page(
     destination_path: str,
     *,
     expected_updated_at: datetime,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     agent_id: str | None,
 ) -> WikiPageData:
     """Move a page and its replace/edit history to a free path; trash entries stay at the source path."""
@@ -621,10 +752,10 @@ async def move_wiki_page(
 
     db = await get_database()
     move_status, page = await WikiStore(db).move_wiki_page(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         validated_source_path,
         validated_destination_path,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
         expected_updated_at=expected_updated_at,
         agent_id=agent_id,
     )
@@ -636,7 +767,7 @@ async def move_wiki_page(
         raise WikiPageMoveCollision(validated_destination_path)
     if move_status != "moved" or page is None:
         raise RuntimeError("wiki move completed without a page")
-    invalidate_wiki_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id, partition)
     return page
 
 
@@ -645,17 +776,17 @@ async def delete_wiki_page(
     path: str,
     *,
     expected_updated_at: datetime,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     agent_id: str | None = None,
 ) -> None:
     """Delete a page, moving its content to the user's wiki trash."""
     validated_path = validate_wiki_page_path(path)
     db = await get_database()
     delete_status = await WikiStore(db).delete_wiki_page(
-        user_id,
+        _owner(user_id, partition).owner_user_id,
         validated_path,
         expected_updated_at=expected_updated_at,
-        scope_partition_key=partition.scope_partition_key,
+        **_owner_kwargs(user_id, partition),
         agent_id=agent_id,
     )
     if delete_status == "conflict":
@@ -664,4 +795,4 @@ async def delete_wiki_page(
         raise WikiPageNotFound(validated_path)
     if delete_status != "deleted":
         raise RuntimeError(f"unknown wiki delete status: {delete_status!r}")
-    invalidate_wiki_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id, partition)

@@ -293,6 +293,8 @@ Read once when `agentflow_core.config.settings` (or `config.tenant_database`) is
 | `USAGE_METRICS_DEADLINE_SECONDS` | seconds, 0 = none | `unset` |  | Opt-in deadline for GET /admin/usage/metrics, covering the wait for the reporting gate, the pool wait, and the queries. Disabled by default: a slow or overlapping report completes. When set, a report still unfinished after this many seconds is cancelled and returns 504 with Retry-After. |
 | `USAGE_METRICS_SHARED_GATE` | bool | `False` | operational | Opt-in for unmanaged pools: overlapping metrics reports for one tenant database share one gate of four sessions in this process, so R dashboards take 4 connections instead of 4R. Disabled by default: each report has its own four sessions, so a fast report is not queued behind a slow one. With DB_TENANT_REGISTRY_ENABLED the gate is always shared, because bounded admission waits would otherwise fail overlapping reports. |
 | `WEB_SEARCH_PROVIDER` | string | `""` |  | Deployment default web search provider (an integration id declaring web_search) for tenants with no selection and no web search key of their own; validated when search_web resolves a provider. |
+| `WIKI_TEAM_EDIT_VERSIONS_PER_PAGE` | positive int | `"50"` |  | Team (tenant-owned) wiki pages keep this many replace/edit versions per page; personal pages keep 5. |
+| `WIKI_TEAM_VERSION_RETENTION_DAYS` | positive int | `"365"` |  | Days team wiki history and trash entries stay restorable before the wiki_page_version_reaper purges them; personal entries keep 30 days. |
 
 ## Variables read at call time
 

@@ -10726,6 +10726,20 @@ class ViewTarget(BaseModel):
     updated_at: constr(min_length=1, max_length=64) = Field(..., title='Updated At')
 
 
+class Kind25(StrEnum):
+    user = 'user'
+    service = 'service'
+
+
+class WikiAuthorResponse(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: str = Field(..., title='Id')
+    kind: Kind25 = Field(..., title='Kind')
+    run_id: str | None = Field(..., title='Run Id')
+
+
 class WikiCitationResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -10801,6 +10815,7 @@ class WikiPageVersionResponse(BaseModel):
         extra='forbid',
     )
     agent_id: str | None = Field(..., title='Agent Id')
+    author: WikiAuthorResponse | None
     content: str = Field(..., title='Content')
     created_at: AwareDatetime = Field(..., title='Created At')
     id: str = Field(..., title='Id')
@@ -10816,6 +10831,7 @@ class WikiPageVersionSummaryResponse(BaseModel):
         extra='forbid',
     )
     agent_id: str | None = Field(..., title='Agent Id')
+    author: WikiAuthorResponse | None
     created_at: AwareDatetime = Field(..., title='Created At')
     id: str = Field(..., title='Id')
     op: Op = Field(..., title='Op')
@@ -18226,9 +18242,29 @@ ApiV1WikiPageDeleteQueryExpectedUpdatedAtParameter = TypeAliasType(
 )
 
 
+class ApiV1WikiPageDeleteQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
 ApiV1WikiPageGetQueryPathParameter = TypeAliasType(
     "ApiV1WikiPageGetQueryPathParameter", Annotated[str, Field(..., title='Path')]
 )
+
+
+class ApiV1WikiPageGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
+class ApiV1WikiPagePutQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
+class ApiV1WikiPageMovePostQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
 
 
 ApiV1WikiPageVersionsGetQueryPathParameter = TypeAliasType(
@@ -18247,6 +18283,11 @@ ApiV1WikiPageVersionsGetQueryLimitParameter = TypeAliasType(
     "ApiV1WikiPageVersionsGetQueryLimitParameter",
     Annotated[int, Field(..., title='Limit')],
 )
+
+
+class ApiV1WikiPageVersionsGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
 
 
 ApiV1WikiSearchGetQueryQueryParameter = TypeAliasType(
@@ -18278,6 +18319,16 @@ ApiV1WikiSearchGetQueryLimitParameter = TypeAliasType(
 )
 
 
+class ApiV1WikiSearchGetQueryModeParameter(StrEnum):
+    substring = 'substring'
+    fulltext = 'fulltext'
+
+
+class ApiV1WikiSearchGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
 ApiV1WikiTrashGetQueryCursorParameter = TypeAliasType(
     "ApiV1WikiTrashGetQueryCursorParameter",
     Annotated[str | None, Field(..., title='Cursor')],
@@ -18287,6 +18338,11 @@ ApiV1WikiTrashGetQueryCursorParameter = TypeAliasType(
 ApiV1WikiTrashGetQueryLimitParameter = TypeAliasType(
     "ApiV1WikiTrashGetQueryLimitParameter", Annotated[int, Field(..., title='Limit')]
 )
+
+
+class ApiV1WikiTrashGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
 
 
 ApiV1WikiTreeGetQueryDirectoryParameter = TypeAliasType(
@@ -18313,16 +18369,31 @@ ApiV1WikiTreeGetQueryLimitParameter = TypeAliasType(
 )
 
 
+class ApiV1WikiTreeGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
 ApiV1WikiVersionsVersionIdGetPathVersionIdParameter = TypeAliasType(
     "ApiV1WikiVersionsVersionIdGetPathVersionIdParameter",
     Annotated[UUID, Field(..., title='Version Id')],
 )
 
 
+class ApiV1WikiVersionsVersionIdGetQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
+
+
 ApiV1WikiVersionsVersionIdRestorePostPathVersionIdParameter = TypeAliasType(
     "ApiV1WikiVersionsVersionIdRestorePostPathVersionIdParameter",
     Annotated[UUID, Field(..., title='Version Id')],
 )
+
+
+class ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter(StrEnum):
+    personal = 'personal'
+    team = 'team'
 
 
 class AdminAuditEventListResponse(BaseModel):

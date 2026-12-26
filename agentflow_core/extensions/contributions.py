@@ -56,6 +56,23 @@ def register_agent_tool_defaults(agent_name: str, tool_names: Iterable[str]) -> 
     extension_contribution_registry.register_agent_tool_defaults(agent_name, tool_names)
 
 
+def register_agent_team_wiki(
+    agent_name: str,
+    *,
+    service_write_prefixes: Iterable[str] = (),
+    index_path: str = "index.md",
+) -> None:
+    """Let an agent use the tenant's shared team wiki.
+
+    The agent's wiki tools then accept ``scope="team"``, and its prompt lists up to 50 entries of the team page at
+    ``index_path``. When the tenant service principal runs the agent (not a person, and not a run delegated by one),
+    it may write only under ``service_write_prefixes`` (directories ending in ``/``) and may never delete.
+    """
+    extension_contribution_registry.register_agent_team_wiki(
+        agent_name, service_write_prefixes=service_write_prefixes, index_path=index_path
+    )
+
+
 def register_tool_runtime_policy(policy_id: str, *, disabled_tools: Iterable[str]) -> None:
     """Disable exact tool names throughout this installation, including existing assignments."""
     extension_contribution_registry.register_tool_runtime_policy(policy_id, disabled_tools=disabled_tools)
@@ -188,5 +205,6 @@ __all__ = [
     "register_scheduled_job",
     "register_shutdown_hook",
     "register_streaming_tags",
+    "register_agent_team_wiki",
     "register_tool_runtime_policy",
 ]

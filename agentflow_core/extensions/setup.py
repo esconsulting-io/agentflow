@@ -39,6 +39,10 @@ class _Agents:
     def relationship_defaults(self):
         return extensions.register_agent_relationship_defaults
 
+    @property
+    def team_wiki(self):
+        return extensions.register_agent_team_wiki
+
 
 class _Tools:
     __slots__ = ()

@@ -5042,7 +5042,7 @@ OPERATION_122: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('conversation_id', codec=model_bindings.codec_2646),
+                        PartPlan('conversation_id', codec=model_bindings.codec_2657),
                         PartPlan('file', text=True),
                     ),
                     additional=PartPlan('', 'json'),
@@ -8016,9 +8016,9 @@ OPERATION_205: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('conversation_id', codec=model_bindings.codec_2647),
+                        PartPlan('conversation_id', codec=model_bindings.codec_2658),
                         PartPlan('file', text=True),
-                        PartPlan('source', codec=model_bindings.codec_2648),
+                        PartPlan('source', codec=model_bindings.codec_2659),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -8410,38 +8410,38 @@ OPERATION_218: Final[OperationPlan[UploadBatchFileApiV1BatchesUploadPostResponse
                     kind='multipart',
                     form=MultipartForm(
                         parts=(
-                            PartPlan('categories', codec=model_bindings.codec_2649),
+                            PartPlan('categories', codec=model_bindings.codec_2660),
                             PartPlan(
                                 'extraction_instructions',
-                                codec=model_bindings.codec_2650,
+                                codec=model_bindings.codec_2661,
                             ),
-                            PartPlan('fields', codec=model_bindings.codec_2651),
+                            PartPlan('fields', codec=model_bindings.codec_2662),
                             PartPlan('file', text=True),
                             PartPlan(
-                                'include_context', codec=model_bindings.codec_2652
+                                'include_context', codec=model_bindings.codec_2663
                             ),
-                            PartPlan('max_concurrent', codec=model_bindings.codec_2653),
-                            PartPlan('max_tokens', codec=model_bindings.codec_2654),
-                            PartPlan('model', codec=model_bindings.codec_2655),
-                            PartPlan('multi_label', codec=model_bindings.codec_2656),
-                            PartPlan('operation', codec=model_bindings.codec_2657),
+                            PartPlan('max_concurrent', codec=model_bindings.codec_2664),
+                            PartPlan('max_tokens', codec=model_bindings.codec_2665),
+                            PartPlan('model', codec=model_bindings.codec_2666),
+                            PartPlan('multi_label', codec=model_bindings.codec_2667),
+                            PartPlan('operation', codec=model_bindings.codec_2668),
                             PartPlan(
-                                'response_format', codec=model_bindings.codec_2658
-                            ),
-                            PartPlan(
-                                'runtime_categories', codec=model_bindings.codec_2659
+                                'response_format', codec=model_bindings.codec_2669
                             ),
                             PartPlan(
-                                'summary_instructions', codec=model_bindings.codec_2660
+                                'runtime_categories', codec=model_bindings.codec_2670
                             ),
-                            PartPlan('system_prompt', codec=model_bindings.codec_2661),
-                            PartPlan('temperature', codec=model_bindings.codec_2662),
-                            PartPlan('template', codec=model_bindings.codec_2663),
                             PartPlan(
-                                'user_prompt_template', codec=model_bindings.codec_2664
+                                'summary_instructions', codec=model_bindings.codec_2671
                             ),
-                            PartPlan('webhook_secret', codec=model_bindings.codec_2665),
-                            PartPlan('webhook_url', codec=model_bindings.codec_2666),
+                            PartPlan('system_prompt', codec=model_bindings.codec_2672),
+                            PartPlan('temperature', codec=model_bindings.codec_2673),
+                            PartPlan('template', codec=model_bindings.codec_2674),
+                            PartPlan(
+                                'user_prompt_template', codec=model_bindings.codec_2675
+                            ),
+                            PartPlan('webhook_secret', codec=model_bindings.codec_2676),
+                            PartPlan('webhook_url', codec=model_bindings.codec_2677),
                         ),
                         additional=PartPlan('', 'json'),
                     ),
@@ -12776,31 +12776,31 @@ OPERATION_345: Final[OperationPlan[UploadFileApiV1FilesPostResponse]] = Operatio
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('categories', codec=model_bindings.codec_2667),
+                        PartPlan('categories', codec=model_bindings.codec_2678),
                         PartPlan(
-                            'extraction_instructions', codec=model_bindings.codec_2668
+                            'extraction_instructions', codec=model_bindings.codec_2679
                         ),
-                        PartPlan('fields', codec=model_bindings.codec_2669),
+                        PartPlan('fields', codec=model_bindings.codec_2680),
                         PartPlan('file', text=True),
-                        PartPlan('include_context', codec=model_bindings.codec_2670),
-                        PartPlan('max_concurrent', codec=model_bindings.codec_2671),
-                        PartPlan('max_tokens', codec=model_bindings.codec_2672),
-                        PartPlan('model', codec=model_bindings.codec_2673),
-                        PartPlan('multi_label', codec=model_bindings.codec_2674),
-                        PartPlan('operation', codec=model_bindings.codec_2675),
-                        PartPlan('response_format', codec=model_bindings.codec_2676),
-                        PartPlan('runtime_categories', codec=model_bindings.codec_2677),
+                        PartPlan('include_context', codec=model_bindings.codec_2681),
+                        PartPlan('max_concurrent', codec=model_bindings.codec_2682),
+                        PartPlan('max_tokens', codec=model_bindings.codec_2683),
+                        PartPlan('model', codec=model_bindings.codec_2684),
+                        PartPlan('multi_label', codec=model_bindings.codec_2685),
+                        PartPlan('operation', codec=model_bindings.codec_2686),
+                        PartPlan('response_format', codec=model_bindings.codec_2687),
+                        PartPlan('runtime_categories', codec=model_bindings.codec_2688),
                         PartPlan(
-                            'summary_instructions', codec=model_bindings.codec_2678
+                            'summary_instructions', codec=model_bindings.codec_2689
                         ),
-                        PartPlan('system_prompt', codec=model_bindings.codec_2679),
-                        PartPlan('temperature', codec=model_bindings.codec_2680),
-                        PartPlan('template', codec=model_bindings.codec_2681),
+                        PartPlan('system_prompt', codec=model_bindings.codec_2690),
+                        PartPlan('temperature', codec=model_bindings.codec_2691),
+                        PartPlan('template', codec=model_bindings.codec_2692),
                         PartPlan(
-                            'user_prompt_template', codec=model_bindings.codec_2682
+                            'user_prompt_template', codec=model_bindings.codec_2693
                         ),
-                        PartPlan('webhook_secret', codec=model_bindings.codec_2683),
-                        PartPlan('webhook_url', codec=model_bindings.codec_2684),
+                        PartPlan('webhook_secret', codec=model_bindings.codec_2694),
+                        PartPlan('webhook_url', codec=model_bindings.codec_2695),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13083,7 +13083,7 @@ OPERATION_354: Final[OperationPlan[UploadIconApiV1IconsPostResponse]] = Operatio
                 form=MultipartForm(
                     parts=(
                         PartPlan('file', text=True),
-                        PartPlan('name', codec=model_bindings.codec_2685),
+                        PartPlan('name', codec=model_bindings.codec_2696),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13705,42 +13705,42 @@ OPERATION_372: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('animation_type', codec=model_bindings.codec_2686),
+                        PartPlan('animation_type', codec=model_bindings.codec_2697),
                         PartPlan('archive', text=True),
                         PartPlan('archive_bytes', text=True),
                         PartPlan(
-                            'chunk_context_model', codec=model_bindings.codec_2687
+                            'chunk_context_model', codec=model_bindings.codec_2698
                         ),
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2688),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2689),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2690),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2699),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2700),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2701),
                         PartPlan(
-                            'default_field_alphas', codec=model_bindings.codec_2691
+                            'default_field_alphas', codec=model_bindings.codec_2702
                         ),
                         PartPlan(
-                            'default_title_alpha', codec=model_bindings.codec_2692
+                            'default_title_alpha', codec=model_bindings.codec_2703
                         ),
-                        PartPlan('description', codec=model_bindings.codec_2693),
-                        PartPlan('embedding_model', codec=model_bindings.codec_2694),
+                        PartPlan('description', codec=model_bindings.codec_2704),
+                        PartPlan('embedding_model', codec=model_bindings.codec_2705),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2695
+                            'enable_llm_enrichment', codec=model_bindings.codec_2706
                         ),
-                        PartPlan('enrichment_schema', codec=model_bindings.codec_2696),
+                        PartPlan('enrichment_schema', codec=model_bindings.codec_2707),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('group', codec=model_bindings.codec_2697),
-                        PartPlan('icon', codec=model_bindings.codec_2698),
-                        PartPlan('icon_color', codec=model_bindings.codec_2699),
-                        PartPlan('image_text_model', codec=model_bindings.codec_2700),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2701),
+                        PartPlan('group', codec=model_bindings.codec_2708),
+                        PartPlan('icon', codec=model_bindings.codec_2709),
+                        PartPlan('icon_color', codec=model_bindings.codec_2710),
+                        PartPlan('image_text_model', codec=model_bindings.codec_2711),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2712),
                         PartPlan(
-                            'multi_vector_fields', codec=model_bindings.codec_2702
+                            'multi_vector_fields', codec=model_bindings.codec_2713
                         ),
-                        PartPlan('name', codec=model_bindings.codec_2703),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2704),
-                        PartPlan('reranker_model', codec=model_bindings.codec_2705),
-                        PartPlan('tags', codec=model_bindings.codec_2706),
-                        PartPlan('vector_db_type', codec=model_bindings.codec_2707),
-                        PartPlan('visibility', codec=model_bindings.codec_2708),
+                        PartPlan('name', codec=model_bindings.codec_2714),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2715),
+                        PartPlan('reranker_model', codec=model_bindings.codec_2716),
+                        PartPlan('tags', codec=model_bindings.codec_2717),
+                        PartPlan('vector_db_type', codec=model_bindings.codec_2718),
+                        PartPlan('visibility', codec=model_bindings.codec_2719),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13921,20 +13921,20 @@ OPERATION_377: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2709),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2710),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2711),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2720),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2721),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2722),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2712
+                            'enable_llm_enrichment', codec=model_bindings.codec_2723
                         ),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2713),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2724),
                         PartPlan(
-                            'max_chunks_per_file', codec=model_bindings.codec_2714
+                            'max_chunks_per_file', codec=model_bindings.codec_2725
                         ),
-                        PartPlan('max_files', codec=model_bindings.codec_2715),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2716),
-                        PartPlan('stream', codec=model_bindings.codec_2717),
+                        PartPlan('max_files', codec=model_bindings.codec_2726),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2727),
+                        PartPlan('stream', codec=model_bindings.codec_2728),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -14309,7 +14309,7 @@ OPERATION_387: Final[
                 form=MultipartForm(
                     parts=(
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('replacement', codec=model_bindings.codec_2718),
+                        PartPlan('replacement', codec=model_bindings.codec_2729),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -19647,10 +19647,10 @@ OPERATION_549: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2589),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2590),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2591),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2592),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2590),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2591),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2592),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2593),
         ),
     ),
     parameters=(
@@ -19670,6 +19670,12 @@ OPERATION_549: Final[
             ),
             codec=model_bindings.codec_2588,
         ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='scope', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2589,
+        ),
     ),
     security=security.OPERATION_549,
 )
@@ -19683,18 +19689,18 @@ OPERATION_550: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2594
+                    '200', 'application/json', 'json', model_bindings.codec_2596
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2595
+                    '403', 'application/json', 'json', model_bindings.codec_2597
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2596
+                    '404', 'application/json', 'json', model_bindings.codec_2598
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2597
+                    '422', 'application/json', 'json', model_bindings.codec_2599
                 ),
             ),
         ),
@@ -19707,7 +19713,13 @@ OPERATION_550: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]]
                     explode=True,
                     required=True,
                 ),
-                codec=model_bindings.codec_2593,
+                codec=model_bindings.codec_2594,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2595,
             ),
         ),
         security=security.OPERATION_550,
@@ -19723,22 +19735,30 @@ OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2599
+                    '200', 'application/json', 'json', model_bindings.codec_2602
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2600
+                    '403', 'application/json', 'json', model_bindings.codec_2603
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2601
+                    '404', 'application/json', 'json', model_bindings.codec_2604
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2602
+                    '409', 'application/json', 'json', model_bindings.codec_2605
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2603
+                    '422', 'application/json', 'json', model_bindings.codec_2606
                 ),
+            ),
+        ),
+        parameters=(
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2600,
             ),
         ),
         body=RequestBody(
@@ -19746,7 +19766,7 @@ OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2598,
+                    codec=model_bindings.codec_2601,
                 ),
             ),
             default='application/json',
@@ -19764,12 +19784,20 @@ OPERATION_552: Final[
     path='/api/v1/wiki/page/move',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2605),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2609),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2606),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2607),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2608),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2609),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2610),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2611),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2612),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2613),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='scope', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2607,
         ),
     ),
     body=RequestBody(
@@ -19777,7 +19805,7 @@ OPERATION_552: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2604,
+                codec=model_bindings.codec_2608,
             ),
         ),
         default='application/json',
@@ -19794,10 +19822,10 @@ OPERATION_553: Final[
     path='/api/v1/wiki/page/versions',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2613),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2618),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2614),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2615),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2619),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2620),
         ),
     ),
     parameters=(
@@ -19805,13 +19833,13 @@ OPERATION_553: Final[
             plan=ParameterPlan(
                 location='query', name='path', style='form', explode=True, required=True
             ),
-            codec=model_bindings.codec_2610,
+            codec=model_bindings.codec_2614,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='cursor', style='form', explode=True
             ),
-            codec=model_bindings.codec_2611,
+            codec=model_bindings.codec_2615,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19821,7 +19849,13 @@ OPERATION_553: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2612,
+            codec=model_bindings.codec_2616,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='scope', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2617,
         ),
     ),
     security=security.OPERATION_553,
@@ -19836,15 +19870,15 @@ OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2620
+                    '200', 'application/json', 'json', model_bindings.codec_2627
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2621
+                    '403', 'application/json', 'json', model_bindings.codec_2628
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2622
+                    '422', 'application/json', 'json', model_bindings.codec_2629
                 ),
             ),
         ),
@@ -19857,57 +19891,14 @@ OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]
                     explode=True,
                     required=True,
                 ),
-                codec=model_bindings.codec_2616,
+                codec=model_bindings.codec_2621,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='directory', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2617,
+                codec=model_bindings.codec_2622,
             ),
-            ParameterSpec(
-                plan=ParameterPlan(
-                    location='query', name='cursor', style='form', explode=True
-                ),
-                codec=model_bindings.codec_2618,
-            ),
-            ParameterSpec(
-                plan=ParameterPlan(
-                    location='query',
-                    name='limit',
-                    style='form',
-                    explode=True,
-                    kind='integer',
-                ),
-                codec=model_bindings.codec_2619,
-            ),
-        ),
-        security=security.OPERATION_554,
-    )
-)
-
-OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetResponse]] = (
-    OperationPlan(
-        operation_id='list_wiki_trash_endpoint_api_v1_wiki_trash_get',
-        method='GET',
-        path='/api/v1/wiki/trash',
-        servers=_SERVERS_0,
-        responses=ResponseDecoder(
-            (
-                model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2625
-                ),
-            ),
-            (
-                model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2626
-                ),
-                model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2627
-                ),
-            ),
-        ),
-        parameters=(
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='cursor', style='form', explode=True
@@ -19924,6 +19915,67 @@ OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetRespons
                 ),
                 codec=model_bindings.codec_2624,
             ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='mode', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2625,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2626,
+            ),
+        ),
+        security=security.OPERATION_554,
+    )
+)
+
+OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetResponse]] = (
+    OperationPlan(
+        operation_id='list_wiki_trash_endpoint_api_v1_wiki_trash_get',
+        method='GET',
+        path='/api/v1/wiki/trash',
+        servers=_SERVERS_0,
+        responses=ResponseDecoder(
+            (
+                model_branch(
+                    '200', 'application/json', 'json', model_bindings.codec_2633
+                ),
+            ),
+            (
+                model_branch(
+                    '403', 'application/json', 'json', model_bindings.codec_2634
+                ),
+                model_branch(
+                    '422', 'application/json', 'json', model_bindings.codec_2635
+                ),
+            ),
+        ),
+        parameters=(
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='cursor', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2630,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query',
+                    name='limit',
+                    style='form',
+                    explode=True,
+                    kind='integer',
+                ),
+                codec=model_bindings.codec_2631,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2632,
+            ),
         ),
         security=security.OPERATION_555,
     )
@@ -19938,15 +19990,15 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2631
+                    '200', 'application/json', 'json', model_bindings.codec_2640
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2632
+                    '403', 'application/json', 'json', model_bindings.codec_2641
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2633
+                    '422', 'application/json', 'json', model_bindings.codec_2642
                 ),
             ),
         ),
@@ -19955,13 +20007,13 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
                 plan=ParameterPlan(
                     location='query', name='directory', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2628,
+                codec=model_bindings.codec_2636,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='cursor', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2629,
+                codec=model_bindings.codec_2637,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -19971,7 +20023,13 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2630,
+                codec=model_bindings.codec_2638,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2639,
             ),
         ),
         security=security.OPERATION_556,
@@ -19986,11 +20044,11 @@ OPERATION_557: Final[
     path='/api/v1/wiki/versions/{version_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2635),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2645),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2636),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2637),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2638),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2646),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2647),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2648),
         ),
     ),
     parameters=(
@@ -19998,7 +20056,13 @@ OPERATION_557: Final[
             plan=ParameterPlan(
                 location='path', name='version_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2634,
+            codec=model_bindings.codec_2643,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='scope', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2644,
         ),
     ),
     security=security.OPERATION_557,
@@ -20014,12 +20078,12 @@ OPERATION_558: Final[
     path='/api/v1/wiki/versions/{version_id}/restore',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2641),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2652),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2642),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2643),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2644),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2645),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2653),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2654),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2655),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2656),
         ),
     ),
     parameters=(
@@ -20027,7 +20091,13 @@ OPERATION_558: Final[
             plan=ParameterPlan(
                 location='path', name='version_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2639,
+            codec=model_bindings.codec_2649,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='scope', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2650,
         ),
     ),
     body=RequestBody(
@@ -20035,7 +20105,7 @@ OPERATION_558: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2640,
+                codec=model_bindings.codec_2651,
             ),
         ),
         default='application/json',

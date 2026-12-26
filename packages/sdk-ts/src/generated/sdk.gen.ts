@@ -6841,6 +6841,8 @@ export const restoreToolVersionApiV1ToolsToolIdVersionsRevisionRestorePost = <Th
 
 /**
  * Read Wiki Citation Endpoint
+ *
+ * Read a cited revision; the locator names its wiki (``wiki://`` personal, ``wiki-team://`` team).
  */
 export const readWikiCitationEndpointApiV1WikiCitationGet = <ThrowOnError extends boolean = false>(options: Options<ReadWikiCitationEndpointApiV1WikiCitationGetData, ThrowOnError>): RequestResult<ReadWikiCitationEndpointApiV1WikiCitationGetResponses, ReadWikiCitationEndpointApiV1WikiCitationGetErrors, ThrowOnError> => (options.client ?? client).get<ReadWikiCitationEndpointApiV1WikiCitationGetResponses, ReadWikiCitationEndpointApiV1WikiCitationGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6915,7 +6917,7 @@ export const searchWikiEndpointApiV1WikiSearchGet = <ThrowOnError extends boolea
 /**
  * List Wiki Trash Endpoint
  *
- * List the caller's deleted pages in this scope partition, newest first.
+ * List the deleted pages of the addressed wiki, newest first.
  */
 export const listWikiTrashEndpointApiV1WikiTrashGet = <ThrowOnError extends boolean = false>(options?: Options<ListWikiTrashEndpointApiV1WikiTrashGetData, ThrowOnError>): RequestResult<ListWikiTrashEndpointApiV1WikiTrashGetResponses, ListWikiTrashEndpointApiV1WikiTrashGetErrors, ThrowOnError> => (options?.client ?? client).get<ListWikiTrashEndpointApiV1WikiTrashGetResponses, ListWikiTrashEndpointApiV1WikiTrashGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

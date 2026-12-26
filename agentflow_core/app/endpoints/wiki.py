@@ -1,4 +1,11 @@
-"""Wiki API endpoints for user-owned synthesized memory pages.
+"""Wiki API endpoints for the caller's personal wiki and the tenant's shared team wiki.
+
+Every endpoint takes ``scope=personal|team`` (default ``personal``). ``personal`` addresses the caller's own pages in
+their selected scope partition, exactly as before. ``team`` addresses the tenant-wide team wiki: it needs no selected
+scope, any member reads it, and only people (``principal_kind == "human"``, including runs delegated by one) save,
+move, delete or restore team pages; other principals get 403 ``wiki_team_change_forbidden``. Cursors are bound to
+their scope. The citation endpoint takes no ``scope``: the locator names its wiki (``wiki://`` personal,
+``wiki-team://`` team).
 
 Every expected failure is an ``ApiError`` (``{"code", "message", "details"}``). Page errors carry the page ``path``
 and the ``operation`` in ``details``; version errors carry the ``version_id``. Invalid input is 422: request values
@@ -8,27 +15,32 @@ their listing, a move onto its own path) are ``invalid_wiki_request``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Generic, Literal, TypeAlias, TypeVar
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentflow_core.app.api_errors import ApiError, api_error_responses
 from agentflow_core.app.authorization import CALLER_OWNED, authorize
-from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
-from agentflow_core.citations.wiki import parse_wiki_citation_locator
+from agentflow_core.app.endpoints.personal_scope import get_personal_resource_context
+from agentflow_core.app.middleware.auth import get_current_user
+from agentflow_core.citations.wiki import parse_wiki_citation_source
 from agentflow_core.database.base import (
+    WikiAuthorData,
     WikiDirectoryTreeEntryData,
     WikiPageData,
     WikiPageTreeEntryData,
     WikiPageVersionOp,
     WikiPageVersionSummaryData,
+    WikiScope,
     WikiTreeEntryData,
 )
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.wiki import (
     WikiCursor,
     WikiDirectory,
@@ -42,6 +54,7 @@ from agentflow_core.wiki import (
     WikiPagePath,
     WikiSearchLimit,
     WikiSearchMatch,
+    WikiSearchMode,
     WikiSearchQuery,
     delete_wiki_page,
     get_wiki_page,
@@ -59,6 +72,13 @@ from agentflow_core.wiki.history_service import (
     read_wiki_citation,
     restore_wiki_page_version,
 )
+from agentflow_core.wiki.team_access import (
+    TeamWikiPermissionError,
+    require_team_wiki_delete,
+    require_team_wiki_write,
+    wiki_author,
+)
+from agentflow_core.wiki_spaces import TEAM_WIKI, WikiSpace
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
 
@@ -105,6 +125,14 @@ class WikiSearchMatchResponse(StrictWikiApiModel):
     match_type: Literal["path", "content"]
 
 
+class WikiAuthorResponse(StrictWikiApiModel):
+    """Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it."""
+
+    kind: Literal["user", "service"]
+    id: str
+    run_id: str | None
+
+
 class WikiPageVersionSummaryResponse(StrictWikiApiModel):
     id: str
     path: str
@@ -114,6 +142,7 @@ class WikiPageVersionSummaryResponse(StrictWikiApiModel):
     updated_at: datetime
     recorded_at: datetime
     agent_id: str | None
+    author: WikiAuthorResponse | None
 
 
 class WikiPageVersionResponse(WikiPageVersionSummaryResponse):
@@ -236,6 +265,12 @@ def _search_match_response(match: WikiSearchMatch) -> WikiSearchMatchResponse:
     )
 
 
+def _author_response(author: WikiAuthorData | None) -> WikiAuthorResponse | None:
+    if author is None:
+        return None
+    return WikiAuthorResponse(kind=author.kind, id=author.id, run_id=author.run_id)
+
+
 def _version_summary_response(version: WikiPageVersionSummaryData) -> WikiPageVersionSummaryResponse:
     return WikiPageVersionSummaryResponse(
         id=version.id,
@@ -246,6 +281,7 @@ def _version_summary_response(version: WikiPageVersionSummaryData) -> WikiPageVe
         updated_at=version.updated_at,
         recorded_at=version.recorded_at,
         agent_id=version.agent_id,
+        author=_author_response(version.author),
     )
 
 
@@ -255,6 +291,63 @@ def _version_list_response(page: WikiPageVersionPage) -> WikiPageVersionListResp
         next_cursor=page.next_cursor,
         has_more=page.has_more,
     )
+
+
+def _permission_denied(error: TeamWikiPermissionError) -> ApiError:
+    return ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.WIKI_TEAM_CHANGE_FORBIDDEN, str(error))
+
+
+@dataclass(frozen=True, slots=True)
+class WikiResourceContext:
+    """The caller and the wiki a request addresses."""
+
+    principal: AuthenticatedPrincipal
+    space: WikiSpace
+
+    @property
+    def is_team(self) -> bool:
+        return self.space is TEAM_WIKI
+
+    def author(self) -> WikiAuthorData:
+        return wiki_author(self.principal, run_id=None)
+
+    def require_write(self, *paths: str) -> None:
+        if self.is_team:
+            try:
+                require_team_wiki_write(self.principal, paths, access=None)
+            except TeamWikiPermissionError as error:
+                raise _permission_denied(error) from error
+
+    def require_delete(self) -> None:
+        if self.is_team:
+            try:
+                require_team_wiki_delete(self.principal)
+            except TeamWikiPermissionError as error:
+                raise _permission_denied(error) from error
+
+
+async def _resolve_wiki_context(
+    request: Request, current_user: AuthenticatedPrincipal, scope: WikiScope
+) -> WikiResourceContext:
+    if scope == "team":
+        return WikiResourceContext(principal=current_user, space=TEAM_WIKI)
+    personal = await get_personal_resource_context(request, current_user)
+    return WikiResourceContext(principal=personal.principal, space=PersonalScopePartition(personal.scope_partition_key))
+
+
+ScopeQuery = Annotated[
+    WikiScope,
+    Query(description="personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki."),
+]
+
+
+async def get_wiki_resource_context(
+    request: Request,
+    scope: ScopeQuery = "personal",
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> WikiResourceContext:
+    """Resolve ``scope``: the personal partition as before, or the team wiki (no selected scope needed)."""
+    return await _resolve_wiki_context(request, current_user, scope)
 
 
 ListLimit = Annotated[WikiListLimit, Query(le=MAX_WIKI_API_LIST_LIMIT)]
@@ -269,14 +362,18 @@ class WikiCitationResponse(StrictWikiApiModel):
 
 @router.get("/citation", response_model=WikiCitationResponse, responses=api_error_responses(403, 404, 422))
 async def read_wiki_citation_endpoint(
+    request: Request,
     source: Annotated[str, Query(min_length=1, max_length=8192)],
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> WikiCitationResponse:
+    """Read a cited revision; the locator names its wiki (``wiki://`` personal, ``wiki-team://`` team)."""
     try:
-        path, updated_at, _ = parse_wiki_citation_locator(source)
-        content = await read_wiki_citation(
-            context.principal.user_id, source, partition=PersonalScopePartition(context.scope_partition_key)
-        )
+        scope, path, updated_at, _ = parse_wiki_citation_source(source)
+    except ValueError as error:
+        raise _invalid_request(error) from error
+    context = await _resolve_wiki_context(request, current_user, scope)
+    try:
+        content = await read_wiki_citation(context.principal.user_id, source, partition=context.space)
     except ValueError as error:
         raise _invalid_request(error) from error
     if content is None:
@@ -286,7 +383,7 @@ async def read_wiki_citation_endpoint(
 
 @router.get("/tree", response_model=WikiTreeListResponse, responses=api_error_responses(403, 422))
 async def list_wiki_tree_endpoint(
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
     directory: DirectoryQuery = None,
     cursor: Annotated[WikiCursor | None, Query()] = None,
     limit: ListLimit = 100,
@@ -297,7 +394,7 @@ async def list_wiki_tree_endpoint(
             directory=directory,
             cursor=cursor,
             limit=limit,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
         )
     except ValueError as e:
         raise _invalid_request(e) from e
@@ -311,10 +408,14 @@ async def list_wiki_tree_endpoint(
 @router.get("/search", response_model=WikiSearchResponse, responses=api_error_responses(403, 422))
 async def search_wiki_endpoint(
     query: Annotated[WikiSearchQuery, Query()],
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
     directory: DirectoryQuery = None,
     cursor: Annotated[WikiCursor | None, Query()] = None,
     limit: Annotated[WikiSearchLimit, Query()] = 20,
+    mode: Annotated[
+        WikiSearchMode,
+        Query(description="substring (default): exact case-insensitive text in path order; fulltext: ranked words."),
+    ] = "substring",
 ) -> WikiSearchResponse:
     try:
         search_page = await search_wiki(
@@ -323,7 +424,8 @@ async def search_wiki_endpoint(
             directory=directory,
             cursor=cursor,
             limit=limit,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
+            mode=mode,
         )
     except ValueError as e:
         raise _invalid_request(e) from e
@@ -337,12 +439,12 @@ async def search_wiki_endpoint(
 @router.get("/page", response_model=WikiPageResponse, responses=api_error_responses(403, 404, 422))
 async def get_wiki_page_endpoint(
     path: Annotated[WikiPagePath, Query()],
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
     page = await get_wiki_page(
         context.principal.user_id,
         path,
-        partition=PersonalScopePartition(context.scope_partition_key),
+        partition=context.space,
     )
     if page is None:
         raise _page_not_found(path, "read")
@@ -357,15 +459,17 @@ async def get_wiki_page_endpoint(
 )
 async def save_wiki_page_endpoint(
     request: WikiPageSaveRequest,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
+    context.require_write(request.path)
     try:
         page = await upsert_wiki_page(
             context.principal.user_id,
             request.path,
             request.content,
             expected_updated_at=request.expected_updated_at,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
+            author=context.author(),
         )
     except WikiPageExists as e:
         raise _page_exists(
@@ -386,15 +490,16 @@ async def save_wiki_page_endpoint(
 )
 async def move_wiki_page_endpoint(
     request: WikiPageMoveRequest,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
+    context.require_write(request.source_path, request.destination_path)
     try:
         page = await move_wiki_page(
             context.principal.user_id,
             request.source_path,
             request.destination_path,
             expected_updated_at=request.expected_updated_at,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
             agent_id=None,
         )
     except WikiPageMoveCollision as e:
@@ -423,14 +528,15 @@ async def move_wiki_page_endpoint(
 async def delete_wiki_page_endpoint(
     path: Annotated[WikiPagePath, Query()],
     expected_updated_at: Annotated[WikiExpectedUpdatedAt, Query()],
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> Response:
+    context.require_delete()
     try:
         await delete_wiki_page(
             context.principal.user_id,
             path,
             expected_updated_at=expected_updated_at,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
         )
     except WikiPageConflict as e:
         raise _page_conflict(path, "delete") from e
@@ -441,17 +547,17 @@ async def delete_wiki_page_endpoint(
 
 @router.get("/trash", response_model=WikiPageVersionListResponse, responses=api_error_responses(403, 422))
 async def list_wiki_trash_endpoint(
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
     cursor: Annotated[WikiCursor | None, Query()] = None,
     limit: ListLimit = 100,
 ) -> WikiPageVersionListResponse:
-    """List the caller's deleted pages in this scope partition, newest first."""
+    """List the deleted pages of the addressed wiki, newest first."""
     try:
         page = await list_wiki_trash_page(
             context.principal.user_id,
             cursor=cursor,
             limit=limit,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
         )
     except ValueError as e:
         raise _invalid_request(e) from e
@@ -461,7 +567,7 @@ async def list_wiki_trash_endpoint(
 @router.get("/page/versions", response_model=WikiPageVersionListResponse, responses=api_error_responses(403, 422))
 async def list_wiki_page_versions_endpoint(
     path: Annotated[WikiPagePath, Query()],
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
     cursor: Annotated[WikiCursor | None, Query()] = None,
     limit: ListLimit = 100,
 ) -> WikiPageVersionListResponse:
@@ -472,7 +578,7 @@ async def list_wiki_page_versions_endpoint(
             path,
             cursor=cursor,
             limit=limit,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
         )
     except ValueError as e:
         raise _invalid_request(e) from e
@@ -486,13 +592,13 @@ async def list_wiki_page_versions_endpoint(
 )
 async def get_wiki_page_version_endpoint(
     version_id: uuid.UUID,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageVersionResponse:
     try:
         version = await get_wiki_page_version(
             context.principal.user_id,
             str(version_id),
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
         )
     except WikiPageVersionNotFound as e:
         raise _version_not_found(str(version_id)) from e
@@ -508,7 +614,7 @@ async def get_wiki_page_version_endpoint(
 async def restore_wiki_page_version_endpoint(
     version_id: uuid.UUID,
     request: WikiPageRestoreRequest,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
+    context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
     """Restore a version to its path without ever silently overwriting a live page.
 
@@ -516,12 +622,16 @@ async def restore_wiki_page_version_endpoint(
     must still be at that ``updated_at`` (409 ``wiki_page_conflict`` / 404 ``wiki_page_not_found`` otherwise) and its
     content is recorded in the page history before it is replaced.
     """
+    if context.is_team:
+        # A restore writes the version's path, which is known only once the version is read.
+        context.require_write()
     try:
         page = await restore_wiki_page_version(
             context.principal.user_id,
             str(version_id),
             expected_updated_at=request.expected_updated_at,
-            partition=PersonalScopePartition(context.scope_partition_key),
+            partition=context.space,
+            author=context.author(),
         )
     except WikiPageVersionNotFound as e:
         raise _version_not_found(str(version_id)) from e

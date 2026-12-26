@@ -27,10 +27,12 @@ from agentflow_core.context.tool_context import clear_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_database, tenant_context
 from agentflow_core.execution.runtime_context import RuntimeContext
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.memory.embedding import MEMORY_EMBEDDING_DIM
 from agentflow_core.memory_policy import MemoryPolicy
 from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from agentflow_core.models.executable import Event, EventType
+from agentflow_core.observability.usage_context import set_agent_name
 from agentflow_core.tools.approval_manager import get_approval_manager
 from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from agentflow_core.utils.serialization import safe_json_serialize
@@ -117,8 +119,13 @@ class Tenant:
         chat_search_enabled: bool = False,
         agent_approval_opt_out: bool = False,
         approval: ApprovalStatus | None = None,
+        agent_name: str | None = None,
+        auth_principal: AuthenticatedPrincipal | None = None,
     ) -> list[Event]:
         """Run ``tool`` through ``Tool.run`` as ``user_id`` (default: the tenant user).
+
+        ``agent_name`` is the running agent the tool sees (team wiki access is per agent); ``auth_principal`` is the
+        authenticated caller of the run (default: a person with the acting user id).
 
         ``ambient_user_id`` binds a different principal to the request ContextVars, to prove the tool acts for the
         runtime identity only. ``approval`` plays the user deciding an approval-gated call through the process
@@ -128,8 +135,13 @@ class Tenant:
         acting_user = user_id or self.user_id
         async with tenant_context(self.name):
             set_full_context_fixture(
-                bearer_token=None, tenant_id=self.name, user_id=ambient_user_id or acting_user, agent_id=agent_id
+                bearer_token=None,
+                tenant_id=self.name,
+                user_id=ambient_user_id or acting_user,
+                agent_id=agent_id,
+                auth_principal=auth_principal,
             )
+            set_agent_name(agent_name)
             try:
                 runtime = build_tool_runtime_context(
                     call_id=RealTestDataFactory.create_unique_id("memory-wiki-call"),
@@ -157,6 +169,7 @@ class Tenant:
                         assert outcome == ApprovalDecisionOutcome.APPLIED
                 return events
             finally:
+                set_agent_name(None)
                 clear_context()
 
     async def create_conversation(self, *, user_id: str | None = None) -> str:

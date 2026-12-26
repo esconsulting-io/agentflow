@@ -32139,6 +32139,26 @@ export type ViewTarget = {
 };
 
 /**
+ * WikiAuthorResponse
+ *
+ * Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.
+ */
+export type WikiAuthorResponse = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Kind
+     */
+    kind: 'user' | 'service';
+    /**
+     * Run Id
+     */
+    run_id: string | null;
+};
+
+/**
  * WikiCitationResponse
  */
 export type WikiCitationResponse = {
@@ -32298,6 +32318,7 @@ export type WikiPageVersionResponse = {
      * Agent Id
      */
     agent_id: string | null;
+    author: WikiAuthorResponse | null;
     /**
      * Content
      */
@@ -32340,6 +32361,7 @@ export type WikiPageVersionSummaryResponse = {
      * Agent Id
      */
     agent_id: string | null;
+    author: WikiAuthorResponse | null;
     /**
      * Created At
      */
@@ -53753,6 +53775,12 @@ export type DeleteWikiPageEndpointApiV1WikiPageDeleteData = {
          * Expected Updated At
          */
         expected_updated_at: string;
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/page';
 };
@@ -53795,6 +53823,12 @@ export type GetWikiPageEndpointApiV1WikiPageGetData = {
          * Path
          */
         path: string;
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/page';
 };
@@ -53828,7 +53862,14 @@ export type GetWikiPageEndpointApiV1WikiPageGetResponse = GetWikiPageEndpointApi
 export type SaveWikiPageEndpointApiV1WikiPagePutData = {
     body: WikiPageSaveRequest;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
+    };
     url: '/api/v1/wiki/page';
 };
 
@@ -53865,7 +53906,14 @@ export type SaveWikiPageEndpointApiV1WikiPagePutResponse = SaveWikiPageEndpointA
 export type MoveWikiPageEndpointApiV1WikiPageMovePostData = {
     body: WikiPageMoveRequest;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
+    };
     url: '/api/v1/wiki/page/move';
 };
 
@@ -53915,6 +53963,12 @@ export type ListWikiPageVersionsEndpointApiV1WikiPageVersionsGetData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/page/versions';
 };
@@ -53963,6 +54017,18 @@ export type SearchWikiEndpointApiV1WikiSearchGetData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Mode
+         *
+         * substring (default): exact case-insensitive text in path order; fulltext: ranked words.
+         */
+        mode?: 'substring' | 'fulltext';
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/search';
 };
@@ -54001,6 +54067,12 @@ export type ListWikiTrashEndpointApiV1WikiTrashGetData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/trash';
 };
@@ -54045,6 +54117,12 @@ export type ListWikiTreeEndpointApiV1WikiTreeGetData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
     };
     url: '/api/v1/wiki/tree';
 };
@@ -54079,7 +54157,14 @@ export type GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetData = {
          */
         version_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
+    };
     url: '/api/v1/wiki/versions/{version_id}';
 };
 
@@ -54117,7 +54202,14 @@ export type RestoreWikiPageVersionEndpointApiV1WikiVersionsVersionIdRestorePostD
          */
         version_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Scope
+         *
+         * personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.
+         */
+        scope?: 'personal' | 'team';
+    };
     url: '/api/v1/wiki/versions/{version_id}/restore';
 };
 

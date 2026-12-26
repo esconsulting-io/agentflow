@@ -2695,12 +2695,35 @@ class SkillFile(Base):
     __table_args__ = (Index("idx_skill_files_skill", "skill_id"),)
 
 
+WIKI_OWNER_KIND_VALUES = ("user", "tenant")
+WIKI_AUTHOR_KIND_VALUES = ("user", "service")
+WIKI_OWNER_KIND_CHECK = f"owner_kind IN ({_sql_string_values(WIKI_OWNER_KIND_VALUES)})"
+# A user author never names a run; a service author may name the run that wrote the content.
+WIKI_AUTHOR_CHECK = (
+    "(author_kind IS NULL AND author_id IS NULL AND author_run_id IS NULL) "
+    f"OR (author_kind IN ({_sql_string_values(WIKI_AUTHOR_KIND_VALUES)}) AND author_id IS NOT NULL "
+    "AND (author_kind = 'service' OR author_run_id IS NULL))"
+)
+# Path separators read as word breaks so 'projects/acme-corp.md' indexes 'projects', 'acme' and 'corp'.
+WIKI_SEARCH_TSVECTOR_SQL = (
+    "setweight(to_tsvector('english', translate(path, '/._-', '    ')), 'A') "
+    "|| setweight(to_tsvector('english', content), 'B')"
+)
+
+
 class WikiPage(Base):
-    """User-owned markdown page in the agent wiki memory surface."""
+    """Markdown page in the agent wiki: one user's (``owner_kind='user'``) or the tenant's team wiki (``'tenant'``).
+
+    ``owner_user_id`` is the owner id: the user's principal id, or ``TEAM_WIKI_OWNER_ID`` for a tenant page.
+    ``author_*`` names who wrote the current content (null on rows written before authors were recorded).
+    """
 
     __tablename__ = "wiki_pages"
     __mapper_args__ = {"eager_defaults": True}
 
+    owner_kind: Mapped[str] = mapped_column(
+        Text, primary_key=True, default="user", nullable=False, server_default=sa.text("'user'::text")
+    )
     owner_user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     scope_partition_key: Mapped[str] = mapped_column(
         Text,
@@ -2717,6 +2740,26 @@ class WikiPage(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False, server_default=func.now()
     )
+    author_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    author_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: page provenance records the writing principal identity"},
+    )
+    author_run_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: page provenance records the writing run's root call id"},
+    )
+    search_tsvector: Mapped[Any | None] = mapped_column(
+        TSVECTOR, sa.Computed(WIKI_SEARCH_TSVECTOR_SQL, persisted=True), deferred=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(WIKI_OWNER_KIND_CHECK, name="ck_wiki_pages_owner_kind"),
+        CheckConstraint(WIKI_AUTHOR_CHECK, name="ck_wiki_pages_author"),
+        Index("idx_wiki_pages_search_tsvector", "search_tsvector", postgresql_using="gin"),
+    )
 
 
 class WikiPageVersion(Base):
@@ -2729,6 +2772,9 @@ class WikiPageVersion(Base):
     __tablename__ = "wiki_page_versions"
 
     id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_kind: Mapped[str] = mapped_column(
+        Text, default="user", nullable=False, server_default=sa.text("'user'::text")
+    )
     owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     scope_partition_key: Mapped[str] = mapped_column(Text, nullable=False)
     path: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -2742,17 +2788,33 @@ class WikiPageVersion(Base):
         nullable=True,
         info={"fk_exempt": "runtime-identity: version provenance records the runtime agent identity"},
     )
+    # The author of the preserved content (copied from the page when the version is recorded); null when unknown.
+    author_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    author_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: version provenance records the writing principal identity"},
+    )
+    author_run_id: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+        info={"fk_exempt": "runtime-identity: version provenance records the writing run's root call id"},
+    )
 
     __table_args__ = (
         CheckConstraint("op IN ('deleted', 'replaced', 'edited')", name="ck_wiki_page_versions_op"),
+        CheckConstraint(WIKI_OWNER_KIND_CHECK, name="ck_wiki_page_versions_owner_kind"),
+        CheckConstraint(WIKI_AUTHOR_CHECK, name="ck_wiki_page_versions_author"),
         Index(
-            "idx_wiki_page_versions_owner_partition_recorded",
+            "idx_wiki_page_versions_kind_owner_partition_recorded",
+            "owner_kind",
             "owner_user_id",
             "scope_partition_key",
             recorded_at.desc(),
         ),
         Index(
-            "idx_wiki_page_versions_owner_partition_path_recorded",
+            "idx_wiki_page_versions_kind_owner_partition_path_recorded",
+            "owner_kind",
             "owner_user_id",
             "scope_partition_key",
             "path",

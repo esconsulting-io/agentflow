@@ -1007,6 +1007,7 @@ class ErrorCode(StrEnum):
     WIKI_PAGE_CONFLICT = "wiki_page_conflict", "wiki", "Example message: Wiki page changed since it was loaded."
     WIKI_PAGE_EXISTS = "wiki_page_exists", "wiki", "A wiki page already exists at that path."
     WIKI_PAGE_NOT_FOUND = "wiki_page_not_found", "wiki", "Example message: Wiki page no longer exists."
+    WIKI_TEAM_CHANGE_FORBIDDEN = auto(), "wiki", "Only people change or delete team wiki pages over the API."
     WIKI_PAGE_VERSION_NOT_FOUND = (
         "wiki_page_version_not_found",
         "wiki",

@@ -385,12 +385,15 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "usage_summary_state": Bounded(by="one row per tenant"),
     "user_budget_config": Bounded(by="one row per user"),
     "user_settings": Bounded(by="one row per user"),
-    # framework/database/wiki_store.py:805; also capped at 5 edit versions per page (wiki_store.py:123)
+    # agentflow_core/database/wiki_store.py purge_expired_wiki_page_versions; also capped per page at 5 (personal) or
+    # WIKI_TEAM_EDIT_VERSIONS_PER_PAGE (team, 50) edit versions.
     "wiki_page_versions": Retention(
         job_type="wiki_page_version_reaper",
         clock="recorded_at",
-        window="WIKI_PAGE_VERSION_RETENTION_DAYS (30 days)",
+        window=(
+            "WIKI_PAGE_VERSION_RETENTION_DAYS (30 days, personal); WIKI_TEAM_VERSION_RETENTION_DAYS (365 days, team)"
+        ),
     ),
-    # framework/database/wiki_store.py:524
-    "wiki_pages": Keep(reason="Personal wiki pages; user content deleted explicitly by the owner."),
+    # agentflow_core/database/wiki_store.py delete_wiki_page
+    "wiki_pages": Keep(reason="Personal and team wiki pages; content is deleted explicitly by a person."),
 }
