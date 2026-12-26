@@ -1,8 +1,10 @@
+import type { EvaluationTrialSummary, RepetitionSummary, JudgeReview, JudgeReviewInput, RunJudgeCalibration, RunJudgeReviews } from "@es-agentflow/sdk";
 import type { EvaluationRunInput } from "../responses/resources/evals.ts";
 import type { ConversationDiagnostics } from "../responses/conversations.ts";
 import type { EvaluationRun } from "../responses/evaluations.ts";
 import type { ChatArtifact, ChatEntry, ChatSnapshot } from "../live-chat.ts";
 
+export const evalImproverId = "7c07bebd-a1d8-4b35-8a93-f6a930e854df";
 export const evaluationsPath = "/lab/evals";
 export const runStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
 export type RunStatus = typeof runStatuses[number];
@@ -10,6 +12,9 @@ export type Reasoning = { mode: string; effort?: string | null; reasoning_budget
 export interface ModelConfig { model_id: string; reasoning: Reasoning }
 export interface Viewer { userId: string; admin: boolean }
 export interface Turn {
+  reviewer_type?: "human" | "ai" | "programmatic";
+  review_split?: "development" | "holdout";
+  reviewed_turn_count?: number;
   question: string;
   expected_answer: string;
   turn_id?: string | null;
@@ -41,6 +46,10 @@ export interface Environment {
   reference_timezone?: string | null;
 }
 export interface RunInput extends Pick<EvaluationRunInput, "name"> {
+  trials_per_question?: number;
+  acknowledged_tool_effects?: string[];
+  source_question_ids?: string[];
+  source_reuse?: "questions_and_judge" | "replay";
   agent_id: string;
   question_set_ids: string[];
   candidates: (ModelConfig & { source_candidate_position?: number })[];
@@ -59,6 +68,7 @@ export interface Measures {
     status?: string; reason?: string | null;
   };
   llm_calls?: number;
+  skill_loads?: number;
   tool_calls?: number;
   held_usd?: string | null;
   started_at?: string | null;
@@ -66,17 +76,20 @@ export interface Measures {
   waiting_for_user?: boolean;
 }
 export interface Judge extends ModelConfig {
+  human_review_available?: boolean;
+  judge_contract?: { sha256: string } | null;
   id: string;
   attempt_number: number;
   conversation_id: string | null;
   status: string;
-  verdict: { verdict: "pass" | "fail"; reason: string } | null;
+  verdict: { method?: "model" | "tool_requirements" | "verdict_match"; verdict: "pass" | "fail"; reason: string } | null;
   turn_verdicts?: { verdict: string; reason: string }[] | null;
   error?: string | null;
   error_category?: string | null;
   metrics?: Measures;
 }
 export interface Attempt {
+  overrides?: { skills?: { unsaved?: unknown[]; add?: string[] } | null } | null;
   id: string;
   question_id: string;
   agent_id: string;
@@ -94,8 +107,9 @@ export interface Attempt {
   judge_attempts: Judge[];
   metrics?: Measures;
 }
-export interface RunQuestion extends CaseInput { id: string; position: number; candidate_attempts: Attempt[] }
+export interface RunQuestion extends CaseInput { question_position?: number; trial_number?: number; id: string; position: number; candidate_attempts: Attempt[] }
 export interface RunProvenance {
+  baseline_candidate_position?: number | null;
   session_id: string;
   run_id: string;
   attempt_id?: string | null;
@@ -104,6 +118,11 @@ export interface RunProvenance {
   validation_question_set_ids?: string[] | null;
 }
 export interface Run extends Pick<EvaluationRun, "name"> {
+  is_holdout?: boolean;
+  is_skill_preview?: boolean;
+  trials_per_question?: number;
+  trial_summary?: EvaluationTrialSummary | null;
+  repetition_summary?: RepetitionSummary | null;
   id: string;
   owner_user_id: string;
   status: RunStatus;
@@ -152,6 +171,11 @@ export interface RunSummary extends Omit<Run, "questions"> {
   total_execution_time: Metric;
 }
 export interface CandidateReport {
+  matched?: { scored: number; passed: number; excluded: number; false_passes: number | null; false_failures: number | null };
+  verdict_comparison?: {
+    false_passes: number; false_failures: number; paired: number;
+    improved: number; regressed: number; repeated: number; inconsistent: number;
+  };
   candidate_position: number;
   model_id: string | null;
   planned_attempts?: number;
@@ -184,14 +208,14 @@ interface Admission extends MonthlyBudget {
   judge: ModelConfig;
   max_cost_usd: string | null;
 }
-export interface Preflight extends Admission { candidate_slots: number; judge_slots: number }
+export interface Preflight extends Admission { tool_effects_to_acknowledge?: string[]; candidate_slots: number; judge_slots: number }
 export interface BulkPreflight extends Admission { count: number; projected_cost_usd: string | null }
 export type BulkKind = "rerun-failed" | "rejudge";
 export type BulkInput = { include_unknown?: boolean; only_verdict?: "fail"; judge?: ModelConfig };
 export interface CatalogPage<T> { rows: T[]; next: string | null }
 export interface SetupOptions {
-  agents: { id: string; name: string }[];
-  models: { id: string; name: string; provider?: string; reasoning: string[]; judge: boolean }[];
+  agents: { id: string; name: string; model?: string | null; reasoning?: Reasoning | null }[];
+  models: { id: string; name: string; provider?: string; reasoning: string[]; defaultEffort?: string | null; rates?: Record<string, number | null> | null; judge: boolean }[];
 }
 export interface EvaluationTranscript {
   id: string;
@@ -201,7 +225,16 @@ export interface EvaluationTranscript {
 }
 export type RetryKind = "candidate-attempts" | "judge-attempts" | "questions";
 
+export interface ReviewApi {
+  reserve?(run: string, signal: AbortSignal): Promise<QuestionSet>;
+  list(run: string, signal: AbortSignal): Promise<RunJudgeReviews>;
+  save(run: string, judge: string, input: JudgeReviewInput, signal: AbortSignal): Promise<JudgeReview>;
+  calibration(run: string, signal: AbortSignal): Promise<RunJudgeCalibration>;
+}
+
 export interface EvaluationsRepository {
+  startImprovement?(runId: string, signal: AbortSignal): Promise<string>;
+  readonly reviews?: ReviewApi;
   readonly key: string;
   viewer(signal: AbortSignal): Promise<Viewer>;
   runs(cursor: string | null, signal: AbortSignal): Promise<CatalogPage<RunSummary>>;

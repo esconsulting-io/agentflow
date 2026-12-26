@@ -170,7 +170,7 @@ async def test_unacknowledged_member_outcomes_block_rebuild_until_both_baselines
         user = UserCounter(fence.shard, fence.period_start, "qa")
         run = RunCounter(fence.shard, budget.run_id)
         assert (await users.read(user))[1:] == (0, 1)
-        assert (await runs.read(run))[1:] == (0, 0)
+        assert (await runs.read(run))[1:] == (0, 1)
         await expire_operator_lease(sessions)
         with monkeypatch.context() as raced:
             raced.setattr(funder_rebuild, "reconcile_runs", AsyncMock(return_value=False))

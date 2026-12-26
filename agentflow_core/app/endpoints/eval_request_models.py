@@ -26,8 +26,8 @@ class EvaluationBudgetLimitResponse(BaseModel):
 
     ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
     that were admitted and have no exact charge yet, so money may have moved; it
-    is never a cost. ``remaining_usd`` is the cap less both. A run cap holds
-    nothing: calls in flight can take its settled spend past the cap.
+    is never a cost. ``remaining_usd`` is the cap less both.
+    Run caps reserve each call's price ceiling until settlement.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -48,12 +48,21 @@ class EvaluationRunBudgetResponse(BaseModel):
     limit: EvaluationBudgetLimitResponse | None
 
 
-class EvaluationRunPreflightResponse(BaseModel):
+class EvaluationMonthlyBudgetResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    budget_status: Literal["available", "unavailable"]
+    budget_unavailable_reason: str | None
+    shared_budget: EvaluationBudgetLimitResponse | None
+    user_budget: EvaluationBudgetLimitResponse | None
+
+
+class EvaluationRunPreflightResponse(EvaluationMonthlyBudgetResponse):
     """What a run would dispatch and the enforced limits each provider call is admitted against.
 
     Slots are agent turns; each can make several provider calls. Without
     ``max_cost_usd`` the run draws on these monthly limits until they deny;
-    with it, the run also makes no new candidate calls once its spend reaches it.
+    with it, each candidate and judge call must also fit the remaining run budget.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -62,10 +71,6 @@ class EvaluationRunPreflightResponse(BaseModel):
     judge_slots: int
     judge: EvaluationJudgeResponse
     max_cost_usd: Decimal | None
-    budget_status: Literal["available", "unavailable"]
-    budget_unavailable_reason: str | None
-    shared_budget: EvaluationBudgetLimitResponse | None
-    user_budget: EvaluationBudgetLimitResponse | None
     added_tools_with_effects: list[str] = Field(
         default_factory=list,
         description="Tools a candidate adds, required ones included, that declare effects. A live question runs them; "

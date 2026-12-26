@@ -38,7 +38,19 @@ class EvaluationTrialSummary(BaseModel):
 
 def trial_summary(run: ProductRunReceipt, link: EvaluationLabRunLink) -> EvaluationTrialSummary:
     """Retries replace their original sample; repetitions never inflate the sign test's question count."""
-    k = link.trials_per_question
+    return paired_trials(
+        run,
+        trials=link.trials_per_question,
+        baseline_position=link.baseline_candidate_position,
+        candidate_count=len(link.candidate_ids),
+        comparisons=len(link.candidate_ids),
+    )
+
+
+def paired_trials(
+    run: ProductRunReceipt, *, trials: int, baseline_position: int | None, candidate_count: int, comparisons: int
+) -> EvaluationTrialSummary:
+    k = trials
     result = EvaluationTrialSummary(
         trials_per_question=k, status="incomplete", question_count=len(run.questions) // k, candidates=[]
     )
@@ -46,19 +58,21 @@ def trial_summary(run: ProductRunReceipt, link: EvaluationLabRunLink) -> Evaluat
         return result
     try:
         if (
-            link.baseline_candidate_position is None
+            baseline_position is None
             or len(run.questions) % k
             or sorted(q.position for q in run.questions) != list(range(len(run.questions)))
         ):
             raise IncomparableRuns("The repeated question layout is unavailable")
-        baseline = product_scoring_receipt(run, candidate_position=link.baseline_candidate_position)
+        baseline = product_scoring_receipt(run, candidate_position=baseline_position)
         question_groups = sorted(run.questions, key=lambda question: question.position)[::k]
         if len({tuple(turn["question"] for turn in question.turns) for question in question_groups}) != len(
             question_groups
         ):
             raise IncomparableRuns("Duplicate questions cannot establish independent paired evidence")
-        for position in range(len(link.candidate_ids)):
-            candidate = product_scoring_receipt(run, candidate_position=position)
+        for position in range(candidate_count):
+            candidate = (
+                baseline if position == baseline_position else product_scoring_receipt(run, candidate_position=position)
+            )
             if len({(q.model_id, q.reasoning.model_dump_json()) for q in candidate.questions}) != 1:
                 raise IncomparableRuns("The candidate configuration changed between trials")
             if (
@@ -91,10 +105,7 @@ def trial_summary(run: ProductRunReceipt, link: EvaluationLabRunLink) -> Evaluat
             different = improved + regressed
             p = min(
                 1.0,
-                len(link.candidate_ids)
-                * 2
-                * sum(comb(different, j) for j in range(min(improved, regressed) + 1))
-                / 2**different,
+                comparisons * 2 * sum(comb(different, j) for j in range(min(improved, regressed) + 1)) / 2**different,
             )
             result.candidates.append(
                 TrialCandidateSummary(

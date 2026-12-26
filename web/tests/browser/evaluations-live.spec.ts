@@ -135,7 +135,7 @@ test("a scored candidate opens validation and agent creation from its header men
     candidate_answer: "In the help center.", status: "completed", judge_attempts: [] }];
   await open(context, page, { wire, admin: true });
   await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
-  const quickView = page.locator(".evaluation-candidate-panel");
+  const quickView = page.getByRole("tabpanel", { name: "Overview" });
   const trigger = quickView.getByRole("button", { name: "Configuration actions", exact: true });
   const menu = page.getByRole("menu", { name: "Configuration actions", exact: true });
   await trigger.click();
@@ -212,7 +212,7 @@ test("evaluation preflight requires reasoning and retries only the matching laun
   const wizard = page.getByRole("form", { name: "New evaluation", exact: true });
   const cap = wizard.getByRole("switch", { name: "Limit run cost", exact: true });
   const run = wizard.getByRole("button", { name: "Run evaluation", exact: true });
-  const headroom = page.getByRole("complementary", { name: "Monthly headroom", exact: true });
+  const headroom = page.getByRole("complementary", { name: "Monthly budget remaining", exact: true });
   const setupStatus = wizard.getByRole("status").filter({ hasText: "Loading evaluation setup…" });
   try {
     await expect(setupStatus.locator("acorn-loading-indicator")).toBeVisible();
@@ -267,7 +267,7 @@ test("evaluation preflight requires reasoning and retries only the matching laun
     await page.screenshot({ path: testInfo.outputPath("explicit-reasoning-preflight.png") });
     throw error;
   }
-  await expect(headroom.getByRole("term")).toHaveText(["Shared monthly headroom", "Personal monthly headroom"]);
+  await expect(headroom.getByRole("term")).toHaveText(["Shared remaining", "Personal remaining"]);
   await expect(headroom.getByText("$71.25", { exact: true })).toBeVisible();
   await expect(headroom.getByText("$17.00", { exact: true })).toBeVisible();
   expect(preflights.at(-1)).toHaveProperty("max_cost_usd", "10");
@@ -1192,8 +1192,8 @@ test("local/lab.evals.scope.authority context changes retire pending reads while
     await expect(page).toHaveURL(/scopeType=product/);
     await expect(page).toHaveURL(/run=run-one/);
     await expect(page).toHaveURL(/keep=yes/);
-    await page.getByRole("tab", { name: "Settings", exact: true }).click();
-    await expect(page.getByRole("tabpanel", { name: "Settings", exact: true }).getByText("Current reviewer", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Run details", exact: true }).click();
+    await expect(page.getByRole("tabpanel", { name: "Run details", exact: true }).getByText("Current reviewer", { exact: true })).toBeVisible();
   } finally { release(); }
   await expect(page.getByText("Retired reviewer", { exact: true })).toHaveCount(0);
   expect(wire.requests.every(({headers}) => !headers.has("X-AgentFlow-Scope-Id"))).toBe(true);

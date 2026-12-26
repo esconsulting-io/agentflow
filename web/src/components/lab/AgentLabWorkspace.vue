@@ -115,7 +115,7 @@ const catalogLabel = computed(() => explorer.value ? "conversations" : "experime
 const catalogResult = computed<CollectionValue["result"]>(() => state.value === "error" ? {
     state: "error", heading: `Couldn’t load ${catalogLabel.value}`, action: { id: "reload", label: `Reload ${catalogLabel.value}` },
   } : explorer.value && catalogLoading.value ? { state: "loading", heading: "Loading conversations…" }
-    : emptyCatalog.value ? { state: "empty", heading: `No ${catalogLabel.value} yet`, description: explorer.value ? "Conversations will appear here when people start using your agents." : "Saved comparisons will appear here." }
+    : emptyCatalog.value ? { state: "empty", heading: `No ${catalogLabel.value} yet`, description: explorer.value ? "Conversations will appear here when people start using your agents." : "Compare individual conversations here. To test an agent against expected answers, open Evaluations." }
     : state.value === "ready" && rowsEmpty.value ? {
       state: "no-results", heading: `No matching ${catalogLabel.value}`,
       description: explorer.value ? "Try different filters." : "Try a different name or candidate.",

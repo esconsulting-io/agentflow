@@ -198,10 +198,9 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         evals.EvaluationRunService,
-        "get_attempt_metrics",
-        AsyncMock(return_value=defaultdict(lambda: unstarted)),
+        "get_run_details",
+        AsyncMock(return_value=(defaultdict(lambda: unstarted), None, False)),
     )
-    monkeypatch.setattr(evals.EvaluationRunService, "get_bulk_activity", AsyncMock(return_value=None))
 
 
 def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = None) -> SimpleNamespace:

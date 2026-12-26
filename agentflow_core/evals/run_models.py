@@ -159,3 +159,4 @@ class EvaluationAttemptMetrics:
     started_at: datetime | None
     completed_at: datetime | None
     waiting_for_user: bool = False
+    skill_loads: int = 0

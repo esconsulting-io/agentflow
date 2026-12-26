@@ -22196,6 +22196,10 @@
             "title": "Llm Calls",
             "type": "integer"
           },
+          "skill_loads": {
+            "title": "Skill Loads",
+            "type": "integer"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -22231,6 +22235,7 @@
           "waiting_for_user",
           "tokens",
           "llm_calls",
+          "skill_loads",
           "tool_calls",
           "started_at",
           "completed_at"
@@ -22331,7 +22336,7 @@
       },
       "EvaluationBudgetLimitResponse": {
         "additionalProperties": false,
-        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both. A run cap holds\nnothing: calls in flight can take its settled spend past the cap.",
+        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both.\nRun caps reserve each call's price ceiling until settlement.",
         "properties": {
           "cap_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -22458,16 +22463,16 @@
           }
         },
         "required": [
+          "budget_status",
+          "budget_unavailable_reason",
+          "shared_budget",
+          "user_budget",
           "kind",
           "count",
           "judge",
           "projected_cost_usd",
           "max_cost_usd",
-          "run_budget",
-          "budget_status",
-          "budget_unavailable_reason",
-          "shared_budget",
-          "user_budget"
+          "run_budget"
         ],
         "title": "EvaluationBulkActionPreflightResponse",
         "type": "object"
@@ -22952,6 +22957,9 @@
           "latency": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
           },
+          "matched": {
+            "$ref": "#/components/schemas/MatchedResults"
+          },
           "model_id": {
             "anyOf": [
               {
@@ -22991,9 +22999,20 @@
           },
           "tokens": {
             "$ref": "#/components/schemas/EvaluationReportMetricResponse"
+          },
+          "verdict_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerdictComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
+          "matched",
           "candidate_position",
           "label",
           "agent_id",
@@ -24033,6 +24052,58 @@
         "title": "EvaluationLabSource",
         "type": "object"
       },
+      "EvaluationMonthlyBudgetResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Budget Status",
+            "type": "string"
+          },
+          "budget_unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Unavailable Reason"
+          },
+          "shared_budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationBudgetLimitResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user_budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationBudgetLimitResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "budget_status",
+          "budget_unavailable_reason",
+          "shared_budget",
+          "user_budget"
+        ],
+        "title": "EvaluationMonthlyBudgetResponse",
+        "type": "object"
+      },
       "EvaluationQuestionCreateRequest": {
         "additionalProperties": false,
         "description": "New cases may only reference registered environments.",
@@ -24666,6 +24737,49 @@
             "title": "Required Tool Calls",
             "type": "array"
           },
+          "review_split": {
+            "anyOf": [
+              {
+                "enum": [
+                  "development",
+                  "holdout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Split"
+          },
+          "reviewed_turn_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Turn Count"
+          },
+          "reviewer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "ai",
+                  "programmatic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Type"
+          },
           "turn_id": {
             "anyOf": [
               {
@@ -25054,7 +25168,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
+            "description": "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             "title": "Max Cost Usd"
           },
           "name": {
@@ -25366,7 +25480,7 @@
       },
       "EvaluationRunPreflightResponse": {
         "additionalProperties": false,
-        "description": "What a run would dispatch and the enforced limits each provider call is admitted against.\n\nSlots are agent turns; each can make several provider calls. Without\n``max_cost_usd`` the run draws on these monthly limits until they deny;\nwith it, the run also makes no new candidate calls once its spend reaches it.",
+        "description": "What a run would dispatch and the enforced limits each provider call is admitted against.\n\nSlots are agent turns; each can make several provider calls. Without\n``max_cost_usd`` the run draws on these monthly limits until they deny;\nwith it, each candidate and judge call must also fit the remaining run budget.",
         "properties": {
           "added_tools_with_effects": {
             "description": "Tools a candidate adds, required ones included, that declare effects. A live question runs them; an isolated question only answers them from its saved tool responses.",
@@ -25456,14 +25570,14 @@
           }
         },
         "required": [
-          "candidate_slots",
-          "judge_slots",
-          "judge",
-          "max_cost_usd",
           "budget_status",
           "budget_unavailable_reason",
           "shared_budget",
           "user_budget",
+          "candidate_slots",
+          "judge_slots",
+          "judge",
+          "max_cost_usd",
           "tool_effects_to_acknowledge"
         ],
         "title": "EvaluationRunPreflightResponse",
@@ -25616,6 +25730,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "is_holdout": {
+            "default": false,
+            "title": "Is Holdout",
+            "type": "boolean"
           },
           "is_skill_preview": {
             "default": false,
@@ -25902,6 +26021,49 @@
             "title": "Required Tool Calls",
             "type": "array"
           },
+          "review_split": {
+            "anyOf": [
+              {
+                "enum": [
+                  "development",
+                  "holdout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Split"
+          },
+          "reviewed_turn_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Turn Count"
+          },
+          "reviewer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "ai",
+                  "programmatic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Type"
+          },
           "turn_id": {
             "anyOf": [
               {
@@ -25928,7 +26090,8 @@
             "default": "model",
             "enum": [
               "model",
-              "tool_requirements"
+              "tool_requirements",
+              "verdict_match"
             ],
             "title": "Method",
             "type": "string"
@@ -29973,7 +30136,8 @@
           "method": {
             "enum": [
               "model",
-              "tool_requirements"
+              "tool_requirements",
+              "verdict_match"
             ],
             "title": "Method",
             "type": "string"
@@ -35340,6 +35504,52 @@
           "automated_runs"
         ],
         "title": "ManifestTool",
+        "type": "object"
+      },
+      "MatchedResults": {
+        "description": "Only latest slots with a completed verdict for every configuration.",
+        "properties": {
+          "excluded": {
+            "title": "Excluded",
+            "type": "integer"
+          },
+          "false_failures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Failures"
+          },
+          "false_passes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Passes"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          },
+          "scored": {
+            "title": "Scored",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scored",
+          "passed",
+          "excluded"
+        ],
+        "title": "MatchedResults",
         "type": "object"
       },
       "McpCatalogEntry": {
@@ -43814,6 +44024,49 @@
             "title": "Required Tool Calls",
             "type": "array"
           },
+          "review_split": {
+            "anyOf": [
+              {
+                "enum": [
+                  "development",
+                  "holdout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Split"
+          },
+          "reviewed_turn_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Turn Count"
+          },
+          "reviewer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "ai",
+                  "programmatic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Type"
+          },
           "turn_id": {
             "anyOf": [
               {
@@ -45822,6 +46075,11 @@
       },
       "RunJudgeCalibration": {
         "properties": {
+          "can_reserve": {
+            "default": false,
+            "title": "Can Reserve",
+            "type": "boolean"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/JudgeCalibrationGroup"
@@ -60433,6 +60691,47 @@
           "user_cap_usd"
         ],
         "title": "UserBudgetUpdateRequest",
+        "type": "object"
+      },
+      "VerdictComparison": {
+        "properties": {
+          "false_failures": {
+            "default": 0,
+            "title": "False Failures",
+            "type": "integer"
+          },
+          "false_passes": {
+            "default": 0,
+            "title": "False Passes",
+            "type": "integer"
+          },
+          "improved": {
+            "default": 0,
+            "title": "Improved",
+            "type": "integer"
+          },
+          "inconsistent": {
+            "default": 0,
+            "title": "Inconsistent",
+            "type": "integer"
+          },
+          "paired": {
+            "default": 0,
+            "title": "Paired",
+            "type": "integer"
+          },
+          "regressed": {
+            "default": 0,
+            "title": "Regressed",
+            "type": "integer"
+          },
+          "repeated": {
+            "default": 0,
+            "title": "Repeated",
+            "type": "integer"
+          }
+        },
+        "title": "VerdictComparison",
         "type": "object"
       },
       "ViewCredential": {
@@ -83460,6 +83759,33 @@
         ]
       }
     },
+    "/api/v1/evals/monthly-budget": {
+      "get": {
+        "description": "Show the workspace and user monthly budgets available for evaluations.",
+        "operationId": "evaluation_monthly_budget_api_v1_evals_monthly_budget_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationMonthlyBudgetResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Evaluation Monthly Budget",
+        "tags": [
+          "Evaluations"
+        ]
+      }
+    },
     "/api/v1/evals/question-sets": {
       "get": {
         "description": "Packaged sets first, then saved sets by most recently updated.",
@@ -84905,6 +85231,54 @@
           }
         ],
         "summary": "Show Judge Calibration",
+        "tags": [
+          "Evaluations"
+        ]
+      }
+    },
+    "/api/v1/evals/runs/{run_id}/judge-holdout": {
+      "post": {
+        "description": "Reserve reviewed answers from this run for independent judge validation.",
+        "operationId": "save_judge_holdout_api_v1_evals_runs__run_id__judge_holdout_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationQuestionSetResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Save Judge Holdout",
         "tags": [
           "Evaluations"
         ]

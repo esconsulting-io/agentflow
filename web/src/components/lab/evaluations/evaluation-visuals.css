@@ -39,12 +39,6 @@
 .evaluation-matrix-key-swatch[data-outcome="none"] { background: transparent; outline: 1px dashed var(--acorn-app-border-color); outline-offset: -1px; }
 .evaluation-matrix-rate-bar { background: var(--acorn-app-border-color); }
 
-.evaluation-matrix-scroll-cue {
-  position: absolute; inset-block: 0; inset-inline-end: 0; display: flex; align-items: center; justify-content: flex-end;
-  inline-size: 8rem; padding-inline-end: var(--acorn-space-sm); pointer-events: none;
-  background: linear-gradient(to right, transparent, var(--acorn-app-surface-background) 70%);
-}
-
 .evaluation-title-group { display: flex; flex-direction: column; gap: var(--acorn-space-xs); }
 
 .evaluation-answer-block[data-tone="neutral"] { max-block-size: 24rem; }

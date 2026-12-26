@@ -102,7 +102,7 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
             and_(
                 EvaluationJudgeAttempt.status == "completed",
                 EvaluationJudgeAttempt.conversation_id.is_(None),
-                EvaluationJudgeAttempt.verdict["method"].astext == "tool_requirements",
+                EvaluationJudgeAttempt.verdict["method"].astext.in_(["tool_requirements", "verdict_match"]),
             ).label("deterministic"),
         )
         .join(EvaluationCandidateAttempt, EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id)
@@ -283,10 +283,21 @@ def _attempt_metrics_select(run_id: str) -> Select[Any]:
         .cte("evaluation_attempt_runs")
     )
     tool_calls = (
-        select(ConversationPart.conversation_id, func.count().label("tool_calls"))
+        select(
+            ConversationPart.conversation_id,
+            func.count().filter(ConversationPart.part_type == "tool_request").label("tool_calls"),
+            func.count()
+            .filter(
+                ConversationPart.part_type == "tool_response",
+                ConversationPart.tool_name == "load_skill",
+                ConversationPart.error_info.is_(None),
+                ConversationPart.status == "completed",
+            )
+            .label("skill_loads"),
+        )
         .where(
             ConversationPart.conversation_id.in_(conversation_ids),
-            ConversationPart.part_type == "tool_request",
+            ConversationPart.part_type.in_(("tool_request", "tool_response")),
             ConversationPart.replaced_at.is_(None),
         )
         .group_by(ConversationPart.conversation_id)
@@ -298,6 +309,7 @@ def _attempt_metrics_select(run_id: str) -> Select[Any]:
             runs.c.started_at,
             runs.c.completed_at,
             func.coalesce(runs.c.waiting_for_user, False).label("waiting_for_user"),
+            func.coalesce(tool_calls.c.skill_loads, 0).label("skill_loads"),
             func.coalesce(tool_calls.c.tool_calls, 0).label("tool_calls"),
         )
         .outerjoin(runs, runs.c.conversation_id == measures.c.conversation_id)
@@ -371,6 +383,7 @@ def _attempt_metrics(row: Any) -> EvaluationAttemptMetrics:
         ),
         llm_calls=row.llm_calls,
         tool_calls=row.tool_calls,
+        skill_loads=row.skill_loads,
         started_at=row.started_at,
         completed_at=row.completed_at,
     )

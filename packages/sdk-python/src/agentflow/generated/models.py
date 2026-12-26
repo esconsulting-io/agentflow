@@ -3681,9 +3681,32 @@ class ToolEffectsMode(StrEnum):
     isolated = 'isolated'
 
 
+class EvaluationMonthlyBudgetResponse(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    budget_status: BudgetStatus = Field(..., title='Budget Status')
+    budget_unavailable_reason: str | None = Field(
+        ..., title='Budget Unavailable Reason'
+    )
+    shared_budget: EvaluationBudgetLimitResponse | None
+    user_budget: EvaluationBudgetLimitResponse | None
+
+
 class Source7(StrEnum):
     packaged = 'packaged'
     user = 'user'
+
+
+class ReviewSplit(StrEnum):
+    development = 'development'
+    holdout = 'holdout'
+
+
+class ReviewerType(StrEnum):
+    human = 'human'
+    ai = 'ai'
+    programmatic = 'programmatic'
 
 
 class EvaluationQuestionTurn(BaseModel):
@@ -3694,6 +3717,9 @@ class EvaluationQuestionTurn(BaseModel):
     forbidden_tool_calls: list[str] | None = Field(None, title='Forbidden Tool Calls')
     question: str = Field(..., title='Question')
     required_tool_calls: list[str] | None = Field(None, title='Required Tool Calls')
+    review_split: ReviewSplit | None = Field(None, title='Review Split')
+    reviewed_turn_count: conint(ge=1) | None = Field(None, title='Reviewed Turn Count')
+    reviewer_type: ReviewerType | None = Field(None, title='Reviewer Type')
     turn_id: str | None = Field(None, title='Turn Id')
 
 
@@ -3848,12 +3874,16 @@ class EvaluationSavedQuestionTurn(BaseModel):
     forbidden_tool_calls: list[str] | None = Field(None, title='Forbidden Tool Calls')
     question: str = Field(..., title='Question')
     required_tool_calls: list[str] | None = Field(None, title='Required Tool Calls')
+    review_split: ReviewSplit | None = Field(None, title='Review Split')
+    reviewed_turn_count: conint(ge=1) | None = Field(None, title='Reviewed Turn Count')
+    reviewer_type: ReviewerType | None = Field(None, title='Reviewer Type')
     turn_id: str | None = Field(None, title='Turn Id')
 
 
 class Method1(StrEnum):
     model = 'model'
     tool_requirements = 'tool_requirements'
+    verdict_match = 'verdict_match'
 
 
 class EvaluationScoredVerdict(BaseModel):
@@ -5481,6 +5511,14 @@ class ManifestTool(BaseModel):
     )
     name: str = Field(..., title='Name')
     supports_async: bool = Field(..., title='Supports Async')
+
+
+class MatchedResults(BaseModel):
+    excluded: int = Field(..., title='Excluded')
+    false_failures: int | None = Field(None, title='False Failures')
+    false_passes: int | None = Field(None, title='False Passes')
+    passed: int = Field(..., title='Passed')
+    scored: int = Field(..., title='Scored')
 
 
 class AuthType1(StrEnum):
@@ -7338,6 +7376,9 @@ class QuestionTurn(BaseModel):
     forbidden_tool_calls: list[str] | None = Field(None, title='Forbidden Tool Calls')
     question: str = Field(..., title='Question')
     required_tool_calls: list[str] | None = Field(None, title='Required Tool Calls')
+    review_split: ReviewSplit | None = Field(None, title='Review Split')
+    reviewed_turn_count: conint(ge=1) | None = Field(None, title='Reviewed Turn Count')
+    reviewer_type: ReviewerType | None = Field(None, title='Reviewer Type')
     turn_id: str | None = Field(None, title='Turn Id')
 
 
@@ -10619,6 +10660,16 @@ class UserBudgetUpdateRequest(BaseModel):
         | None
     ) = Field(..., title='User Cap Usd')
     user_id: str = Field(..., title='User Id')
+
+
+class VerdictComparison(BaseModel):
+    false_failures: int | None = Field(0, title='False Failures')
+    false_passes: int | None = Field(0, title='False Passes')
+    improved: int | None = Field(0, title='Improved')
+    inconsistent: int | None = Field(0, title='Inconsistent')
+    paired: int | None = Field(0, title='Paired')
+    regressed: int | None = Field(0, title='Regressed')
+    repeated: int | None = Field(0, title='Repeated')
 
 
 class ViewCredential(BaseModel):
@@ -15968,6 +16019,12 @@ ApiV1EvalsRunsRunIdJudgeCalibrationGetPathRunIdParameter = TypeAliasType(
 )
 
 
+ApiV1EvalsRunsRunIdJudgeHoldoutPostPathRunIdParameter = TypeAliasType(
+    "ApiV1EvalsRunsRunIdJudgeHoldoutPostPathRunIdParameter",
+    Annotated[str, Field(..., title='Run Id')],
+)
+
+
 ApiV1EvalsRunsRunIdJudgeReviewsGetPathRunIdParameter = TypeAliasType(
     "ApiV1EvalsRunsRunIdJudgeReviewsGetPathRunIdParameter",
     Annotated[str, Field(..., title='Run Id')],
@@ -20170,6 +20227,7 @@ class EvaluationAttemptMetricsResponse(BaseModel):
         description='Provider calls armed for the attempt, whatever their outcome.',
         title='Llm Calls',
     )
+    skill_loads: int = Field(..., title='Skill Loads')
     started_at: AwareDatetime | None = Field(
         ...,
         description="When the attempt's conversation run started.",
@@ -20219,6 +20277,7 @@ class EvaluationCandidateReportResponse(BaseModel):
         title='Label',
     )
     latency: EvaluationReportMetricResponse
+    matched: MatchedResults
     model_id: str | None = Field(..., title='Model Id')
     passed_attempts: int = Field(..., title='Passed Attempts')
     planned_attempts: int = Field(..., title='Planned Attempts')
@@ -20233,6 +20292,7 @@ class EvaluationCandidateReportResponse(BaseModel):
     scored_attempts: int = Field(..., title='Scored Attempts')
     scoring_coverage: EvaluationReportMetricResponse
     tokens: EvaluationReportMetricResponse
+    verdict_comparison: VerdictComparison | None = None
 
 
 class EvaluationConfigurationSummary(BaseModel):
@@ -21922,6 +21982,7 @@ class RepetitionSummary(BaseModel):
 
 
 class RunJudgeCalibration(BaseModel):
+    can_reserve: bool | None = Field(False, title='Can Reserve')
     groups: list[JudgeCalibrationGroup] = Field(..., title='Groups')
     label_count: int = Field(..., title='Label Count')
 
@@ -24463,7 +24524,7 @@ class EvaluationRunCreateRequest(BaseModel):
     max_cost_usd: constr(pattern=r'^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$') | None = (
         Field(
             None,
-            description="Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
+            description="Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             title='Max Cost Usd',
         )
     )
@@ -24514,6 +24575,7 @@ class EvaluationRunResponse(BaseModel):
     )
     created_at: AwareDatetime = Field(..., title='Created At')
     id: str = Field(..., title='Id')
+    is_holdout: bool | None = Field(False, title='Is Holdout')
     is_skill_preview: bool | None = Field(False, title='Is Skill Preview')
     judge: EvaluationJudgeResponse
     max_cost_usd: constr(pattern=r'^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$') | None = Field(

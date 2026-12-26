@@ -49,6 +49,7 @@ from agentflow_core.evals.datasets import EvaluationQuestionInput
 from agentflow_core.evals.environment_registry import eval_environment_registry
 from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference
 from agentflow_core.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
+from agentflow_core.evals.judge_reviews import reserved_sets
 from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from agentflow_core.evals.question_set_persistence import (
@@ -71,6 +72,7 @@ from agentflow_core.evals.run_builder import (
     validate_run_request,
 )
 from agentflow_core.evals.run_models import (
+    EvaluationAttemptMetrics,
     EvaluationBulkActivity,
     EvaluationBulkKind,
     EvaluationModelConfig,
@@ -474,8 +476,8 @@ class EvaluationRunService:
     ) -> str:
         """Create one run and its complete question-model attempt matrix.
 
-        Once the run's spend, reruns included, reaches ``max_cost_usd`` it makes
-        no new candidate calls; completed attempts are still judged. ``None`` leaves only the monthly caps.
+        Candidate and judge calls, including reruns, reserve their maximum cost against
+        ``max_cost_usd``. With no run limit the monthly caps still apply.
         """
         skill_preview = preview_plan(agent_configuration)
         validate_run_request(
@@ -1015,11 +1017,19 @@ class EvaluationRunService:
         outcome: EvaluationJudgeAttemptUpdate,
         session: AsyncSession | None = None,
     ) -> None:
-        deterministic = outcome.verdict is not None and outcome.verdict.get("method") == "tool_requirements"
+        method = outcome.verdict.get("method") if outcome.verdict else None
+        deterministic = method in {"tool_requirements", "verdict_match"}
         if outcome.status == "completed":
             if outcome.verdict is None or not outcome.turn_verdicts:
                 raise ValueError("Completed judge attempts require a verdict and turn evidence")
-            if deterministic:
+            if method == "verdict_match":
+                if (
+                    outcome.conversation_id is not None
+                    or len(outcome.turn_verdicts) != 1
+                    or outcome.turn_verdicts[0]["verdict"] != outcome.verdict["verdict"]
+                ):
+                    raise ValueError("A verdict match requires one consistent deterministic score")
+            elif deterministic:
                 if (
                     outcome.conversation_id is not None
                     or outcome.verdict["verdict"] != "fail"
@@ -1045,7 +1055,7 @@ class EvaluationRunService:
                 raise ValueError(f"Evaluation judge attempt '{outcome.judge_attempt_id}' is not running")
             contract = cast(dict[str, Any] | None, judge.judge_contract)
             if deterministic and (contract is None or contract["serialization_version"] != JUDGE_SERIALIZATION_VERSION):
-                raise ValueError("Tool-requirement scores require the current versioned scoring contract")
+                raise ValueError("Deterministic scores require the current versioned scoring contract")
             judge.status = outcome.status
             judge.conversation_id = outcome.conversation_id
             judge.verdict = outcome.verdict
@@ -1769,6 +1779,19 @@ class EvaluationRunService:
         if not samples:
             return None
         return sum(samples, Decimal(0)) / len(samples) * count
+
+    @staticmethod
+    async def get_run_details(
+        run: EvaluationRun, *, session: AsyncSession | None = None
+    ) -> tuple[dict[str, EvaluationAttemptMetrics], EvaluationBulkActivity | None, bool]:
+        async with session_scope(await get_database(), session) as scoped:
+            metrics = await get_attempt_metrics(run.id, session=scoped)
+            activity = await EvaluationRunService.get_bulk_activity(run, session=scoped)
+            is_holdout = bool(run.questions) and (
+                any(q.turns[0].get("review_split") == "holdout" for q in run.questions)
+                or not set(run.question_set_ids).isdisjoint(await reserved_sets(session=scoped))
+            )
+        return metrics, activity, is_holdout
 
     @staticmethod
     async def get_bulk_activity(

@@ -64,6 +64,11 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             name="generic",
             environment_root=environment_root / "generic",
             datasets=(
+                EvalEnvironmentDataset(
+                    id="improver_review",
+                    scenario_file=dataset_root / "improver_review.json",
+                    question_set_name="Evaluation improver review",
+                ),
                 EvalEnvironmentDataset(id="goal_behavior", scenario_file=dataset_root / "goal_behavior.json"),
                 EvalEnvironmentDataset(
                     id="goal_unattended_self_test", scenario_file=dataset_root / "goal_unattended_self_test.json"

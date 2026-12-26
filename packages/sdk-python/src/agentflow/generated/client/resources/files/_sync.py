@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_343
+from ..._operations import OPERATION_345
 from ..._runtime.client.client import ClientCore
 from ...bodies import MultipartBody
 from ...options import RequestOptions
@@ -53,7 +53,7 @@ class FilesResource:
         Call POST /api/v1/files.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -82,7 +82,7 @@ class FilesWithResponse:
         Call POST /api/v1/files.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -111,7 +111,7 @@ class FilesWithRawResponse:
         Call POST /api/v1/files.
         """
         return self._core.execute_raw(
-            OPERATION_343,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,
@@ -140,7 +140,7 @@ class FilesWithStreamingResponse:
         Call POST /api/v1/files.
         """
         return self._core.stream(
-            OPERATION_343,
+            OPERATION_345,
             (),
             body=body,
             media_type=media_type,

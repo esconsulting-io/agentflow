@@ -72,6 +72,7 @@ agentflow_core/bundled/eval_datasets/*
 !agentflow_core/bundled/eval_datasets/local/
 agentflow_core/bundled/eval_datasets/local/*
 !agentflow_core/bundled/eval_datasets/local/demo_smoke.json
+!agentflow_core/bundled/eval_datasets/local/improver_review.json
 !agentflow_core/bundled/eval_datasets/local/goal_unattended_self_test.json
 !agentflow_core/bundled/eval_datasets/local/goal_behavior.json
 !agentflow_core/bundled/eval_datasets/local/memory_shorthand.json

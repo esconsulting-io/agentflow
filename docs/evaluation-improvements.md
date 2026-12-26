@@ -1,4 +1,21 @@
-# Improve an evaluation in Agent Lab
+# Review an evaluation from Run actions
+
+On a completed development run, choose **Start improvement review** to start a saved conversation.
+You can leave Evaluations and reopen the review in Chat. **Improve agent in chat** and
+**Improve judge in chat** open the guided conversation instead.
+
+The improver uses the workspace and user monthly budgets. An administrator can set a stricter
+automatic launch allowance per conversation by locking `auto_approve_budget_usd` on
+`launch_eval_run`. Launches outside that allowance and tools with external effects require approval.
+Applying a proposed change always requires approval.
+
+A run limit includes candidate and judge calls, including retries. Each call reserves its maximum
+cost before dispatch. Its actual charge replaces the reservation at settlement. A run with too
+little remaining capacity can have missing answers or judgments. Compare matched outcomes and
+check coverage before drawing conclusions. Development results guide further testing. Use
+independent examples to check whether a gain carries over.
+
+## Improve an evaluation in Agent Lab
 
 A completed candidate response can open **Improve in Lab** from the attempt's
 Actions menu. The original response is preserved as an observed, read-only Lab

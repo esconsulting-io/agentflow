@@ -18,9 +18,9 @@ from agentflow_core.app.endpoints.eval_report_responses import (
     question_trial,
 )
 from agentflow_core.app.endpoints.eval_request_models import (
-    EvaluationBudgetLimitResponse,
     EvaluationBulkActivityResponse,
     EvaluationJudgeResponse,
+    EvaluationMonthlyBudgetResponse,
     EvaluationRunBudgetResponse,
 )
 from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink
@@ -33,7 +33,7 @@ from agentflow_core.evals.regression import ProductRunReceipt, request_overrides
 from agentflow_core.evals.repetitions import RepetitionSummary, repetition_summary
 from agentflow_core.evals.run_models import EvaluationAttemptMetrics, EvaluationBulkKind, EvaluationRunListItem
 from agentflow_core.evals.tool_behavior import EvaluationToolMock
-from agentflow_core.evals.trials import EvaluationTrialSummary, trial_summary
+from agentflow_core.evals.trials import EvaluationTrialSummary, paired_trials, trial_summary
 from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
 from agentflow_core.evaluation_runs.reports import run_judge
 from agentflow_core.llm.reasoning import ReasoningConfig
@@ -69,7 +69,12 @@ class EvaluationJudgeAttemptResponse(BaseModel):
     @computed_field
     @property
     def human_review_available(self) -> bool:
-        return self.status == "completed" and self.verdict is not None and self.judge_contract is not None
+        return (
+            self.status == "completed"
+            and self.verdict is not None
+            and self.verdict.method != "verdict_match"
+            and self.judge_contract is not None
+        )
 
 
 class EvaluationCandidateAttemptResponse(BaseModel):
@@ -128,6 +133,7 @@ class EvaluationRunCandidateResponse(BaseModel):
 
 class EvaluationRunResponse(BaseModel):
     name: str | None = None
+    is_holdout: bool = False
     is_skill_preview: bool = False
     source_evaluation: EvaluationLabRunLink | None = None
     trial_summary: EvaluationTrialSummary | None = None
@@ -151,7 +157,7 @@ class EvaluationRunResponse(BaseModel):
     questions: list[EvaluationQuestionResponse]
 
 
-class EvaluationBulkActionPreflightResponse(BaseModel):
+class EvaluationBulkActionPreflightResponse(EvaluationMonthlyBudgetResponse):
     """How many attempts a bulk request would queue now, the judge they use, and the headroom they are admitted in.
 
     The bulk request is refused when a limit cannot be read, has nothing left, or has less left than
@@ -172,10 +178,6 @@ class EvaluationBulkActionPreflightResponse(BaseModel):
     )
     max_cost_usd: Decimal | None
     run_budget: EvaluationRunBudgetResponse | None
-    budget_status: Literal["available", "unavailable"]
-    budget_unavailable_reason: str | None
-    shared_budget: EvaluationBudgetLimitResponse | None
-    user_budget: EvaluationBudgetLimitResponse | None
 
 
 class EvaluationAttemptTokensResponse(BaseModel):
@@ -219,6 +221,7 @@ class EvaluationAttemptMetricsResponse(BaseModel):
     waiting_for_user: bool = Field(description="A conversation run is waiting for user input or approval.")
     tokens: EvaluationAttemptTokensResponse
     llm_calls: int = Field(description="Provider calls armed for the attempt, whatever their outcome.")
+    skill_loads: int
     tool_calls: int = Field(description="Tool requests recorded in the attempt's conversation.")
     started_at: datetime | None = Field(description="When the attempt's conversation run started.")
     completed_at: datetime | None = Field(description="When its conversation run finished; null until then.")
@@ -282,14 +285,55 @@ def _evaluation_attempt_metrics_response(metrics: EvaluationAttemptMetrics) -> E
         ),
         llm_calls=metrics.llm_calls,
         tool_calls=metrics.tool_calls,
+        skill_loads=metrics.skill_loads,
         started_at=metrics.started_at,
         completed_at=metrics.completed_at,
     )
 
 
+def _trial_summary(run: Any) -> EvaluationTrialSummary | None:
+    if run.trials_per_question <= 1 or not run.questions:
+        return None
+    if getattr(run, "source_evaluation", None):
+        return trial_summary(
+            ProductRunReceipt.model_validate(run, from_attributes=True),
+            EvaluationLabRunLink.model_validate(run.source_evaluation),
+        )
+    positions = {a.candidate_position for a in run.questions[0].candidate_attempts}
+    if len(positions) < 2 or not getattr(run, "agent_configuration", None):
+        return None
+    return paired_trials(
+        ProductRunReceipt.model_validate(run, from_attributes=True),
+        trials=run.trials_per_question,
+        baseline_position=0,
+        candidate_count=len(positions),
+        comparisons=len(positions) - 1,
+    )
+
+
+def run_candidate_responses(run: Any) -> list[EvaluationRunCandidateResponse]:
+    return [
+        EvaluationRunCandidateResponse(
+            candidate_position=attempt.candidate_position,
+            label=getattr(attempt, "label", None),
+            agent_id=attempt.agent_id,
+            model_id=attempt.model_id,
+            reasoning=ReasoningConfig.model_validate(attempt.reasoning),
+            overrides=candidate_overrides_from_request(attempt.request_overrides),
+        )
+        for attempt in sorted(
+            {
+                attempt.candidate_position: attempt
+                for question in run.questions
+                for attempt in question.candidate_attempts
+            }.values(),
+            key=lambda attempt: attempt.candidate_position,
+        )
+    ]
+
+
 async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
-    metrics = await EvaluationRunService.get_attempt_metrics(run.id)
-    activity = await EvaluationRunService.get_bulk_activity(run)
+    metrics, activity, is_holdout = await EvaluationRunService.get_run_details(run)
     prompt_uses = await get_system_prompt_uses(
         [
             item.conversation_id
@@ -302,6 +346,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
     return EvaluationRunResponse(
         id=run.id,
         name=run.name,
+        is_holdout=is_holdout,
         is_skill_preview=(
             getattr(run, "agent_configuration", None) is not None
             and run.agent_configuration.get("skill_preview") is not None
@@ -310,14 +355,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
         trials_per_question=run.trials_per_question,
         repetition_summary=repetition_summary(run, metrics) if run.trials_per_question > 1 else None,
         source_evaluation=getattr(run, "source_evaluation", None),
-        trial_summary=(
-            trial_summary(
-                ProductRunReceipt.model_validate(run, from_attributes=True),
-                EvaluationLabRunLink.model_validate(run.source_evaluation),
-            )
-            if getattr(run, "source_evaluation", None) and run.source_evaluation.get("trials_per_question", 1) > 1
-            else None
-        ),
+        trial_summary=_trial_summary(run),
         agent_configuration=(
             EvaluationAgentConfiguration.model_validate(run.agent_configuration).summary()
             if getattr(run, "agent_configuration", None) is not None
@@ -334,24 +372,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
             if activity is not None
             else None
         ),
-        candidates=[
-            EvaluationRunCandidateResponse(
-                candidate_position=attempt.candidate_position,
-                label=getattr(attempt, "label", None),
-                agent_id=attempt.agent_id,
-                model_id=attempt.model_id,
-                reasoning=ReasoningConfig.model_validate(attempt.reasoning),
-                overrides=candidate_overrides_from_request(attempt.request_overrides),
-            )
-            for attempt in sorted(
-                {
-                    attempt.candidate_position: attempt
-                    for question in run.questions
-                    for attempt in question.candidate_attempts
-                }.values(),
-                key=lambda attempt: attempt.candidate_position,
-            )
-        ],
+        candidates=run_candidate_responses(run),
         questions=[
             EvaluationQuestionResponse(
                 id=question.id,

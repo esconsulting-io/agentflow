@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_483
+from ..._operations import OPERATION_485
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -55,7 +55,7 @@ class AsyncScopesResource:
         """
         return (
             await self._core.execute(
-                OPERATION_483,
+                OPERATION_485,
                 (provider_id, level_id, parent_level_id, parent_value, q),
                 options=options,
                 response_media_type=response_media_type,
@@ -86,7 +86,7 @@ class AsyncScopesWithResponse:
         Call GET /api/v1/scopes/options.
         """
         return await self._core.execute(
-            OPERATION_483,
+            OPERATION_485,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
@@ -116,7 +116,7 @@ class AsyncScopesWithRawResponse:
         Call GET /api/v1/scopes/options.
         """
         return await self._core.execute_raw(
-            OPERATION_483,
+            OPERATION_485,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
@@ -146,7 +146,7 @@ class AsyncScopesWithStreamingResponse:
         Call GET /api/v1/scopes/options.
         """
         return self._core.stream(
-            OPERATION_483,
+            OPERATION_485,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,

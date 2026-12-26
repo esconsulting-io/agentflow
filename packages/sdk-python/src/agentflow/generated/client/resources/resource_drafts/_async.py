@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_110, OPERATION_346, OPERATION_372
+from ..._operations import OPERATION_110, OPERATION_348, OPERATION_374
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -80,7 +80,7 @@ class AsyncResourceDraftsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_346,
+                OPERATION_348,
                 (),
                 body=body,
                 media_type=media_type,
@@ -102,7 +102,7 @@ class AsyncResourceDraftsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_372,
+                OPERATION_374,
                 (),
                 body=body,
                 media_type=media_type,
@@ -152,7 +152,7 @@ class AsyncResourceDraftsWithResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return await self._core.execute(
-            OPERATION_346,
+            OPERATION_348,
             (),
             body=body,
             media_type=media_type,
@@ -172,7 +172,7 @@ class AsyncResourceDraftsWithResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return await self._core.execute(
-            OPERATION_372,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -221,7 +221,7 @@ class AsyncResourceDraftsWithRawResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return await self._core.execute_raw(
-            OPERATION_346,
+            OPERATION_348,
             (),
             body=body,
             media_type=media_type,
@@ -241,7 +241,7 @@ class AsyncResourceDraftsWithRawResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return await self._core.execute_raw(
-            OPERATION_372,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,
@@ -290,7 +290,7 @@ class AsyncResourceDraftsWithStreamingResponse:
         Call POST /api/v1/guardrails/from-draft.
         """
         return self._core.stream(
-            OPERATION_346,
+            OPERATION_348,
             (),
             body=body,
             media_type=media_type,
@@ -310,7 +310,7 @@ class AsyncResourceDraftsWithStreamingResponse:
         Call POST /api/v1/knowledge-bases/from-draft.
         """
         return self._core.stream(
-            OPERATION_372,
+            OPERATION_374,
             (),
             body=body,
             media_type=media_type,

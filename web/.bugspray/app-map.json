@@ -1369,6 +1369,8 @@
       ],
       "facts": {
         "task": "configure-question-sets",
+        "trials": "one-to-five-with-cost-limit-for-repeats",
+        "estimate": "model-rates-and-token-assumptions",
         "saves": "parent-draft"
       },
       "modes": [
@@ -1389,7 +1391,8 @@
           "name": "Use questions recorded in a previous run",
           "facts": {
             "source": "saved-run",
-            "access": "read-only"
+            "selection": "all-or-subset",
+            "configuration": "saved-or-current"
           }
         }
       ],
@@ -1529,14 +1532,13 @@
         "source": "catalog",
         "launchingView": "hidden",
         "actions": "panel-footer",
-        "returnsTo": "question-sets"
+        "returnsTo": "saved-question-set"
       },
       "modes": [
         {
           "id": "upload",
           "name": "Upload questions for review",
           "facts": {
-            "default": "yes",
             "source": "file",
             "review": "after-import"
           }
@@ -1545,6 +1547,7 @@
           "id": "manual",
           "name": "Enter questions manually",
           "facts": {
+            "default": "yes",
             "source": "manual-entry",
             "review": "from-empty"
           }
@@ -1698,6 +1701,22 @@
         "filters": "none",
         "opens": "page"
       },
+      "modes": [
+        {
+          "id": "agent",
+          "name": "Choose agent questions",
+          "facts": {
+            "selection": "agent"
+          }
+        },
+        {
+          "id": "judge",
+          "name": "Choose recorded answers",
+          "facts": {
+            "selection": "one-review-split"
+          }
+        }
+      ],
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
@@ -1711,7 +1730,8 @@
       ],
       "facts": {
         "saves": "itself",
-        "item": "saved-question-set"
+        "item": "saved-question-set",
+        "run": "prefilled-evaluation"
       },
       "modes": [
         {
@@ -2208,6 +2228,39 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "evaluation-blind-review",
+      "name": "Blind answer review",
+      "kind": "form",
+      "view": "/lab/evals?run=:runId",
+      "files": [
+        "src/components/lab/evaluations/EvaluationBlindReview.vue",
+        "src/components/lab/evaluations/EvaluationHumanReview.vue",
+        "src/components/lab/evaluations/EvaluationQuestion.vue"
+      ],
+      "facts": {
+        "trigger": "run-actions",
+        "selection": "unreviewed-answers",
+        "hides": "judge-and-candidate"
+      },
+      "modes": [
+        {
+          "id": "review",
+          "name": "Grade the recorded conversation",
+          "facts": {
+            "action": "save-verdict"
+          }
+        },
+        {
+          "id": "done",
+          "name": "Return to judge calibration",
+          "facts": {
+            "destination": "run-details"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "evaluation-rejudge-setup",
       "name": "Re-judge answers",
       "kind": "form",
@@ -2298,6 +2351,7 @@
       ],
       "facts": {
         "presentation": "inside-leaderboard-card",
+        "paired": "question-changes-open-filtered-questions",
         "headingDescription": "none",
         "filterSet": "frontier-and-accuracy-target",
         "oneClickFilter": "option-label-plus-check",
@@ -2342,9 +2396,11 @@
         "presentation": "card",
         "headerWrap": "none",
         "headerActions": "native-table-sort-buttons",
-        "identity": "single-line-ellipsis",
+        "identity": "wrap-on-narrow-screens",
         "modelIdentity": "inline-chip-with-reasoning-effort",
         "statusPlacement": "candidate-cell",
+        "singleCandidateRank": "hidden",
+        "judgeErrors": "matched-false-passes-and-failures",
         "metricLayout": "text-only",
         "progress": "scored-over-planned",
         "scroll": "table",
@@ -3477,6 +3533,7 @@
       "parent": "evaluation-answer-panel",
       "files": [
         "src/components/lab/evaluations/EvaluationAnswer.vue",
+        "src/components/lab/evaluations/EvaluationHumanReview.vue",
         "src/components/lab/evaluations/EvaluationQuestion.vue"
       ],
       "modes": [
@@ -3592,9 +3649,13 @@
       "kind": "information-list",
       "view": "/lab/evals?run=:runId&runTab=settings",
       "files": [
-        "src/components/lab/evaluations/EvaluationResults.vue"
+        "src/components/lab/evaluations/EvaluationResults.vue",
+        "src/components/lab/evaluations/EvaluationCalibration.vue",
+        "src/components/chat/ChatEvaluationResults.vue"
       ],
       "facts": {
+        "calibration": "standard-judge-candidates",
+        "improvement": "focused-chat",
         "scope": "run-metadata",
         "access": "read-only",
         "presentation": "settings-tab"

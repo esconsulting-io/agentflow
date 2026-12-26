@@ -38,6 +38,7 @@ export const tableColumns = {
   topicWeek: inline(['Conversations', 'Share']),
   topicFeedback: inline(['Thumbs down', 'Thumbs up']),
   questionEditor: columns(['Turn'], { identity: 'Question' }),
+  evaluationSummary: columns(['False failures', 'False passes', '95% confidence interval'], { inline: ['False passes', 'False failures', '95% confidence interval'] }),
   leaderboard: report(['Tokens', 'Tokens per attempt', 'Latency', 'Latency p50 · p90', 'Cost', 'Cost per attempt', 'Scored / planned', 'Progress', 'Scoring coverage (%)', 'Δ accuracy', 'Accuracy (%)', 'Rank']),
   questionResults: columns(['Passed', 'Attempts', 'Attempt'], { identity: 'Verdict' }),
   candidateRanking: report(['Tokens / attempt', 'Latency', 'Cost / attempt', 'Scoring coverage', 'Accuracy vs. baseline', 'Task success']),

@@ -1,4 +1,4 @@
-import type { Attempt, Metric } from "../../../lib/evaluations/contracts";
+import type { Attempt, Metric, QuestionSet, Turn } from "../../../lib/evaluations/contracts";
 
 export const judgedAccuracyDefinition = "Judged accuracy is the share of scored attempts that passed.";
 export const taskSuccessDefinition = "Task success is the share of all planned attempts that passed.";
@@ -75,3 +75,38 @@ export function formatRatio(value: number | null | undefined, digits = 1) {
 }
 export const outcomeLabels = { pass: "Passed", fail: "Failed", error: "Error", unjudged: "Not judged", pending: "Pending", running: "Running" } as const;
 export const outcomeOrder = ["pass", "fail", "error", "unjudged", "running"] as const;
+
+export function setPurpose(set: QuestionSet) {
+  const turn = set.questions[0]?.turns[0];
+  if (!turn?.reviewed_turn_count) return "Agent";
+  return turn.review_split === "holdout" ? "Judge · Holdout" : "Judge · Development";
+}
+
+interface ReviewedTurn { question: string; expected_answer: string; candidate_answer: string }
+
+export function reviewedTurns(turn: Turn): ReviewedTurn[] {
+  if (!turn.reviewed_turn_count) return [];
+  const body = turn.question.split("\n## Turns\n")[1]?.split("\n")[0];
+  if (!body) return [];
+  try {
+    const turns = JSON.parse(body);
+    return Array.isArray(turns) && turns.length === turn.reviewed_turn_count &&
+      turns.every(t => typeof t?.question === "string" && typeof t.candidate_answer === "string" && typeof t.expected_answer === "string") ? turns : [];
+  } catch { return []; }
+}
+
+export function questionLabel(turn?: Turn) {
+  if (!turn) return "Saved question";
+  return reviewedTurns(turn)[0]?.question ?? turn.question;
+}
+
+export function answerLabel(turn: Turn | undefined, answer?: string | null) {
+  if (!turn?.reviewed_turn_count || !answer) return answer;
+  try {
+    const result = JSON.parse(answer);
+    if (["pass", "fail", "insufficient_evidence"].includes(result.verdict) && typeof result.reason === "string") {
+      return readable(result.verdict) + " · " + result.reason;
+    }
+  } catch { return answer; }
+  return answer;
+}

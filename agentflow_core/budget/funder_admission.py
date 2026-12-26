@@ -111,7 +111,7 @@ async def read_admission_headroom(
 
 
 async def read_run_headroom(authority: FunderRedisAuthority, *, tenant_id: str, budget: RunBudget) -> AdmissionLimit:
-    """Read a run's cap and counter exactly as admission checks them; a run holds nothing for calls in flight."""
+    """Read a run's cap and counter exactly as admission checks them; including outstanding provider reservations."""
     shard = TenantShardIdentity.from_tenant_database(environment=config.ENVIRONMENT, tenant_database=tenant_id)
     _, settled, reserved = await RunRedisCounter(authority.redis).read(RunCounter(shard, budget.run_id))
     return AdmissionLimit(cap_usd=budget.cap_usd, settled_usd=settled, held_usd=reserved)
@@ -338,7 +338,7 @@ async def _reserve_and_claim(
 
             async def admit_run() -> str:
                 return await RunRedisCounter(authority.redis).admit(
-                    RunCounter(fence.shard, run_budget.run_id), attempt_id, digest, run_budget
+                    RunCounter(fence.shard, run_budget.run_id), attempt_id, digest, run_budget, snapshot.ceiling_usd
                 )
 
             # First, so a run's own cap denies before the monthly counters are touched.

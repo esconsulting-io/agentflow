@@ -191,7 +191,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             review_url = f"/api/v1/evals/runs/{run_id}/judge-attempts/{judge['id']}/review"
             assert (await client.get(reviews_url)).json() == {"labels": []}
             calibration_url = f"/api/v1/evals/runs/{run_id}/judge-calibration"
-            assert (await client.get(calibration_url)).json() == {"label_count": 0, "groups": []}
+            assert (await client.get(calibration_url)).json() == {"can_reserve": False, "label_count": 0, "groups": []}
             first_review = {"verdict": "fail", "expected_revision": 0}
             reviewed = await client.put(review_url, json=first_review)
             assert reviewed.status_code == 200, reviewed.text
@@ -239,7 +239,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             online = await client.get(calibration_url)
             assert online.status_code == 200, online.text
             expected = {k: v for k, v in calibration["groups"][0].items() if k != "labels"}
-            assert online.json() == {"label_count": 1, "groups": [expected]}
+            assert online.json() == {"can_reserve": True, "label_count": 1, "groups": [expected]}
             assert expected["count"] == 1 and expected["agreement"] == 1 and expected["cohen_kappa"] is None
             assert (await client.get(calibration_url.replace(run_id, "absent-run"))).status_code == 404
             default_run = await client.post("/api/v1/evals/runs", headers={"Idempotency-Key": uuid4().hex}, json=body)

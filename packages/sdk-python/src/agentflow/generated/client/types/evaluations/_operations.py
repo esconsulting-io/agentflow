@@ -19,6 +19,11 @@ ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponse: TypeAlias = (
 )
 
 
+EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponse: TypeAlias = (
+    models.EvaluationMonthlyBudgetResponse
+)
+
+
 ListEvaluationQuestionSetsApiV1EvalsQuestionSetsGetResponse: TypeAlias = (
     models.EvaluationQuestionSetListResponse
 )
@@ -122,6 +127,11 @@ RerunEvaluationJudgeAttemptApiV1EvalsRunsRunIdJudgeAttemptsJudgeAttemptIdRerunPo
 
 ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponse: TypeAlias = (
     models.RunJudgeCalibration
+)
+
+
+SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponse: TypeAlias = (
+    models.EvaluationQuestionSetResponse
 )
 
 

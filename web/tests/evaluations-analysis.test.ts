@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bestAtTarget, candidateStats, dominatedBy, familyColor, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
+  bestAtTarget, candidateStats, dominatedBy, estimateRunCost, familyColor, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
   runProgress, wilsonInterval, worstOutcome,
 } from "../src/lib/evaluations/analysis.ts";
 import type { CandidateStats } from "../src/lib/evaluations/analysis.ts";
 import { answerDiff, maxDiffLength } from "../src/lib/evaluations/answer-diff.ts";
 import type { Attempt, CandidateReport, Metric, Report, Run } from "../src/lib/evaluations/contracts.ts";
+
+test("launch estimate prices each turn, one judge per answer and no second judge for calibration", () => {
+  const model = { id: "a", name: "A", reasoning: [], judge: true, rates: { input: 1, output: 2 } };
+  const models = [model, { ...model, id: "b", rates: { input: 2, output: 4 } }];
+  assert.equal(estimateRunCost(models, ["a", "b"], "a", [1, 2], 2), (3 * 63 + 2 * 12) * 2);
+  assert.equal(estimateRunCost(models, ["a", "b"], null, [1, 1], 2), 72);
+  assert.equal(estimateRunCost(models, ["a", "unknown"], "a", [1], 1), null);
+  assert.equal(estimateRunCost(models, ["a"], "unknown", [1], 1), null);
+});
 
 const judge = { model_id: "judge", reasoning: { mode: "default" } };
 const metric = (value: number | null, unit: string, status = value === null ? "incomplete" : "available"): Metric => ({ value, unit, status });
@@ -147,6 +156,14 @@ test("question difficulty uses latest attempts, sorts hardest first and puts unj
     attempt(0, 4, "fail"), attempt(0, 4, "pass", { attempt_number: 2, id: "a-0-4-2" }), attempt(1, 4, "pass"),
   ]);
   assert.deepEqual(questionDifficulty(value).map(item => [item.questionId, item.rate]), [["q-1", 0], ["q-2", 0.5], ["q-4", 1], ["q-3", null]]);
+});
+
+test("finished runs stop aging, including the time spent scoring after execution", () => {
+  const result = run([attempt(0, 1, "pass")]);
+  result.updated_at = "2026-12-01T00:00:08Z";
+  const tomorrow = Date.parse("2026-12-02T00:00:00Z");
+  assert.equal(runProgress(result, tomorrow).elapsedSeconds, 8);
+  assert.equal(runProgress({ ...result, status: "running" }, tomorrow).elapsedSeconds, 86400);
 });
 
 test("run progress estimates time remaining from recent throughput and falls back to the whole run", () => {

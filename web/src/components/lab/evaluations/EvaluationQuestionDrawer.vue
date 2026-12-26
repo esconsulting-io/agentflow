@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import EvaluationQuestion from "./EvaluationQuestion.vue";
+import { questionLabel } from "./evaluation-format";
 import { computed, nextTick, ref, shallowRef, useId, watch } from "vue";
 import { AcornBox, AcornButton, AcornConfirmationDialog, AcornContentSection, AcornForm, AcornFormField,
   AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
@@ -85,7 +87,7 @@ const removeSavedQuestion = computed(() => props.editable && props.removable && 
 const confirmationTitle = computed(() => confirmation.value === "discard-mock" ? "Discard mock response changes?" : "Remove question?");
 const confirmationMessage = computed(() => {
   if (confirmation.value === "discard-mock") return `Discard your unapplied changes to the ${mockTitle.value} mock response?`;
-  const question = selected.value?.question.trim() || title.value;
+  const question = questionLabel(selected.value).trim() || title.value;
   return `Remove “${question}” and its follow-ups when you save the question set? Saved runs keep their recorded questions. Any unsaved edits to this question will be discarded.`;
 });
 
@@ -168,7 +170,10 @@ async function decideConfirmation(accepted: boolean) {
           <AcornContentSection v-if="saveNotice" body-surface="plain">
             <AcornText role="status" size="sm"><p>{{ saveNotice }}</p></AcornText>
           </AcornContentSection>
-          <AcornContentSection v-if="editable" body-surface="plain">
+          <AcornContentSection v-if="selected.reviewed_turn_count" body-surface="plain">
+            <dl><EvaluationQuestion :question="question" /></dl>
+          </AcornContentSection>
+          <AcornContentSection v-else-if="editable" body-surface="plain">
             <AcornForm layout="vertical" control-size="md">
               <form @submit.prevent>
                 <AcornStack gap="--acorn-space-lg">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { questionLabel } from "./evaluation-format";
 import { computed, ref, useId } from "vue";
 import { AcornButton, AcornCollection, AcornContentSection, AcornDataTable, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import type { AcornDataTableInstance, CollectionActionRequestDetail, CollectionValue, DataTableValue, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
@@ -36,7 +37,7 @@ const rows = computed<QuestionRow[]>(() => props.questions.flatMap((question, qu
 }))));
 const shown = computed(() => {
   const query = search.value.trim().toLowerCase();
-  return rows.value.filter(row => [row.turn.question, row.turn.expected_answer, row.environment, row.position]
+  return rows.value.filter(row => [questionLabel(row.turn), row.turn.expected_answer, row.environment, row.position]
     .some(value => value?.toLowerCase().includes(query)));
 });
 const TurnTable = AcornDataTable as new () => AcornDataTableInstance<QuestionRow>;
@@ -50,8 +51,8 @@ const table = computed<DataTableValue<QuestionRow>>(() => ({
   stickyHeader: props.draft,
   columns: [
     { id: "turn", label: "Turn", value: row => row.position, alignment: "end", width: "1%", responsivePriority: "secondary" },
-    { id: "question", label: "Question", value: row => row.turn.question || "New question", identity: true, width: props.draft ? "40%" : "26%", minWidth: props.draft ? undefined : "12rem", responsivePriority: "primary" },
-    { id: "answer", label: "Expected answer", value: row => row.turn.expected_answer || "—", width: props.draft ? "40%" : "27%", minWidth: props.draft ? undefined : "12rem", responsivePriority: "primary" },
+    { id: "question", label: "Question", value: row => questionLabel(row.turn) || "New question", identity: true, width: props.draft ? "40%" : "26%", minWidth: props.draft ? undefined : "12rem", responsivePriority: "primary" },
+    { id: "answer", label: props.questions[0]?.turns[0]?.reviewed_turn_count ? "Reference verdict" : "Expected answer", value: row => row.turn.expected_answer || "—", width: props.draft ? "40%" : "27%", minWidth: props.draft ? undefined : "12rem", responsivePriority: "primary" },
     ...(!props.draft ? detailColumns : props.editable ? draftColumns : []),
   ],
 }));
@@ -118,7 +119,7 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
           <div data-acorn-menu-content hidden>
             <AcornMenuItem v-for="(question, index) in questions" :key="question.id ?? index" :value="String(index)">
               <AppIcon name="action.add" />
-              <span>{{ question.turns[0]?.question || `Question ${index + 1}` }}</span>
+              <span>{{ questionLabel(question.turns[0]) || `Question ${index + 1}` }}</span>
             </AcornMenuItem>
           </div>
         </AcornMenu>

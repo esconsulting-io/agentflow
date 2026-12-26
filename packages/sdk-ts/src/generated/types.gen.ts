@@ -11812,6 +11812,10 @@ export type EvaluationAttemptMetricsResponse = {
      */
     llm_calls: number;
     /**
+     * Skill Loads
+     */
+    skill_loads: number;
+    /**
      * Started At
      *
      * When the attempt's conversation run started.
@@ -11877,8 +11881,8 @@ export type EvaluationAttemptTokensResponse = {
  *
  * ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
  * that were admitted and have no exact charge yet, so money may have moved; it
- * is never a cost. ``remaining_usd`` is the cap less both. A run cap holds
- * nothing: calls in flight can take its settled spend past the cap.
+ * is never a cost. ``remaining_usd`` is the cap less both.
+ * Run caps reserve each call's price ceiling until settlement.
  */
 export type EvaluationBudgetLimitResponse = {
     /**
@@ -12165,6 +12169,7 @@ export type EvaluationCandidateReportResponse = {
      */
     label: string | null;
     latency: EvaluationReportMetricResponse;
+    matched: MatchedResults;
     /**
      * Model Id
      */
@@ -12192,6 +12197,7 @@ export type EvaluationCandidateReportResponse = {
     scored_attempts: number;
     scoring_coverage: EvaluationReportMetricResponse;
     tokens: EvaluationReportMetricResponse;
+    verdict_comparison?: VerdictComparison | null;
 };
 
 /**
@@ -12696,6 +12702,22 @@ export type EvaluationLabSource = {
 };
 
 /**
+ * EvaluationMonthlyBudgetResponse
+ */
+export type EvaluationMonthlyBudgetResponse = {
+    /**
+     * Budget Status
+     */
+    budget_status: 'available' | 'unavailable';
+    /**
+     * Budget Unavailable Reason
+     */
+    budget_unavailable_reason: string | null;
+    shared_budget: EvaluationBudgetLimitResponse | null;
+    user_budget: EvaluationBudgetLimitResponse | null;
+};
+
+/**
  * EvaluationQuestionCreateRequest
  *
  * New cases may only reference registered environments.
@@ -13040,6 +13062,18 @@ export type EvaluationQuestionTurn = {
      */
     required_tool_calls?: Array<string>;
     /**
+     * Review Split
+     */
+    review_split?: 'development' | 'holdout' | null;
+    /**
+     * Reviewed Turn Count
+     */
+    reviewed_turn_count?: number | null;
+    /**
+     * Reviewer Type
+     */
+    reviewer_type?: 'human' | 'ai' | 'programmatic' | null;
+    /**
      * Turn Id
      */
     turn_id?: string | null;
@@ -13244,7 +13278,7 @@ export type EvaluationRunCreateRequest = {
     /**
      * Max Cost Usd
      *
-     * Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
+     * Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
      */
     max_cost_usd?: string | null;
     /**
@@ -13408,7 +13442,7 @@ export type EvaluationRunPageResponse = {
  *
  * Slots are agent turns; each can make several provider calls. Without
  * ``max_cost_usd`` the run draws on these monthly limits until they deny;
- * with it, the run also makes no new candidate calls once its spend reaches it.
+ * with it, each candidate and judge call must also fit the remaining run budget.
  */
 export type EvaluationRunPreflightResponse = {
     /**
@@ -13532,6 +13566,10 @@ export type EvaluationRunResponse = {
      */
     id: string;
     /**
+     * Is Holdout
+     */
+    is_holdout?: boolean;
+    /**
      * Is Skill Preview
      */
     is_skill_preview?: boolean;
@@ -13643,6 +13681,18 @@ export type EvaluationSavedQuestionTurn = {
      */
     required_tool_calls?: Array<string>;
     /**
+     * Review Split
+     */
+    review_split?: 'development' | 'holdout' | null;
+    /**
+     * Reviewed Turn Count
+     */
+    reviewed_turn_count?: number | null;
+    /**
+     * Reviewer Type
+     */
+    reviewer_type?: 'human' | 'ai' | 'programmatic' | null;
+    /**
      * Turn Id
      */
     turn_id?: string | null;
@@ -13655,7 +13705,7 @@ export type EvaluationScoredVerdict = {
     /**
      * Method
      */
-    method?: 'model' | 'tool_requirements';
+    method?: 'model' | 'tool_requirements' | 'verdict_match';
     /**
      * Reason
      */
@@ -15880,7 +15930,7 @@ export type JudgeCalibrationGroup = {
     /**
      * Method
      */
-    method: 'model' | 'tool_requirements';
+    method: 'model' | 'tool_requirements' | 'verdict_match';
     /**
      * Model Id
      */
@@ -18623,6 +18673,34 @@ export type ManifestTool = {
      * Supports Async
      */
     supports_async: boolean;
+};
+
+/**
+ * MatchedResults
+ *
+ * Only latest slots with a completed verdict for every configuration.
+ */
+export type MatchedResults = {
+    /**
+     * Excluded
+     */
+    excluded: number;
+    /**
+     * False Failures
+     */
+    false_failures?: number | null;
+    /**
+     * False Passes
+     */
+    false_passes?: number | null;
+    /**
+     * Passed
+     */
+    passed: number;
+    /**
+     * Scored
+     */
+    scored: number;
 };
 
 /**
@@ -23173,6 +23251,18 @@ export type QuestionTurn = {
      */
     required_tool_calls?: Array<string>;
     /**
+     * Review Split
+     */
+    review_split?: 'development' | 'holdout' | null;
+    /**
+     * Reviewed Turn Count
+     */
+    reviewed_turn_count?: number | null;
+    /**
+     * Reviewer Type
+     */
+    reviewer_type?: 'human' | 'ai' | 'programmatic' | null;
+    /**
      * Turn Id
      */
     turn_id?: string | null;
@@ -24204,6 +24294,10 @@ export type RunCancellationResponse = {
  * RunJudgeCalibration
  */
 export type RunJudgeCalibration = {
+    /**
+     * Can Reserve
+     */
+    can_reserve?: boolean;
     /**
      * Groups
      */
@@ -31897,6 +31991,40 @@ export type UserBudgetUpdateRequest = {
 };
 
 /**
+ * VerdictComparison
+ */
+export type VerdictComparison = {
+    /**
+     * False Failures
+     */
+    false_failures?: number;
+    /**
+     * False Passes
+     */
+    false_passes?: number;
+    /**
+     * Improved
+     */
+    improved?: number;
+    /**
+     * Inconsistent
+     */
+    inconsistent?: number;
+    /**
+     * Paired
+     */
+    paired?: number;
+    /**
+     * Regressed
+     */
+    regressed?: number;
+    /**
+     * Repeated
+     */
+    repeated?: number;
+};
+
+/**
  * ViewCredential
  */
 export type ViewCredential = {
@@ -32766,6 +32894,10 @@ export type EvaluationRunResponseWritable = {
      * Id
      */
     id: string;
+    /**
+     * Is Holdout
+     */
+    is_holdout?: boolean;
     /**
      * Is Skill Preview
      */
@@ -44871,6 +45003,22 @@ export type ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponses = {
 
 export type ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponse = ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponses[keyof ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponses];
 
+export type EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/evals/monthly-budget';
+};
+
+export type EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: EvaluationMonthlyBudgetResponse;
+};
+
+export type EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponse = EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponses[keyof EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponses];
+
 export type ListEvaluationQuestionSetsApiV1EvalsQuestionSetsGetData = {
     body?: never;
     path?: never;
@@ -45653,6 +45801,36 @@ export type ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponses 
 };
 
 export type ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponse = ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponses[keyof ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponses];
+
+export type SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/v1/evals/runs/{run_id}/judge-holdout';
+};
+
+export type SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostError = SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostErrors[keyof SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostErrors];
+
+export type SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: EvaluationQuestionSetResponse;
+};
+
+export type SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponse = SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponses[keyof SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponses];
 
 export type ListJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGetData = {
     body?: never;

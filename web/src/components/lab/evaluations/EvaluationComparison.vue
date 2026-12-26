@@ -22,7 +22,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   candidate: [position: number, opener: HTMLElement]; configuration: [position: number | null, warning: string];
-  failures: [position: number]; "open-attempt": [attemptId: string, opener: HTMLElement];
+  changes: [change: string, position: number]; failures: [position: number]; "open-attempt": [attemptId: string, opener: HTMLElement];
 }>();
 const axis = ref<ParetoAxis>("cost"), log = ref(true), target = ref<number | null>(null);
 const showLabels = ref(false);
@@ -70,10 +70,12 @@ const configurationWarning = computed(() => configurationPosition.value === null
 watch([configurationPosition, configurationWarning], ([position, qualityWarning]) => {
   emit("configuration", position, qualityWarning);
 }, { immediate: true });
+const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
+const showChart = computed(() => !agreement.value && new Set(props.stats.map(s => s.accuracy)).size > 1);
 </script>
 <template>
   <AcornStack v-if="stats.length" class="candidate-comparison">
-    <AcornCard body-inset="flush">
+    <AcornCard v-if="showChart && (!run.repetition_summary || stats.some(s => s.costPerAttempt !== null || s.latencyMean !== null || s.tokensPerAttempt !== null))" body-inset="flush">
       <AcornSplitLayout class="evaluation-overview-split" :view="quickVisible ? 'split' : 'primary'" :resizable="false"
         :bounds="{ primaryMin: 512, companionMin: 256, companionMax: 320 }"
         primary-label="Model performance chart" companion-label="Candidate quick view">
@@ -127,10 +129,13 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
         </template>
       </AcornSplitLayout>
     </AcornCard>
-    <EvaluationLeaderboard v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
+    <EvaluationLeaderboard :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
       :selected="rowSelection" :label="label" :reasoning="reasoning"
-      @candidate="(position, opener) => emit('candidate', position, opener)" />
-    <EvaluationAttemptMatrix :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
+      @candidate="(position, opener) => emit('candidate', position, opener)">
+      <template v-if="stats.length === 1 && !agreement && run.agent_configuration" #actions><slot name="configuration-menu" /></template>
+    </EvaluationLeaderboard>
+    <slot v-if="stats.length === 1 && !agreement && run.agent_configuration" name="configuration-form" />
+    <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
       :label="label" :reasoning="reasoning" @open-attempt="(id, opener) => emit('open-attempt', id, opener)" />
   </AcornStack>
 </template>

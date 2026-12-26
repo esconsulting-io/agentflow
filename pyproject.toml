@@ -239,6 +239,7 @@ config = ["uvicorn_logging.json"]
 "agentflow_core.bundled.content_packs" = ["**/*.md", "**/*.yaml", "**/*.j2"]
 "agentflow_core.bundled.eval_datasets" = [
     "local/demo_smoke.json",
+    "local/improver_review.json",
     "local/goal_behavior.json",
     "local/goal_unattended_self_test.json",
     "local/harness_scorecard.json",

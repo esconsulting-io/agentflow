@@ -1,3 +1,4 @@
+import { IncompleteStreamError } from "@es-agentflow/sdk";
 import { chartProblem, snapshotChartValue } from "../node_modules/@es-agentflow/acorn-ui-elements/dist/internal/chart-data.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -12,7 +13,7 @@ import type { EvaluationsRepository, QuestionAnswers, Run } from "../src/lib/eva
 import { canEditQuestionSet, evaluationHref, evaluationLocation, questionSetInput, reasoningChoice, reasoningDisplay, evaluationCandidateLabel, validInput } from "../src/lib/evaluations/state.ts";
 import { highlightPaints, highlightPalette, otherPaint, paretoChart } from "../src/components/lab/evaluations/evaluation-scatter.ts";
 import { formatUsd } from "../src/components/lab/evaluations/evaluation-format.ts";
-import { candidateStats, defaultTarget, paretoFrontier } from "../src/lib/evaluations/analysis.ts";
+import { candidateStats, defaultTarget, paretoFrontier, runProgress } from "../src/lib/evaluations/analysis.ts";
 import type { Metric } from "../src/lib/evaluations/contracts.ts";
 
 const input = { name: "Team policies", eval_environment: null, questions: [
@@ -38,6 +39,26 @@ function settings(user = "creator", tenant = "verified-tenant") {
   return Response.json({ settings: {}, tenant_name: tenant, user_id: user });
 }
 function route(input: URL | Request | string) { return new URL(input instanceof Request ? input.url : input).pathname; }
+
+test("an improvement review opens the saved chat only after the backend starts its run", async () => {
+  const id = "eval_0123456789abcdef01234567";
+  const accepted = { type: "stream_accepted", call_id: "root", content: { conversation_id: "conv_review" } };
+  const started = { type: "stream_run_started", call_id: "root", content: { conversation_id: "conv_review", conversation_run_id: "run_review" } };
+  let frames = [accepted, started];
+  const repository = adapter(async (input, init) => {
+    if (route(input) === "/api/v1/settings") return settings();
+    assert.equal(route(input), "/api/v1/agents/7c07bebd-a1d8-4b35-8a93-f6a930e854df/chat");
+    const body = await new Request(input, init).json();
+    assert.equal(body.origin_metadata.run_id, id);
+    assert.ok(body.message.includes(id));
+    return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  }, true);
+  assert.equal(await repository.startImprovement!(id, signal), "conv_review");
+  frames = [accepted];
+  await assert.rejects(repository.startImprovement!(id, signal), IncompleteStreamError);
+});
 
 test("recorded evaluation conversations preserve visible tool activity and fence unrelated conversations and artifacts", async () => {
   const run = await createDemoEvaluationsRepository().run("demo-onboarding", signal);
@@ -508,4 +529,28 @@ test("the answer store asks the owner to reload the run when answers name an unk
   store.get("question-1");
   await tick();
   assert.equal(reloads, 1);
+});
+
+test("moving a held-out judge set preserves its split, source and verdict across JSON transfer", async () => {
+  const { importQuestions, exportQuestions, canExportCsv } = await import("../src/lib/evaluations/transfer.ts");
+  const turn = { question: "Blinded evidence", expected_answer: "fail", reviewed_turn_count: 2,
+    reviewer_type: "ai" as const, review_split: "holdout" as const };
+  const item = { scenario_id: "answer-1", eval_environment: null, tool_effects_mode: "isolated" as const, turns: [turn] };
+  const set = { name: "Review", eval_environment: null, questions: [item] };
+  const [restored] = importQuestions(exportQuestions(set, "json"));
+  assert.deepEqual(restored?.turns, [turn]);
+  assert.equal(restored?.scenario_id, item.scenario_id);
+  assert.equal(restored?.tool_effects_mode, "isolated");
+  assert.equal(canExportCsv(set), false);
+  assert.throws(() => importQuestions(JSON.stringify([{ ...item, turns: [{ ...turn, review_split: undefined }] }])));
+});
+
+test("a retry replaces a scored attempt without adding another trial to the leaderboard or progress", async () => {
+  const run = answersRun();
+  const attempts = run.questions[0]!.candidate_attempts;
+  const previous = attempts[0]!;
+  attempts.push({ ...previous, id: "retry", attempt_number: 2 });
+  const report = await createDemoEvaluationsRepository().report(run, signal);
+  assert.equal(candidateStats(run, report)[0]!.judged, 1);
+  assert.equal(runProgress(run).scored, 2);
 });

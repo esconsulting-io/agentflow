@@ -261,6 +261,26 @@ async def reject_reused_validation_questions(
     source_evaluation: dict[str, Any] | None,
 ) -> None:
     """Refuse a validation run that repeats a question its compared runs already asked."""
+    if any(q.turns[0].get("reviewed_turn_count") for q in question_rows):
+        splits = {q.turns[0].get("review_split") for q in question_rows}
+        if len(splits) != 1 or not all(q.turns[0].get("reviewed_turn_count") for q in question_rows):
+            raise ValueError("Use one judge dataset split per run, separate from agent questions.")
+        split = next(iter(splits))
+        if split is not None:
+            ids = {q.scenario_id for q in question_rows}
+            if None in ids:
+                raise ValueError("Each reviewed example must identify its source answer.")
+            conflict = await session.scalar(
+                select(EvaluationQuestion.id)
+                .where(
+                    EvaluationQuestion.scenario_id.in_(ids),
+                    EvaluationQuestion.turns[0]["reviewed_turn_count"].astext.is_not(None),
+                    EvaluationQuestion.turns[0]["review_split"].astext.is_distinct_from(split),
+                )
+                .limit(1)
+            )
+            if conflict is not None:
+                raise ValueError("This reviewed answer was already used in a different split.")
     validation_sources: set[str] = set()
     if agent_configuration is not None and agent_configuration.get("purpose") == "validation":
         validation_sources.update(

@@ -562,7 +562,7 @@ test('review mappings keep report tabs separate from their parent compositions',
   assert.deepEqual(tabCompositions(routedViews.evaluationRun).map(({ id, label, type, placement }) => ({ id, label, type, placement })), [
     { id: 'overview', label: 'Overview', type: 'report', placement: 'tab' },
     { id: 'questions', label: 'Questions', type: 'collection', placement: 'tab' },
-    { id: 'settings', label: 'Settings', type: 'other', placement: 'tab' },
+    { id: 'settings', label: 'Run details', type: 'other', placement: 'tab' },
   ]);
   const report = compositionContract('report', 'tab');
   assert.equal(report.blueprint?.name, 'Report');

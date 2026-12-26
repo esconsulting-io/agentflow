@@ -65,6 +65,13 @@ function toggle(event: CustomEvent<PopoverOpenChangeDetail>) {
   if (open.value) void load();
   else request?.abort();
 }
+function closeFromTrigger(event: KeyboardEvent) {
+  if (!open.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  open.value = false;
+  request?.abort();
+}
 function retry() {
   content.value?.focus({ preventScroll: true });
   void load();
@@ -75,7 +82,7 @@ onBeforeUnmount(() => request?.abort());
 <template>
   <AcornPopover v-if="!unavailable" :open="open" controlled placement="bottom-end" @popover-open-change="toggle">
     <AcornButton variant="ghost" size="icon-sm">
-      <button type="button" aria-label="View conversation info" title="View conversation info" data-acorn-popover-trigger>
+      <button type="button" aria-label="View conversation info" title="View conversation info" data-acorn-popover-trigger @keydown.esc="closeFromTrigger">
         <AppIcon name="status.info" data-acorn-button-icon="start" />
       </button>
     </AcornButton>

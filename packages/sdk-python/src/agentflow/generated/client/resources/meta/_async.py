@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_342, OPERATION_461
+from ..._operations import OPERATION_344, OPERATION_463
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -55,7 +55,7 @@ class AsyncMetaResource:
         """
         return (
             await self._core.execute(
-                OPERATION_342,
+                OPERATION_344,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -75,7 +75,7 @@ class AsyncMetaResource:
         """
         return (
             await self._core.execute(
-                OPERATION_461,
+                OPERATION_463,
                 (scope, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -101,7 +101,7 @@ class AsyncMetaWithResponse:
         Call GET /api/v1/features.
         """
         return await self._core.execute(
-            OPERATION_342,
+            OPERATION_344,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -119,7 +119,7 @@ class AsyncMetaWithResponse:
         Call GET /api/v1/models.
         """
         return await self._core.execute(
-            OPERATION_461,
+            OPERATION_463,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -144,7 +144,7 @@ class AsyncMetaWithRawResponse:
         Call GET /api/v1/features.
         """
         return await self._core.execute_raw(
-            OPERATION_342,
+            OPERATION_344,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -162,7 +162,7 @@ class AsyncMetaWithRawResponse:
         Call GET /api/v1/models.
         """
         return await self._core.execute_raw(
-            OPERATION_461,
+            OPERATION_463,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -187,7 +187,7 @@ class AsyncMetaWithStreamingResponse:
         Call GET /api/v1/features.
         """
         return self._core.stream(
-            OPERATION_342,
+            OPERATION_344,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -205,7 +205,7 @@ class AsyncMetaWithStreamingResponse:
         Call GET /api/v1/models.
         """
         return self._core.stream(
-            OPERATION_461,
+            OPERATION_463,
             (scope, limit),
             options=options,
             response_media_type=response_media_type,

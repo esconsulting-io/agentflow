@@ -20,13 +20,26 @@ from agentflow_core.evals.run_models import EvaluationModelConfig
 from agentflow_core.evals.trials import trial_summary
 from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
 from agentflow_core.llm.reasoning import ReasoningConfig
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_agent_lab_post_promotion import score_run
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
-async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promotion_sample(processing_tenant):
+async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promotion_sample(
+    processing_tenant, monkeypatch
+):
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
+    service = get_tenant_llm_service()
+    policy = await service.get_model_policy(processing_tenant)
+    await service.set_model_availability(
+        processing_tenant,
+        disabled_providers=[],
+        enabled_models=sorted(policy.enabled_models | {"openai/gpt-5.4-mini"}),
+        updated_by="trial-owner",
+    )
     db = await get_database()
     await bootstrap_tenant(db)
     user = authenticated_principal_fixture(
@@ -176,6 +189,13 @@ async def test_repeated_trials_persist_fresh_slots_replay_and_retain_every_promo
     assert positive.candidates[0].paired_sign_p == 0.03125
     public = await eval_run_responses.evaluation_run_response(run)
     assert public.trial_summary == summary
+    # Outside Agent Lab the first configuration is the baseline, reversing this comparison.
+    with monkeypatch.context() as standalone:
+        standalone.setattr(run, "source_evaluation", None)
+        paired = (await eval_run_responses.evaluation_run_response(run)).trial_summary
+    assert paired is not None and paired.status == "available"
+    assert paired.candidates[1].regressed_questions == 2
+    assert paired.candidates[1].paired_sign_p == candidate.paired_sign_p
     assert [attempt.request_overrides_sha256 for attempt in public.questions[0].candidate_attempts] == [
         request_overrides_digest(None),
         request_overrides_digest({"max_tokens": 1000}),

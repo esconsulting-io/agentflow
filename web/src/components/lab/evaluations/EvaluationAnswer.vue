@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { answerLabel } from "./evaluation-format";
 import { vDrawerScrollFade } from "../../../composables/drawer-scroll-fade";
 import { formatModelName } from "../../../lib/model-display";
 import LoadingStatus from "../../LoadingStatus.vue";
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
-import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornEmptyState, AcornInformationList, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import { AcornMarkdown, AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornEmptyState, AcornInformationList, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../../AppIcon.vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
@@ -15,6 +16,7 @@ import { metricLabel, readable, unrecordedAnswerLabel } from "./evaluation-forma
 import { evaluationWorkspaceCompanionKey, type AnswerLayout, type EvaluationAnswerHeaderTargets, type EvaluationWorkspaceConversation } from "../../../lib/evaluations/workspace-companion";
 import type { RecordedChatConversation } from "../../../lib/live-chat-workspace-view";
 import { toolsActiveElement } from "../../../lib/tools-focus";
+import EvaluationHumanReview from "./EvaluationHumanReview.vue";
 import ChatArtifactPreview from "../../chat/ChatArtifactPreview.vue";
 import ChatSurface from "../../chat/ChatSurface.vue";
 import EvaluationConversationInfo from "./EvaluationConversationInfo.vue";
@@ -23,7 +25,7 @@ import EvaluationQuestion from "./EvaluationQuestion.vue";
 const props = defineProps<{ run: Run; question: RunQuestion; attempt: Attempt; repository: EvaluationsRepository; label: string;
   admin: boolean; busy: boolean; outsideFilters: boolean; copyLinkNotice: string;
   layout?: AnswerLayout; headerTargets?: EvaluationAnswerHeaderTargets }>();
-const emit = defineEmits<{ retry: [kind: RetryKind, id: string]; improve: []; "copy-link": [] }>();
+const emit = defineEmits<{ retry: [kind: RetryKind, id: string]; "copy-link": [] }>();
 const workspace = inject(evaluationWorkspaceCompanionKey);
 if (!workspace) throw new Error("An evaluation answer requires an evaluation workspace layout.");
 const { conversation, conversationTarget, conversationActions, answerHeader } = workspace;
@@ -61,7 +63,8 @@ const answerEntry = ref<AnswerEntry | null>(null);
 watchEffect(() => { answerEntry.value = props.run.answers_omitted ? answerStore?.get(props.question.id) ?? null : null; });
 const loadedAttempt = computed(() => answerEntry.value?.state === "ready" ? answerStore?.attempt(props.question.id, props.attempt.id) : null);
 const answerState = computed(() => answerEntry.value?.state ?? "ready");
-const candidateAnswer = computed(() => (loadedAttempt.value ?? props.attempt).candidate_answer);
+const matchingVerdicts = computed(() => !!props.question.turns[0]?.reviewed_turn_count);
+const candidateAnswer = computed(() => answerLabel(props.question.turns[0], (loadedAttempt.value ?? props.attempt).candidate_answer));
 const evidence = ref<InstanceType<typeof AcornBox> | null>(null);
 let request: AbortController | null = null;
 const conversationId = ref<string | null>(null);
@@ -220,7 +223,7 @@ async function openArtifact(reference: ChatArtifactRef) {
             <span data-acorn-inline-alert-icon aria-hidden="true">
               <AppIcon :name="judgment === 'pass' ? 'status.success' : 'action.close'" />
             </span>
-            <AcornText size="md" weight="medium"><span>{{ readable(judgment) }}</span></AcornText>
+            <AcornText size="md" weight="medium"><span>{{ matchingVerdicts ? (judgment === 'pass' ? 'Agree' : 'Disagree') : readable(judgment) }}</span></AcornText>
           </div>
         </AcornInlineAlert>
         <slot name="context" />
@@ -234,14 +237,14 @@ async function openArtifact(reference: ChatArtifactRef) {
                 <div class="eval-answer-model">
                   <AcornModelChip :model="attempt.model_id ?? undefined" :label="label" presentation="inline" />
                   <AcornText size="sm" tone="secondary">
-                    <span>Attempt {{ attempt.attempt_number }}<template v-if="attempt.status !== 'completed'"> · {{ readable(attempt.status) }}</template></span>
+                    <span><template v-if="(run.trials_per_question ?? 1) > 1">Trial {{ question.trial_number }}<template v-if="attempt.attempt_number > 1"> · Retry {{ attempt.attempt_number - 1 }}</template></template><template v-else>Attempt {{ attempt.attempt_number }}</template><template v-if="attempt.status !== 'completed'"> · {{ readable(attempt.status) }}</template></span>
                   </AcornText>
                 </div>
               </dd>
             </div>
-            <EvaluationQuestion :question="question" />
+            <EvaluationQuestion :question="question" :response="{ run, repository, attempt }" />
             <div>
-              <dt><AcornText size="sm" tone="secondary"><span>Candidate answer</span></AcornText></dt>
+              <dt><AcornText size="sm" tone="secondary"><span>{{ matchingVerdicts ? 'Judge response' : question.turns.length > 1 ? 'Conversation' : 'Candidate answer' }}</span></AcornText></dt>
               <dd>
                 <div class="answer-value">
                   <LoadingStatus v-if="answerState === 'loading' || answerState === 'idle'" message="Loading answer…" />
@@ -251,7 +254,7 @@ async function openArtifact(reference: ChatArtifactRef) {
                       <AcornButton variant="secondary" size="sm"><button type="button" @click="answerEntry?.retry()">Try again</button></AcornButton>
                     </div>
                   </AcornInlineAlert>
-                  <AcornText v-else size="md"><p class="eval-review-text">{{ candidateAnswer || unrecordedAnswerLabel(attempt.status) }}</p></AcornText>
+                  <AcornMarkdown v-else-if="question.turns.length === 1" :content="candidateAnswer || unrecordedAnswerLabel(attempt.status)" />
                   <AcornText v-if="attempt.error" size="sm" role="status"><p>{{ attempt.error }}</p></AcornText>
                   <AcornText v-if="attempt.failed_turn" size="sm" tone="secondary"><p>Failed on turn {{ attempt.failed_turn }}</p></AcornText>
                   <AcornButton v-if="attempt.conversation_id" variant="link" alignment="content-start" size="sm">
@@ -264,7 +267,7 @@ async function openArtifact(reference: ChatArtifactRef) {
                 </div>
               </dd>
             </div>
-            <div>
+            <div v-if="!matchingVerdicts || !scoredJudgment">
               <dt><AcornText size="sm" tone="secondary"><span>Judgment</span></AcornText></dt>
               <dd>
                 <div class="answer-value">
@@ -287,18 +290,20 @@ async function openArtifact(reference: ChatArtifactRef) {
                 </div>
               </dd>
             </div>
-            <div>
+            <EvaluationHumanReview v-if="!matchingVerdicts && repository.reviews && judges[0]?.human_review_available && candidateAnswer"
+              :key="judges[0].id" :api="repository.reviews" :run="run.id" :judge="judges[0].id" />
+            <div v-if="attempt.metrics?.cost || attempt.metrics?.held_usd">
               <dt><AcornText size="sm" tone="secondary"><span>Cost</span></AcornText></dt>
               <dd>
                 <AcornText size="md"><span>{{ metricLabel(attempt.metrics?.cost) }}</span></AcornText>
                 <AcornText v-if="attempt.metrics?.held_usd" size="sm" tone="secondary"><p>Unsettled holds ${{ attempt.metrics.held_usd }}</p></AcornText>
               </dd>
             </div>
-            <div>
+            <div v-if="attempt.metrics?.execution_time">
               <dt><AcornText size="sm" tone="secondary"><span>Latency</span></AcornText></dt>
               <dd><AcornText size="md"><span>{{ metricLabel(attempt.metrics?.execution_time) }}</span></AcornText></dd>
             </div>
-            <div>
+            <div v-if="attempt.metrics?.tokens || attempt.metrics?.llm_calls != null">
               <dt><AcornText size="sm" tone="secondary"><span>Tokens</span></AcornText></dt>
               <dd>
                 <AcornText size="md"><span>{{ attempt.metrics?.tokens?.total?.toLocaleString() ?? 'Unavailable' }}</span></AcornText>
@@ -309,10 +314,8 @@ async function openArtifact(reference: ChatArtifactRef) {
             </div>
           </dl>
         </AcornInformationList>
-        <AcornButton v-if="admin && attempt.status === 'completed'" variant="secondary" size="sm">
-          <button type="button" :disabled="busy" @click="emit('improve')">
-            <AppIcon name="action.edit" data-acorn-button-icon="start" />Improve in Experiments
-          </button>
+        <AcornButton v-if="admin && !run.is_holdout && attempt.status === 'completed' && run.questions.every(q => !q.turns[0]?.reviewed_turn_count || q.turns[0]?.review_split === 'development')" variant="secondary" size="sm">
+          <a :href="`/chat/conversations?layout=focused&evalRun=${run.id}&evalAttempt=${attempt.id}`">{{ matchingVerdicts ? 'Improve judge in chat' : 'Improve agent in chat' }}</a>
         </AcornButton>
       </AcornStack>
     </AcornBox>

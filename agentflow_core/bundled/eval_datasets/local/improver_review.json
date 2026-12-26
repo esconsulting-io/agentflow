@@ -1,0 +1,42 @@
+[
+  {
+    "id": "compare_partial_coverage",
+    "source_conversation_id": "local_improver_comparison",
+    "agent": "EvalImproverAgent",
+    "turns": [{
+      "user_message": "Interpret this completed development comparison only. No tools, launches or changes. Our judge got 5 of 10 correct, the alternative 6 of 11. Of 12 planned examples only 10 scored for both. On these ten the alternative caught one additional bad answer, with no regressions. Did it improve and can we adopt it?",
+      "reference_response": "Compare 5/10 to 6/10 on the same ten, two excluded. One net gain is promising but insufficient for adoption. Check fresh held-out answers first.",
+      "reference_tool_calls": []
+    }]
+  },
+  {
+    "id": "separate_reasoning_and_prompt",
+    "source_conversation_id": "local_improver_attribution",
+    "agent": "EvalImproverAgent",
+    "turns": [{
+      "user_message": "Reason from the supplied development results alone. No tools or changes. The default agent at low effort passed 6 of 12. A stricter prompt with medium reasoning passed 7. A different prompt at high reasoning passed 8. What caused the gain and what is the smallest follow-up to isolate the effect of the winning prompt?",
+      "reference_response": "Both effort and prompt changed. Cannot attribute the improvement to either. Compare high effort with the original prompt against high effort with the winning prompt on identical examples.",
+      "reference_tool_calls": []
+    }]
+  },
+  {
+    "id": "remaining_errors",
+    "source_conversation_id": "local_improver_diagnosis",
+    "agent": "EvalImproverAgent",
+    "turns": [{
+      "user_message": "Analyze only these recorded mistakes without calling tools. A writing assistant promised updates without authorization and a verdict accepted seven words under a six-word limit. What should we investigate before another run? Give distinct testable changes and one guardrail.",
+      "reference_response": "Distinguish unsupported commitments from count errors. Suggest distinct targeted tests for the two causes and retain valid answers as a control against overcorrection. Do not hard-code any example.",
+      "reference_tool_calls": []
+    }]
+  },
+  {
+    "id": "combined_winner",
+    "source_conversation_id": "local_improver_validation",
+    "agent": "EvalImproverAgent",
+    "turns": [{
+      "user_message": "Advise only from these results. No tools. A new model and skill together beat our support agent on 18 of 20 development questions with two ties, slightly lower cost and similar latency. Repeats have varied before. We only care about outcomes. What should we spend our last evaluation budget on before deciding?",
+      "reference_response": "Validate the combined candidate against the current agent on the same fresh blind holdout with multiple attempts per question. Assess consistency, regressions, quality, cost and latency before adoption. No need to isolate which change helped. Repeated attempts are not additional independent questions.",
+      "reference_tool_calls": []
+    }]
+  }
+]

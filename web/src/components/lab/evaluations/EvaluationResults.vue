@@ -9,6 +9,8 @@ import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection,
 import type { PageContentValue, SplitLayoutElement, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
+import EvaluationBlindReview from "./EvaluationBlindReview.vue";
+import EvaluationCalibration from "./EvaluationCalibration.vue";
 import EvaluationAnswer from "./EvaluationAnswer.vue";
 import EvaluationWorkspaceCompanion from "./EvaluationWorkspaceCompanion.vue";
 import { answerLayouts, evaluationWorkspaceCompanionKey, type EvaluationCompanionOptions } from "../../../lib/evaluations/workspace-companion";
@@ -23,7 +25,7 @@ import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/eva
 import type { EvaluationsRepository, QuestionSet, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
 import { answerStoreKey, createAnswerStore, inlineAnswers } from "../../../lib/evaluations/answer-store";
 import { choiceFilter } from "../../../lib/collection-filters";
-import { formatBudgetUsd, formatDuration, readable } from "./evaluation-format";
+import { questionLabel, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
 import { routedViews } from "../../../lib/routed-views";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; report: Report | null; reportError: string;
@@ -46,7 +48,7 @@ const candidateQuestions = ref<InstanceType<typeof EvaluationQuestionResults> | 
 const reviewAnswerTarget = ref<HTMLElement | null>(null);
 const candidateAnswer = computed(() => candidateTab.value === "questions" ? candidateQuestions.value?.review : null);
 const candidateConversation = computed(() => Boolean(workspace?.conversation.value && candidateAnswer.value));
-const candidateAnswerTitle = computed(() => candidateAnswer.value?.question.turns[0]?.question || "Saved question");
+const candidateAnswerTitle = computed(() => questionLabel(candidateAnswer.value?.question.turns[0]));
 const candidateAnswerDetail = computed<EvaluationCompanionOptions | undefined>(() => candidateAnswer.value && !props.covered ? {
   title: candidateAnswerTitle.value,
   focusKey: String(candidateQuestions.value?.answerSelection ?? 0),
@@ -219,11 +221,17 @@ const runAttemptFilters = computed(() => [candidateFilter.value, ...candidateAtt
 const questionGroupFilters = computed(() => [candidateFilter.value, choiceFilter("questionOutcome", "Question outcome", [
   { id: "attention", label: "Needs review" },
   { id: "passed", label: "All attempts passed" },
+  ...stats.value.flatMap(item => item.changes ? ["Regressed","Improved"].map(change => ({
+    id: change + "-" + item.position, label: change + " · " + label(item.position),
+  })) : []),
 ])]);
+const matchesReviews = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
 const scoringJudges = computed(() => withModelLabels((props.report?.scoring_judges ?? []).map(judge => ({
   model: judge.model_id,
 }))));
 function label(id: number) {
+  const title = configurationsByPosition.value.get(id)?.label;
+  if (title && matchesReviews.value) return readable(title);
   return candidateLabels.value.get(String(id)) ?? `Candidate ${id + 1}`;
 }
 function candidateReasoning(position: number) {
@@ -244,7 +252,7 @@ const answerReview = computed(() => {
     copyLinkNotice: answerLinkNotice.value?.id === row.attempt.id ? answerLinkNotice.value.message : "",
   };
 });
-const answerTitle = computed(() => answerReview.value ? answerReview.value.question.turns[0]?.question ?? "Saved question" : undefined);
+const answerTitle = computed(() => answerReview.value ? questionLabel(answerReview.value.question.turns[0]) : undefined);
 const matrixFailure = computed(() => {
   const row = matrixAttempt.value;
   if (!row) return;
@@ -300,6 +308,10 @@ const spending = computed(() => {
   if (spent === null) return cap === null ? null : `${formatBudgetUsd(cap)} budget`;
   return cap === null ? `${formatBudgetUsd(spent)} spent` : `${formatBudgetUsd(spent)} of ${formatBudgetUsd(cap)} budget`;
 });
+function showChanges(change: string, position: number) {
+  closeCandidate();
+  updateQuestions({questionView:"checks", questionOutcome:change+"-"+position, q:null, candidate:null, verdict:null, status:null, answer:null});
+}
 function openFailures(position: number) {
   void openFilteredQuestions(["fail", "error"], position);
 }
@@ -362,18 +374,16 @@ async function retry(kind: RetryKind, id: string) {
   } catch { if (!lifetime.signal.aborted) error.value = "Couldn’t confirm the rerun. Retry this action to check the outcome."; }
   finally { busy.value = false; }
 }
-async function improve(attemptId: string) {
-  const attempt = rowsByAttemptId.value.get(attemptId)?.attempt;
-  if (busy.value || attempt?.status !== "completed" || !props.viewer?.admin) return;
-  busy.value = true; error.value = "";
-  try {
-    const id = await props.repository.improve(props.run, attempt.id, lifetime.signal);
-    if (!lifetime.signal.aborted) emit("navigate", `/lab/experiments/${encodeURIComponent(id)}`);
-  } catch { if (!lifetime.signal.aborted) error.value = "The backend could not open an experiment for this answer."; }
-  finally { busy.value = false; }
-}
+const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
+  const turn = q.turns[0];
+  if (!turn?.reviewer_type || !turn.review_split) return "Unspecified";
+  return ({ ai: "AI", human: "Human", programmatic: "Exact check" })[turn.reviewer_type] + " · " + readable(turn.review_split);
+}))].join(", "));
 </script>
 <template>
+  <EvaluationBlindReview v-if="params.get('review') === 'blind' && repository.reviews"
+    :run="run" :api="repository.reviews" :repository="repository" @close="emit('params', { review: null, runTab: 'settings', answer: null }, true)" />
+  <template v-else>
   <AcornPageContent v-show="!covered" :value="pageContent" :tabs="runTabs" :active-tab="activeTab" tabs-label="Evaluation run sections"
     activation-mode="manual" class="evaluation-results-page" :data-composition-type="routedViews.evaluationRun.type"
     @tabs-change-request="changeTab($event.detail.value)">
@@ -390,7 +400,7 @@ async function improve(attemptId: string) {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
+      <EvaluationRunActions @blind="emit('params', { review: 'blind', answer: null })" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
         :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
@@ -401,14 +411,14 @@ async function improve(attemptId: string) {
     <template #default="{ tab }">
       <section v-if="tab === 'overview'" data-composition-type="report" :style="{ paddingBlockEnd: anchorSpace ? anchorSpace + 'px' : undefined }">
         <AcornStack>
-          <AcornContentSection role="region" aria-label="Run summary">
+          <AcornContentSection v-if="run.status !== 'completed' || !stats.length || (!matchesReviews && stats.length > 1 && !run.repetition_summary) || progress.counts.error || progress.counts.unjudged || progress.counts.running" role="region" aria-label="Run summary">
             <EvaluationRunProgress :run="run" :progress="progress"
               :activity="run.activity ? `${readable(run.activity.kind)} · ${run.activity.done} of ${run.activity.enqueued}` : undefined" @outcome="openMetric" />
           </AcornContentSection>
 
           <EvaluationComparison v-if="report" :run="run" :report="report" :stats="stats" :difficulty="difficulty" :selected-attempt-id="matrixAttempt?.attempt.id" :label="label"
             :reasoning="candidateReasoning" :details-position="candidatePosition" @candidate="openCandidate" @configuration="selectConfiguration"
-            @failures="openFailures" @open-attempt="openMatrixAttempt">
+            @changes="showChanges" @failures="openFailures" @open-attempt="openMatrixAttempt">
             <template #configuration-menu><div ref="configurationMenuTarget"></div></template>
             <template #configuration-form><div ref="configurationFormTarget" class="configuration-form-target"></div></template>
           </EvaluationComparison>
@@ -437,32 +447,37 @@ async function improve(attemptId: string) {
                 <div v-if="progress.elapsedSeconds !== null"><dt>Elapsed time</dt><dd>{{ formatDuration(progress.elapsedSeconds) }}</dd></div>
                 <div><dt>Launched by</dt><dd>{{ run.owner_user_id === viewer?.userId ? 'You' : run.owner_user_id }}</dd></div>
                 <div><dt>Launched at</dt><dd><time :datetime="run.created_at">{{ formatCreatedAt(run.created_at) }}</time></dd></div>
-                <div><dt>Questions</dt><dd>{{ run.questions.length.toLocaleString() }}</dd></div>
+                <div><dt>Questions</dt><dd>{{ (run.repetition_summary?.question_count ?? new Set(run.questions.map(q => q.question_position ?? q.id)).size).toLocaleString() }}</dd></div>
+                <div v-if="(run.trials_per_question ?? 1) > 1"><dt>Trials per question</dt><dd>{{ run.trials_per_question }}</dd></div>
                 <div><dt>Candidates</dt><dd>{{ configurations.length.toLocaleString() }}</dd></div>
                 <div><dt>Question sets</dt><dd>{{ run.question_set_ids.map(nameForSet).join(', ') }}</dd></div>
-                <div>
+                <div v-if="matchesReviews"><dt>Reference</dt><dd>{{ reviewSources }}</dd></div>
+                <div v-if="matchesReviews"><dt>Scoring</dt><dd>Agreement with the recorded verdict</dd></div>
+                <div v-else>
                   <dt>Configured judge</dt>
                   <dd><span class="result-line">
                     <AcornModelChip :model="run.judge.model_id" :label="formatModelName(run.judge.model_id)" presentation="inline" />
                     <span v-if="reasoningDisplay(reasoningChoice(run.judge.reasoning))">{{ reasoningDisplay(reasoningChoice(run.judge.reasoning)) }}</span>
                   </span></dd>
                 </div>
-                <div v-if="scoringJudges.length">
-                  <dt>Recorded scoring judges</dt>
+                <EvaluationCalibration v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && run.questions.some(q => q.candidate_attempts.some(a => a.judge_attempts.some(j => j.human_review_available)))"
+                  :key="run.updated_at" :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
+                <div v-if="!matchesReviews && report?.scoring_judges?.some(j => j.model_id !== run.judge.model_id || reasoningChoice(j.reasoning) !== reasoningChoice(run.judge.reasoning))">
+                  <dt>Also scored by</dt>
                   <dd><span class="result-line">
                     <AcornModelChip v-for="(judge, index) in scoringJudges" :key="index" :model="judge.model" :label="judge.label" presentation="inline" />
                   </span></dd>
                 </div>
                 <div v-for="item in configurations" :key="item.candidate_position">
-                  <dt>{{ item.agent_id }}</dt>
+                  <dt>{{ matchesReviews ? label(item.candidate_position) : run.agent_configuration?.name || "Candidate" }}</dt>
                   <dd>
-                    <AcornModelChip v-if="item.model_id" :model="item.model_id" :label="label(item.candidate_position)" presentation="inline" />
+                    <AcornModelChip v-if="item.model_id" :model="item.model_id" :label="formatModelName(item.model_id)" :reasoning-effort="candidateReasoning(item.candidate_position)" presentation="inline" />
                     <template v-else>{{ label(item.candidate_position) }}</template>
                   </dd>
                 </div>
                 <template v-if="report?.run_budget?.limit">
-                  <div><dt>Run budget remaining</dt><dd>${{ report.run_budget.limit.remaining_usd }}</dd></div>
-                  <div><dt>Unsettled holds</dt><dd>${{ report.run_budget.limit.held_usd }}</dd></div>
+                  <div><dt>Run budget remaining</dt><dd>{{ formatUsd(Number(report.run_budget.limit.remaining_usd)) }}</dd></div>
+                  <div><dt>Unsettled holds</dt><dd>{{ formatUsd(Number(report.run_budget.limit.held_usd)) }}</dd></div>
                 </template>
                 <div v-else-if="report?.run_budget?.status === 'unavailable'">
                   <dt>Run budget</dt><dd>{{ report.run_budget.unavailable_reason || 'Unavailable' }}</dd>
@@ -508,7 +523,7 @@ async function improve(attemptId: string) {
           <section data-acorn-tabs-panel="overview">
             <EvaluationCandidateMetrics :stats="detailsCandidate">
               <template v-if="candidateAttempt" #configuration>
-                <div>
+                <div v-if="!matchesReviews">
                   <dt>Agent</dt>
                   <dd :aria-busy="candidateAgentName === undefined">
                     <LoadingStatus v-if="candidateAgentName === undefined" message="Loading agent name…" />
@@ -518,6 +533,18 @@ async function improve(attemptId: string) {
                 </div>
                 <div v-if="candidateAttempt.model_id"><dt>Model</dt><dd><AcornModelChip :model="candidateAttempt.model_id" presentation="inline" /></dd></div>
                 <div v-if="candidateReasoning(detailsCandidate.position)"><dt>Reasoning</dt><dd>{{ candidateReasoning(detailsCandidate.position) }}</dd></div>
+                <div v-if="detailsCandidate.changes">
+                  <dt>Compared with {{ label(detailsCandidate.changes.baseline) }}</dt>
+                  <dd class="result-line">
+                    <AcornButton v-if="detailsCandidate.changes.regressed" variant="link" size="sm">
+                      <button type="button" @click="showChanges('Regressed', detailsCandidate.position)">{{ detailsCandidate.changes.regressed }} regressed</button>
+                    </AcornButton>
+                    <AcornButton v-if="detailsCandidate.changes.improved" variant="link" size="sm">
+                      <button type="button" @click="showChanges('Improved', detailsCandidate.position)">{{ detailsCandidate.changes.improved }} improved</button>
+                    </AcornButton>
+                    <template v-if="!detailsCandidate.changes.regressed && !detailsCandidate.changes.improved">No changes</template>
+                  </dd>
+                </div>
               </template>
             </EvaluationCandidateMetrics>
           </section>
@@ -531,7 +558,7 @@ async function improve(attemptId: string) {
       <div v-else-if="answerReview" class="answer-review-body">
         <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
         <EvaluationAnswer v-bind="answerReview" :layout="answerLayout"
-          @retry="retry" @improve="improve(answerReview.attempt.id)" @copy-link="copyLink(answerReview.attempt.id)">
+          @retry="retry" @copy-link="copyLink(answerReview.attempt.id)">
           <template v-if="matrixFailure" #context>
             <AcornButton variant="secondary" size="sm">
               <button type="button" @click="openMatrixFailure">Open attempt in Questions</button>
@@ -544,11 +571,12 @@ async function improve(attemptId: string) {
           <div v-if="candidateAnswer" class="answer-review-body">
             <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
             <EvaluationAnswer v-bind="candidateAnswer" :header-targets="candidateConversation ? undefined : headerTargets"
-              @retry="retry" @improve="improve(candidateAnswer.attempt.id)" @copy-link="copyLink(candidateAnswer.attempt.id)" />
+              @retry="retry" @copy-link="copyLink(candidateAnswer.attempt.id)" />
           </div>
         </Teleport>
       </template>
   </EvaluationWorkspaceCompanion>
+  </template>
 </template>
 <style scoped>
 .configuration-form-target:empty { display: none; }
