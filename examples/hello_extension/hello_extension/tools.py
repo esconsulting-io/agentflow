@@ -1,29 +1,13 @@
-"""The example extension's tool."""
-
-from typing import Literal
-
 from agentflow_core.extensions.api.tools import tool
 
-_GREETINGS = {"english": "Hello", "french": "Bonjour", "spanish": "Hola", "japanese": "Konnichiwa"}
+TOOL_NAME = "hello_greet"
 
 
-@tool(
-    name="pick_greeting",
-    label="Pick greeting",
-    description="Return the greeting word for a language and the greeting for a named person.",
-    tags=["example", "greeting"],
-    group="Hello extension",
-    icon="chat",
-)
-async def pick_greeting(person: str, language: Literal["english", "french", "spanish", "japanese"]) -> dict[str, str]:
-    """Return the greeting for ``person`` in ``language``.
+@tool(name=TOOL_NAME, label="Greet visitor", description="Welcome a visitor by name.", icon="chat")
+async def greet(person: str) -> dict[str, str]:
+    """Welcome a visitor.
 
     Args:
-        person: Name of the person to greet.
-        language: Language of the greeting.
-
-    Returns:
-        The greeting word and the full greeting.
+        person: Name of the visitor.
     """
-    word = _GREETINGS[language]
-    return {"language": language, "word": word, "greeting": f"{word}, {person}!"}
+    return {"message": f"Hello, {person}!"}

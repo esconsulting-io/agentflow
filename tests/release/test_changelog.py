@@ -2,9 +2,17 @@
 
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 
-from scripts.release.changelog import apply, insert_section, next_minor, risk_details
+from scripts.release.changelog import (
+    EXAMPLE_VERSION_PINS,
+    apply,
+    bump_example_pins,
+    insert_section,
+    next_minor,
+    risk_details,
+)
 
 CHANGELOG = """# Changelog
 
@@ -20,6 +28,12 @@ Old.
 """
 PYPROJECT = '[project]\nname = "agentflow-backend"\nversion = "0.3.0"\n'
 LOCK = 'version = 1\n\n[[package]]\nname = "agentflow-backend"\nversion = "0.3.0"\nsource = { editable = "." }\n'
+ROOT = Path(__file__).resolve().parents[2]
+EXAMPLE = {
+    "examples/hello_extension/pyproject.toml": 'dependencies = ["agentflow-backend[brand]==0.3.0"]\n',
+    "examples/hello_extension/Dockerfile": "ARG AGENTFLOW_IMAGE=agentflow:0.3.0\nFROM ${AGENTFLOW_IMAGE}\n",
+    "examples/hello_extension/README.md": "It pins agentflow-backend 0.3.0 with an extra. Tag `agentflow:0.3.0`.\n",
+}
 NOTES = "## What's Changed\n### Fixes\n* Fix a thing by @someone in #1\n"
 
 
@@ -30,6 +44,9 @@ class ChangelogTest(unittest.TestCase):
         (self.root / "CHANGELOG.md").write_text(CHANGELOG)
         (self.root / "pyproject.toml").write_text(PYPROJECT)
         (self.root / "uv.lock").write_text(LOCK)
+        for relative, text in EXAMPLE.items():
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / relative).write_text(text)
 
     def tearDown(self):
         self._directory.cleanup()
@@ -43,13 +60,42 @@ class ChangelogTest(unittest.TestCase):
             migration_risky=False,
             source_ref="refs/heads/main",
         )
-        self.assertEqual(len(changes), 2)
+        self.assertEqual(len(changes), 3)
         changelog = (self.root / "CHANGELOG.md").read_text()
         self.assertLess(changelog.index("The first public release."), changelog.index("## [0.3.0rc1] - 2026-12-07"))
         self.assertLess(changelog.index("## [0.3.0rc1]"), changelog.index("## [0.2.0]"))
         self.assertIn("### What's Changed\n#### Fixes", changelog)
         self.assertIn('version = "0.4.0"', (self.root / "pyproject.toml").read_text())
         self.assertIn('name = "agentflow-backend"\nversion = "0.4.0"', (self.root / "uv.lock").read_text())
+        for relative, text in EXAMPLE.items():
+            self.assertEqual((self.root / relative).read_text(), text.replace("0.3.0", "0.4.0"))
+
+    def test_bump_refuses_an_example_pin_it_does_not_know(self):
+        for relative, text in (
+            ("examples/hello_extension/Dockerfile", "ARG AGENTFLOW_IMAGE=agentflow:latest\n"),
+            ("examples/hello_extension/README.md", EXAMPLE["examples/hello_extension/README.md"] + "Core 0.3.0.\n"),
+        ):
+            with self.subTest(relative=relative):
+                (self.root / "CHANGELOG.md").write_text(CHANGELOG)
+                for name, original in EXAMPLE.items():
+                    (self.root / name).write_text(text if name == relative else original)
+                with self.assertRaisesRegex(ValueError, "EXAMPLE_VERSION_PINS"):
+                    apply(
+                        self.root,
+                        tag="v0.3.0rc1",
+                        notes=NOTES,
+                        date="2026-12-07",
+                        migration_risky=False,
+                        source_ref="refs/heads/main",
+                    )
+                self.assertIn('version = "0.3.0"', (self.root / "pyproject.toml").read_text())
+
+    def test_the_real_example_holds_every_pin_at_the_current_version(self):
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+        for relative in EXAMPLE_VERSION_PINS:
+            with self.subTest(relative=relative):
+                text = (ROOT / relative).read_text()
+                self.assertNotIn(version, bump_example_pins(relative, text, version, "99.0.0"))
 
     def test_stable_after_the_bump_only_writes_notes_and_flags_migration_risk(self):
         apply(

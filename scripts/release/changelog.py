@@ -7,6 +7,8 @@ from the PRs merged since the previous release of the same channel.
 The first rc of a base also moves `pyproject.toml` (and the project entry in `uv.lock`) from that base to the next
 minor, because the rc's commit is the candidate and `main` continues as the next line: on-demand builds become
 `X.Y+1.0.devN` and next week's rc is `X.Y+1.0rc1`. A stable release does the same if that has not happened yet.
+The same bump rewrites the Core version that `examples/hello_extension` pins, because that example must stay exactly
+what `agentflow extension new` generates (tests/component/test_extension_scaffold.py).
 Minor or major jumps beyond that stay a human PR to `pyproject.toml` (docs/releasing.md, 2.1).
 
     python scripts/release/changelog.py --tag v0.3.0rc1 --notes notes.md --date 2026-12-07 [--evidence evidence.json] \
@@ -22,6 +24,12 @@ import tomllib
 RELEASE_TAG = re.compile(r"v(?P<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:rc[1-9][0-9]*)?")
 UNRELEASED = re.compile(r"^## \[?Unreleased\]?\s*$", re.MULTILINE)
 SECTION = re.compile(r"^## ", re.MULTILINE)
+# Every place the generated Hello example pins the Core version, as `str.format` patterns of that version.
+EXAMPLE_VERSION_PINS = {
+    "examples/hello_extension/pyproject.toml": ('"agentflow-backend[brand]=={}"',),
+    "examples/hello_extension/Dockerfile": ("ARG AGENTFLOW_IMAGE=agentflow:{}\n",),
+    "examples/hello_extension/README.md": ("pins agentflow-backend {} ", "agentflow:{}"),
+}
 
 
 def risk_details(evidence: dict) -> list[str]:
@@ -90,6 +98,17 @@ def bump_project_version(pyproject: str, lock: str, old: str, new: str) -> tuple
     return pyproject, lock
 
 
+def bump_example_pins(relative: str, text: str, old: str, new: str) -> str:
+    """Move one example file's Core pins from `old` to `new`, refusing a pin or mention this script does not know."""
+    for pattern in EXAMPLE_VERSION_PINS[relative]:
+        if pattern.format(old) not in text:
+            raise ValueError(f"{relative} must pin {pattern.format(old)!r}; update EXAMPLE_VERSION_PINS")
+        text = text.replace(pattern.format(old), pattern.format(new))
+    if old in text:
+        raise ValueError(f"{relative} mentions {old} outside EXAMPLE_VERSION_PINS; add the new pin there")
+    return text
+
+
 def apply(
     root: Path,
     *,
@@ -116,9 +135,14 @@ def apply(
     if source_ref == "refs/heads/main" and current == base:
         new = next_minor(base)
         pyproject, lock = bump_project_version(pyproject_path.read_text(), lock_path.read_text(), base, new)
+        examples = {relative: (root / relative).read_text() for relative in EXAMPLE_VERSION_PINS}
+        examples = {relative: bump_example_pins(relative, text, base, new) for relative, text in examples.items()}
         pyproject_path.write_text(pyproject)
         lock_path.write_text(lock)
+        for relative, text in examples.items():
+            (root / relative).write_text(text)
         changes.append(f"pyproject.toml: {base} -> {new} (main continues as the next minor)")
+        changes.append(f"examples/hello_extension: Core pins {base} -> {new}")
     return changes
 
 

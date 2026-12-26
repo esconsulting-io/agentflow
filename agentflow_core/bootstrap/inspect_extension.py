@@ -40,6 +40,7 @@ def inspect_extension(module_name: str) -> ExtensionCheckResult:
     return ExtensionCheckResult(
         summary=summary,
         warnings=tuple(redact_text(item) for item in warnings),
+        added={kind: tuple(sorted(names)) for kind, names in report.added.items() if names},
         levels=levels,
         sections={
             key: handler.definition for key, handler in sections().items() if handler.owner == loaded.descriptor.id

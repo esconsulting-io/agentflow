@@ -1,0 +1,23 @@
+name: Check extension
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.11"
+          version: "0.13.4"
+      - uses: actions/checkout@v6
+        with:
+          repository: esconsulting-io/agentflow
+          ref: ${{ vars.CORE_REF }}
+          token: ${{ secrets.CORE_READ_TOKEN }}
+          path: .core
+          persist-credentials: false
+      - run: uv build --wheel .core --out-dir dist
+      - run: uv sync --no-sources --find-links dist
+      - run: .venv/bin/pytest

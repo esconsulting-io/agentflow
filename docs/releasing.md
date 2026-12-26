@@ -209,14 +209,17 @@ repository until then.
 
 1. A person with write access creates `release/X.Y` from the stable tag: `git push origin vX.Y.0^{commit}:refs/heads/release/X.Y`
    (once per minor; branch creation is not restricted, and the tag rulesets are unchanged).
-2. A PR into `release/X.Y` sets `pyproject.toml` (and `uv.lock`) to `X.Y.1`. Later patches bump again the same way.
+2. A PR into `release/X.Y` sets `pyproject.toml` (and `uv.lock`) to `X.Y.1`, along with the Core version pinned in
+   `examples/hello_extension` (the pins `scripts/release/changelog.py` lists). Later patches bump again the same way.
 3. The fix merges to `main` first, then a PR cherry-picks it onto `release/X.Y`. A fix that does not cherry-pick
    cleanly waits for the next minor.
 4. Dispatch Release cut on `release/X.Y` with `channel: rc` (`X.Y.1rc1`), let it run on dev-next, then promote it.
    Its Release PR adds the notes to `main`'s `CHANGELOG.md` and leaves `main`'s version alone.
 
-**Bumping the version.** `main` moves to the next minor automatically with the first rc's Release PR. A bigger jump
-(say to `1.0.0`) is a human PR that edits `pyproject.toml` and the `agentflow-backend` entry in `uv.lock`.
+**Bumping the version.** `main` moves to the next minor automatically with the first rc's Release PR, which also
+moves the Core pins in `examples/hello_extension` (that example must match a fresh `agentflow extension new`). A
+bigger jump (say to `1.0.0`) is a human PR that edits `pyproject.toml`, the `agentflow-backend` entry in `uv.lock`
+and those example pins.
 
 ---
 

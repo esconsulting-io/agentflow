@@ -9,6 +9,13 @@
     "name:positional_or_keyword"
    ]
   },
+  "framework.extensions.api.testing.ExtensionCheckResult.names": {
+   "kind": "callable",
+   "params": [
+    "self:positional_or_keyword",
+    "kind:positional_or_keyword"
+   ]
+  },
   "framework.extensions.api.testing.ExtensionCheckResult.scope_levels": {
    "kind": "callable",
    "params": [
@@ -2695,7 +2702,8 @@
     "warnings:positional_or_keyword",
     "levels:positional_or_keyword",
     "sections:positional_or_keyword",
-    "views:positional_or_keyword"
+    "views:positional_or_keyword",
+    "added:positional_or_keyword?"
    ]
   },
   "framework.extensions.api.testing.check_extension": {

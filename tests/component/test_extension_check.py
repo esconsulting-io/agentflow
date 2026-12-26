@@ -48,7 +48,7 @@ extension = AgentFlowExtension(
     result = _check(tmp_path, "hello_extension.extension,alternate")
     assert result.returncode == 0, result.stderr
     assert (
-        "Extension hello-extension 0.1.0\n  Added: 1 KB template, 1 agent, 1 artifact, 1 prompt, 1 skill, 1 tool"
+        "Extension hello-extension 0.1.0\n  Added: 1 KB template, 1 agent, 2 artifacts, 2 prompts, 2 skills, 2 tools"
         in result.stdout
     )
     assert "Replaced: skill 'deep-research' by the earlier framework skill" in result.stdout

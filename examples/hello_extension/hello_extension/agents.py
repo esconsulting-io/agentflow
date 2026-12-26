@@ -1,16 +1,16 @@
-"""HelloAgent: a sub-agent of MainAgent that greets people in the language they ask for."""
-
 from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+
+AGENT_NAME = "HelloAgent"
 
 
 @sub_agent(
     agent_id="ed477293-5999-46eb-b650-d900103c595d",
-    name="HelloAgent",
-    parents=[MAIN_AGENT_NAME],
-    description="Greets a person by name in a requested language. Delegate any request to greet someone.",
-    icon="chat",
+    name=AGENT_NAME,
     label="Hello",
-    verbosity="low",
+    icon="chat",
+    parents=[MAIN_AGENT_NAME],
+    description="Greet a visitor by name. Delegate requests for a personal greeting here.",
+    verbosity="low",  # example addition
 )
-class HelloAgent(SubAgent):
-    """Greets people in the language they ask for."""
+class Greeter(SubAgent):
+    """Welcome a visitor."""
