@@ -1,4 +1,6 @@
+import { settingsPreview } from './knowledge-base-suggestions.ts';
 import {
+  previewKnowledgeBaseApiV1KnowledgeBasesPreviewPost, previewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPost,
   createKbFromFilesApiV1KnowledgeBasesPost, createKbFromUrlApiV1KnowledgeBasesFromUrlPost,
   deleteKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdDelete, getBatchOutputApiV1BatchesBatchIdOutputGet,
   getBatchStatusApiV1BatchesBatchIdGet,
@@ -120,6 +122,14 @@ export function createSdkKnowledgeBasesRepository(options: SdkKnowledgeBasesOpti
       const result = await getDocumentViewerApiV1DocumentsViewerGet({...request(signal)(), query:{source:'knowledge_base', kb_id:id, document_id:locator.documentId}});
       signal.throwIfAborted();
       return parseDocumentContent(result.data);
+    },
+    async suggestSettings(source,signal) {
+      const preview={suggest_settings:true};
+      const response='files' in source
+        ? await previewKnowledgeBaseApiV1KnowledgeBasesPreviewPost({...request(signal)(),body:{...preview,files:source.files.slice(0,3),max_chunks_per_file:3}})
+        : await previewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPost({...request(signal)(),body:{...preview,website_url:source.url,max_crawl_depth:0,max_crawl_pages:1,max_chunks_per_page:3}});
+      signal.throwIfAborted();
+      return settingsPreview.parse(response.data).suggestions.settings;
     },
     async search(id,body,signal) {
       const result = await searchKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdSearchPost({...request(signal)(), path:{knowledge_base_id:id}, body});

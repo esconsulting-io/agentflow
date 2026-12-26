@@ -66,7 +66,7 @@ async def test_preview_stream_names_frames_and_releases_capacity_and_files(previ
     assert await try_acquire_sse_slot() is None
     frames = [frame async for frame in response.body_iterator]
     assert frames[0] == "retry: 5000\n\n"
-    events = [_frame(frame) for frame in frames[1:]]
+    events = [_frame(frame) for frame in frames[1:] if frame != ": heartbeat\n\n"]
     assert [name for name, _ in events] == ["header", "file", "suggestions", "done"]
     assert [data["type"] for _, data in events] == [name for name, _ in events]
     assert [data["seq"] for _, data in events] == [0, 1, 2, 3]
@@ -111,7 +111,7 @@ async def test_preview_failure_emits_named_shared_error_and_cleans_uploads(previ
     monkeypatch.setattr(preview, "get_document_type_from_extension", fail)
     response = await preview_stream()
     frames = [frame async for frame in response.body_iterator]
-    events = [_frame(frame) for frame in frames[1:]]
+    events = [_frame(frame) for frame in frames[1:] if frame != ": heartbeat\n\n"]
     assert [name for name, _ in events] == ["header", "error"]
     error = events[-1][1]
     assert error["type"] == "error"

@@ -11404,7 +11404,8 @@
         "task": "create-knowledge-base",
         "submit": "drawer-footer",
         "metadataLayout": "stacked",
-        "modelLabels": "provider-once"
+        "modelLabels": "provider-once",
+        "aiSettings": "opt-in-text-preview"
       },
       "modes": [
         {

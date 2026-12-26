@@ -5664,7 +5664,7 @@ export const routedViews = {
 },
         'knowledge-base-create': {
           ...createRegion('Create knowledge base', 'drawer', ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue', 'src/components/knowledge-bases/KnowledgeBaseFileSource.vue', 'src/components/knowledge-bases/KnowledgeBaseAdvanced.vue']),
-          facts: { actionSurface: 'task', task: 'create-knowledge-base', submit: 'drawer-footer', metadataLayout: 'stacked', modelLabels: 'provider-once' },
+          facts: { actionSurface: 'task', task: 'create-knowledge-base', submit: 'drawer-footer', metadataLayout: 'stacked', modelLabels: 'provider-once', aiSettings: 'opt-in-text-preview' },
           modes: {
             files: {
               name: 'Create from files',

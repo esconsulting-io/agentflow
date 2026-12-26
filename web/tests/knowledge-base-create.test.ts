@@ -35,3 +35,17 @@ test('multi-vector validation distinguishes retained disabled fields and every a
  assert.equal(validateKnowledgeBaseAdvanced({...draft,multiVectorFields:[]}).multiVectorFields,'Select at least one multi-vector field');
  for(const field of['title','section_title','summary','description']){for(const raw of['','0','1','.35'])assert.equal(validateKnowledgeBaseAdvanced({...draft,fieldAlphas:{[field]:raw}})[`alpha:${field}`],undefined);for(const raw of['-.1','1.1','NaN','Infinity']){assert.ok(validateKnowledgeBaseAdvanced({...draft,fieldAlphas:{[field]:raw}})[`alpha:${field}`]);assert.equal(validateKnowledgeBaseAdvanced({...draft,multiVector:false,fieldAlphas:{[field]:raw}})[`alpha:${field}`],undefined);}}
 });
+
+import {applySuggestions,settingsPreview} from '../src/lib/knowledge-base-suggestions.ts';
+test('AI drafts editable fields without changing private access, models or manual indexing',()=>{
+ const original={...defaultKnowledgeBaseDraft(),name:'User title',imageTextModel:'chosen',embeddingModel:'embed',tags:'existing'};
+ const suggestion=settingsPreview.parse({suggestions:{settings:{
+   name:'Guide',description:'Panel installation',group:'Solar',tags:['panels'],icon:'article',icon_color:'green',
+   chunking_strategy:'markdown',chunk_size:800,overlap_percent:10,
+ }}}).suggestions.settings;
+ assert.deepEqual(applySuggestions(original,suggestion),{...original,description:'Panel installation',group:'Solar',icon:'article',iconColor:'green',chunkSize:'800',chunkOverlap:'80',chunkStrategy:'markdown'});
+ const manual={...original,chunkSize:'900'};
+ const applied=applySuggestions(manual,suggestion);
+ assert.deepEqual([applied.chunkSize,applied.chunkOverlap,applied.chunkStrategy],['900','180','']);
+ assert.throws(()=>settingsPreview.parse({suggestions:{settings:{...suggestion,visibility:'public'}}}));
+});

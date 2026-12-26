@@ -15,12 +15,13 @@ import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
 import { deepEqual } from '../../lib/agents/draft';
-import { defaultKnowledgeBaseDraft, mayContainPdf } from '../../lib/knowledge-base-create';
+import { applySuggestions, type SuggestSettings } from '../../lib/knowledge-base-suggestions';
+import { defaultKnowledgeBaseDraft, mayContainPdf, normalizeKnowledgeBaseWebsiteUrl, validateKnowledgeBaseWebsite } from '../../lib/knowledge-base-create';
 import { preferredVisionModel, type PdfVision } from '../../lib/pdf-vision';
 import { modelOptionLabel } from '../../lib/model-display';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
-const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
+const props=defineProps<{suggestSettings?:SuggestSettings|undefined;modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
 const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft];choose:[files:readonly File[]];remove:[id:string];submit:[];close:[];check:[]}>();
 const form=ref<HTMLFormElement|null>(null);
 const initialDraft=defaultKnowledgeBaseDraft();
@@ -77,7 +78,32 @@ const modelError = computed(()=>{
  if(!choices.length)return 'No embedding models are available. Check provider access in Model Access.';
  return choices.some(m=>m.id===(props.draft.embeddingModel||saved))?'':'The selected embedding model is unavailable. Choose another model.';
 });
-const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||missingVision.value||Boolean(modelError.value));
+const pending=shallowRef<AbortController|null>(null);
+const suggestionState=ref<'ready'|'error'|'applied'>('ready');
+const canSuggest=computed(()=>props.draft.source==='files'?props.items.length>0:!validateKnowledgeBaseWebsite(props.draft).websiteUrl);
+watch([()=>props.open,()=>props.draft.source,()=>props.draft.websiteUrl,()=>props.items,()=>props.suggestSettings],(_,__,cleanup)=>{
+ pending.value=null;
+ suggestionState.value='ready';
+ cleanup(()=>pending.value?.abort());
+},{immediate:true,deep:false});
+async function suggest(){
+ if(!props.suggestSettings||pending.value||!canSuggest.value)return;
+ const controller=new AbortController();
+ pending.value=controller;
+ suggestionState.value='ready';
+ try{
+  const source=props.draft.source==='files'?{files:props.items.map(item=>item.file)}:{url:normalizeKnowledgeBaseWebsiteUrl(props.draft.websiteUrl)};
+  const result=await props.suggestSettings(source,controller.signal);
+  if(controller.signal.aborted)return;
+  emit('draft',applySuggestions(props.draft,result));
+  suggestionState.value='applied';
+ }catch{
+  if(!controller.signal.aborted)suggestionState.value='error';
+ }finally{
+  if(!controller.signal.aborted)pending.value=null;
+ }
+}
+const submitDisabled = computed(()=>Boolean(pending.value)||props.busy||props.blocked||loadingModels.value||missingVision.value||Boolean(modelError.value));
 
 watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onCleanup)=>{
  embedding.value=null;
@@ -110,11 +136,11 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
  }
 },{immediate:true});
 
-const appearance=shallowRef<ConfigurationFormConfiguration>({
+const appearance=computed<ConfigurationFormConfiguration>(()=>({
  fields:[{key:'icon',label:'Icon',kind:'text'},{key:'iconColor',label:'Icon color',kind:'text'}],
  values:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
- defaults:Object.fromEntries(appearanceKeys.map(key=>[key,props.draft[key]])),
-});
+ defaults:Object.fromEntries(appearanceKeys.map(key=>[key,initialDraft[key]])),
+}));
 
 function common(key:'name'|'description'|'group'|'tags'|'visibility'|'embeddingModel'|'imageTextModel',event:Event){
  const control=event.target as HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement;
@@ -183,6 +209,15 @@ watch(()=>props.validationAttempt,async()=>{
     <AcornContentSection>
      <AcornHeading slot="heading" size="lg"><h3>Details</h3></AcornHeading>
      <AcornStack gap="--acorn-space-md">
+      <template v-if="suggestSettings && canSuggest">
+       <AcornButton v-if="suggestionState!=='applied'" variant="secondary" size="sm">
+        <button type="button" :disabled="!!pending" @click="suggest">{{ pending ? 'Suggesting settings…' : 'Suggest settings with AI' }}</button>
+       </AcornButton>
+       <AcornInlineAlert v-if="suggestionState==='error'" tone="warning" announcement="polite">
+        <div data-acorn-inline-alert-message>Couldn’t suggest settings. Check for readable text or enter details manually.</div>
+       </AcornInlineAlert>
+       <AcornText v-else size="sm" role="status"><p>{{ suggestionState==='applied' ? 'Review the suggested details and indexing settings before creating.' : 'Sends a text sample to your workspace model. AI usage applies.' }}</p></AcornText>
+      </template>
       <AcornInput><AcornFormField label="Name" :error-message="errors.name??''">
        <input name="name" required :value="draft.name" @input="common('name',$event)">
       </AcornFormField></AcornInput>

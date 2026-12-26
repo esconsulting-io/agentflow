@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, StrictFloat, StrictInt, StrictStr
 
+from agentflow_core.app.endpoints.knowledge_bases.settings_suggestions import SuggestedSettings
 from agentflow_core.app.endpoints.resource_models import CatalogResourceBase
 from agentflow_core.plugins.contracts import ScopeRef
 from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeRelation
@@ -391,6 +392,7 @@ class KnowledgeBasePreviewMetrics(BaseModel):
 
 
 class KnowledgeBasePreviewSuggestions(BaseModel):
+    settings: SuggestedSettings | None = None
     kb_metadata_keys: list[str]
     multi_vector_fields: list[str]
     llm_enrichment_recommended: bool

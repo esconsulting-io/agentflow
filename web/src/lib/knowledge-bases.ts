@@ -30,6 +30,7 @@ export interface KnowledgeBasesRepository {
   files(id: string, signal: AbortSignal): Promise<KnowledgeBaseFile[]>;
   content(id: string, signal: AbortSignal): Promise<KnowledgeBaseContentPage>;
   document?(id:string,locator:{documentId:string|null;filePath:string|null},signal:AbortSignal):Promise<DocumentContent>;
+  suggestSettings?: import('./knowledge-base-suggestions.ts').SuggestSettings;
   search?(id:string,request:KnowledgeBaseSearchRequest,signal:AbortSignal):Promise<KBSearchResponse>;
   creationOperations?(signal: AbortSignal): Promise<boolean>;
   create?(payload: KnowledgeBaseCreationPayload, idempotencyKey: string | null, signal: AbortSignal): Promise<KnowledgeBaseCreationReceipt>;

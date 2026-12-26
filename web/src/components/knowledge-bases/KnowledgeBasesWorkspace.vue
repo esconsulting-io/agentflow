@@ -235,7 +235,7 @@ holdStartupWhile(() => state.value === "loading" || (Boolean(detailId.value) && 
 <template>
   <KnowledgeBaseList :blocked-kb-ids="blockedKbIds" :can-recover="Boolean(recoveryAvailable)" @activity="openRecovery($event)" :records="visibleRecords" :operations="rowStates" :can-refresh="Boolean(repository.refresh)" :can-delete="Boolean(repository.delete)" :state="state" :query="query" :groups="groups" :sort="sort" @query="query = $event" @groups="groups = $event" @sort="sortBy" @retry="loadList()" @select="selectRecord" @create="openCreate" @refresh="refreshRecord" @delete="deleteRecord" />
   <Teleport to="body">
-    <KnowledgeBaseCreate :model-access="modelAccess" v-if="createSession" :key="createSession" :open="createOpen" :return-focus="createSource"
+    <KnowledgeBaseCreate :suggest-settings="repository.suggestSettings" :model-access="modelAccess" v-if="createSession" :key="createSession" :open="createOpen" :return-focus="createSource"
       :draft="createDraft" :items="createItems" :errors="createErrors" :error="createBusy ? null : creationEntry?.error ?? createError"
       :busy="createBusy" :blocked="createBlocked" :can-check="creationEntry?.phase==='uncertain'" :checking="Boolean(creationEntry?.checking)"
       :validation-attempt="createValidationAttempt" @draft="updateCreateDraft" @choose="chooseCreateFiles"
