@@ -756,7 +756,7 @@ def test_invalid_operational_settings_prevent_cold_start(name: str, value: str):
     ],
 )
 def test_removed_package_setting_names_replacement(setting: str, replacement: str):
-    from agentflow_core._legacy_names import old_name
+    from rules._legacy_names import old_name
 
     legacy = old_name(replacement)
     result = _import_with_env("import agentflow_core.config.settings", **{setting: legacy})

@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from agentflow_core._legacy_names import old_name
 from agentflow_core.extensions import check_imports
+from rules._legacy_names import old_name
 
 SETTINGS_MODULE = "agentflow_core.config.settings"
 

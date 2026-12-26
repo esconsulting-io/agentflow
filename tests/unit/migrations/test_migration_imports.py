@@ -7,7 +7,8 @@ import sys
 
 import pytest
 
-from agentflow_core._legacy_names import PREFIXES, new_name, old_name
+from agentflow_core._legacy_names import PREFIXES, new_name
+from rules._legacy_names import old_name
 from scripts.check_migration_lock import LOCK_PATH, MIGRATIONS_DIR, parse_lock
 
 
