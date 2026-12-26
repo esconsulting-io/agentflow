@@ -407,19 +407,28 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
                 "thread_ts": "1737678000.123456",
                 "ts": "1737678001.123456",
                 "user": "U123",
-                "text": "Please continue",
+                "text": "Try again pic",
             },
         }
     )
+    client = FakeSlackClient()
+    client.conversations_history = AsyncMock(
+        return_value={"ok": True, "messages": [{"ts": "1737678000.123456", "files": [{"id": "FPARENT"}]}]}
+    )
+    parent_id = str(uuid4())
+    ingest = AsyncMock(return_value={"file_id": parent_id})
+    monkeypatch.setattr("agentflow_core.slack.turn_handler.ingest_slack_file", ingest)
     handler = SlackAgentTurnHandler(
         runtime_factory=Runtime,
         tenant_id="tenant-a",
-        slack_client=FakeSlackClient(),
+        slack_client=client,
         integration_service=LinkedIntegrationService(),
     )
 
     await handler.handle_turn(turn)
 
+    assert ingest.await_args.args == ("FPARENT",)
+    assert captured["attachment_ids"] == [parent_id]
     assert captured["binding_lookup"] == {
         "tenant_id": "tenant-a",
         "slack_team_id": "T123",
