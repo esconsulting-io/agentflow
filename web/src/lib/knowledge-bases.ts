@@ -18,6 +18,7 @@ export interface KnowledgeBaseSummary {
   updatedAt: string;
   status: string;
   requires_refresh: boolean;
+  indexOperation?: 'refresh' | 'reindex' | null;
   iconColor?: string | null;
   icon?: string | null;
 }
@@ -33,7 +34,7 @@ export interface KnowledgeBasesRepository {
   creationOperations?(signal: AbortSignal): Promise<boolean>;
   create?(payload: KnowledgeBaseCreationPayload, idempotencyKey: string | null, signal: AbortSignal): Promise<KnowledgeBaseCreationReceipt>;
   operation?(id: string, signal: AbortSignal): Promise<KnowledgeBaseCreationOperation>;
-  refresh?(id:string,signal:AbortSignal):Promise<KnowledgeBaseRefreshJob>;
+  refresh?(id:string,operation:'refresh'|'reindex',signal:AbortSignal):Promise<KnowledgeBaseRefreshJob>;
   refreshStatus?(id:string,jobId:string,signal:AbortSignal):Promise<KnowledgeBaseRefreshJob>;
   delete?(id:string,signal:AbortSignal):Promise<void>;
   upload?(id:string,files:File[],signal:AbortSignal):Promise<KnowledgeBaseDocumentJob>;
@@ -111,6 +112,8 @@ export function parseKnowledgeBases(value: unknown): KnowledgeBaseSummary[] {
     for (const field of ['description', 'group', 'updatedAt', 'status']) if (typeof row[field] !== 'string') throw new Error('Invalid knowledge base field.');
     for (const field of ['files', 'chunks']) if (!Number.isSafeInteger(row[field]) || Number(row[field]) < 0) throw new Error('Invalid knowledge base count.');
     if (row.updatedAt && !Number.isFinite(Date.parse(String(row.updatedAt))) || typeof row.requires_refresh !== 'boolean') throw new Error('Invalid knowledge base state.');
-    return { id: row.id, name: row.name, description: row.description, group: row.group, files: row.files, chunks: row.chunks, updatedAt: row.updatedAt, status: row.status, requires_refresh: row.requires_refresh,iconColor:typeof row.iconColor==='string'?row.iconColor:null,icon:typeof row.icon==='string'?row.icon:null } as KnowledgeBaseSummary;
+    return { id: row.id, name: row.name, description: row.description, group: row.group, files: row.files, chunks: row.chunks, updatedAt: row.updatedAt, status: row.status, requires_refresh: row.requires_refresh,
+      indexOperation: row.indexOperation === 'refresh' || row.indexOperation === 'reindex' ? row.indexOperation : null,
+      iconColor:typeof row.iconColor==='string'?row.iconColor:null,icon:typeof row.icon==='string'?row.icon:null } as KnowledgeBaseSummary;
   });
 }

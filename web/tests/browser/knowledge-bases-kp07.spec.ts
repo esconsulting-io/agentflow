@@ -8,7 +8,7 @@ import { deferred } from '../fixtures/knowledge-bases-api';
 import { clickSettledClose } from './drawer-actions';
 const id='90000000-0000-4000-8000-000000000071',otherId='90000000-0000-4000-8000-000000000072';
 const endpoint='/api/v1/knowledge-bases';
-const saved=(key=id,name='Refresh target')=>({id:key,name,description:'Saved description',group:'Guides',file_count:2,chunk_count:30,updated_at:'2026-11-13T00:00:00Z',processing_status:'ready',requires_refresh:true});
+const saved=(key=id,name='Refresh target')=>({id:key,name,description:'Saved description',group:'Guides',source_type:'website',file_count:2,chunk_count:30,updated_at:'2026-11-13T00:00:00Z',processing_status:'ready',requires_refresh:true});
 type Api=ReturnType<typeof sdkApiFixture>;
 const row=(p:Page,name='Refresh target')=>p.getByRole('row').filter({has:p.getByRole('button',{name:`Open ${name}`,exact:true})});
 const refresh=(p:Page)=>knowledgeBaseAction(p,'Refresh target','Reindex');

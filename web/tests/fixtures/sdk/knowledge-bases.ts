@@ -63,7 +63,7 @@ export const knowledgeBasesDomain: WireDomain = {
       return reply(result);
     }
     const batchPath=path.match(/^\/api\/v1\/batches\/([^/]+)(\/output)?$/);
-    if(batchPath&&method==='GET'){const jobId=batchPath[1]!,creationBatch=wire.knowledgeBaseOperations.get(jobId),job=[...wire.knowledgeBaseRefreshJobs.values()].find(row=>row.job_id===jobId);if(creationBatch)return reply(creationBatch);if(!job)return missing();if(batchPath[2])return reply({id:jobId,status:job.status,results:job.result?[{result:job.result}]:[],total:job.result?1:0,limit:1,offset:0,has_more:false,next_offset:null});return reply({id:jobId,status:job.status,progress:job.progress,created_by_user_id:'sdk-user',created_at:job.created_at,started_at:job.started_at,completed_at:job.completed_at,error:null,failed_items:null,empty_items:null,indexed_items:null,metadata:{operation:'kb_refresh',config:{kb_id:job.kb_id}}});}
+    if(batchPath&&method==='GET'){const jobId=batchPath[1]!,creationBatch=wire.knowledgeBaseOperations.get(jobId),job=[...wire.knowledgeBaseRefreshJobs.values()].find(row=>row.job_id===jobId);if(creationBatch)return reply(creationBatch);if(!job)return missing();if(batchPath[2])return reply({id:jobId,status:job.status,results:job.result?[{result:job.result}]:[],total:job.result?1:0,limit:1,offset:0,has_more:false,next_offset:null});return reply({id:jobId,status:job.status,progress:job.progress,created_by_user_id:'sdk-user',created_at:job.created_at,started_at:job.started_at,completed_at:job.completed_at,error:null,failed_items:null,empty_items:null,indexed_items:null,metadata:{operation:jobId.startsWith('reindex-')?'kb_reindex':'kb_refresh',config:{kb_id:job.kb_id}}});}
 
     const searchKb = path.match(/^\/api\/v1\/knowledge-bases\/([^/]+)\/search$/);
     if (searchKb && method === "POST") {
@@ -99,9 +99,9 @@ export const knowledgeBasesDomain: WireDomain = {
         const index = saved.findIndex(file => file.document_id === documents[2]);if (index < 0) return missing();saved.splice(index, 1);row.file_count = saved.length;return request.empty();
       }
     }
-    const refresh = path.match(/^\/api\/v1\/knowledge-bases\/([^/]+)\/refresh(?:\/([^/]+))?$/);
+    const refresh = path.match(/^\/api\/v1\/knowledge-bases\/([^/]+)\/(refresh|reindex)(?:\/([^/]+))?$/);
     if (refresh) {
-      if (method === "POST") { const job = { job_id: `refresh-${refresh[1]}`, kb_id: refresh[1], status: "queued", progress: { processed: 0, total: 2, percent: 0 }, result: null, error: null, created_at: "2026-11-13T00:00:00Z", started_at: null, completed_at: null };wire.knowledgeBaseRefreshJobs.set(refresh[1]!, job);return reply(job); }
+      if (method === "POST") { const job = { job_id: `${refresh[2]}-${refresh[1]}`, kb_id: refresh[1], status: "queued", progress: { processed: 0, total: 2, percent: 0 }, result: null, error: null, created_at: "2026-11-13T00:00:00Z", started_at: null, completed_at: null };wire.knowledgeBaseRefreshJobs.set(refresh[1]!, job);return reply(job); }
       const job = wire.knowledgeBaseRefreshJobs.get(refresh[1]!);return job ? reply(job) : missing();
     }
     const removeKb = path.match(/^\/api\/v1\/knowledge-bases\/([^/]+)$/);
