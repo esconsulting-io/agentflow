@@ -11,7 +11,7 @@ import AgentModelPicker from "./AgentModelPicker.vue";
 import SettingsConfigurationGroups from "../settings/SettingsConfigurationGroups.vue";
 import SettingsSection from "../settings/SettingsSection.vue";
 import type { AgentConfig, AgentDetail } from "../../lib/agents";
-import { ConfigFieldError, modelMessages, reasoningEfforts, samplingFields, samplingSlice, samplingValues, styleChoices, supportedEfforts, voiceChoices } from "../../lib/agents/config";
+import { ConfigFieldError, modelMessages, reasoningEfforts, replyModeChoices, samplingFields, samplingSlice, samplingValues, styleChoices, supportedEfforts, voiceChoices } from "../../lib/agents/config";
 import type { AgentAppearance } from "../../lib/agent-icons";
 import { createBusyHold } from "../../lib/agents/delete";
 import AgentIconField from "./AgentIconField.vue";
@@ -111,7 +111,7 @@ function ownValues(pick: "draft" | "baseline"): { identity: Values; temperature:
   return {
     identity: specialist.value && identity ? { "p02.specialistName": identity.name } : {},
     temperature: { [temperatureField.name]: sampling.temperature },
-    settings: { "p02.voice": style.voice, "p02.style": style.style, "p02.savedMemories": memory.savedMemories, "p02.pastConversations": memory.pastConversations, ...Object.fromEntries(advancedFields.map(field => [field.name, sampling[field.key]])), ...(specialist.value ? { "p02.requireApproval": slices["config.approval"] === true } : {}) },
+    settings: { ...(style.replyMode ? { "p02.replyMode": style.replyMode } : {}), "p02.voice": style.voice, "p02.style": style.style, "p02.savedMemories": memory.savedMemories, "p02.pastConversations": memory.pastConversations, ...Object.fromEntries(advancedFields.map(field => [field.name, sampling[field.key]])), ...(specialist.value ? { "p02.requireApproval": slices["config.approval"] === true } : {}) },
   };
 }
 const descriptionField = { key: "description", group: "identity", kind: "multiline", fieldLayout: "vertical", label: "Description", placeholder: "Describe what this agent helps with.", helpText: "Summarize this agent’s role. It appears in the Agents list and is searchable.", emptyValue: "No description" } as const;
@@ -179,6 +179,11 @@ function settingsConfiguration(): ConfigurationFormConfiguration {
   ];
   const fields: Fields = [
     ...(specialist.value ? [{ key: "p02.requireApproval", group: "delegation", kind: "boolean", label: "Requires approval", helpText: "Ask for approval before another agent hands work to this specialist. Approval for individual tools is set on Tools." }] as Fields : []),
+    ...(values["p02.replyMode"] !== undefined ? [{
+      key: "p02.replyMode", group: "response", kind: "select", label: "Reply behavior",
+      helpText: "Applies to every chat. Respond when relevant lets the agent stay silent, even when asked directly.",
+      options: replyModeChoices,
+    }] as Fields : []),
     { key: "p02.voice", group: "response", kind: "select", label: "Voice", helpText: "The personality replies are written in.", options: voiceChoices },
     { key: "p02.style", group: "response", kind: "select", label: "Style", helpText: "How replies are laid out, such as bullet points or steps.", options: styleChoices },
     verbosityField(),
@@ -313,7 +318,7 @@ const temperatureErrors = computed<Readonly<Record<string, string>>>(() => {
 });
 const settingsErrors = computed<Readonly<Record<string, string>>>(() => {
   void props.busy;void JSON.stringify(samplingNow());
-  const errors: Record<string, string> = marks(["p02.voice", "p02.style", "verbosity", "p02.savedMemories", "p02.pastConversations", "p02.requireApproval", ...advancedFields.map(field => field.name)]);
+  const errors: Record<string, string> = marks(["p02.replyMode", "p02.voice", "p02.style", "verbosity", "p02.savedMemories", "p02.pastConversations", "p02.requireApproval", ...advancedFields.map(field => field.name)]);
   const field = advancedFields.find(item => item.key === refusedNow.value?.field);
   if (field && refusedNow.value) errors[field.name] = refusedNow.value.message;
   return errors;
@@ -337,7 +342,7 @@ function change(event: ConfigurationChangeDetail) {
   // Only a loaded slice can take a change; one still loading or unavailable keeps the form usable.
   const ready = sliceValues("draft"), edit = scene.edit.value;
   if (own.value) {
-    const style = ready["config.style"] as StyleDraft, nextStyle: StyleDraft = { voice: String(all["p02.voice"] ?? style.voice), style: String(all["p02.style"] ?? style.style) };
+    const style = ready["config.style"] as StyleDraft, nextStyle: StyleDraft = { voice: String(all["p02.voice"] ?? style.voice), style: String(all["p02.style"] ?? style.style), replyMode: (all["p02.replyMode"] ?? style.replyMode) as StyleDraft["replyMode"] };
     if (JSON.stringify(nextStyle) !== JSON.stringify(style)) edit.change("config.style", nextStyle);
     const memory = ready["config.memory"] as MemoryDraft, nextMemory: MemoryDraft = { savedMemories: (all["p02.savedMemories"] ?? memory.savedMemories) === true, pastConversations: (all["p02.pastConversations"] ?? memory.pastConversations) === true };
     if (JSON.stringify(nextMemory) !== JSON.stringify(memory)) edit.change("config.memory", nextMemory);

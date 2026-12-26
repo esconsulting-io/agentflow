@@ -2127,7 +2127,7 @@ export const routedViews = {
           facts: { dialogPurpose: 'create', task: 'create', saves: 'itself', dismissal: 'header-icon', primaryAction: 'footer' },
           modes: {
             create: {
-              name: 'Enter name, description and optional icon',
+              name: 'Enter name, description, reply behavior and optional icon',
               facts: {
                 continues: 'agent-settings',
                 defaults: 'workspace',
@@ -2194,6 +2194,7 @@ export const routedViews = {
             edit: {
               name: 'Edit agent settings',
               facts: {
+                replyBehavior: 'agent-reply-mode',
                 controlWidths: 'by-type',
                 activation: 'inline',
               },
@@ -5171,6 +5172,7 @@ export const routedViews = {
     'src/components/model-access/ModelAccessOverview.vue',
 ],
           facts: {
+            pdfVision: 'workspace-model-for-opt-in',
             presentation: 'stacked-cards',
             layout: 'stacked',
             scope: 'tenant',
@@ -5661,14 +5663,15 @@ export const routedViews = {
     facts: { task: 'confirm-delete', dismissal: 'header-icon' },
 },
         'knowledge-base-create': {
-          ...createRegion('Create knowledge base', 'drawer', ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue', 'src/components/knowledge-bases/KnowledgeBaseFileSource.vue']),
+          ...createRegion('Create knowledge base', 'drawer', ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue', 'src/components/knowledge-bases/KnowledgeBaseFileSource.vue', 'src/components/knowledge-bases/KnowledgeBaseAdvanced.vue']),
           facts: { actionSurface: 'task', task: 'create-knowledge-base', submit: 'drawer-footer' },
           modes: {
             files: {
               name: 'Create from files',
               facts: {
                 source: 'file-upload',
-                pdfVision: 'optional-model-picker',
+                pdfVision: 'off-by-default-with-workspace-model',
+                pdfVisionRecovery: 'retry-in-place-preserving-draft',
                 knowledgeBaseVisibility: 'private-or-public',
               },
             },
@@ -5679,6 +5682,13 @@ export const routedViews = {
               },
             },
           },
+        },
+        'knowledge-base-create-discard': {
+          name: 'Discard knowledge base draft',
+          kind: 'dialog',
+          parent: 'knowledge-base-create',
+          files: ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/DiscardChangesDialog.vue'],
+          facts: { task: 'discard-draft', trigger: 'leave-dirty-setup' },
         },
         'knowledge-base-file-picker': createRegion('Add files to knowledge base', 'dialog', ['src/components/knowledge-bases/KnowledgeBaseFiles.vue', 'src/components/FileDropDialog.vue']),
         'knowledge-base-details-drawer': {
@@ -5955,9 +5965,19 @@ export const routedViews = {
             denied: { name: 'Refuse unavailable tenant access', facts: { displays: 'access-denied', grants: 'unchanged' } },
           },
         },
+        'chat-recommendations': {
+          name: 'Recommendations', kind: 'collection',
+          files: ['src/artifacts/Recommendations.vue', 'src/artifacts/renderers.ts'],
+          facts: { placement: 'inline', edits: 'read-only', task: 'read-recommended-actions-and-reasons' },
+          modes: {
+            single: { name: 'Read one recommendation', facts: { numbering: 'none' } },
+            multiple: { name: 'Reference recommendations by number', facts: { numbering: 'one-based' } },
+            empty: { name: 'No recommendations', facts: { displays: 'empty-state' } },
+          },
+        },
         'chat-app-project-brief': {
           name: 'App-owned project brief', kind: 'collection', reviewPath: '/chat?artifactDemo=1',
-          files: ['src/artifacts/project-brief/ProjectBriefArtifact.vue', 'src/artifacts/project-brief/renderers.ts',
+          files: ['src/artifacts/project-brief/ProjectBriefArtifact.vue', 'src/artifacts/renderers.ts',
             'src/artifacts/project-brief/definition.ts', 'src/components/chat/LiveChatSurface.vue'],
           facts: { placement: 'artifact-companion', renderer: 'app-owned-vue', edits: 'read-only', task: 'inspect-generated-milestones' },
           modes: {

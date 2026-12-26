@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed,nextTick,ref,shallowRef,watch } from 'vue';
-import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import { AcornSwitch,AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
 import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -8,18 +8,35 @@ import CreateChoiceLabel from '../CreateChoiceLabel.vue';
 import CreateDrawer from '../CreateDrawer.vue';
 import CreateFormDisclosure from '../CreateFormDisclosure.vue';
 import CreateFormSections from '../CreateFormSections.vue';
+import DiscardChangesDialog from '../DiscardChangesDialog.vue';
 import KnowledgeBaseFileSource from './KnowledgeBaseFileSource.vue';
 import KnowledgeBaseWebsiteSource from './KnowledgeBaseWebsiteSource.vue';
 import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
-import { mayContainPdf } from '../../lib/knowledge-base-create';
-import type { ModelAccessModel } from '../../lib/model-access';
+import { deepEqual } from '../../lib/agents/draft';
+import { defaultKnowledgeBaseDraft, mayContainPdf } from '../../lib/knowledge-base-create';
+import { preferredVisionModel, type PdfVision } from '../../lib/pdf-vision';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
 const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
 const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft];choose:[files:readonly File[]];remove:[id:string];submit:[];close:[];check:[]}>();
 const form=ref<HTMLFormElement|null>(null);
+const initialDraft=defaultKnowledgeBaseDraft();
+const discardOpen=ref(false);
+const discardReturn=shallowRef<HTMLElement|null>(null);
+function requestClose(){
+ if(props.busy||props.blocked){emit('close');return;}
+ if(!props.items.length&&deepEqual(props.draft,{...initialDraft,source:props.draft.source})){emit('close');return;}
+ discardReturn.value=document.activeElement instanceof HTMLElement?document.activeElement:null;
+ discardOpen.value=true;
+}
+async function decideDiscard(discard:boolean){
+ discardOpen.value=false;
+ if(!discard)return;
+ await nextTick();
+ emit('close');
+}
 const sources=[
  {value:'files',label:'Upload files',description:'Use documents from your device.',icon:'action.upload'},
  {value:'website',label:'Website URL',description:'Follow links from a starting URL.',icon:'knowledge-base.source.website'},
@@ -30,7 +47,26 @@ const appearanceOpen=ref(false),advancedOpen=ref(false),crawlOpen=ref(false);
 const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.length>0);
 
 const showVision=computed(()=>props.draft.source==='files'&&props.items.some(item=>mayContainPdf(item.file)));
-const visionModels=shallowRef<ModelAccessModel[]>([]);
+const vision=shallowRef<PdfVision|null>(null);
+const visionFailed=ref(false);
+const visionRetry=ref(0);
+const readImages=computed({
+ get:()=>props.draft.imageTextModel!=='native-only',
+ set:(on:boolean)=>emit('draft',{...props.draft,imageTextModel:on&&vision.value?preferredVisionModel(vision.value):'native-only'}),
+});
+watch(showVision,visible=>{if(!visible&&readImages.value)readImages.value=false;});
+const missingVision=computed(()=>showVision.value&&readImages.value&&!vision.value?.choices.some(choice=>choice.id===props.draft.imageTextModel));
+watch(()=>[props.open && showVision.value,props.modelAccess,visionRetry.value] as const,async ([active,repository],_,cleanup)=>{
+ vision.value=null;
+ visionFailed.value=false;
+ if(!active||!repository?.readVision)return;
+ const controller=new AbortController();
+ cleanup(()=>controller.abort());
+ try{
+  const settings=await repository.readVision(controller.signal);
+  if(!controller.signal.aborted)vision.value=settings;
+ }catch{if(!controller.signal.aborted)visionFailed.value=true;}
+},{immediate:true});
 const embedding = shallowRef<{saved:string;choices:{id:string;name:string;provider:string}[]}|null>(null);
 const loadingModels = ref(false), modelLoadFailed = ref(false);
 const modelError = computed(()=>{
@@ -40,11 +76,11 @@ const modelError = computed(()=>{
  if(!choices.length)return 'No embedding models are available. Check provider access in Model Access.';
  return choices.some(m=>m.id===(props.draft.embeddingModel||saved))?'':'The selected embedding model is unavailable. Choose another model.';
 });
-const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||Boolean(modelError.value));
+const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||missingVision.value||Boolean(modelError.value));
 
 watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onCleanup)=>{
  embedding.value=null;
- visionModels.value=[];
+
  modelLoadFailed.value=false;
  loadingModels.value=false;
  if(!open||!repository)return;
@@ -59,12 +95,11 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
   const [config,catalog]=snapshot.config&&snapshot.catalog?[snapshot.config,snapshot.catalog]:
    await Promise.all([repository.readConfigurations(signal),repository.readModelOptions(signal)]);
   if(signal.aborted)return;
-  const catalogModels=config.mode==='platform'?catalog.agentflow_catalog_models:catalog.byo_credential_models;
-  visionModels.value=catalogModels.filter(m=>m.category==='chat'&&m.supports_vision&&m.available&&config.available_chat_models.includes(m.id));
   const saved=savedEmbedding(config);
   const choices=embeddingModels(config,catalog).filter(m=>m.available);
   embedding.value={saved,choices};
   if(!props.draft.embeddingModel&&choices[0]&&!choices.some(model=>model.id===saved)){
+   initialDraft.embeddingModel=choices[0].id;
    emit('draft',{...props.draft,embeddingModel:choices[0].id});
   }
  }catch{
@@ -113,8 +148,8 @@ watch(()=>props.validationAttempt,async()=>{
 <template>
  <CreateDrawer :open="open" title="Create Knowledge Base" heading-id="kb-create-heading" form-id="kb-create-form"
    submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="submitDisabled"
-   close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="emit('close')">
-  <AcornStack><AcornForm layout="vertical"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
+   close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="requestClose">
+  <AcornStack><AcornForm layout="vertical" control-size="md"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
   <CreateFormSections>
    <AcornContentSection>
     <AcornHeading slot="heading" size="lg"><h3>Source</h3></AcornHeading>
@@ -165,15 +200,31 @@ watch(()=>props.validationAttempt,async()=>{
       <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
        <div data-acorn-inline-alert-message>{{ modelError }}</div>
       </AcornInlineAlert>
-      <AcornFormField v-if="showVision" label="PDF vision model" help-text="Automatic reads images when a vision model is available. Document text only skips images and scanned pages.">
-       <AcornSelect :value="draft.imageTextModel">
-        <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
-         <option value="auto">Automatic</option>
-         <option value="native-only">Document text only</option>
-         <option v-for="model in visionModels" :key="model.id" :value="model.id">{{ model.name }} ({{ model.provider }})</option>
-        </select>
-       </AcornSelect>
-      </AcornFormField>
+      <template v-if="showVision && (vision || readImages)">
+       <AcornSwitch>
+        <input id="kb-read-images" v-model="readImages" type="checkbox" role="switch" :disabled="!readImages && !vision?.choices.length" aria-labelledby="kb-read-title" aria-describedby="kb-read-help">
+        <label for="kb-read-images">
+         <span id="kb-read-title">Read images in PDFs</span>
+         <span id="kb-read-help" data-switch-description>{{ vision?.choices.length ? 'Make text in images and scans searchable. Model usage may incur charges.' : 'Enable a vision model in Model Access to read images.' }}</span>
+        </label>
+       </AcornSwitch>
+       <AcornFormField v-if="readImages && vision?.choices.length" label="PDF vision model" :error-message="missingVision ? 'Choose an available model or turn off image reading.' : ''" help-text="Changing this model affects only this knowledge base.">
+        <AcornSelect :value="missingVision ? null : draft.imageTextModel">
+         <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
+          <option v-if="missingVision" disabled selected value="">Choose an available model</option>
+          <option v-for="choice in vision.choices" :key="choice.id" :value="choice.id">{{ choice.name }} ({{ choice.provider }}){{ choice.id===preferredVisionModel(vision)?' · Default':'' }}</option>
+         </select>
+        </AcornSelect>
+       </AcornFormField>
+      </template>
+      <AcornInlineAlert v-else-if="visionFailed" tone="warning" announcement="polite">
+       <div data-acorn-inline-alert-message>Could not load PDF vision models. Only document text will be indexed.</div>
+       <div data-acorn-inline-alert-actions>
+        <AcornButton variant="secondary" size="sm">
+         <button type="button" @click="visionRetry++">Retry loading vision models</button>
+        </AcornButton>
+       </div>
+      </AcornInlineAlert>
       <div class="kb-create-metadata">
        <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
         <input name="group" :value="draft.group" @input="common('group',$event)">
@@ -214,6 +265,11 @@ watch(()=>props.validationAttempt,async()=>{
    </div>
   </AcornInlineAlert></AcornStack>
  </CreateDrawer>
+ <Teleport to="body">
+  <DiscardChangesDialog :open="open && discardOpen" :return-focus="discardReturn"
+   title="Discard knowledge base draft?" message="Your source selection and settings won’t be saved."
+   @decide="decideDiscard" />
+ </Teleport>
 </template>
 <style scoped>
 .kb-create-controls{display:contents}

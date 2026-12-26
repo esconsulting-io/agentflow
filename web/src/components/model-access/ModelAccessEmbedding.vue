@@ -4,9 +4,12 @@ import { AcornButton, AcornForm, AcornInlineAlert, AcornLoadingIndicator, AcornS
 import { AcornText } from '../AcornTypography';
 import SettingsSection from '../settings/SettingsSection.vue';
 import type { ModelEmbeddingView } from '../../lib/model-access-embedding';
+import type {ModelAccessRepository} from '../../lib/model-access-repository';
+import {visionOptions,type PdfVision} from '../../lib/pdf-vision';
+import {AcornSelect, AcornFormField} from '@es-agentflow/acorn-ui-vue';
 import ModelPickerField from '../ModelPickerField.vue';
 
-const props = defineProps<{ state: ModelEmbeddingView }>();
+const props = defineProps<{ state: ModelEmbeddingView; repository: ModelAccessRepository; revision: object }>();
 const emit = defineEmits<{ choose: [id: string]; reconcile: [] }>();
 const formElement = ref<HTMLFormElement | null>(null);
 const reconcileButton = ref<HTMLButtonElement | null>(null);
@@ -26,11 +29,47 @@ watch(() => props.state.uncertain, uncertain => {
   if (!uncertain && document.activeElement === reconcileButton.value) formElement.value?.focus({ preventScroll: true });
 });
 
+const vision=ref<PdfVision|null>(null);
+const saving=ref(false);
+const message=ref('');
+let request:AbortController;
+watch(()=>[props.repository,props.revision] as const,async ([repository],_,cleanup)=>{
+ const controller=request=new AbortController();
+ cleanup(()=>controller.abort());
+ vision.value=null;
+ message.value='';
+ saving.value=false;
+ if(!repository.readVision)return;
+ try{
+  const value=await repository.readVision(controller.signal);
+  if(!controller.signal.aborted)vision.value=value;
+ }catch{if(!controller.signal.aborted)message.value='Could not load PDF vision settings. Refresh to retry.';}
+},{immediate:true});
+async function chooseVision(event:Event){
+ const select=event.target as HTMLSelectElement;
+ const model=select.value;
+ const {signal}=request;
+ if(!vision.value||saving.value||!props.repository.saveVision)return;
+ saving.value=true;
+ message.value='';
+ try{
+  await props.repository.saveVision(model,signal);
+  if(!signal.aborted){
+   vision.value.model=model;
+   message.value='PDF vision model saved.';
+  }
+ }catch{
+  if(!signal.aborted){
+   select.value=vision.value.model;
+   message.value='Could not confirm PDF vision settings. Refresh before retrying.';
+  }
+ }finally{if(!signal.aborted)saving.value=false;}
+}
 defineExpose({ formElement });
 </script>
 
 <template>
-  <SettingsSection id="settings-embedding" title="Knowledge base embedding" variant="card" :heading-level="3" aria-label="Embedding settings">
+  <SettingsSection id="settings-embedding" title="Knowledge base models" variant="card" :heading-level="3" aria-label="Embedding settings">
     <AcornForm layout="horizontal" control-size="md" class="settings-field-layout">
       <form data-acorn-settings-widths ref="formElement" tabindex="-1" aria-label="Knowledge base embedding" @submit.prevent>
         <AcornStack>
@@ -61,6 +100,14 @@ defineExpose({ formElement });
             <AcornText size="sm" role="status"><p>Saving embedding model…</p></AcornText>
           </template>
           <span v-else-if="state.status" class="sr-only" role="status" aria-atomic="true">{{ state.status }}</span>
+          <AcornFormField v-if="vision" label="PDF vision model" help-text="Used when someone turns on “Read images in PDFs” for a new knowledge base. Changes save immediately.">
+            <AcornSelect :value="vision.model">
+              <select data-acorn-select-control :disabled="saving || !state.canEdit || !repository.saveVision" @change="chooseVision">
+                <option v-for="option in visionOptions(vision)" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </AcornSelect>
+          </AcornFormField>
+          <AcornText v-if="message" role="status" size="sm"><p>{{ message }}</p></AcornText>
         </AcornStack>
       </form>
     </AcornForm>

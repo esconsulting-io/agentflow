@@ -160,11 +160,12 @@ def run() -> int:
         web_setting = env.get("AGENTFLOW_LOCAL_WEB_PORT", "5173")
         local_dev.require_valid_port(web_setting)
     except ValueError as error:
-        print(f"{error}. Check the AGENTFLOW_LOCAL_*_PORT settings in .env.local.", file=sys.stderr)
+        print(error, file=sys.stderr)
         return 1
     api_port, web_port = int(env.get("AGENTFLOW_LOCAL_API_PORT", "8001")), int(web_setting)
     local_s3 = local_dev.uses_local_s3(env)
-    problem = busy_port(env, local_dev.compose_command(local_s3=local_s3), api_port, web_port, local_s3)
+    compose = local_dev.compose_command(env)
+    problem = busy_port(env, compose, api_port, web_port, local_s3)
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -182,11 +183,11 @@ def run() -> int:
             processes.start("Web app", web_command, WEB, {**os.environ, "AGENTFLOW_LOCAL_API_URL": api_url})
             if processes.wait_until(lambda: port_in_use(web_port)):
                 print(
-                    f"\nAgentFlow is running (one installation, no sign-in)\n\n"
+                    f"\nAgentFlow is running (tenant {env['TENANT']}, no sign-in)\n\n"
                     f"  Web  http://127.0.0.1:{web_port}\n"
                     f"  API  {api_url}\n\n"
                     "Chat needs a model provider key: set it in .env.local and restart, or use Model Access.\n"
-                    "Ctrl-C stops both. `make local-stop` stops the storage containers and keeps their data.\n",
+                    f"Ctrl-C stops both. `make local-stop TENANT={env['TENANT']}` stops storage and keeps data.\n",
                     flush=True,
                 )
                 processes.wait_until(lambda: False)

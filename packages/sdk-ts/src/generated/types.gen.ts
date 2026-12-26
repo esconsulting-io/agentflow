@@ -840,6 +840,10 @@ export type AgentCreateRequest = {
      */
     prompt_chips?: Array<PromptChip> | null;
     /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
+    /**
      * Require Approval
      */
     require_approval?: boolean;
@@ -1054,6 +1058,10 @@ export type AgentDetail = {
      * Prompt Chips Source
      */
     prompt_chips_source: 'default' | 'agent_override';
+    /**
+     * Reply Mode
+     */
+    reply_mode: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      *
@@ -3476,6 +3484,10 @@ export type AgentUpdateRequest = {
      * Prompt Chips
      */
     prompt_chips?: Array<PromptChip> | null;
+    /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      */
@@ -5923,7 +5935,7 @@ export type BodyCreateKbFromFilesApiV1KnowledgeBasesPost = {
     /**
      * Image Text Model
      *
-     * PDF vision model ID, native-only for text alone, or omit to use vision when available.
+     * PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.
      */
     image_text_model?: string | null;
     /**
@@ -20993,6 +21005,52 @@ export type PdfTableRegionImageTextConfig = {
 };
 
 /**
+ * PdfVisionOption
+ */
+export type PdfVisionOption = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Provider
+     */
+    provider: string;
+};
+
+/**
+ * PdfVisionSelection
+ */
+export type PdfVisionSelection = {
+    /**
+     * Model
+     */
+    model: string;
+};
+
+/**
+ * PdfVisionSettings
+ */
+export type PdfVisionSettings = {
+    /**
+     * Automatic
+     */
+    automatic: string | null;
+    /**
+     * Choices
+     */
+    choices: Array<PdfVisionOption>;
+    /**
+     * Model
+     */
+    model: string;
+};
+
+/**
  * PersonalizationSettings
  */
 export type PersonalizationSettings = {
@@ -21213,6 +21271,10 @@ export type PortableAgentConfigurationInput = {
      */
     prompt_chips?: Array<PromptChip> | null;
     /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
+    /**
      * Require Approval
      */
     require_approval?: boolean;
@@ -21354,6 +21416,10 @@ export type PortableAgentConfigurationOutput = {
      * Prompt Chips
      */
     prompt_chips?: Array<PromptChip> | null;
+    /**
+     * Reply Mode
+     */
+    reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
      * Require Approval
      */
@@ -33238,10 +33304,41 @@ export type UpdateBudgetApiV1AdminBudgetPutResponse = UpdateBudgetApiV1AdminBudg
 
 export type PrepareBudgetApiV1AdminBudgetPreparePostData = {
     body?: never;
+    headers?: {
+        /**
+         * Selected funder provider. Supply together with scope type and ID.
+         */
+        'x-agentflow-scope-provider'?: string;
+        /**
+         * Selected funder scope type. Supply together with provider and scope ID.
+         */
+        'x-agentflow-scope-type'?: string;
+        /**
+         * Selected funder scope ID. Supply together with provider and scope type.
+         */
+        'x-agentflow-scope-id'?: string;
+        /**
+         * Optional JSON array of {provider, scopeType, scopeId} ancestry segments.
+         */
+        'x-agentflow-scope-path'?: string;
+    };
     path?: never;
     query?: never;
     url: '/api/v1/admin/budget/prepare';
 };
+
+export type PrepareBudgetApiV1AdminBudgetPreparePostErrors = {
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type PrepareBudgetApiV1AdminBudgetPreparePostError = PrepareBudgetApiV1AdminBudgetPreparePostErrors[keyof PrepareBudgetApiV1AdminBudgetPreparePostErrors];
 
 export type PrepareBudgetApiV1AdminBudgetPreparePostResponses = {
     /**
@@ -48439,6 +48536,47 @@ export type DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostRespons
 };
 
 export type DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse = DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponses[keyof DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponses];
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/config/pdf-vision';
+};
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: PdfVisionSettings;
+};
+
+export type GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse = GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses[keyof GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponses];
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutData = {
+    body: PdfVisionSelection;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/config/pdf-vision';
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutError = SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors[keyof SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutErrors];
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses = {
+    /**
+     * Successful Response
+     */
+    200: PdfVisionSelection;
+};
+
+export type SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse = SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses[keyof SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponses];
 
 export type TestApiKeyApiV1LlmConfigTestKeyPostData = {
     body: TestApiKeyRequest;

@@ -1,7 +1,7 @@
 import { type KBRetrievalOptions } from "../knowledge-bases.ts";
 import { type AgentLlmConfig, type AgentLlmConfigUpdate } from "../models.ts";
 import { type AgentGuardrail } from "../guardrails.ts";
-import { type MemoryPolicySettings, type Style, type Verbosity, type Voice } from "../agents.ts";
+import { type MemoryPolicySettings, type ReplyMode, type Style, type Verbosity, type Voice } from "../agents.ts";
 import { type PromptChip } from "../prompts.ts";
 
 export interface AgentCreateOptions {
@@ -14,6 +14,7 @@ export interface AgentCreateOptions {
   icon_color?: string | null;
   animation_type?: string | null;
   kb_retrieval_options?: KBRetrievalOptions;
+  reply_mode?: ReplyMode;
   require_approval?: boolean;
   voice?: Voice;
   style?: Style;
@@ -132,6 +133,7 @@ export interface AgentUpdateOptions {
   kb_retrieval_options?: KBRetrievalOptions;
   additional_context?: Record<string, unknown>;
   max_turns?: number;
+  reply_mode?: ReplyMode;
   require_approval?: boolean;
   voice?: Voice;
   style?: Style;

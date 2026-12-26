@@ -104,6 +104,10 @@ class AsyncAdminBudgetResource:
     async def prepare_budget_api_v1_admin_budget_prepare_post(
         self,
         *,
+        x_agentflow_scope_provider: str | UNSET = UNSET,
+        x_agentflow_scope_type: str | UNSET = UNSET,
+        x_agentflow_scope_id: str | UNSET = UNSET,
+        x_agentflow_scope_path: str | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> PrepareBudgetApiV1AdminBudgetPreparePostResponse:
@@ -113,7 +117,12 @@ class AsyncAdminBudgetResource:
         return (
             await self._core.execute(
                 OPERATION_3,
-                (),
+                (
+                    x_agentflow_scope_provider,
+                    x_agentflow_scope_type,
+                    x_agentflow_scope_id,
+                    x_agentflow_scope_path,
+                ),
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -291,6 +300,10 @@ class AsyncAdminBudgetWithResponse:
     async def prepare_budget_api_v1_admin_budget_prepare_post(
         self,
         *,
+        x_agentflow_scope_provider: str | UNSET = UNSET,
+        x_agentflow_scope_type: str | UNSET = UNSET,
+        x_agentflow_scope_id: str | UNSET = UNSET,
+        x_agentflow_scope_path: str | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[PrepareBudgetApiV1AdminBudgetPreparePostResponse]:
@@ -299,7 +312,12 @@ class AsyncAdminBudgetWithResponse:
         """
         return await self._core.execute(
             OPERATION_3,
-            (),
+            (
+                x_agentflow_scope_provider,
+                x_agentflow_scope_type,
+                x_agentflow_scope_id,
+                x_agentflow_scope_path,
+            ),
             options=options,
             response_media_type=response_media_type,
         )
@@ -464,6 +482,10 @@ class AsyncAdminBudgetWithRawResponse:
     async def prepare_budget_api_v1_admin_budget_prepare_post(
         self,
         *,
+        x_agentflow_scope_provider: str | UNSET = UNSET,
+        x_agentflow_scope_type: str | UNSET = UNSET,
+        x_agentflow_scope_id: str | UNSET = UNSET,
+        x_agentflow_scope_path: str | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -472,7 +494,12 @@ class AsyncAdminBudgetWithRawResponse:
         """
         return await self._core.execute_raw(
             OPERATION_3,
-            (),
+            (
+                x_agentflow_scope_provider,
+                x_agentflow_scope_type,
+                x_agentflow_scope_id,
+                x_agentflow_scope_path,
+            ),
             options=options,
             response_media_type=response_media_type,
         )
@@ -637,6 +664,10 @@ class AsyncAdminBudgetWithStreamingResponse:
     def prepare_budget_api_v1_admin_budget_prepare_post(
         self,
         *,
+        x_agentflow_scope_provider: str | UNSET = UNSET,
+        x_agentflow_scope_type: str | UNSET = UNSET,
+        x_agentflow_scope_id: str | UNSET = UNSET,
+        x_agentflow_scope_path: str | UNSET = UNSET,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -645,7 +676,12 @@ class AsyncAdminBudgetWithStreamingResponse:
         """
         return self._core.stream(
             OPERATION_3,
-            (),
+            (
+                x_agentflow_scope_provider,
+                x_agentflow_scope_type,
+                x_agentflow_scope_id,
+                x_agentflow_scope_path,
+            ),
             options=options,
             response_media_type=response_media_type,
         )

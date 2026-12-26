@@ -13,8 +13,6 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_422,
-    OPERATION_423,
     OPERATION_424,
     OPERATION_425,
     OPERATION_426,
@@ -32,6 +30,8 @@ from ..._operations import (
     OPERATION_438,
     OPERATION_439,
     OPERATION_440,
+    OPERATION_441,
+    OPERATION_442,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -95,7 +95,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers.
         """
         return self._core.execute(
-            OPERATION_422,
+            OPERATION_424,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -113,7 +113,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers.
         """
         return self._core.execute(
-            OPERATION_423,
+            OPERATION_425,
             (),
             body=body,
             media_type=media_type,
@@ -132,7 +132,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/catalog.
         """
         return self._core.execute(
-            OPERATION_424,
+            OPERATION_426,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -149,7 +149,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/catalog/{catalog_id}/install.
         """
         return self._core.execute(
-            OPERATION_425,
+            OPERATION_427,
             (catalog_id,),
             options=options,
             response_media_type=response_media_type,
@@ -167,7 +167,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/probe.
         """
         return self._core.execute(
-            OPERATION_426,
+            OPERATION_428,
             (),
             body=body,
             media_type=media_type,
@@ -185,7 +185,7 @@ class McpServersResource:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_427,
+            OPERATION_429,
             (mcp_server_id,),
             options=options,
         ).data
@@ -201,7 +201,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_428,
+            OPERATION_430,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -220,7 +220,7 @@ class McpServersResource:
         Call PATCH /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_429,
+            OPERATION_431,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -240,7 +240,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute(
-            OPERATION_430,
+            OPERATION_432,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -259,7 +259,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute(
-            OPERATION_431,
+            OPERATION_433,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -279,7 +279,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self.
         """
         return self._core.execute(
-            OPERATION_432,
+            OPERATION_434,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -296,7 +296,7 @@ class McpServersResource:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}.
         """
         return self._core.execute(
-            OPERATION_433,
+            OPERATION_435,
             (mcp_server_id, credential_id),
             options=options,
         ).data
@@ -314,7 +314,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/import-tools.
         """
         return self._core.execute(
-            OPERATION_434,
+            OPERATION_436,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -335,7 +335,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows.
         """
         return self._core.execute(
-            OPERATION_435,
+            OPERATION_437,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -355,7 +355,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}.
         """
         return self._core.execute(
-            OPERATION_436,
+            OPERATION_438,
             (mcp_server_id, flow_id),
             options=options,
             response_media_type=response_media_type,
@@ -375,7 +375,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete.
         """
         return self._core.execute(
-            OPERATION_437,
+            OPERATION_439,
             (mcp_server_id, flow_id),
             body=body,
             media_type=media_type,
@@ -394,7 +394,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/test.
         """
         return self._core.execute(
-            OPERATION_438,
+            OPERATION_440,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -412,7 +412,7 @@ class McpServersResource:
         Call GET /api/v1/mcp-servers/{server_id}/catalog-reviews.
         """
         return self._core.execute(
-            OPERATION_439,
+            OPERATION_441,
             (server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -431,7 +431,7 @@ class McpServersResource:
         Call POST /api/v1/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve.
         """
         return self._core.execute(
-            OPERATION_440,
+            OPERATION_442,
             (server_id, tool_id),
             body=body,
             media_type=media_type,
@@ -460,7 +460,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers.
         """
         return self._core.execute(
-            OPERATION_422,
+            OPERATION_424,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -478,7 +478,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers.
         """
         return self._core.execute(
-            OPERATION_423,
+            OPERATION_425,
             (),
             body=body,
             media_type=media_type,
@@ -497,7 +497,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/catalog.
         """
         return self._core.execute(
-            OPERATION_424,
+            OPERATION_426,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -516,7 +516,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/catalog/{catalog_id}/install.
         """
         return self._core.execute(
-            OPERATION_425,
+            OPERATION_427,
             (catalog_id,),
             options=options,
             response_media_type=response_media_type,
@@ -534,7 +534,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/probe.
         """
         return self._core.execute(
-            OPERATION_426,
+            OPERATION_428,
             (),
             body=body,
             media_type=media_type,
@@ -552,7 +552,7 @@ class McpServersWithResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_427,
+            OPERATION_429,
             (mcp_server_id,),
             options=options,
         )
@@ -568,7 +568,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_428,
+            OPERATION_430,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -587,7 +587,7 @@ class McpServersWithResponse:
         Call PATCH /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute(
-            OPERATION_429,
+            OPERATION_431,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -607,7 +607,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute(
-            OPERATION_430,
+            OPERATION_432,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -626,7 +626,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute(
-            OPERATION_431,
+            OPERATION_433,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -648,7 +648,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self.
         """
         return self._core.execute(
-            OPERATION_432,
+            OPERATION_434,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -667,7 +667,7 @@ class McpServersWithResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}.
         """
         return self._core.execute(
-            OPERATION_433,
+            OPERATION_435,
             (mcp_server_id, credential_id),
             options=options,
         )
@@ -685,7 +685,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/import-tools.
         """
         return self._core.execute(
-            OPERATION_434,
+            OPERATION_436,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -706,7 +706,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows.
         """
         return self._core.execute(
-            OPERATION_435,
+            OPERATION_437,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -726,7 +726,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}.
         """
         return self._core.execute(
-            OPERATION_436,
+            OPERATION_438,
             (mcp_server_id, flow_id),
             options=options,
             response_media_type=response_media_type,
@@ -748,7 +748,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete.
         """
         return self._core.execute(
-            OPERATION_437,
+            OPERATION_439,
             (mcp_server_id, flow_id),
             body=body,
             media_type=media_type,
@@ -767,7 +767,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/test.
         """
         return self._core.execute(
-            OPERATION_438,
+            OPERATION_440,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -785,7 +785,7 @@ class McpServersWithResponse:
         Call GET /api/v1/mcp-servers/{server_id}/catalog-reviews.
         """
         return self._core.execute(
-            OPERATION_439,
+            OPERATION_441,
             (server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -806,7 +806,7 @@ class McpServersWithResponse:
         Call POST /api/v1/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve.
         """
         return self._core.execute(
-            OPERATION_440,
+            OPERATION_442,
             (server_id, tool_id),
             body=body,
             media_type=media_type,
@@ -835,7 +835,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers.
         """
         return self._core.execute_raw(
-            OPERATION_422,
+            OPERATION_424,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -853,7 +853,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers.
         """
         return self._core.execute_raw(
-            OPERATION_423,
+            OPERATION_425,
             (),
             body=body,
             media_type=media_type,
@@ -872,7 +872,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/catalog.
         """
         return self._core.execute_raw(
-            OPERATION_424,
+            OPERATION_426,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -889,7 +889,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/catalog/{catalog_id}/install.
         """
         return self._core.execute_raw(
-            OPERATION_425,
+            OPERATION_427,
             (catalog_id,),
             options=options,
             response_media_type=response_media_type,
@@ -907,7 +907,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/probe.
         """
         return self._core.execute_raw(
-            OPERATION_426,
+            OPERATION_428,
             (),
             body=body,
             media_type=media_type,
@@ -925,7 +925,7 @@ class McpServersWithRawResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute_raw(
-            OPERATION_427,
+            OPERATION_429,
             (mcp_server_id,),
             options=options,
         )
@@ -941,7 +941,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute_raw(
-            OPERATION_428,
+            OPERATION_430,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -960,7 +960,7 @@ class McpServersWithRawResponse:
         Call PATCH /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.execute_raw(
-            OPERATION_429,
+            OPERATION_431,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -980,7 +980,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute_raw(
-            OPERATION_430,
+            OPERATION_432,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -999,7 +999,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.execute_raw(
-            OPERATION_431,
+            OPERATION_433,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1019,7 +1019,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self.
         """
         return self._core.execute_raw(
-            OPERATION_432,
+            OPERATION_434,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1036,7 +1036,7 @@ class McpServersWithRawResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}.
         """
         return self._core.execute_raw(
-            OPERATION_433,
+            OPERATION_435,
             (mcp_server_id, credential_id),
             options=options,
         )
@@ -1054,7 +1054,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/import-tools.
         """
         return self._core.execute_raw(
-            OPERATION_434,
+            OPERATION_436,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1075,7 +1075,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows.
         """
         return self._core.execute_raw(
-            OPERATION_435,
+            OPERATION_437,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1095,7 +1095,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}.
         """
         return self._core.execute_raw(
-            OPERATION_436,
+            OPERATION_438,
             (mcp_server_id, flow_id),
             options=options,
             response_media_type=response_media_type,
@@ -1115,7 +1115,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete.
         """
         return self._core.execute_raw(
-            OPERATION_437,
+            OPERATION_439,
             (mcp_server_id, flow_id),
             body=body,
             media_type=media_type,
@@ -1134,7 +1134,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/test.
         """
         return self._core.execute_raw(
-            OPERATION_438,
+            OPERATION_440,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1152,7 +1152,7 @@ class McpServersWithRawResponse:
         Call GET /api/v1/mcp-servers/{server_id}/catalog-reviews.
         """
         return self._core.execute_raw(
-            OPERATION_439,
+            OPERATION_441,
             (server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1171,7 +1171,7 @@ class McpServersWithRawResponse:
         Call POST /api/v1/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve.
         """
         return self._core.execute_raw(
-            OPERATION_440,
+            OPERATION_442,
             (server_id, tool_id),
             body=body,
             media_type=media_type,
@@ -1200,7 +1200,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers.
         """
         return self._core.stream(
-            OPERATION_422,
+            OPERATION_424,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1218,7 +1218,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers.
         """
         return self._core.stream(
-            OPERATION_423,
+            OPERATION_425,
             (),
             body=body,
             media_type=media_type,
@@ -1237,7 +1237,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/catalog.
         """
         return self._core.stream(
-            OPERATION_424,
+            OPERATION_426,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1254,7 +1254,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/catalog/{catalog_id}/install.
         """
         return self._core.stream(
-            OPERATION_425,
+            OPERATION_427,
             (catalog_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1272,7 +1272,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/probe.
         """
         return self._core.stream(
-            OPERATION_426,
+            OPERATION_428,
             (),
             body=body,
             media_type=media_type,
@@ -1290,7 +1290,7 @@ class McpServersWithStreamingResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.stream(
-            OPERATION_427,
+            OPERATION_429,
             (mcp_server_id,),
             options=options,
         )
@@ -1306,7 +1306,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.stream(
-            OPERATION_428,
+            OPERATION_430,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1325,7 +1325,7 @@ class McpServersWithStreamingResponse:
         Call PATCH /api/v1/mcp-servers/{mcp_server_id}.
         """
         return self._core.stream(
-            OPERATION_429,
+            OPERATION_431,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1345,7 +1345,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.stream(
-            OPERATION_430,
+            OPERATION_432,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1364,7 +1364,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/credentials.
         """
         return self._core.stream(
-            OPERATION_431,
+            OPERATION_433,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1384,7 +1384,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self.
         """
         return self._core.stream(
-            OPERATION_432,
+            OPERATION_434,
             (mcp_server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1401,7 +1401,7 @@ class McpServersWithStreamingResponse:
         Call DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}.
         """
         return self._core.stream(
-            OPERATION_433,
+            OPERATION_435,
             (mcp_server_id, credential_id),
             options=options,
         )
@@ -1419,7 +1419,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/import-tools.
         """
         return self._core.stream(
-            OPERATION_434,
+            OPERATION_436,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1440,7 +1440,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows.
         """
         return self._core.stream(
-            OPERATION_435,
+            OPERATION_437,
             (mcp_server_id,),
             body=body,
             media_type=media_type,
@@ -1460,7 +1460,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}.
         """
         return self._core.stream(
-            OPERATION_436,
+            OPERATION_438,
             (mcp_server_id, flow_id),
             options=options,
             response_media_type=response_media_type,
@@ -1480,7 +1480,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete.
         """
         return self._core.stream(
-            OPERATION_437,
+            OPERATION_439,
             (mcp_server_id, flow_id),
             body=body,
             media_type=media_type,
@@ -1499,7 +1499,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{mcp_server_id}/test.
         """
         return self._core.stream(
-            OPERATION_438,
+            OPERATION_440,
             (mcp_server_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1517,7 +1517,7 @@ class McpServersWithStreamingResponse:
         Call GET /api/v1/mcp-servers/{server_id}/catalog-reviews.
         """
         return self._core.stream(
-            OPERATION_439,
+            OPERATION_441,
             (server_id, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1536,7 +1536,7 @@ class McpServersWithStreamingResponse:
         Call POST /api/v1/mcp-servers/{server_id}/catalog-reviews/{tool_id}/approve.
         """
         return self._core.stream(
-            OPERATION_440,
+            OPERATION_442,
             (server_id, tool_id),
             body=body,
             media_type=media_type,

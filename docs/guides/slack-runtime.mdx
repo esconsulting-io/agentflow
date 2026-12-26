@@ -192,7 +192,7 @@ Tenants missing Slack settings or app tokens are logged and retried without cras
 | --- | --- |
 | Direct messages (`message.im`) | Starts or continues a DM thread bound to the bot's agent (requires `im:history`). |
 | App mentions (`app_mention`) | Starts or continues a channel thread when the bot is `@mentioned` (requires `app_mentions:read`). |
-| Channel thread replies | When **Thread replies** is enabled (`channels:history`, `groups:history`, `mpim:history`), follow-up replies inside an already-bound bot thread continue the conversation without needing another `@mention`. Unrelated channel messages and unbound threads are ignored. |
+| Channel thread replies | When **Thread replies** is enabled (`channels:history`, `groups:history`, `mpim:history`), follow-up replies inside an already-bound bot thread continue the conversation without needing another `@mention`. The agent’s **Reply behavior** setting controls whether it replies to follow-ups. The same policy applies to direct mentions. Unrelated channel messages and unbound threads are ignored. |
 | Slash commands | Posts a persistent root anchor message in the invoking channel (identifying requester and command without exposing private arguments) and streams the reply inside its thread. |
 | Slack Assistant threads | Handles `assistant_thread_started` and `assistant_thread_context_changed`. Adds `assistant_thread.context.channel_id` as an `active_context` reference only after confirming the bot can read it via `conversations.info`. |
 | File attachments | Allowed attached files are ingested as AgentFlow attachments before turn execution; ingestion errors post a notice and stop the turn. |

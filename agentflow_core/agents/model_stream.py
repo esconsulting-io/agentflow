@@ -25,6 +25,7 @@ from agentflow_core.agents.conversation_memory import (
 from agentflow_core.agents.hydration_retention import evict_tool_results_for_compaction
 from agentflow_core.agents.memory_checkpoint import SummaryRequest
 from agentflow_core.agents.open_stream_diagnostics import _discard_orphaned_open_stream, _stream_live_open_diagnostics
+from agentflow_core.agents.reply_stream import OPTIONAL_REPLY_INSTRUCTION
 from agentflow_core.agents.turn_diagnostics import (
     _LLM_TRACE_DIAGNOSTICS_KEY,
     _OPEN_PROVIDER_STREAM_DIAGNOSTIC,
@@ -451,6 +452,10 @@ class _ChatStream:
                 }
         if self.system_messages and (not finalized or finalized[0].get("role") != MessageRole.SYSTEM):
             finalized[0:0] = self.system_messages
+        if (decision := self.context.reply_decision) and decision.optional:
+            # Keep the frozen agent prompt byte-identical to its stored provenance.
+            index = 1 if finalized and finalized[0].get("role") == MessageRole.SYSTEM else 0
+            finalized.insert(index, {"role": MessageRole.SYSTEM, "content": OPTIONAL_REPLY_INSTRUCTION})
         if artifact_history_facts:
             context_index = next(
                 (i for i, message in enumerate(finalized) if message.get("role") != MessageRole.SYSTEM),

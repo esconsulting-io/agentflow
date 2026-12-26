@@ -195,7 +195,9 @@ class _ResponsesIncompleteLLMService:
         )
 
 
-async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_phases: bool = False):
+async def _run_finish_reason_turn(
+    monkeypatch, llm_service, *, persist_trace_phases: bool = False, message: str = "Please answer."
+):
     agent = Agent(
         name="FinishReasonAgent",
         llm_service=llm_service,
@@ -207,7 +209,7 @@ async def _run_finish_reason_turn(monkeypatch, llm_service, *, persist_trace_pha
         conversation_id="conv_finish_reason",
         message_id="message_finish_reason",
         persist_trace_phases=persist_trace_phases,
-        conversation_history=[{"role": "user", "content": "Please answer."}],
+        conversation_history=[{"role": "user", "content": message}],
     )
     captured_metadata: dict = {}
 
@@ -2605,3 +2607,64 @@ async def test_resumed_nondefault_guardrail_budget_stops_at_its_persisted_limit(
     [assessment] = assessments
     assert assessment.terminal_event is block and assessment.feedback is None
     assert assessment.response_guardrail_attempts == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("<no_reply/>", None),
+        ("On it.<no_reply/> Still here <no_re", "On it. Still here <no_re"),
+    ],
+)
+async def test_slack_followed_thread_consumes_split_silence_before_persistence_and_delivery(
+    monkeypatch, answer, expected
+):
+    """A bystander comment stays in history without an empty bot post or a leaked control tag."""
+    from agentflow_core.slack.agent_bridge import SlackAgentBridge
+    from agentflow_core.slack.events import normalize_slack_event
+
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "channel_type": "channel",
+                "channel": "C123",
+                "user": "U123",
+                "thread_ts": "1737677000.000001",
+                "ts": "1737678000.123456",
+                "text": "That was funny",
+            },
+        }
+    )
+    assert turn is not None
+    results = []
+
+    class Runtime:
+        async def stream_turn(self, request):
+            service = _ToolCallDeltaOnlyLLMService(
+                [_content_chunk(c) for c in answer] + [_content_chunk("", finish_reason="stop")]
+            )
+            result = await asyncio.create_task(_run_finish_reason_turn(monkeypatch, service, message=request.message))
+            results.append(result)
+            for event in result[0]:
+                yield event
+
+    client = AsyncMock()
+    client.chat_postMessage.return_value = {"ok": True, "ts": "123.456"}
+    bridge = SlackAgentBridge(runtime_service=Runtime(), slack_client=client, streaming_enabled=expected is None)
+    text = await bridge.handle_turn(turn, conversation_id="conv_finish_reason")
+    [(events, outcome, metadata, context)] = results
+    assert outcome == TurnOutcome.COMPLETED
+    assert text == expected
+    assert "".join(e.content for e in events if e.type == EventType.DELTA and isinstance(e.content, str)) == (
+        expected or ""
+    )
+    if expected is None:
+        assert client.mock_calls == []
+        assert metadata == {}
+        assert context.conversation_history == [{"role": "user", "content": "That was funny"}]
+        assert context.assistant_message_state_part_id is None
+    else:
+        assert context.conversation_history[-1]["content"] == expected
+        client.chat_postMessage.assert_awaited_once()

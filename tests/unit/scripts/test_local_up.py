@@ -58,6 +58,8 @@ def checkout(tmp_path):
     for name in ("local_up.py", "local_dev.py"):
         shutil.copy(REPO / "scripts" / name, tmp_path / "scripts" / name)
     (tmp_path / "agentflow_core/scripts").mkdir(parents=True)
+    # Use real tenant validation alongside the stand-in app and migration scripts.
+    (tmp_path / "agentflow_core/__init__.py").write_text(f"__path__.append({str(REPO / 'agentflow_core')!r})")
     (tmp_path / "agentflow_core/scripts/migrate_tenants.py").touch()
     (tmp_path / "agentflow_core/scripts/create_tenant_bucket.py").touch()
     (tmp_path / "agentflow_core/main.py").write_text(API)
@@ -96,7 +98,7 @@ def _launch(checkout: Path, *args: str, **env: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
         [sys.executable, "-m", "scripts.local_up", *args],
         cwd=checkout,
-        env={**base, "PATH": f"{checkout / 'bin'}:/usr/bin:/bin", **env},
+        env={**base, "PYTHONPATH": str(checkout), "PATH": f"{checkout / 'bin'}:/usr/bin:/bin", **env},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -107,7 +109,7 @@ def _launch(checkout: Path, *args: str, **env: str) -> subprocess.Popen[str]:
 @pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
 def test_web_uses_the_overridden_api_port_and_one_signal_stops_both(checkout, stop_signal):
     api_port, web_port = _choose_ports(checkout)
-    launcher = _launch(checkout)
+    launcher = _launch(checkout, AGENTFLOW_LOCAL_TENANT="blue-lab")
     try:
         _wait_for_web(launcher, web_port)
         assert _listening(api_port)
@@ -117,6 +119,7 @@ def test_web_uses_the_overridden_api_port_and_one_signal_stops_both(checkout, st
         output, _ = launcher.communicate(timeout=30)
 
     assert launcher.returncode == 0, output
+    assert "tenant blue-lab" in output
     assert (_listening(api_port), _listening(web_port)) == (False, False)
 
 

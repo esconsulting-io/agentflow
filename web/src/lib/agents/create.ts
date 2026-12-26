@@ -4,7 +4,7 @@ import {
   listCatalogSkillsApiV1SkillsGet, listCatalogToolsApiV1ToolsGet, listGuardrailsApiV1GuardrailsGet,
   putScopedResourceBindingApiV1AdminScopesResourceBindingsPut,
 } from "@es-agentflow/sdk";
-import { parseAgent } from "../responses/agents.ts";
+import { parseAgent, type ReplyMode } from "../responses/agents.ts";
 import { parseArtifactTypeSummary } from "../responses/artifacts.ts";
 import { parseGuardrailSummary } from "../responses/guardrails.ts";
 import { parseSkill } from "../responses/skills.ts";
@@ -24,7 +24,7 @@ import { WriteRejectedError } from "./write-outcome.ts";
 import type { WriteOutcome } from "./write-outcome.ts";
 
 // ---- Creation drafts (local until Create) -------------------------------------------------------
-export interface CreationIdentity { name: string; description: string; label: string; icon?: string; iconColor: string | null }
+export interface CreationIdentity { replyMode?: ReplyMode; name: string; description: string; label: string; icon?: string; iconColor: string | null }
 /** Tenant defaults are a source, not a list: `useDefaults` resolves the tenant's default guardrails at submission. */
 export interface CreationGuardrails { useDefaults: boolean; ids: string[] }
 

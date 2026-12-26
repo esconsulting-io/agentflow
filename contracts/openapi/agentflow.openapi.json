@@ -1363,6 +1363,16 @@
             ],
             "title": "Prompt Chips"
           },
+          "reply_mode": {
+            "default": "when_relevant",
+            "enum": [
+              "when_relevant",
+              "mentions_only",
+              "always"
+            ],
+            "title": "Reply Mode",
+            "type": "string"
+          },
           "require_approval": {
             "default": false,
             "title": "Require Approval",
@@ -1733,6 +1743,15 @@
             "title": "Prompt Chips Source",
             "type": "string"
           },
+          "reply_mode": {
+            "enum": [
+              "when_relevant",
+              "mentions_only",
+              "always"
+            ],
+            "title": "Reply Mode",
+            "type": "string"
+          },
           "require_approval": {
             "description": "Whether a parent's delegation to this agent requires approval.",
             "title": "Require Approval",
@@ -1904,6 +1923,7 @@
           "voice",
           "style",
           "verbosity",
+          "reply_mode",
           "require_approval",
           "animation_type"
         ],
@@ -6523,6 +6543,15 @@
               }
             ],
             "title": "Prompt Chips"
+          },
+          "reply_mode": {
+            "enum": [
+              "when_relevant",
+              "mentions_only",
+              "always"
+            ],
+            "title": "Reply Mode",
+            "type": "string"
           },
           "require_approval": {
             "title": "Require Approval",
@@ -11150,7 +11179,7 @@
                 "type": "null"
               }
             ],
-            "description": "PDF vision model ID, native-only for text alone, or omit to use vision when available.",
+            "description": "PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.",
             "title": "Image Text Model"
           },
           "kb_metadata": {
@@ -39914,6 +39943,81 @@
         "title": "PdfTableRegionImageTextConfig",
         "type": "object"
       },
+      "PdfVisionOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "provider"
+        ],
+        "title": "PdfVisionOption",
+        "type": "object"
+      },
+      "PdfVisionSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "title": "PdfVisionSelection",
+        "type": "object"
+      },
+      "PdfVisionSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "automatic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automatic"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/PdfVisionOption"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "model": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "automatic",
+          "choices"
+        ],
+        "title": "PdfVisionSettings",
+        "type": "object"
+      },
       "PersonalizationSettings": {
         "additionalProperties": false,
         "properties": {
@@ -40283,6 +40387,16 @@
             ],
             "title": "Prompt Chips"
           },
+          "reply_mode": {
+            "default": "when_relevant",
+            "enum": [
+              "when_relevant",
+              "mentions_only",
+              "always"
+            ],
+            "title": "Reply Mode",
+            "type": "string"
+          },
           "require_approval": {
             "default": false,
             "title": "Require Approval",
@@ -40583,6 +40697,16 @@
               }
             ],
             "title": "Prompt Chips"
+          },
+          "reply_mode": {
+            "default": "when_relevant",
+            "enum": [
+              "when_relevant",
+              "mentions_only",
+              "always"
+            ],
+            "title": "Reply Mode",
+            "type": "string"
           },
           "require_approval": {
             "default": false,
@@ -61558,6 +61682,44 @@
       "post": {
         "description": "Prepare only the selected funder for ordinary budget management.\n\nThis explicit mutation shares chat's first-use barriers. It is also the\nadministrator's re-enrollment after an extension stops funding the tenant.\nExisting accounting, rebuilding authorities and lost Redis state still\nrequire recovery. Budget GETs remain read-only; callers can safely retry\nthis operation after a save or when opening a scope in a new month, without\nsending a paid request.",
         "operationId": "prepare_budget_api_v1_admin_budget_prepare_post",
+        "parameters": [
+          {
+            "description": "Selected funder provider. Supply together with scope type and ID.",
+            "in": "header",
+            "name": "x-agentflow-scope-provider",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selected funder scope type. Supply together with provider and scope ID.",
+            "in": "header",
+            "name": "x-agentflow-scope-type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selected funder scope ID. Supply together with provider and scope type.",
+            "in": "header",
+            "name": "x-agentflow-scope-id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional JSON array of {provider, scopeType, scopeId} ancestry segments.",
+            "in": "header",
+            "name": "x-agentflow-scope-path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -61568,6 +61730,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -90342,6 +90524,78 @@
           }
         ],
         "summary": "Discover Llm Model Options",
+        "tags": [
+          "llm"
+        ]
+      }
+    },
+    "/api/v1/llm/config/pdf-vision": {
+      "get": {
+        "description": "Expose only enabled PDF options and the current workspace selection.",
+        "operationId": "get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfVisionSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Pdf Vision Settings",
+        "tags": [
+          "llm"
+        ]
+      },
+      "put": {
+        "description": "Change the default for new PDF knowledge bases without modifying existing indexes.",
+        "operationId": "set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PdfVisionSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdfVisionSelection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Pdf Vision Settings",
         "tags": [
           "llm"
         ]

@@ -27,7 +27,7 @@ export function knowledgeBaseCreationPayload(draft:KnowledgeBaseCreateDraft,file
     enable_llm_enrichment:draft.autoLabels,enrichment_schema:parseKnowledgeBaseJson(draft.enrichmentSchema),kb_metadata:parseKnowledgeBaseJson(draft.metadata),
     multi_vector_fields:draft.multiVector?[...draft.multiVectorFields]:[],default_field_alphas:draft.multiVector?Object.fromEntries(Object.entries(draft.fieldAlphas).filter(([,value])=>value.trim()).map(([key,value])=>[key,Number(value)])):{} } as const;
   if(draft.source==='files'){
-    const imageText=draft.imageTextModel!=='auto'&&files.some(mayContainPdf)?{image_text_model:draft.imageTextModel}:{};
+    const imageText=files.some(mayContainPdf)?{image_text_model:draft.imageTextModel}:{};
     return{source:'files',options:{...options,...imageText,files:[...files]}};
   }
   return{source:'website',options:{...options,website_url:normalizeKnowledgeBaseWebsiteUrl(draft.websiteUrl),max_crawl_depth:optionalNumber(draft.maxDepth),max_crawl_pages:optionalNumber(draft.maxPages),crawl_delay:optionalNumber(draft.crawlDelay),include_patterns:splitKnowledgeBasePatterns(draft.includePatterns),exclude_patterns:splitKnowledgeBasePatterns(draft.excludePatterns)}};

@@ -118,6 +118,7 @@ from agentflow_core.memory_policy import MemoryPolicy
 from agentflow_core.mentions.catalog import list_mention_types
 from agentflow_core.models.agent_models import DEFAULT_KEEP_MESSAGES
 from agentflow_core.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
+from agentflow_core.models.response_policy import ReplyMode, reply_mode
 from agentflow_core.personalization import (
     DEFAULT_SUB_AGENT_VERBOSITY,
     ResponseStyle,
@@ -222,6 +223,7 @@ class AgentDetail(AgentSummary):
     voice: ResponseVoice
     style: ResponseStyle
     verbosity: ResponseVerbosity
+    reply_mode: ReplyMode
     require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
     animation_type: str | None
 
@@ -285,6 +287,7 @@ class AgentCreateRequest(_AgentSettings):
     icon_color: str | None = None
     animation_type: str | None = None
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
+    reply_mode: ReplyMode = "when_relevant"
     require_approval: StrictBool = False
     available: StrictBool = True
     max_turns: int = Field(default=DEFAULT_MAX_TURNS, strict=True, ge=0, le=2_147_483_647)
@@ -412,6 +415,7 @@ class AgentUpdateRequest(_AgentSettings):
     kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
+    reply_mode: ReplyMode | SkipJsonSchema[None] = None
     require_approval: StrictBool | SkipJsonSchema[None] = None
     voice: ResponseVoice | SkipJsonSchema[None] = None
     style: ResponseStyle | SkipJsonSchema[None] = None
@@ -635,6 +639,7 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
         voice=config.voice,
         style=config.style,
         verbosity=config.verbosity,
+        reply_mode=reply_mode(config.metadata),
         require_approval=_requires_delegation_approval(config),
         animation_type=(config.metadata or {}).get("animation_type"),
     )
@@ -793,6 +798,7 @@ async def _create_agent(
             icon_color=request.icon_color,
             animation_type=request.animation_type,
             kb_retrieval_options=request.kb_retrieval_options,
+            creation_metadata={"reply_mode": request.reply_mode} if "reply_mode" in request.model_fields_set else None,
             require_approval=request.require_approval,
             available=request.available,
             max_turns=request.max_turns,

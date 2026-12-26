@@ -680,7 +680,7 @@ async function saveWithVoiceNotApplied(page: Page, api: Api) {
   await hold.held;api.configs[specialistId].voice = "friendly" as never;hold.release();
   // Part of the save is shown as saved and the rest as still unsaved; it is not reported as nothing saved.
   const alert = main(page).getByRole("alert").filter({ hasText: "Saved part of Config." });
-  await expect(alert).toBeVisible();await expect(alert).toContainText("Not saved: Voice and style.");
+  await expect(alert).toBeVisible();await expect(alert).toContainText("Not saved: Response settings.");
   await expect(main(page).getByRole("alert").filter({ hasText: "Your changes weren’t saved" })).toHaveCount(0);
   await expect(status(page, "Unsaved changes")).toBeVisible();
   // Something was saved, so it is a warning, and the field that was not saved says so.
@@ -997,4 +997,22 @@ test("p02/choosing a model closes the menu and returns focus", async ({ page, co
   await openEdit(page, context, withModels([ready, wide], "model-ready"));
   await chooseModel(page, "Wide model");
   await expect(modelField(page)).toBeFocused();
+});
+
+test("Reply behavior changes save on the agent and survive a reload", async ({ page, context }) => {
+  const api = await openEdit(page, context);
+  await expandStyleMemory(page);
+  const label = "Reply behavior";
+  await expect(picker(page, label)).toContainText("Respond when relevant");
+  for (const [choice, mode] of [["Always respond", "always"], ["Only when mentioned", "mentions_only"]] as const) {
+    const since = mark(api);
+    await choose(page, label, choice);
+    await save(page);
+    await expectCalls(api, specialistPatch, 1, since);
+    expect(await expectBody(api, specialistPatch, since)).toEqual({ reply_mode: mode });
+  }
+  await reloadAndReadBack(page, api, async reloaded => {
+    await expandStyleMemory(reloaded);
+    await expect(picker(reloaded, label)).toContainText("Only when mentioned");
+  });
 });

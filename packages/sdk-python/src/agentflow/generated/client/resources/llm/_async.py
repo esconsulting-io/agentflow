@@ -28,9 +28,11 @@ from ..._operations import (
     OPERATION_409,
     OPERATION_410,
     OPERATION_411,
-    OPERATION_418,
-    OPERATION_419,
+    OPERATION_412,
+    OPERATION_413,
     OPERATION_420,
+    OPERATION_421,
+    OPERATION_422,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -43,6 +45,7 @@ from ...types.llm import (
     GetLlmConfigurationsApiV1LlmConfigGetResponse,
     GetLlmModelOptionsApiV1LlmConfigModelOptionsGetResponse,
     GetModelAccessSettingsApiV1LlmModelAccessGetResponse,
+    GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse,
     LlmChatApiV1LlmChatPostResponse,
     LlmRecommendApiV1LlmRecommendPostResponse,
     SaveLlmConfigurationApiV1LlmConfigPostResponse,
@@ -54,6 +57,7 @@ from ...types.llm import (
     SetLlmImageGenerationDefaultApiV1LlmConfigImageGenerationDefaultPutResponse,
     SetLlmKeyModeApiV1LlmConfigModePutResponse,
     SetLlmModelAvailabilityApiV1LlmConfigAvailabilityPutResponse,
+    SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse,
     TestApiKeyApiV1LlmConfigTestKeyPostResponse,
 )
 
@@ -414,6 +418,46 @@ class AsyncLlmResource:
             )
         ).data
 
+    async def get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get(
+        self,
+        *,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse:
+        """
+        Call GET /api/v1/llm/config/pdf-vision.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_410,
+                (),
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
+    async def set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put(
+        self,
+        *,
+        body: models.PdfVisionSelection,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse:
+        """
+        Call PUT /api/v1/llm/config/pdf-vision.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_411,
+                (),
+                body=body,
+                media_type=media_type,
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
     async def test_api_key_api_v1_llm_config_test_key_post(
         self,
         *,
@@ -427,7 +471,7 @@ class AsyncLlmResource:
         """
         return (
             await self._core.execute(
-                OPERATION_410,
+                OPERATION_412,
                 (),
                 body=body,
                 media_type=media_type,
@@ -448,7 +492,7 @@ class AsyncLlmResource:
         """
         return (
             await self._core.execute(
-                OPERATION_411,
+                OPERATION_413,
                 (config_uuid,),
                 options=options,
                 response_media_type=response_media_type,
@@ -468,7 +512,7 @@ class AsyncLlmResource:
         """
         return (
             await self._core.execute(
-                OPERATION_418,
+                OPERATION_420,
                 (),
                 body=body,
                 media_type=media_type,
@@ -488,7 +532,7 @@ class AsyncLlmResource:
         """
         return (
             await self._core.execute(
-                OPERATION_419,
+                OPERATION_421,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -508,7 +552,7 @@ class AsyncLlmResource:
         """
         return (
             await self._core.execute(
-                OPERATION_420,
+                OPERATION_422,
                 (),
                 body=body,
                 media_type=media_type,
@@ -837,6 +881,42 @@ class AsyncLlmWithResponse:
             response_media_type=response_media_type,
         )
 
+    async def get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get(
+        self,
+        *,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse]:
+        """
+        Call GET /api/v1/llm/config/pdf-vision.
+        """
+        return await self._core.execute(
+            OPERATION_410,
+            (),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put(
+        self,
+        *,
+        body: models.PdfVisionSelection,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse]:
+        """
+        Call PUT /api/v1/llm/config/pdf-vision.
+        """
+        return await self._core.execute(
+            OPERATION_411,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def test_api_key_api_v1_llm_config_test_key_post(
         self,
         *,
@@ -849,7 +929,7 @@ class AsyncLlmWithResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return await self._core.execute(
-            OPERATION_410,
+            OPERATION_412,
             (),
             body=body,
             media_type=media_type,
@@ -868,7 +948,7 @@ class AsyncLlmWithResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return await self._core.execute(
-            OPERATION_411,
+            OPERATION_413,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -886,7 +966,7 @@ class AsyncLlmWithResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return await self._core.execute(
-            OPERATION_418,
+            OPERATION_420,
             (),
             body=body,
             media_type=media_type,
@@ -904,7 +984,7 @@ class AsyncLlmWithResponse:
         Call GET /api/v1/llm/model-access.
         """
         return await self._core.execute(
-            OPERATION_419,
+            OPERATION_421,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -922,7 +1002,7 @@ class AsyncLlmWithResponse:
         Call POST /api/v1/llm/recommend.
         """
         return await self._core.execute(
-            OPERATION_420,
+            OPERATION_422,
             (),
             body=body,
             media_type=media_type,
@@ -1217,6 +1297,42 @@ class AsyncLlmWithRawResponse:
             response_media_type=response_media_type,
         )
 
+    async def get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get(
+        self,
+        *,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call GET /api/v1/llm/config/pdf-vision.
+        """
+        return await self._core.execute_raw(
+            OPERATION_410,
+            (),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put(
+        self,
+        *,
+        body: models.PdfVisionSelection,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call PUT /api/v1/llm/config/pdf-vision.
+        """
+        return await self._core.execute_raw(
+            OPERATION_411,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def test_api_key_api_v1_llm_config_test_key_post(
         self,
         *,
@@ -1229,7 +1345,7 @@ class AsyncLlmWithRawResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return await self._core.execute_raw(
-            OPERATION_410,
+            OPERATION_412,
             (),
             body=body,
             media_type=media_type,
@@ -1248,7 +1364,7 @@ class AsyncLlmWithRawResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return await self._core.execute_raw(
-            OPERATION_411,
+            OPERATION_413,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -1266,7 +1382,7 @@ class AsyncLlmWithRawResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return await self._core.execute_raw(
-            OPERATION_418,
+            OPERATION_420,
             (),
             body=body,
             media_type=media_type,
@@ -1284,7 +1400,7 @@ class AsyncLlmWithRawResponse:
         Call GET /api/v1/llm/model-access.
         """
         return await self._core.execute_raw(
-            OPERATION_419,
+            OPERATION_421,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1302,7 +1418,7 @@ class AsyncLlmWithRawResponse:
         Call POST /api/v1/llm/recommend.
         """
         return await self._core.execute_raw(
-            OPERATION_420,
+            OPERATION_422,
             (),
             body=body,
             media_type=media_type,
@@ -1597,6 +1713,42 @@ class AsyncLlmWithStreamingResponse:
             response_media_type=response_media_type,
         )
 
+    def get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get(
+        self,
+        *,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call GET /api/v1/llm/config/pdf-vision.
+        """
+        return self._core.stream(
+            OPERATION_410,
+            (),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put(
+        self,
+        *,
+        body: models.PdfVisionSelection,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call PUT /api/v1/llm/config/pdf-vision.
+        """
+        return self._core.stream(
+            OPERATION_411,
+            (),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def test_api_key_api_v1_llm_config_test_key_post(
         self,
         *,
@@ -1609,7 +1761,7 @@ class AsyncLlmWithStreamingResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return self._core.stream(
-            OPERATION_410,
+            OPERATION_412,
             (),
             body=body,
             media_type=media_type,
@@ -1628,7 +1780,7 @@ class AsyncLlmWithStreamingResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return self._core.stream(
-            OPERATION_411,
+            OPERATION_413,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -1646,7 +1798,7 @@ class AsyncLlmWithStreamingResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return self._core.stream(
-            OPERATION_418,
+            OPERATION_420,
             (),
             body=body,
             media_type=media_type,
@@ -1664,7 +1816,7 @@ class AsyncLlmWithStreamingResponse:
         Call GET /api/v1/llm/model-access.
         """
         return self._core.stream(
-            OPERATION_419,
+            OPERATION_421,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1682,7 +1834,7 @@ class AsyncLlmWithStreamingResponse:
         Call POST /api/v1/llm/recommend.
         """
         return self._core.stream(
-            OPERATION_420,
+            OPERATION_422,
             (),
             body=body,
             media_type=media_type,

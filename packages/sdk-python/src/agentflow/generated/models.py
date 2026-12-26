@@ -259,6 +259,12 @@ class Kind1(StrEnum):
     sub_agent = 'sub_agent'
 
 
+class ReplyMode(StrEnum):
+    when_relevant = 'when_relevant'
+    mentions_only = 'mentions_only'
+    always = 'always'
+
+
 class Style(StrEnum):
     default = 'default'
     balanced = 'balanced'
@@ -1475,7 +1481,7 @@ class BodyCreateKbFromFilesApiV1KnowledgeBasesPost(BaseModel):
     icon_color: str | None = Field(None, title='Icon Color')
     image_text_model: constr(min_length=1) | None = Field(
         None,
-        description='PDF vision model ID, native-only for text alone, or omit to use vision when available.',
+        description='PDF vision model ID, auto, native-only for text alone, or omit for the workspace default.',
         title='Image Text Model',
     )
     kb_metadata: str | None = Field(None, title='Kb Metadata')
@@ -6588,6 +6594,28 @@ class PdfTableRegionImageTextConfig(BaseModel):
     version: Literal['pdf-region-v4'] = Field('pdf-region-v4', title='Version')
 
 
+class PdfVisionOption(BaseModel):
+    id: str = Field(..., title='Id')
+    name: str = Field(..., title='Name')
+    provider: str = Field(..., title='Provider')
+
+
+class PdfVisionSelection(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    model: constr(min_length=1, max_length=255) = Field(..., title='Model')
+
+
+class PdfVisionSettings(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    automatic: str | None = Field(..., title='Automatic')
+    choices: list[PdfVisionOption] = Field(..., title='Choices')
+    model: constr(min_length=1, max_length=255) = Field(..., title='Model')
+
+
 class PersonalizationSettings(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -10900,6 +10928,26 @@ ApiV1AdminAuditEventsGetQueryCursorParameter = TypeAliasType(
         Annotated[str, Field(min_length=1, max_length=2048)] | None,
         Field(..., title='Cursor'),
     ],
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeProviderParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeProviderParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeTypeParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeTypeParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeIdParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopeIdParameter", str
+)
+
+
+ApiV1AdminBudgetPreparePostHeaderXAgentflowScopePathParameter = TypeAliasType(
+    "ApiV1AdminBudgetPreparePostHeaderXAgentflowScopePathParameter", str
 )
 
 
@@ -18440,6 +18488,7 @@ class AgentCreateRequest(BaseModel):
     parent_ids: list[str] | None = Field(None, title='Parent Ids')
     prompt_block_ids: list[str] | None = Field(None, title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: Style | None = Field('default', title='Style')
@@ -18549,6 +18598,7 @@ class AgentDetail(BaseModel):
     performance_stats: AgentPerformanceStats
     prompt_chips: list[PromptChip] = Field(..., title='Prompt Chips')
     prompt_chips_source: PromptChipsSource = Field(..., title='Prompt Chips Source')
+    reply_mode: ReplyMode = Field(..., title='Reply Mode')
     require_approval: bool = Field(
         ...,
         description="Whether a parent's delegation to this agent requires approval.",
@@ -18892,6 +18942,7 @@ class AgentUpdateRequest(BaseModel):
     memory_policy: MemoryPolicy | None = Field(None, title='Memory Policy')
     name: str | None = Field(None, title='Name')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(None, title='Require Approval')
     style: Style | None = Field('default', title='Style')
     verbosity: Verbosity | None = Field('low', title='Verbosity')
@@ -21665,6 +21716,7 @@ class PortableAgentConfigurationInput(BaseModel):
     )
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,
@@ -21722,6 +21774,7 @@ class PortableAgentConfigurationOutput(BaseModel):
     )
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
+    reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
     require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,

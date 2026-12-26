@@ -35,8 +35,8 @@ function alpha(field:string,event:Event){const value=(event.target as HTMLInputE
  <AcornStack>
   <CreateFormDisclosure v-model:open="ingestionOpen" label="Ingestion" :summary="`${draft.chunkSize || 'Default'} characters · ${draft.vectorDatabase}`"><AcornStack>
    <div class="kb-advanced-numbers">
-    <AcornInput><AcornFormField label="Chunk size (chars)" :error-message="errors.chunkSize??''"><input name="chunkSize" type="number" min="200" max="4000" step="any" :value="draft.chunkSize" @input="numeric('chunkSize',$event)"></AcornFormField></AcornInput>
-    <AcornInput><AcornFormField label="Chunk overlap (chars)" :error-message="errors.chunkOverlap??''"><input name="chunkOverlap" type="number" min="0" :max="draft.chunkSize?Math.floor(Number(draft.chunkSize)/2):undefined" step="any" :value="draft.chunkOverlap" @input="numeric('chunkOverlap',$event)"></AcornFormField></AcornInput>
+    <AcornInput><AcornFormField label="Chunk size (chars)" :error-message="errors.chunkSize??''"><input name="chunkSize" type="number" min="200" max="4000" step="1" :value="draft.chunkSize" @input="numeric('chunkSize',$event)"></AcornFormField></AcornInput>
+    <AcornInput><AcornFormField label="Chunk overlap (chars)" :error-message="errors.chunkOverlap??''"><input name="chunkOverlap" type="number" min="0" :max="draft.chunkSize?Math.floor(Number(draft.chunkSize)/2):undefined" step="1" :value="draft.chunkOverlap" @input="numeric('chunkOverlap',$event)"></AcornFormField></AcornInput>
    </div>
    <AcornText v-if="overlap?.changed" size="sm"><p>Effective overlap: {{ new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(overlap.percentage*100) }}% ({{ overlap.characters }} characters).</p></AcornText>
    <AcornConfigurationForm :configuration="ingestion" mode="edit" @configuration-change="values" />

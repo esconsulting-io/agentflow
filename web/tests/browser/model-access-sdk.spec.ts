@@ -216,3 +216,20 @@ test('SDK provider Clear restores the allowed models and removes replacement cre
  await expect(save).toHaveCount(0);
  expect(writes(wire)).toHaveLength(0);
 });
+
+test('admin sees Automatic resolution and saves a PDF default independently',async({page,context})=>{
+ let model='auto';
+ await page.route('**/api/v1/llm/config/pdf-vision',async route=>{
+  if(route.request().method()==='PUT'){
+   model=route.request().postDataJSON().model;
+   await route.fulfill({json:{model}});
+  }else await route.fulfill({json:{model,automatic:'openai/chat-a',choices:[{id:'openai/chat-a',name:'Alpha chat',provider:'openai'}]}});
+ });
+ await setup(context,page);
+ const picker=page.getByRole('combobox',{name:'PDF vision model',exact:true});
+ await expect(picker).toContainText('Automatic — Alpha chat (openai)');
+ await picker.click();
+ await page.getByRole('option',{name:'Alpha chat (openai)',exact:true}).click();
+ await expect(page.getByText('PDF vision model saved.',{exact:true})).toBeVisible();
+ expect(model).toBe('openai/chat-a');
+});

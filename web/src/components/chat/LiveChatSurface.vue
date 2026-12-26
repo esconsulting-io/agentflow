@@ -9,7 +9,7 @@ import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import ChatQuestionSetArtifact from './ChatQuestionSetArtifact.vue';
-import { siteArtifactRenderers } from '../../artifacts/project-brief/renderers';
+import { siteArtifactRenderers } from '../../artifacts/renderers';
 
 const props = defineProps<{
   repository: ChatRepository;

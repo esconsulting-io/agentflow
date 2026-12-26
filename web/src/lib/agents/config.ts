@@ -18,7 +18,7 @@ export { effortLabel, reasoningEfforts } from "./reasoning.ts";
 // ---- P02 drafts: identity, model, reasoning, style, memory and dispatch approval --------------------
 /** "" means Default: for the model, resolved to a concrete ID when saved; for reasoning, no override. */
 export interface ModelDraft { model: string; reasoning: string }
-export interface StyleDraft { voice: string; style: string }
+export interface StyleDraft { voice: string; style: string; replyMode?: SdkAgentConfig["reply_mode"] }
 /** The two recall flags. Their own slice, so a save that lands them is not reported with one that did not land. */
 export interface MemoryDraft { savedMemories: boolean; pastConversations: boolean }
 /**
@@ -53,6 +53,11 @@ declare module "./drafts.ts" {
 // ---- Choices (SDK 2.2.23: VOICES, STYLES, VERBOSITIES, REASONING_EFFORTS) ----------------------------
 export interface Choice { value: string; label: string }
 const titled = (value: string) => value[0].toUpperCase() + value.slice(1);
+export const replyModeChoices = [
+  { value: "when_relevant", label: "Respond when relevant" },
+  { value: "mentions_only", label: "Only when mentioned" },
+  { value: "always", label: "Always respond" },
+] as const;
 export const voiceChoices: readonly Choice[] = ["default", "professional", "friendly", "candid", "quirky", "efficient", "nerdy", "cynical"].map(value => ({ value, label: titled(value) }));
 export const styleChoices: readonly Choice[] = ["default", "balanced", "bullet-pointed", "narrative", "step-by-step"].map(value => ({ value, label: titled(value) }));
 export const verbosityChoices: readonly Choice[] = [{ value: "low", label: "Concise" }, { value: "medium", label: "Balanced" }, { value: "high", label: "Detailed" }];

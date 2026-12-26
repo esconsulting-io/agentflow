@@ -106,3 +106,15 @@ async def test_resolved_agent_llm_config_reports_the_values_a_turn_uses(processi
     await _enable(service, processing_tenant, _DEFAULT)
     disabled = resolved_agent_llm_config(await service.get_model_policy(processing_tenant), {"model": _CHEAP})
     assert disabled["model"] == _DEFAULT
+
+
+async def test_pdf_default_rechecks_availability_and_preserves_prior_choice(processing_tenant: str) -> None:
+    service = TenantLLMService()
+    await _enable(service, processing_tenant, _CHEAP)
+    assert await service.get_pdf_vision_model(processing_tenant) == "auto"
+    await service.set_pdf_vision_model(processing_tenant, "native-only", _ADMIN)
+    with pytest.raises(ValueError, match="no longer enabled"):
+        await service.set_pdf_vision_model(processing_tenant, _DEFAULT, _ADMIN)
+    assert await service.get_pdf_vision_model(processing_tenant) == "native-only"
+    await service.set_pdf_vision_model(processing_tenant, _CHEAP, _ADMIN)
+    assert await service.get_pdf_vision_model(processing_tenant) == _CHEAP

@@ -461,3 +461,17 @@ async def test_assigning_a_guardrail_again_takes_the_current_tenant_settings(
     finally:
         restored = await agent_contract_client.patch(setting_path, json={key: before[key] for key in editable})
         assert restored.status_code == 200, restored.text
+
+
+async def test_reply_mode_survives_reload_and_rejects_invalid_changes(act_as, agent_contract_client):
+    act_as(_admin())
+    created = await _create(agent_contract_client, reply_mode="always")
+    assert created["reply_mode"] == "always"
+    url = f"/api/v1/agents/{created['id']}"
+    saved = await agent_contract_client.patch(url, json={"reply_mode": "mentions_only"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["reply_mode"] == "mentions_only"
+    for invalid in ("maybe", None):
+        rejected = await agent_contract_client.patch(url, json={"reply_mode": invalid})
+        assert rejected.status_code == 422
+    assert (await agent_contract_client.get(url)).json()["reply_mode"] == "mentions_only"

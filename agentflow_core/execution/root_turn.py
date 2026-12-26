@@ -117,9 +117,19 @@ class RootTurnBusy(TimeoutError):
         self.waited_seconds = waited_seconds
 
 
-async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None:
-    while True:
-        await asyncio.sleep(ROOT_TURN_RENEWAL_SECONDS)
+async def _stop_requested_within(stopping: asyncio.Event, seconds: float) -> bool:
+    """Wait up to ``seconds``; True once the holder has asked renewal to stop."""
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(seconds):
+            await stopping.wait()
+    return stopping.is_set()
+
+
+async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey, stopping: asyncio.Event) -> None:
+    # The holder sets ``stopping`` before it cancels this task. Cancellation alone is not enough: on Python 3.11
+    # ``asyncio.wait_for`` (used inside redis-py's command send) can swallow a CancelledError that lands as its
+    # inner call completes, and a loop that only stops when cancelled would then renew forever and hang the exit.
+    while not await _stop_requested_within(stopping, ROOT_TURN_RENEWAL_SECONDS):
         delay = ROOT_TURN_RENEW_RETRY_INITIAL_SECONDS
         while True:
             started = time.monotonic()
@@ -145,7 +155,8 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
                     },
                     exc_info=True,
                 )
-                await asyncio.sleep(delay)
+                if await _stop_requested_within(stopping, delay):
+                    return
                 delay = min(delay * 2, ROOT_TURN_RENEW_RETRY_MAX_SECONDS)
                 continue
             # Request start is a conservative bound on the database's expiry.
@@ -223,7 +234,10 @@ async def hold_root_turn(
         run_id=grant.run_id,
         root_call_id=grant.root_call_id,
     )
-    heartbeat = asyncio.create_task(_renew_lease(lease, legacy_key), name=f"root_turn_renew_{conversation_id}")
+    stop_renewal = asyncio.Event()
+    heartbeat = asyncio.create_task(
+        _renew_lease(lease, legacy_key, stop_renewal), name=f"root_turn_renew_{conversation_id}"
+    )
     try:
         if grant.replaced_expired_owner:
             await reap_orphaned_runs(conversation_id)
@@ -238,6 +252,8 @@ async def hold_root_turn(
             raise RootTurnAuthorityLost("Root turn cancelled after authority loss") from lease.lost
         raise
     finally:
+        # Stop first: a renewal that swallows the cancel still ends at its next check instead of renewing forever.
+        stop_renewal.set()
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
         try:

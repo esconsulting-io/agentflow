@@ -1350,7 +1350,8 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     assert call["tool_choice"] == "none"
     sent_messages = call["messages"]
     system_messages = [message for message in sent_messages if message.get("role") == MessageRole.SYSTEM]
-    assert len(system_messages) == 2
+    assert len(system_messages) == 3
+    assert "<no_reply/>" in system_messages[1]["content"]
     assert sent_messages[0]["role"] == MessageRole.SYSTEM
     assert system_prompt in sent_messages[0]["content"]
     assert sent_messages[-1]["role"] == MessageRole.SYSTEM

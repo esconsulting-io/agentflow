@@ -93,6 +93,7 @@ from agentflow_core.models.executable import (
     adopt_owned_seq_block,
     ensure_owned_seq_capacity,
 )
+from agentflow_core.models.response_policy import prepare_reply
 from agentflow_core.models.system_events import (
     ROOT_MID_TURN_DELIVERY_TRIGGER_TYPES,
     SystemEventKind,
@@ -529,6 +530,10 @@ class TurnLoopMixin:
         async with contextlib.aclosing(turn.check_inputs()) as events:
             async for item in events:
                 yield item
+        decision = prepare_reply(context, self.config.metadata)
+        if decision and decision.declined:
+            yield None, TurnOutcome.COMPLETED
+            return
         # A candidate stays private until every blocking final-response check
         # approves it. Tool-call preambles are released once the turn is known
         # to be intermediate; opted-in structured previews are provisional and
@@ -548,6 +553,10 @@ class TurnLoopMixin:
             async with contextlib.aclosing(turn.assess_content()) as events:
                 async for item in events:
                     yield item
+            return
+
+        if decision and decision.declined:
+            yield None, TurnOutcome.COMPLETED
             return
 
         # No content, no tool calls — empty response.
