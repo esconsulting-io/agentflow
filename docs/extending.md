@@ -189,7 +189,8 @@ content and deployment. For a working directory with user-specific access, try t
 
 ### Walkthrough: the hello extension
 
-[Run Hello](extension-reference.md#walkthrough-the-hello-extension) to add an authenticated route, prompt, skill and knowledge base.
+[Run Hello](extension-reference.md#walkthrough-the-hello-extension), the output of `agentflow extension new` with a
+prompt, skills, a knowledge base and an artifact, plus an authenticated route and a second tool.
 
 ### Adding an agent
 

@@ -1,10 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.13.4,<0.14"]
+build-backend = "uv_build"
 
 [project]
 name = "hello-extension"
 version = "0.1.0"
+requires-python = ">=3.11.5,<3.13"
+dependencies = ["agentflow-backend[brand]==0.25.0"]
 
-[tool.setuptools.package-data]
-hello_extension = ["content/**/*.md", "content/**/*.yaml", "content/artifacts/*/VIEW.a2mdx", "content/artifacts/*/EXAMPLE.json"]
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv.build-backend]
+module-root = ""
+# The wheel includes the entire package. Keep its content in source distributions too.
+source-include = [
+    "hello_extension/content/prompts/static/*/PROMPT.md",
+    "hello_extension/content/skills/*/SKILL.md",
+    "hello_extension/content/artifacts/*/ARTIFACT.py",
+    "hello_extension/content/artifacts/*/VIEW.a2mdx",
+    "hello_extension/content/artifacts/*/EXAMPLE.json",
+    "hello_extension/content/knowledge_bases/*/KB.yaml",
+]
+
+[tool.uv.sources]
+agentflow-backend = { path = "../..", editable = true }

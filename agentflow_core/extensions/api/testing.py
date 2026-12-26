@@ -7,7 +7,7 @@ but does not sandbox the code or restrict access to the filesystem or network.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
@@ -48,6 +48,11 @@ class ExtensionCheckResult:
     levels: dict[str, tuple[ScopeLevel, ...]]
     sections: dict[str, SettingsSection]
     views: dict[str, ArtifactView]
+    added: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def names(self, kind: str) -> tuple[str, ...]:
+        """Return the sorted names the summary counts for ``kind`` (``"tool"``, ``"KB template"``), or ()."""
+        return self.added.get(kind, ())
 
     def scope_levels(self, provider_id: str) -> tuple[ScopeLevel, ...]:
         """Return the typed hierarchy, or () for an absent or untyped level declaration."""

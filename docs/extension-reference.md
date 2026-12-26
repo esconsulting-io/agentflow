@@ -176,38 +176,57 @@ Prompt Builder and chat preparation.
 
 ## Walkthrough: the hello extension
 
-[`examples/hello_extension/`](../examples/hello_extension/) is a complete, runnable extension:
+[`examples/hello_extension/`](../examples/hello_extension/) is a complete, runnable extension. It is exactly what
+`agentflow extension new hello --skill --artifact --kb --no-input --agent-id ed477293-5999-46eb-b650-d900103c595d`
+generates, plus a few example additions:
 
 ```
-examples/hello_extension/hello_extension/
-  extension.py                                   # the descriptor AgentFlow loads
-  api.py                                         # authenticated extension route
-  content/artifacts/greeting_card/ARTIFACT.py    # artifact definition
-  content/artifacts/greeting_card/VIEW.a2mdx     # packaged view
-  content/artifacts/greeting_card/EXAMPLE.json   # preview data
-  agents.py                                      # HelloAgent, a sub-agent of MainAgent
-  tools.py                                       # the pick_greeting tool
-  content/prompts/static/hello_role/PROMPT.md    # HelloAgent's role prompt block
-  content/skills/greeting-etiquette/SKILL.md     # an on-demand playbook for HelloAgent
-  content/knowledge_bases/hello_docs/KB.yaml     # a KB template tenant admins can create from
+examples/hello_extension/
+  pyproject.toml, README.md, Dockerfile, .github/   # generated packaging, CI and container build
+  conftest.py                                       # addition: imports the source tree in Core's test suite
+  tests/test_extension.py                           # generated offline checks
+  tests/test_example_additions.py                   # addition: checks the additions
+  hello_extension/
+    extension.py                                    # the descriptor AgentFlow loads
+    agents.py                                       # HelloAgent, a sub-agent of MainAgent
+    tools.py                                        # the hello_greet tool
+    greetings.py                                    # addition: the pick_greeting tool
+    api.py                                          # addition: authenticated extension route
+    content/prompts/static/hello_role/PROMPT.md     # HelloAgent's role prompt block
+    content/prompts/static/greeting_languages/PROMPT.md  # addition: when to use pick_greeting
+    content/skills/hello-greeting/SKILL.md          # an on-demand playbook for formal greetings
+    content/skills/greeting-etiquette/SKILL.md      # addition: formal greetings in other languages
+    content/artifacts/hello_card/                   # artifact definition, packaged view and preview data
+    content/artifacts/greeting_card/                # addition: a card that shows the greeting's language
+    content/knowledge_bases/hello_docs/KB.yaml      # a KB template tenant admins can create from
 ```
+
+A line added to a generated file ends with an `# example addition` comment. Longer additions sit between
+`example addition: begin` and `example addition: end` comments, and the example's README lists every added file.
+`tests/component/test_extension_scaffold.py` generates a fresh scaffold with the same command and fails on any other
+difference, so the example always shows what `agentflow extension new` produces today.
 
 `extension.py` is the whole composition boundary:
 
 ```python
-"""The extension descriptor AgentFlow loads from ``AGENTFLOW_EXTENSION_MODULES=hello_extension.extension``."""
-
 from pathlib import Path
 
-from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension, ExtensionApiRouterMount
+from agentflow_core.extensions import (
+    AgentFlowAPI,
+    AgentFlowExtension,
+    ExtensionApiRouterMount,  # example addition
+)
 
 
 def setup(af: AgentFlowAPI) -> None:
-    from hello_extension import api, tools  # noqa: F401  # importing tools runs the @tool decorators
-    from hello_extension.agents import HelloAgent
+    from hello_extension.agents import AGENT_NAME, Greeter
+    from hello_extension.api import router  # example addition
+    from hello_extension.greetings import PICK_GREETING  # example addition
+    from hello_extension.tools import TOOL_NAME
 
-    af.agents.add("HelloAgent", HelloAgent, tools={"pick_greeting"})
-    af.routes.add("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
+    af.agents.add(AGENT_NAME, Greeter, tools=[TOOL_NAME, "load_skill", "retrieval"])
+    af.agents.tool_defaults(AGENT_NAME, [PICK_GREETING])  # example addition
+    af.routes.add("hello.api", router, mount=ExtensionApiRouterMount.API_V1)  # example addition
 
 
 extension = AgentFlowExtension(
@@ -242,8 +261,8 @@ With Docker Compose, mount the package into the API container and set the same t
 With `make local`, put them in `.env.local` instead (`PYTHONPATH=examples/hello_extension`, relative to the checkout);
 `make local` ignores `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from your shell.
 
-HelloAgent is now in the catalog with `pick_greeting`, the `greeting-etiquette` skill, and the `hello_role` prompt
-block assigned, and MainAgent can delegate to it. Chat with it directly as in [Send Your First Chat](../README.md#send-your-first-chat):
+HelloAgent is now in the catalog with `hello_greet`, `pick_greeting`, both skills and both prompt blocks assigned,
+and MainAgent can delegate to it. Chat with it directly as in [Send Your First Chat](../README.md#send-your-first-chat):
 
 ```bash
 AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "HelloAgent") | .id')
@@ -268,22 +287,22 @@ more parent agents delegate to; sub-agents can also be chat roots). Core registe
 it with `af.agents.add` in `setup(af)`.
 
 ```python
-"""HelloAgent: a sub-agent of MainAgent that greets people in the language they ask for."""
-
 from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+
+AGENT_NAME = "HelloAgent"
 
 
 @sub_agent(
     agent_id="ed477293-5999-46eb-b650-d900103c595d",
-    name="HelloAgent",
-    parents=[MAIN_AGENT_NAME],
-    description="Greets a person by name in a requested language. Delegate any request to greet someone.",
-    icon="chat",
+    name=AGENT_NAME,
     label="Hello",
-    verbosity="low",
+    icon="chat",
+    parents=[MAIN_AGENT_NAME],
+    description="Greet a visitor by name. Delegate requests for a personal greeting here.",
+    verbosity="low",  # example addition
 )
-class HelloAgent(SubAgent):
-    """Greets people in the language they ask for."""
+class Greeter(SubAgent):
+    """Welcome a visitor."""
 ```
 
 What each piece does:
@@ -301,7 +320,7 @@ What each piece does:
   excludes edges for an installation (see
   [Installation-owned system-agent relationships](#installation-owned-system-agent-relationships)).
 - **Model settings.** `llm_config`, `voice`, `style`, and `verbosity` set the agent's defaults; tenant admins can
-  override response preferences per agent.
+  override response preferences per agent. The Hello example adds `verbosity="low"`.
 
 Tenants receive the agent the next time their catalog converges: at startup for pre-warmed tenants, on first use,
 or through `make db-migrate` / `agentflow_core/scripts/sync_system_catalog.py`. `uv run python agentflow_core/scripts/inspect_agent.py HelloAgent` lists its prompt blocks without a database;
@@ -441,7 +460,7 @@ What stays manual (by design — domain business logic):
 ### Ship an artifact view
 
 A discovered `ARTIFACT.py` can ship two UTF-8 files beside it. See the
-[Hello extension greeting card](../examples/hello_extension/hello_extension/content/artifacts/greeting_card).
+[Hello extension greeting card](../examples/hello_extension/hello_extension/content/artifacts/hello_card).
 
 - `VIEW.a2mdx` contains a raw [A2MDX document](custom-artifact-authoring.md#a2mdx-definition) using the basic catalog.
 - `EXAMPLE.json` contains one representative JSON object. Use fictional values safe to show in the catalog.
@@ -460,15 +479,27 @@ on the next type fetch. Keep old payloads compatible or use a new type name for 
 can prevent old previews from rendering. Removing both files clears the packaged design on sync.
 Administrators can change availability, which sync preserves. They cannot edit a system type's definition.
 
-Include both files as package data. For setuptools with a `hello_extension/content` root, keep existing patterns
-and include the following entries in `pyproject.toml` (see the [complete example](../examples/hello_extension/pyproject.toml)).
+Include both files as package data. A `uv_build` wheel includes everything in the package directory. List the
+content files in `source-include` so source distributions keep them too, as the
+[Hello example](../examples/hello_extension/pyproject.toml) generated by `agentflow extension new` does:
 
 ```toml
-[tool.setuptools.package-data]
-hello_extension = ["content/**/*.md", "content/**/*.yaml", "content/artifacts/*/VIEW.a2mdx", "content/artifacts/*/EXAMPLE.json"]
+[tool.uv.build-backend]
+module-root = ""
+# The wheel includes the entire package. Keep its content in source distributions too.
+source-include = [
+    "hello_extension/content/prompts/static/*/PROMPT.md",
+    "hello_extension/content/skills/*/SKILL.md",
+    "hello_extension/content/artifacts/*/ARTIFACT.py",
+    "hello_extension/content/artifacts/*/VIEW.a2mdx",
+    "hello_extension/content/artifacts/*/EXAMPLE.json",
+    "hello_extension/content/knowledge_bases/*/KB.yaml",
+]
 ```
 
-[Build and check the installed wheel](../examples/hello_extension/README.md#check-the-installed-wheel) before deployment.
+With setuptools, add the files to `[tool.setuptools.package-data]` instead.
+
+Build the wheel and check the installed package before deployment, as in the [Hello README](../examples/hello_extension/README.md#ci-and-docker).
 
 
 ## Publishing a shared evaluation question set
@@ -1802,21 +1833,37 @@ if they should be deleted.
 
 Import `check_extension` from `agentflow_core.extensions.api.testing`. Pass the same dotted descriptor module
 you would put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in
-your Python environment. The [Hello test](../examples/hello_extension/tests/test_hello_extension.py) adds the
-example package to the import path for the duration of the test.
+your Python environment. The [generated Hello test](../examples/hello_extension/tests/test_extension.py) checks
+each declaration by name:
 
 ```python
-from pathlib import Path
+import pytest
 
 from agentflow_core.extensions.api.testing import check_extension
 
 
-def test_hello_extension(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    result = check_extension("hello_extension.extension")
-    assert result.warnings == ()
-    card = result.artifact_view("greeting_card")
-    assert card.example_data == {"language": "French", "message": "Bonjour, Camille !"}
+@pytest.fixture(scope="module")
+def result():
+    return check_extension("hello_extension.extension")
+
+
+def test_extension(result):
+    assert not result.warnings, result.summary
+    assert "HelloAgent" in result.names("agent")
+    assert "hello_greet" in result.names("tool")
+    assert "hello_role" in result.names("prompt")
+
+
+def test_formal_greeting(result):
+    assert "hello-greeting" in result.names("skill")
+
+
+def test_greeting_card(result):
+    assert result.artifact_view("hello_card").example_data == {"message": "Hello, Sam!"}
+
+
+def test_website_template(result):
+    assert "hello_docs" in result.names("KB template")
 ```
 
 With the Hello package on your Python path, this runs the same offline composition and validation as
@@ -1829,7 +1876,10 @@ on success, error or timeout. Reuse the result for several assertions.
   This checks the hierarchy and rule flags. It does not exercise requests or authorize anyone.
 - `result.settings_section("greetings")` gives the registered schema and defaults. Persisted values
   require a tenant database.
-- `result.artifact_view("greeting_card")` gives the validated `mdx_source` and `example_data`.
+- `result.artifact_view("hello_card")` gives the validated `mdx_source` and `example_data`.
+- `result.names("tool")` gives the sorted names this extension added of one kind. The kinds are the ones the
+  summary counts, such as `"agent"`, `"prompt"`, `"skill"`, `"artifact"` and `"KB template"`. A kind with nothing
+  added gives an empty tuple.
   Use a browser to check the rendered layout.
 - Missing names raise `KeyError`. Read `result.summary` for the full startup report and
   `result.warnings` for version and provider warnings, unused declarations and replacements. A failed check raises `ExtensionCheckError`.

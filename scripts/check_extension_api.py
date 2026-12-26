@@ -96,7 +96,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
     # The test kit exposes its inspection operations on the returned object.
     testing = importlib.import_module("agentflow_core.extensions.api.testing")
     result = testing.ExtensionCheckResult
-    for target in (result.artifact_view, result.scope_levels, result.settings_section):
+    for target in (result.artifact_view, result.names, result.scope_levels, result.settings_section):
         surface[f"{old_name(testing.__name__)}.ExtensionCheckResult.{target.__name__}"] = describe(target)
     for name in public_modules():
         module = importlib.import_module(name)

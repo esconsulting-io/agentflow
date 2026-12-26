@@ -109,6 +109,8 @@ web/.wrangler/
 web/.dev.vars*
 !web/.dev.vars*.example
 !web/.env.example
+# The Hello example is a generated extension scaffold, including its settings template.
+!examples/hello_extension/.env.local.example
 
 # Evidence of local budget lab runs (scripts/run_budget_lab.sh)
 /.local/

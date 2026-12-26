@@ -127,10 +127,9 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
 
     assert tuple(agent) == ("HelloAgent", True)
     assert parents == [_MAIN_AGENT_ID]
-    assert "pick_greeting" in tools
-    assert "load_skill" in tools
-    assert skills == ["greeting-etiquette"]
-    assert "hello_role" in prompt_block_ids
+    assert {"hello_greet", "pick_greeting", "load_skill", "retrieval"} <= set(tools)
+    assert sorted(skills) == ["greeting-etiquette", "hello-greeting"]
+    assert {"hello_role", "greeting_languages"} <= set(prompt_block_ids)
 
 
 @pytest.mark.asyncio

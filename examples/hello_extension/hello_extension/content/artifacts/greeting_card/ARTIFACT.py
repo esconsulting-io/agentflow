@@ -1,11 +1,11 @@
-"""A greeting presented as a card in chat."""
+"""Example addition: a greeting in the recipient's language, presented as a card in chat."""
 
 from agentflow_core.extensions.api.artifacts import artifact
 
 
 @artifact(
     name="greeting_card",
-    label="Greeting card",
+    label="Language greeting card",
     description="Show a personalized greeting in the recipient's language.",
     agent="HelloAgent",
 )

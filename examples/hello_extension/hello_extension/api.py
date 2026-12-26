@@ -1,4 +1,4 @@
-"""One authenticated HTTP route, mounted at ``GET /api/v1/hello/greetings``.
+"""Example addition: one authenticated HTTP route, mounted at ``GET /api/v1/hello/greetings``.
 
 Every extension route depends on the host's principal check; Core rejects routers that do not at startup.
 """

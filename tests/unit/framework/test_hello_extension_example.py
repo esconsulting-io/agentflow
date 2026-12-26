@@ -14,5 +14,5 @@ def test_example_extension_kb_template_parses_strictly() -> None:
     templates = scan_kb_template_root(_EXAMPLE_ROOT / "hello_extension" / "content" / "knowledge_bases")
 
     assert [(template.name, template.template_only, template.agents) for template in templates] == [
-        ("Hello Extension Docs", True, ("HelloAgent",))
+        ("HelloAgent Docs", True, ("HelloAgent",))
     ]

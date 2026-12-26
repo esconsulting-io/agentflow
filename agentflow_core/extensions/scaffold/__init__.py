@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from dotenv import dotenv_values, set_key
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
@@ -21,6 +21,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("name", help="Lowercase project name, e.g. acme or acme-desk")
     parser.add_argument("--display-name", help="Agent display name")
     parser.add_argument("--icon", choices=sorted(UI_ICON_KEYS), help="Agent icon (default: chat)")
+    parser.add_argument(
+        "--agent-id", help="Keep an existing agent's UUID, e.g. when regenerating (default: a new random UUID)"
+    )
     parser.add_argument("--no-input", action="store_true", help="Accept defaults for unanswered prompts")
     parser.add_argument("--skill", action="store_true", help="Include a formal greeting skill")
     parser.add_argument("--artifact", action="store_true", help="Include a greeting card artifact")
@@ -43,6 +46,13 @@ def _answer(value: str | None, prompt: str, default: str, no_input: bool) -> str
         return input(f"{prompt} [{default}]: ") or default
     except EOFError:
         raise ValueError("Use --no-input to accept defaults without prompts") from None
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def _checkout(path: Path | None) -> Path | None:
@@ -81,6 +91,8 @@ def create(args: argparse.Namespace) -> None:
         raise ValueError(f"Refusing to overwrite {target}. Choose a new or empty directory")
     if any(char in str(target) for char in (os.pathsep, "\n", "\r", "${")):
         raise ValueError("Choose a directory that can be represented in PYTHONPATH")
+    if args.agent_id is not None and not _is_uuid(args.agent_id):
+        raise ValueError("Use a lowercase hyphenated UUID for --agent-id")
     core = _checkout(args.core_path)
     if args.link and core is None:
         raise ValueError("--link needs a Core checkout. Specify --core-path")
@@ -131,7 +143,7 @@ def _render(args: argparse.Namespace, target: Path, core: Path | None, display: 
         "slug": slug,
         "package": package,
         "agent": args.name.title().replace("-", "") + "Agent",
-        "agent_id": str(uuid4()),
+        "agent_id": args.agent_id or str(uuid4()),
         "label": json.dumps(display, ensure_ascii=False),
         "icon": icon,
         "core_version": core_version,

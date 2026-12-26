@@ -396,7 +396,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "tests/unit/test_pytest_environment_isolation.py" = ["TID251"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["migrations", "artifacts", "scripts", "prompts", "content_packs", "agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config"]
+known-first-party = ["migrations", "artifacts", "scripts", "prompts", "content_packs", "agentflow_core", "framework", "app", "tools", "agents", "connection_providers", "config", "hello_extension"]
 force-sort-within-sections = true
 combine-as-imports = true
 

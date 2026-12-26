@@ -10,14 +10,14 @@ def result():
 
 def test_extension(result):
     assert not result.warnings, result.summary
-    assert "1 agent" in result.summary
-    assert "1 tool" in result.summary
-    assert "1 prompt" in result.summary
+    assert "{{ agent }}" in result.names("agent")
+    assert "{{ slug }}_greet" in result.names("tool")
+    assert "{{ slug }}_role" in result.names("prompt")
 {% if skill %}
 
 
 def test_formal_greeting(result):
-    assert "1 skill" in result.summary
+    assert "{{ name }}-greeting" in result.names("skill")
 {% endif %}
 {% if artifact %}
 
@@ -29,5 +29,5 @@ def test_greeting_card(result):
 
 
 def test_website_template(result):
-    assert "1 KB template" in result.summary
+    assert "{{ slug }}_docs" in result.names("KB template")
 {% endif %}
