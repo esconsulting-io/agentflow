@@ -1081,7 +1081,7 @@ class WikiStore:
 
     def _wiki_page_to_data(self, row: WikiPage) -> WikiPageData:
         return WikiPageData(
-            owner_kind=row.owner_kind,
+            owner_kind=_owner_kind(row.owner_kind),
             owner_user_id=row.owner_user_id,
             scope_partition_key=_wiki_public_partition_key(row.scope_partition_key),
             path=row.path,

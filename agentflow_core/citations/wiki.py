@@ -30,7 +30,10 @@ def parse_wiki_citation_source(source: str) -> tuple[WikiScope, str, datetime, s
     """Return ``(scope, path, updated_at, digest)`` of an exact locator; anything else raises ``ValueError``."""
     if not isinstance(source, str):
         raise ValueError("Invalid wiki revision source")
-    scope = next((name for name, scheme in _SCHEMES.items() if source.startswith(scheme)), None)
+    scope: WikiScope | None = None
+    for name, scheme in _SCHEMES.items():
+        if source.startswith(scheme):
+            scope = name
     if scope is None:
         raise ValueError("Invalid wiki revision source")
     parts = source.removeprefix(_SCHEMES[scope]).split("/")

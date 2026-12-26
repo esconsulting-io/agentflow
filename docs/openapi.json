@@ -100356,6 +100356,7 @@
     },
     "/api/v1/wiki/page": {
       "delete": {
+        "description": "Delete a page of the addressed wiki (``scope``) into its trash. Only people delete team pages.",
         "operationId": "delete_wiki_page_endpoint_api_v1_wiki_page_delete",
         "parameters": [
           {
@@ -100450,6 +100451,7 @@
         ]
       },
       "get": {
+        "description": "Read one page of the addressed wiki (``scope``).",
         "operationId": "get_wiki_page_endpoint_api_v1_wiki_page_get",
         "parameters": [
           {
@@ -100531,6 +100533,7 @@
         ]
       },
       "put": {
+        "description": "Create or replace a page of the addressed wiki (``scope``). Only people save team pages.",
         "operationId": "save_wiki_page_endpoint_api_v1_wiki_page_put",
         "parameters": [
           {
@@ -100625,6 +100628,7 @@
     },
     "/api/v1/wiki/page/move": {
       "post": {
+        "description": "Move a page to a free path in the addressed wiki (``scope``). Only people move team pages.",
         "operationId": "move_wiki_page_endpoint_api_v1_wiki_page_move_post",
         "parameters": [
           {
@@ -100820,6 +100824,7 @@
     },
     "/api/v1/wiki/search": {
       "get": {
+        "description": "Search the addressed wiki (``scope``): ``substring`` (default) matches exact text in path order; ``fulltext``\nranks pages by words (``websearch_to_tsquery`` syntax) and returns their best lines first.",
         "operationId": "search_wiki_endpoint_api_v1_wiki_search_get",
         "parameters": [
           {
@@ -101045,6 +101050,7 @@
     },
     "/api/v1/wiki/tree": {
       "get": {
+        "description": "List one directory level of the addressed wiki (``scope``): subdirectories with page counts, then pages.",
         "operationId": "list_wiki_tree_endpoint_api_v1_wiki_tree_get",
         "parameters": [
           {
@@ -101154,6 +101160,7 @@
     },
     "/api/v1/wiki/versions/{version_id}": {
       "get": {
+        "description": "Read one history or trash version of the addressed wiki (``scope``), with its content and author.",
         "operationId": "get_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__get",
         "parameters": [
           {

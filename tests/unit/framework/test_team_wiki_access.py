@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from agentflow_core.bundled.prompts.dynamic.available_team_wiki.PROMPT import MAX_INDEX_ENTRIES, index_entries
 from agentflow_core.extensions import register_agent_team_wiki
 from agentflow_core.extensions.contributions import ExtensionContributionError, extension_contribution_registry
-from agentflow_core.prompts.builtins.dynamic.available_team_wiki.PROMPT import MAX_INDEX_ENTRIES, index_entries
 from agentflow_core.wiki.team_access import (
     TeamWikiPermissionError,
     require_team_wiki_delete,

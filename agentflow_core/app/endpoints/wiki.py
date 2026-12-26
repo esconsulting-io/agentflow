@@ -388,6 +388,7 @@ async def list_wiki_tree_endpoint(
     cursor: Annotated[WikiCursor | None, Query()] = None,
     limit: ListLimit = 100,
 ) -> WikiTreeListResponse:
+    """List one directory level of the addressed wiki (``scope``): subdirectories with page counts, then pages."""
     try:
         page = await list_wiki_tree_page(
             context.principal.user_id,
@@ -417,6 +418,8 @@ async def search_wiki_endpoint(
         Query(description="substring (default): exact case-insensitive text in path order; fulltext: ranked words."),
     ] = "substring",
 ) -> WikiSearchResponse:
+    """Search the addressed wiki (``scope``): ``substring`` (default) matches exact text in path order; ``fulltext``
+    ranks pages by words (``websearch_to_tsquery`` syntax) and returns their best lines first."""
     try:
         search_page = await search_wiki(
             context.principal.user_id,
@@ -441,6 +444,7 @@ async def get_wiki_page_endpoint(
     path: Annotated[WikiPagePath, Query()],
     context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
+    """Read one page of the addressed wiki (``scope``)."""
     page = await get_wiki_page(
         context.principal.user_id,
         path,
@@ -461,6 +465,7 @@ async def save_wiki_page_endpoint(
     request: WikiPageSaveRequest,
     context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
+    """Create or replace a page of the addressed wiki (``scope``). Only people save team pages."""
     context.require_write(request.path)
     try:
         page = await upsert_wiki_page(
@@ -492,6 +497,7 @@ async def move_wiki_page_endpoint(
     request: WikiPageMoveRequest,
     context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageResponse:
+    """Move a page to a free path in the addressed wiki (``scope``). Only people move team pages."""
     context.require_write(request.source_path, request.destination_path)
     try:
         page = await move_wiki_page(
@@ -530,6 +536,7 @@ async def delete_wiki_page_endpoint(
     expected_updated_at: Annotated[WikiExpectedUpdatedAt, Query()],
     context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> Response:
+    """Delete a page of the addressed wiki (``scope``) into its trash. Only people delete team pages."""
     context.require_delete()
     try:
         await delete_wiki_page(
@@ -594,6 +601,7 @@ async def get_wiki_page_version_endpoint(
     version_id: uuid.UUID,
     context: WikiResourceContext = Depends(get_wiki_resource_context),
 ) -> WikiPageVersionResponse:
+    """Read one history or trash version of the addressed wiki (``scope``), with its content and author."""
     try:
         version = await get_wiki_page_version(
             context.principal.user_id,

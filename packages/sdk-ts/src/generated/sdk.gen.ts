@@ -6852,6 +6852,8 @@ export const readWikiCitationEndpointApiV1WikiCitationGet = <ThrowOnError extend
 
 /**
  * Delete Wiki Page Endpoint
+ *
+ * Delete a page of the addressed wiki (``scope``) into its trash. Only people delete team pages.
  */
 export const deleteWikiPageEndpointApiV1WikiPageDelete = <ThrowOnError extends boolean = false>(options: Options<DeleteWikiPageEndpointApiV1WikiPageDeleteData, ThrowOnError>): RequestResult<DeleteWikiPageEndpointApiV1WikiPageDeleteResponses, DeleteWikiPageEndpointApiV1WikiPageDeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteWikiPageEndpointApiV1WikiPageDeleteResponses, DeleteWikiPageEndpointApiV1WikiPageDeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6861,6 +6863,8 @@ export const deleteWikiPageEndpointApiV1WikiPageDelete = <ThrowOnError extends b
 
 /**
  * Get Wiki Page Endpoint
+ *
+ * Read one page of the addressed wiki (``scope``).
  */
 export const getWikiPageEndpointApiV1WikiPageGet = <ThrowOnError extends boolean = false>(options: Options<GetWikiPageEndpointApiV1WikiPageGetData, ThrowOnError>): RequestResult<GetWikiPageEndpointApiV1WikiPageGetResponses, GetWikiPageEndpointApiV1WikiPageGetErrors, ThrowOnError> => (options.client ?? client).get<GetWikiPageEndpointApiV1WikiPageGetResponses, GetWikiPageEndpointApiV1WikiPageGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6870,6 +6874,8 @@ export const getWikiPageEndpointApiV1WikiPageGet = <ThrowOnError extends boolean
 
 /**
  * Save Wiki Page Endpoint
+ *
+ * Create or replace a page of the addressed wiki (``scope``). Only people save team pages.
  */
 export const saveWikiPageEndpointApiV1WikiPagePut = <ThrowOnError extends boolean = false>(options: Options<SaveWikiPageEndpointApiV1WikiPagePutData, ThrowOnError>): RequestResult<SaveWikiPageEndpointApiV1WikiPagePutResponses, SaveWikiPageEndpointApiV1WikiPagePutErrors, ThrowOnError> => (options.client ?? client).put<SaveWikiPageEndpointApiV1WikiPagePutResponses, SaveWikiPageEndpointApiV1WikiPagePutErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6883,6 +6889,8 @@ export const saveWikiPageEndpointApiV1WikiPagePut = <ThrowOnError extends boolea
 
 /**
  * Move Wiki Page Endpoint
+ *
+ * Move a page to a free path in the addressed wiki (``scope``). Only people move team pages.
  */
 export const moveWikiPageEndpointApiV1WikiPageMovePost = <ThrowOnError extends boolean = false>(options: Options<MoveWikiPageEndpointApiV1WikiPageMovePostData, ThrowOnError>): RequestResult<MoveWikiPageEndpointApiV1WikiPageMovePostResponses, MoveWikiPageEndpointApiV1WikiPageMovePostErrors, ThrowOnError> => (options.client ?? client).post<MoveWikiPageEndpointApiV1WikiPageMovePostResponses, MoveWikiPageEndpointApiV1WikiPageMovePostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6907,6 +6915,9 @@ export const listWikiPageVersionsEndpointApiV1WikiPageVersionsGet = <ThrowOnErro
 
 /**
  * Search Wiki Endpoint
+ *
+ * Search the addressed wiki (``scope``): ``substring`` (default) matches exact text in path order; ``fulltext``
+ * ranks pages by words (``websearch_to_tsquery`` syntax) and returns their best lines first.
  */
 export const searchWikiEndpointApiV1WikiSearchGet = <ThrowOnError extends boolean = false>(options: Options<SearchWikiEndpointApiV1WikiSearchGetData, ThrowOnError>): RequestResult<SearchWikiEndpointApiV1WikiSearchGetResponses, SearchWikiEndpointApiV1WikiSearchGetErrors, ThrowOnError> => (options.client ?? client).get<SearchWikiEndpointApiV1WikiSearchGetResponses, SearchWikiEndpointApiV1WikiSearchGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6927,6 +6938,8 @@ export const listWikiTrashEndpointApiV1WikiTrashGet = <ThrowOnError extends bool
 
 /**
  * List Wiki Tree Endpoint
+ *
+ * List one directory level of the addressed wiki (``scope``): subdirectories with page counts, then pages.
  */
 export const listWikiTreeEndpointApiV1WikiTreeGet = <ThrowOnError extends boolean = false>(options?: Options<ListWikiTreeEndpointApiV1WikiTreeGetData, ThrowOnError>): RequestResult<ListWikiTreeEndpointApiV1WikiTreeGetResponses, ListWikiTreeEndpointApiV1WikiTreeGetErrors, ThrowOnError> => (options?.client ?? client).get<ListWikiTreeEndpointApiV1WikiTreeGetResponses, ListWikiTreeEndpointApiV1WikiTreeGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -6936,6 +6949,8 @@ export const listWikiTreeEndpointApiV1WikiTreeGet = <ThrowOnError extends boolea
 
 /**
  * Get Wiki Page Version Endpoint
+ *
+ * Read one history or trash version of the addressed wiki (``scope``), with its content and author.
  */
 export const getWikiPageVersionEndpointApiV1WikiVersionsVersionIdGet = <ThrowOnError extends boolean = false>(options: Options<GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetData, ThrowOnError>): RequestResult<GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponses, GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetErrors, ThrowOnError> => (options.client ?? client).get<GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponses, GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

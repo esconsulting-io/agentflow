@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core.bundled.prompts.dynamic.available_team_wiki import PROMPT as team_prompt
 from agentflow_core.bundled.tools.wiki.wiki_tools import delete_wiki, edit_wiki, load_wiki, move_wiki, write_wiki
 from agentflow_core.context.tool_context import clear_context, set_tools
 from agentflow_core.database import wiki_store
@@ -20,7 +21,6 @@ from agentflow_core.extensions.contributions import extension_contribution_regis
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.models.approval_models import ApprovalStatus
 from agentflow_core.prompts.block_registry import PromptContext
-from agentflow_core.prompts.builtins.dynamic.available_team_wiki import PROMPT as team_prompt
 from agentflow_core.prompts.errors import PromptBlockEmpty
 from agentflow_core.workers.scheduled_job_handlers import handle_wiki_page_version_reaper
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
