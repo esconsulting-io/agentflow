@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 from uuid import uuid4
 
 from alembic.migration import MigrationContext
@@ -25,17 +24,18 @@ _CONSTRAINT_DEF_QUERY = """
 """
 
 
-def _sync_url() -> str:
-    return parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
+def _sync_url(database_url: str) -> str:
+    return parse_database_url(database_url).connection_string.replace("+asyncpg", "+psycopg")
 
 
 def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
+    owned_database_url: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     migration = importlib.reload(
         importlib.import_module("agentflow_core.migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
     )
-    engine = sa.create_engine(_sync_url())
+    engine = sa.create_engine(_sync_url(owned_database_url))
     prefix = f"migration-{uuid4().hex}"
     legacy_id = f"{prefix}-legacy-lane"
     old_migration_id = f"{prefix}-0113-lane"
@@ -43,8 +43,7 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     session_id = f"{prefix}-session"
     chat_id = f"{prefix}-chat"
 
-    # Never committed: later tests on this worker share the database, and these migrations narrow its origin types to
-    # their own revision's.
+    # The historical constraint excludes newer origin types, so run against an isolated database.
     with engine.connect() as connection:
         connection.execute(sa.text("ALTER TABLE conversations DROP CONSTRAINT check_conversation_origin_type"))
         connection.execute(
@@ -165,11 +164,13 @@ def test_upgrade_canonicalizes_legacy_agent_lab_lane_rows_and_constraint(
     assert "eval_attempt" not in constraint
 
 
-def test_upgrade_rejects_malformed_legacy_lane_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upgrade_rejects_malformed_legacy_lane_metadata(
+    owned_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     migration = importlib.reload(
         importlib.import_module("agentflow_core.migrations.versions.0203_collapse_legacy_agent_lab_lane_origin")
     )
-    engine = sa.create_engine(_sync_url())
+    engine = sa.create_engine(_sync_url(owned_database_url))
     conversation_id = f"migration-{uuid4().hex}-malformed"
 
     with pytest.raises(RuntimeError, match="malformed legacy Agent Lab lane"), engine.begin() as connection:
