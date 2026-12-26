@@ -20,6 +20,29 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+## [0.24.0rc1] - 2026-12-26
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`; leaves fewer rows in `agent_tools`.
+>
+> - From `0.22.0.dev1`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.24.0rc1 -->
+
+### What's Changed
+#### Other changes
+* [ES-1234] Stop root-turn renewal on an event so a swallowed cancel cannot hang the turn exit by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/29
+* [ES-1235] Declare budget preparation funder headers and errors in the SDKs by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/28
+* Release 0.23.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/30
+* Set the workspace PDF vision model and preview Automatic in Acorn by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/27
+* Let agents decide when to reply in every chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/31
+* Check the response settings label on partial saves by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/32
+* Make PDF vision opt-in and preselect the workspace model by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/33
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.23.0rc1...v0.24.0rc1
+
 ## [0.23.0rc1] - 2026-12-25
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
