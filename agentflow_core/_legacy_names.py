@@ -1,4 +1,4 @@
-"""Step 2 import names. Keep this leaf usable by config without loading the framework."""
+"""Historical names for migration loading, diagnostics and repository tooling."""
 
 PREFIXES = {
     "framework": "agentflow_core",
@@ -86,9 +86,3 @@ def old_name(name: str) -> str:
         if name == new or name.startswith(new + "."):
             return old + name[len(new) :]
     return name
-
-
-def runtime_name(name: str) -> str:
-    """Resolve either spelling to the tree that owns the file at this stage."""
-    old = old_name(name)
-    return new_name(old) if old.partition(".")[0] in MOVED else old

@@ -18,7 +18,7 @@ def test_retired_chat_budget_enforcement_variable_is_ignored(value):
     """Deploy configuration may still set the retired switch; it neither fails startup nor disables budgets."""
     name = "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED"
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(hasattr(settings, {name!r}))"],
+        [sys.executable, "-c", f"from agentflow_core.config import settings; print(hasattr(settings, {name!r}))"],
         cwd=Path(__file__).parents[3],
         env={**os.environ, name: value},
         capture_output=True,
@@ -40,7 +40,7 @@ def test_usage_metrics_deadline_is_opt_in(value, expected):
     if value is not None:
         environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        [sys.executable, "-c", f"from agentflow_core.config import settings; print(settings.{name})"],
         cwd=Path(__file__).parents[3],
         env=environment,
         capture_output=True,
@@ -66,7 +66,7 @@ def test_usage_metrics_shared_gate_is_opt_in(value, expected):
     if value is not None:
         environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        [sys.executable, "-c", f"from agentflow_core.config import settings; print(settings.{name})"],
         cwd=Path(__file__).parents[3],
         env=environment,
         capture_output=True,
@@ -87,7 +87,7 @@ def _read_sleep_time_settings(**overrides: str) -> subprocess.CompletedProcess[s
             sys.executable,
             "-c",
             (
-                "from config import settings; "
+                "from agentflow_core.config import settings; "
                 "print(settings.AGENTFLOW_SLEEP_TIME_ENABLED, "
                 "settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED)"
             ),
@@ -180,7 +180,7 @@ def test_llm_budget_caps_reject_non_finite_and_non_positive_values(monkeypatch, 
 def test_llm_budget_cap_of_infinity_fails_startup(setting_name):
     """The rejection must land at import, not at the first budget preflight of the day."""
     result = subprocess.run(
-        [sys.executable, "-c", "import config.settings"],
+        [sys.executable, "-c", "import agentflow_core.config.settings"],
         cwd=Path(__file__).parents[3],
         env={**os.environ, setting_name: "inf"},
         capture_output=True,
@@ -226,7 +226,7 @@ def test_web_base_url_allows_one_tenant_hostname_label(value, expected):
     if value is not None:
         environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", "from config import settings; print(settings.WEB_BASE_URL)"],
+        [sys.executable, "-c", "from agentflow_core.config import settings; print(settings.WEB_BASE_URL)"],
         cwd=Path(__file__).parents[3],
         env=environment,
         capture_output=True,
@@ -249,7 +249,7 @@ def test_evaluation_chat_timeout_defaults_to_ten_minutes_and_is_configurable(val
     if value is not None:
         environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        [sys.executable, "-c", f"from agentflow_core.config import settings; print(settings.{name})"],
         cwd=Path(__file__).parents[3],
         env=environment,
         capture_output=True,
@@ -295,7 +295,7 @@ def _import_with_env(code: str, **values: str | None) -> subprocess.CompletedPro
 )
 def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value, expected):
     result = _import_with_env(
-        "from framework.goals.feature_policy import is_goal_feature_enabled as on; "
+        "from agentflow_core.goals.feature_policy import is_goal_feature_enabled as on; "
         'print(f\'contoso={on("contoso")} fabrikam={on("fabrikam")}\')',
         GOAL_FEATURE_TENANT_ALLOWLIST=value,
     )
@@ -322,7 +322,8 @@ def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value,
 def test_chat_only_member_tenants_accept_only_exact_names(value, expected):
     """Fails if a misspelled name starts the process and silently leaves its tenant unrestricted."""
     result = _import_with_env(
-        "from config.settings import settings; print(sorted(settings.AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS))",
+        "from agentflow_core.config.settings import settings; "
+        "print(sorted(settings.AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS))",
         AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS=value,
     )
     if expected is None:
@@ -334,7 +335,7 @@ def test_chat_only_member_tenants_accept_only_exact_names(value, expected):
 
 
 _LEGACY_CLAIM_PROBE = (
-    "from app.middleware.auth.claims import parse_special_keys; "
+    "from agentflow_core.app.middleware.auth.claims import parse_special_keys; "
     "print(parse_special_keys({"
     "'https://legacy.example.com/tenant': 'contoso', 'legacy': {'role': 'admin'}"
     '})["agentflow"])'
@@ -372,7 +373,7 @@ def test_configured_legacy_auth0_claims_are_accepted():
     ],
 )
 def test_malformed_legacy_auth0_claim_settings_fail_startup(name, value):
-    result = _import_with_env("import config.settings", **{name: value})
+    result = _import_with_env("import agentflow_core.config.settings", **{name: value})
 
     assert result.returncode != 0
     assert name in result.stderr
@@ -380,7 +381,9 @@ def test_malformed_legacy_auth0_claim_settings_fail_startup(name, value):
 
 @pytest.mark.parametrize("environment", ["development", "dev-next", "test"])
 def test_invalid_settings_fail_startup_in_nonproduction(environment):
-    result = _import_with_env("import config.settings", ENVIRONMENT=environment, LOCAL_DEVELOPMENT="invalid-bool")
+    result = _import_with_env(
+        "import agentflow_core.config.settings", ENVIRONMENT=environment, LOCAL_DEVELOPMENT="invalid-bool"
+    )
     assert result.returncode != 0
     assert "LOCAL_DEVELOPMENT" in result.stderr
 
@@ -388,7 +391,8 @@ def test_invalid_settings_fail_startup_in_nonproduction(environment):
 @pytest.mark.parametrize("environment", ["development", "dev", "test", "dev-next"])
 def test_environment_name_alone_does_not_enable_local_security_fallbacks(environment):
     result = _import_with_env(
-        "from config.settings import local_development_features_enabled; print(local_development_features_enabled())",
+        "from agentflow_core.config.settings import local_development_features_enabled; "
+        "print(local_development_features_enabled())",
         ENVIRONMENT=environment,
         LOCAL_DEVELOPMENT="false",
     )
@@ -398,7 +402,7 @@ def test_environment_name_alone_does_not_enable_local_security_fallbacks(environ
 
 def test_zero_worker_concurrency_refuses_startup_instead_of_stranding_all_tenant_polls():
     """Every worker semaphore would otherwise have zero permits and polling would never start."""
-    result = _import_with_env("import app.lifespan", WORKER_CONCURRENCY="0")
+    result = _import_with_env("import agentflow_core.app.lifespan", WORKER_CONCURRENCY="0")
     assert result.returncode == 1
     assert "WORKER_CONCURRENCY" in result.stderr
     assert "greater_than" in result.stderr
@@ -415,7 +419,11 @@ def test_zero_worker_concurrency_refuses_startup_instead_of_stranding_all_tenant
 )
 def test_tool_admission_configuration_is_explicit_at_startup(name, value, expected):
     result = subprocess.run(
-        [sys.executable, "-c", "from config.settings import SUB_AGENT_MAX_DEPTH; print(SUB_AGENT_MAX_DEPTH)"],
+        [
+            sys.executable,
+            "-c",
+            "from agentflow_core.config.settings import SUB_AGENT_MAX_DEPTH; print(SUB_AGENT_MAX_DEPTH)",
+        ],
         cwd=Path(__file__).parents[3],
         env={**os.environ, name: value},
         capture_output=True,
@@ -435,7 +443,7 @@ def test_tool_admission_configuration_is_explicit_at_startup(name, value, expect
 @pytest.mark.parametrize("value,error", [("0", "greater_than"), ("nan", "finite_number")])
 @pytest.mark.parametrize("name", ["APPROVAL_REDIS_POLL_INTERVAL_SECONDS", "QUESTION_REDIS_POLL_INTERVAL_SECONDS"])
 def test_poll_interval_refuses_startup_before_unbounded_or_invalid_polling(value, error, name):
-    result = _import_with_env("import config.settings", **{name: value})
+    result = _import_with_env("import agentflow_core.config.settings", **{name: value})
     assert result.returncode == 1
     assert name in result.stderr
     assert error in result.stderr
@@ -443,7 +451,7 @@ def test_poll_interval_refuses_startup_before_unbounded_or_invalid_polling(value
 
 def test_approval_poller_uses_validated_installation_interval_override():
     result = _import_with_env(
-        "from framework.approvals import approval_redis_coordination; "
+        "from agentflow_core.approvals import approval_redis_coordination; "
         "print(approval_redis_coordination.settings.APPROVAL_REDIS_POLL_INTERVAL_SECONDS)",
         APPROVAL_REDIS_POLL_INTERVAL_SECONDS="0.125",
     )
@@ -460,14 +468,14 @@ def test_approval_poller_uses_validated_installation_interval_override():
     ],
 )
 def test_invalid_provider_deadlines_and_backoff_refuse_startup(settings, error):
-    result = _import_with_env("import config.settings", **settings)
+    result = _import_with_env("import agentflow_core.config.settings", **settings)
     assert result.returncode != 0
     assert error in result.stderr
 
 
 def test_fractional_first_chunk_timeout_preserves_positive_transport_timeout():
     result = _import_with_env(
-        "from config.settings import LITELLM_TIMEOUT; print(LITELLM_TIMEOUT)",
+        "from agentflow_core.config.settings import LITELLM_TIMEOUT; print(LITELLM_TIMEOUT)",
         LLM_STREAM_FIRST_CHUNK_TIMEOUT="0.2",
         LITELLM_TIMEOUT=None,
     )
@@ -483,7 +491,7 @@ def test_mcp_maintenance_worker_flags_reject_typos_at_startup(name, value, expec
     if value is not None:
         environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        [sys.executable, "-c", f"from agentflow_core.config import settings; print(settings.{name})"],
         cwd=Path(__file__).parents[3],
         env=environment,
         capture_output=True,
@@ -500,7 +508,9 @@ def test_mcp_maintenance_worker_flags_reject_typos_at_startup(name, value, expec
 
 @pytest.mark.parametrize("value,expected", [(None, False), (" On ", True), (" OFF ", False), ("treu", None)])
 def test_litellm_debug_is_a_validated_startup_setting(value, expected):
-    result = _import_with_env("from config.settings import LITELLM_DEBUG; print(LITELLM_DEBUG)", LITELLM_DEBUG=value)
+    result = _import_with_env(
+        "from agentflow_core.config.settings import LITELLM_DEBUG; print(LITELLM_DEBUG)", LITELLM_DEBUG=value
+    )
     if expected is None:
         assert result.returncode == 1
         assert "LITELLM_DEBUG must be a boolean value" in result.stderr
@@ -519,14 +529,14 @@ def test_litellm_debug_is_a_validated_startup_setting(value, expected):
 )
 def test_invalid_tenant_registry_bounds_refuse_production_connection_startup(name, value):
     """Reject a spin-prone sweep clock, unlimited admission wait, or unusable tenant cache before serving."""
-    result = _import_with_env("import framework.database.connection", **{name: value})
+    result = _import_with_env("import agentflow_core.database.connection", **{name: value})
     assert result.returncode == 1
     assert name in result.stderr
 
 
 def test_tenant_registry_config_preserves_explicit_values_and_zero_shutdown():
     result = _import_with_env(
-        "from framework.database.connection import MAX_TENANT_DATABASE_INSTANCES, _tenant_database_registry; "
+        "from agentflow_core.database.connection import MAX_TENANT_DATABASE_INSTANCES, _tenant_database_registry; "
         "s=_tenant_database_registry.settings; "
         "print(MAX_TENANT_DATABASE_INSTANCES,s.admission_timeout_seconds,s.shutdown_timeout_seconds,"
         "s.tenant_admission_limit)",
@@ -547,21 +557,21 @@ def test_tenant_registry_config_preserves_explicit_values_and_zero_shutdown():
     [("SSE_HEARTBEAT_INTERVAL_SECONDS", "nan"), ("SSE_CONNECTION_SLOT_TTL_SECONDS", "0")],
 )
 def test_invalid_sse_timers_refuse_stream_startup(name, value):
-    result = _import_with_env("import framework.streaming.response", **{name: value})
+    result = _import_with_env("import agentflow_core.streaming.response", **{name: value})
     assert result.returncode == 1
     assert name in result.stderr
 
 
 _SSE_CAPS = (
-    "from framework.streaming.capacity import sse_capacity; "
+    "from agentflow_core.streaming.capacity import sse_capacity; "
     "print(sse_capacity.limits.per_replica,sse_capacity.limits.fleet)"
 )
 
 
 def test_sse_timer_overrides_and_zero_capacity_keep_their_existing_contract():
     result = _import_with_env(
-        "from framework.streaming.response import DEFAULT_SSE_HEARTBEAT_INTERVAL; "
-        "from framework.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,sse_capacity; "
+        "from agentflow_core.streaming.response import DEFAULT_SSE_HEARTBEAT_INTERVAL; "
+        "from agentflow_core.streaming.capacity import _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,sse_capacity; "
         "print(DEFAULT_SSE_HEARTBEAT_INTERVAL,_DISTRIBUTED_SSE_SLOT_TTL_SECONDS,sse_capacity.limits.per_replica)",
         SSE_HEARTBEAT_INTERVAL_SECONDS="0.125",
         SSE_CONNECTION_SLOT_TTL_SECONDS="2100",
@@ -599,7 +609,7 @@ def test_split_sse_caps_override_the_deprecated_alias():
 
 
 def test_negative_sse_cap_refuses_startup():
-    result = _import_with_env("import config.settings", MAX_SSE_CONNECTIONS_FLEET="-1")
+    result = _import_with_env("import agentflow_core.config.settings", MAX_SSE_CONNECTIONS_FLEET="-1")
     assert result.returncode == 1
     assert "MAX_SSE_CONNECTIONS_FLEET must be at least 0" in result.stderr
 
@@ -610,7 +620,7 @@ def test_negative_sse_cap_refuses_startup():
 )
 def test_budget_capture_and_reporting_switches_reject_ambiguous_startup_values(name):
     result = subprocess.run(
-        [sys.executable, "-c", "import config.settings"],
+        [sys.executable, "-c", "import agentflow_core.config.settings"],
         cwd=Path(__file__).parents[3],
         env={**os.environ, name: "treu", "PYTHON_DOTENV_DISABLED": "1"},
         capture_output=True,
@@ -635,7 +645,7 @@ def test_user_budget_default_preserves_policy_cap_and_explicit_disable(value, en
             sys.executable,
             "-c",
             (
-                "import json; from framework.budget.policy_defaults import registered_budget_policy_default; "
+                "import json; from agentflow_core.budget.policy_defaults import registered_budget_policy_default; "
                 "p=registered_budget_policy_default('default'); "
                 "print(json.dumps([p.user_budget_enabled,p.model_dump(mode='json')['user_monthly_cap_usd']]))"
             ),
@@ -653,14 +663,14 @@ def test_user_budget_default_preserves_policy_cap_and_explicit_disable(value, en
 
 
 def test_zero_goal_job_retry_budget_refuses_startup_before_a_failed_wake_is_stranded():
-    result = _import_with_env("import config.settings", GOAL_BACKGROUND_JOB_MAX_ATTEMPTS="0")
+    result = _import_with_env("import agentflow_core.config.settings", GOAL_BACKGROUND_JOB_MAX_ATTEMPTS="0")
     assert result.returncode != 0
     assert "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS must be a positive integer" in result.stderr
 
 
 @pytest.mark.parametrize("value", ["0", "-1"])
 def test_invalid_tool_pool_size_refuses_startup_before_first_tool_dispatch(value):
-    result = _import_with_env("import config.settings", TOOL_THREADPOOL_MAX_WORKERS=value)
+    result = _import_with_env("import agentflow_core.config.settings", TOOL_THREADPOOL_MAX_WORKERS=value)
     assert result.returncode != 0
     assert "TOOL_THREADPOOL_MAX_WORKERS must be a positive integer" in result.stderr
 
@@ -668,8 +678,8 @@ def test_invalid_tool_pool_size_refuses_startup_before_first_tool_dispatch(value
 def test_explicit_tool_pool_size_allows_native_dispatch():
     # Sandboxed JavaScript runs on async SugarBun workers, so it takes no thread from this pool.
     result = _import_with_env(
-        "from config.settings import TOOL_THREADPOOL_MAX_WORKERS; "
-        "from framework.tools.tool_pool import get_tool_executor; "
+        "from agentflow_core.config.settings import TOOL_THREADPOOL_MAX_WORKERS; "
+        "from agentflow_core.tools.tool_pool import get_tool_executor; "
         "assert TOOL_THREADPOOL_MAX_WORKERS == 7; "
         "assert get_tool_executor().submit(lambda: 'native').result(timeout=2) == 'native'",
         TOOL_THREADPOOL_MAX_WORKERS="7",
@@ -679,7 +689,7 @@ def test_explicit_tool_pool_size_allows_native_dispatch():
 
 @pytest.mark.parametrize("name", ["CUSTOMER_TOOLKITS_ENABLED", "CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER"])
 def test_malformed_toolkit_policy_refuses_startup_instead_of_weakening_sandbox(name):
-    result = _import_with_env("import config.settings", **{name: "ture"})
+    result = _import_with_env("import agentflow_core.config.settings", **{name: "ture"})
     assert result.returncode == 1
     assert name in result.stderr
     assert "must be a boolean value" in result.stderr
@@ -687,7 +697,7 @@ def test_malformed_toolkit_policy_refuses_startup_instead_of_weakening_sandbox(n
 
 @pytest.mark.parametrize("name", ["SEMAPHORE_LIMIT", "AGENTFLOW_TOOL_EVENT_MAX_CHARS", "QUESTION_TIMEOUT_SECONDS"])
 def test_invalid_tool_capacity_or_question_timeout_refuses_startup(name):
-    result = _import_with_env("import config.settings", **{name: "0"})
+    result = _import_with_env("import agentflow_core.config.settings", **{name: "0"})
     assert result.returncode == 1
     assert name in result.stderr
     assert "greater_than" in result.stderr
@@ -701,7 +711,7 @@ def test_invalid_tool_capacity_or_question_timeout_refuses_startup(name):
     ],
 )
 def test_invalid_http_process_configuration_refuses_startup(name, value, error):
-    result = _import_with_env("import config.settings", **{name: value})
+    result = _import_with_env("import agentflow_core.config.settings", **{name: value})
     assert result.returncode == 1
     assert name in result.stderr
     assert error in result.stderr
@@ -717,16 +727,15 @@ def test_invalid_http_process_configuration_refuses_startup(name, value, error):
         ("WORKER_MODE", "unattended"),
         ("INTERIM_WAKE_CONCURRENCY", "0"),
         ("AGENTFLOW_FIRST_PARTY_MODULES", "unknown.pack"),
-        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,agentflow_core.first_party.brand"),
-        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,framework.first_party.brand"),
-        ("AGENTFLOW_FIRST_PARTY_MODULES", " framework.first_party.brand"),
-        ("AGENTFLOW_FIRST_PARTY_MODULES", "framework.first_party.brand,"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "agentflow_core.first_party.brand,agentflow_core.first_party.brand"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", " agentflow_core.first_party.brand"),
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "agentflow_core.first_party.brand,"),
     ],
 )
 def test_invalid_operational_settings_prevent_cold_start(name: str, value: str):
     """Bad deployment knobs must fail before consumers can choose private fallbacks."""
     result = subprocess.run(
-        [sys.executable, "-c", "from config.settings import settings; print('ready')"],
+        [sys.executable, "-c", "from agentflow_core.config.settings import settings; print('ready')"],
         cwd=Path(__file__).parents[3],
         env={**os.environ, name: value},
         capture_output=True,
@@ -736,3 +745,20 @@ def test_invalid_operational_settings_prevent_cold_start(name: str, value: str):
     assert result.returncode != 0
     assert name in result.stderr
     assert "ready" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("setting", "replacement"),
+    [
+        ("AGENTFLOW_FIRST_PARTY_MODULES", "agentflow_core.first_party.brand"),
+        ("AGENTFLOW_AGENT_PACKAGES", "agentflow_core.bundled.agents"),
+        ("AGENTFLOW_TOOL_PACKAGES", "agentflow_core.bundled.tools"),
+    ],
+)
+def test_removed_package_setting_names_replacement(setting: str, replacement: str):
+    from agentflow_core._legacy_names import old_name
+
+    legacy = old_name(replacement)
+    result = _import_with_env("import agentflow_core.config.settings", **{setting: legacy})
+    assert result.returncode == 1
+    assert f"ValueError: {setting}: replace {legacy!r} with {replacement!r}" in result.stderr

@@ -114,12 +114,12 @@ unset AWS_PROFILE AWS_DEFAULT_PROFILE
 
 uv run python benchmarks/load/destination.py --tenant "$TENANT_NAME" --port "$PG_PORT" --marker "$RUN_ID"
 
-uv run python scripts/db_migrate.py >"$LOG_DIR/migrate.log" 2>&1 || { tail -40 "$LOG_DIR/migrate.log"; exit 1; }
+uv run python -m agentflow_core.scripts.db_migrate >"$LOG_DIR/migrate.log" 2>&1 || { tail -40 "$LOG_DIR/migrate.log"; exit 1; }
 
 uv run python benchmarks/load/stub_provider.py --port "$STUB_PORT" >"$LOG_DIR/stub.log" 2>&1 &
 STUB_PID=$!
 # The reporting key is for run.py only; the server under test must not see it.
-env -u DD_API_KEY -u DD_APP_KEY uv run python -m uvicorn main:app --host 127.0.0.1 --port "$API_PORT" --workers 1 \
+env -u DD_API_KEY -u DD_APP_KEY uv run python -m uvicorn agentflow_core.main:app --host 127.0.0.1 --port "$API_PORT" --workers 1 \
   >"$LOG_DIR/server.log" 2>&1 &
 API_PID=$!
 for _ in $(seq 1 120); do

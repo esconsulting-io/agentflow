@@ -87,10 +87,10 @@ def test_register_agent_implementations_uses_decorator_names():
 def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence(tmp_path, package_mode):
     """A cold worker composes extensions before declared packages without requiring bundled content."""
     (tmp_path / "worker_extension.py").write_text(
-        "from framework.agents.agent import Agent\n"
-        "from framework.agents.agent_factory import AgentFactory\n"
-        "from framework.extensions import AgentFlowExtension\n"
-        "from framework.extensions.contributions import register_agent_tool_defaults\n"
+        "from agentflow_core.agents.agent import Agent\n"
+        "from agentflow_core.agents.agent_factory import AgentFactory\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions.contributions import register_agent_tool_defaults\n"
         "events = []\n"
         "class WorkerExtensionAgent(Agent): pass\n"
         "def register():\n"
@@ -132,8 +132,8 @@ if mode == 'extension-only':
             if fullname.startswith('agentflow_core.bundled.') or fullname.split('.')[0] in content:
                 raise AssertionError(f'Forbidden bundled content import: {fullname}')
     sys.meta_path.insert(0, NoBundledContent())
-from framework.agent_catalog.definitions import agent_definitions
-from framework.agents.agent_factory import AgentFactory
+from agentflow_core.agent_catalog.definitions import agent_definitions
+from agentflow_core.agents.agent_factory import AgentFactory
 definitions = agent_definitions.get()
 assert not definitions.is_registered('WorkerExtensionAgent')
 if mode == 'missing':
@@ -157,7 +157,7 @@ if mode == 'default':
     assert AgentFactory.is_registered('MainAgent')
 elif mode == 'extension-only':
     assert list(AgentFactory.list_implementations()) == ['WorkerExtensionAgent']
-    from framework.extensions.contributions import extension_contribution_registry
+    from agentflow_core.extensions.contributions import extension_contribution_registry
     assert extension_contribution_registry.agent_tool_defaults() == {'WorkerExtensionAgent': frozenset({'worker_tool'})}
     extension_contribution_registry.validate_agent_tool_defaults(
         registered_agent_names=AgentFactory.list_implementations(), registered_tool_names={'worker_tool'}

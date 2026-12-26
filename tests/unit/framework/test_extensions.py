@@ -532,7 +532,7 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
     descriptor = AgentFlowExtension(id="full-surface", version="1.0.0", content_root=content_root.resolve())
     module_path = tmp_path / "full_surface_extension.py"
     module_path.write_text(
-        "from framework.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
         "from pathlib import Path\n"
         "extension = AgentFlowExtension(\n"
         "    id='full-surface',\n"
@@ -651,7 +651,7 @@ async def test_configured_extension_registers_auth_and_composition_contributions
     (package_root / "__init__.py").write_text("", encoding="utf-8")
     (package_root / "agent.py").write_text(
         """
-from framework import Agent, agent
+from agentflow_core import Agent, agent
 
 
 @agent(name="CustomerAgent", description="Customer-owned agent", icon="cpu_chip")
@@ -662,7 +662,7 @@ class CustomerAgent(Agent):
     )
     (package_root / "tools.py").write_text(
         """
-from framework import tool
+from agentflow_core import tool
 
 
 @tool(name="customer_lookup", description="Look up a customer record")
@@ -675,7 +675,7 @@ def customer_lookup(record_id: str) -> dict:
         """
 from fastapi import APIRouter
 
-from framework.extensions import (
+from agentflow_core.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
     IntegrationField,
@@ -704,8 +704,8 @@ async def load_request_user_profile():
 def register():
     from customer_extension.agent import CustomerAgent
     from customer_extension import tools as _tools
-    from framework.agents.agent_factory import AgentFactory
-    from framework.extensions import (
+    from agentflow_core.agents.agent_factory import AgentFactory
+    from agentflow_core.extensions import (
         register_agent_tool_defaults,
         register_api_router,
         register_readiness_check,
@@ -713,7 +713,7 @@ def register():
         register_integration_probe,
         register_request_user_profile_provider,
     )
-    from framework.plugins import AuthPrincipal, register_runtime_auth_provider
+    from agentflow_core.plugins import AuthPrincipal, register_runtime_auth_provider
 
     class RuntimeAuthProvider:
         async def authenticate(self, *, token, headers=None, metadata=None):
@@ -819,7 +819,7 @@ def test_extension_loader_rejects_missing_export_and_duplicate_ids(tmp_path: Pat
     (tmp_path / "missing_export.py").write_text("VALUE = 1\n", encoding="utf-8")
     for name in ("one", "two"):
         (tmp_path / f"{name}.py").write_text(
-            "from framework.extensions import AgentFlowExtension\n"
+            "from agentflow_core.extensions import AgentFlowExtension\n"
             "extension = AgentFlowExtension(id='duplicate', version='1.0.0', register=lambda: None)\n",
             encoding="utf-8",
         )
@@ -838,12 +838,12 @@ def test_extension_loader_rejects_missing_export_and_duplicate_ids(tmp_path: Pat
 
 def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path: Path, monkeypatch):
     (tmp_path / "future_extension.py").write_text(
-        "from framework.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
         "extension = AgentFlowExtension(id='future', version='1.0.0', api_version=99, register=lambda: None)\n",
         encoding="utf-8",
     )
     (tmp_path / "missing_content.py").write_text(
-        "from framework.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
         "from pathlib import Path\n"
         "extension = AgentFlowExtension(\n"
         "    id='missing',\n"
@@ -866,7 +866,7 @@ def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path:
 
 def test_extension_registration_failure_is_fatal_and_redacted(tmp_path: Path, monkeypatch):
     (tmp_path / "broken_registration.py").write_text(
-        "from framework.extensions import AgentFlowExtension\n"
+        "from agentflow_core.extensions import AgentFlowExtension\n"
         "def register():\n"
         "    raise RuntimeError('Authorization: Bearer customer-secret-token')\n"
         "extension = AgentFlowExtension(id='broken', version='1.0.0', register=register)\n",

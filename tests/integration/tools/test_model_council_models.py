@@ -760,13 +760,13 @@ async def test_optional_council_cold_profile_preserves_history_identity_and_user
         "DATABASE_URL": build_tenant_database_url(council.tenant),
         "AGENTFLOW_EXTENSION_MODULES": "",
         "AGENTFLOW_DEFAULT_CONTENT_ENABLED": "true",
-        "AGENTFLOW_AGENT_PACKAGES": "agents",
-        "AGENTFLOW_TOOL_PACKAGES": "tools",
+        "AGENTFLOW_AGENT_PACKAGES": "agentflow_core.bundled.agents",
+        "AGENTFLOW_TOOL_PACKAGES": "agentflow_core.bundled.tools",
         "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED": "false",
     }
     for enabled in (False, True):
         environment["AGENTFLOW_FIRST_PARTY_MODULES"] = (
-            "framework.first_party.brand,framework.first_party.model_council"
+            "agentflow_core.first_party.brand,agentflow_core.first_party.model_council"
             if enabled
             else "agentflow_core.first_party.brand"
         )

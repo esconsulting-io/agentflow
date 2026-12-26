@@ -2,10 +2,11 @@
 
 Run it from the extension repository root against the extension's own packages::
 
-    python -m framework.extensions.check_imports my_extension [content ...] [--exceptions core-import-boundary.json]
+    python -m agentflow_core.extensions.check_imports extension [--exceptions core-import-boundary.json]
 
-An import of a Core package is allowed when it names a public root (``framework.extensions``,
-``framework.extensions.api.<capability>``, ``app.extension_api``, ``app.extension_artifacts``) and, for
+An import of a Core package is allowed when it names a public root (``agentflow_core.extensions``,
+``agentflow_core.extensions.api.<capability>``,
+``agentflow_core.app.extension_api``, ``agentflow_core.app.extension_artifacts``) and, for
 ``from <root> import <name>``, when ``<name>`` is in that root's ``__all__`` or is a public capability module. Every
 other Core import, including ``importlib.import_module("<core module>")``, fails unless the exceptions file records it.
 
@@ -38,24 +39,22 @@ from pathlib import Path
 import pkgutil
 import sys
 
-from agentflow_core._legacy_names import EXACT, PREFIXES, new_name, old_name
+from agentflow_core._legacy_names import MOVED, new_name
 
-PUBLIC_ROOTS = tuple(
-    map(
-        old_name,
-        ("agentflow_core.extensions", "agentflow_core.app.extension_api", "agentflow_core.app.extension_artifacts"),
-    )
+PUBLIC_ROOTS = (
+    "agentflow_core.extensions",
+    "agentflow_core.app.extension_api",
+    "agentflow_core.app.extension_artifacts",
 )
-# Top-level packages and modules AgentFlow Core installs (pyproject [tool.setuptools]).
-CORE_PACKAGES = frozenset({"agentflow_core", "scripts", *PREFIXES, *EXACT})
+CORE_PACKAGES = MOVED | {"agentflow_core"}
 MODULE_SYMBOL = "__module__"
 _SKIPPED_DIRS = frozenset({"migrations", "alembic", "__pycache__", ".venv", "node_modules", ".git"})
 
 
 def public_modules() -> list[str]:
-    """Every public extension root: the fixed roots plus each ``framework.extensions.api`` capability module."""
+    """Every public extension root: the fixed roots plus each ``agentflow_core.extensions.api`` capability module."""
     api = importlib.import_module("agentflow_core.extensions.api")
-    capability = sorted(old_name(f"{api.__name__}.{info.name}") for info in pkgutil.iter_modules(api.__path__))
+    capability = sorted(f"{api.__name__}.{info.name}" for info in pkgutil.iter_modules(api.__path__))
     return [*PUBLIC_ROOTS, *capability]
 
 
@@ -68,7 +67,7 @@ class CoreImport:
 
     @property
     def key(self) -> tuple[str, str, str]:
-        return (self.path, old_name(self.module), self.symbol)
+        return (self.path, self.module, self.symbol)
 
 
 def _is_core(module: str, own_packages: frozenset[str]) -> bool:
@@ -147,7 +146,10 @@ def load_exceptions(path: Path, public: Iterable[str]) -> tuple[set[tuple[str, s
     allowed: set[tuple[str, str, str]] = set()
     for entry in policy.get("exceptions", []):
         where = f"{path}: exception {entry.get('path')} {entry.get('module')}"
-        if old_name(entry["module"]) in public_set:
+        if entry["module"].partition(".")[0] in MOVED:
+            problems.append(f"{where}: use {new_name(entry['module'])} instead of a legacy import")
+            continue
+        if entry["module"] in public_set:
             problems.append(f"{where}: names inside a public root are not exception-eligible; export them instead")
         if entry.get("reason") not in reasons:
             problems.append(f"{where}: reason {entry.get('reason')!r} is not declared under 'reasons'")
@@ -155,7 +157,7 @@ def load_exceptions(path: Path, public: Iterable[str]) -> tuple[set[tuple[str, s
         if not symbols:
             problems.append(f"{where}: lists no symbols")
         for symbol in symbols:
-            identity = (entry["path"], old_name(entry["module"]), symbol)
+            identity = (entry["path"], entry["module"], symbol)
             if identity in allowed:
                 problems.append(f"{where}: duplicate symbol {symbol!r}")
             allowed.add(identity)
@@ -168,7 +170,6 @@ def check(targets: list[Path], root: Path, exceptions: Path | None) -> list[str]
     exports: dict[str, frozenset[str]] = {
         name: frozenset(getattr(importlib.import_module(name), "__all__", ())) for name in public
     }
-    exports.update({new_name(name): symbols for name, symbols in exports.items()})
     own = _own_packages(targets)
     found: list[CoreImport] = []
     for target in targets:
@@ -178,7 +179,10 @@ def check(targets: list[Path], root: Path, exceptions: Path | None) -> list[str]
     allowed, problems = load_exceptions(exceptions, public) if exceptions else (set(), [])
     failures = list(problems)
     failures.extend(
-        f"{item.path}:{item.line} LAYER-3/core-import {item.module}.{item.symbol} is not on the public extension API. "
+        f"{item.path}:{item.line} LAYER-3/core-import {item.module} was removed. Use {new_name(item.module)}."
+        if new_name(item.module) != item.module
+        else f"{item.path}:{item.line} LAYER-3/core-import {item.module}.{item.symbol} "
+        "is not on the public extension API. "
         "Import it from a public root, or record a reviewed private dependency in the exceptions file."
         for item in sorted(found)
         if item.key not in allowed
@@ -193,7 +197,7 @@ def check(targets: list[Path], root: Path, exceptions: Path | None) -> list[str]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m framework.extensions.check_imports",
+        prog="python -m agentflow_core.extensions.check_imports",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

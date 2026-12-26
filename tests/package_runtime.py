@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-import agentflow_core as framework
+import agentflow_core
 from agentflow_core._migration_imports import migration_imports
 from agentflow_core.bootstrap.startup import get_application
 import agentflow_core.config as config
@@ -26,12 +26,12 @@ from agentflow_core.tools.sandbox.sugarbun_sdk import agentflow_sandbox_sdk_modu
 
 
 async def verify(*, source: bool) -> None:
-    installed_root = Path(framework.__file__).resolve().parent.parent
+    installed_root = Path(agentflow_core.__file__).resolve().parent.parent
     if source:
         assert installed_root == Path.cwd().resolve(), "Core must load from the source checkout"
     else:
         assert installed_root.is_relative_to(Path(sys.prefix).resolve()), "Core must load from the installed wheel"
-        assert not (Path.cwd() / "framework").exists(), "Run outside the core checkout"
+        assert not (Path.cwd() / "agentflow_core").exists(), "Run outside the core checkout"
     dictConfig(json.loads((Path(config.__file__).parent / "uvicorn_logging.json").read_text()))
 
     plan = build_migration_plan([])
@@ -61,7 +61,7 @@ async def verify(*, source: bool) -> None:
         # Release and preview builds run a standalone copy of this script without the examples tree.
         with TemporaryDirectory() as directory:
             (Path(directory) / "wheel_probe.py").write_text("""
-from framework.extensions import AgentFlowExtension, SettingsField, SettingsSection, register_settings_section
+from agentflow_core.extensions import AgentFlowExtension, SettingsField, SettingsSection, register_settings_section
 
 def register():
     register_settings_section(SettingsSection("probe", "Probe", (SettingsField("title", "Title", "text"),)))

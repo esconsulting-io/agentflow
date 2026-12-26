@@ -365,7 +365,7 @@ class TestTeachingBodyResolution:
         source = _write_artifact_py(
             tmp_path / "fromfile_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="fromfile_type", label="FromFile")
@@ -395,7 +395,7 @@ def summarize(content, _type):
         _write_artifact_py(
             tmp_path / "doconly_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="doconly_type", label="DocOnly")
@@ -415,7 +415,7 @@ def summarize(content, _type):
         _write_artifact_py(
             tmp_path / "empty_type",
             """
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="empty_type", label="Empty", llm_authored=False)
@@ -561,7 +561,7 @@ class TestFilesystemDiscovery:
         _write_artifact_py(
             tmp_path / "fixture_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="fixture_type", label="Fixture")
@@ -589,7 +589,7 @@ def summarize(content):
         _write_artifact_py(
             tmp_path / "_template",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="should_not_register", label="Template")
@@ -625,7 +625,7 @@ def summarize(content):
         _write_artifact_py(
             tmp_path / "idempotent",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="idempotent", label="Idempotent")
@@ -657,7 +657,7 @@ def summarize(content):
         source = _write_artifact_py(
             tmp_path / "renamed_folder",
             """
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="wrong_name", label="Mismatched")
@@ -703,7 +703,7 @@ class TestExternalRootsUnion:
             _write_artifact_py(
                 root / "collision_type",
                 f'''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 @artifact(name="collision_type", description="Fixture.", label="{label}")
 def summarize(content):
     """Fixture artifact teaching prompt."""
@@ -726,7 +726,7 @@ def summarize(content):
         _write_artifact_py(
             extension_root / "extension_only_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="extension_only_type", label="Extension")
@@ -753,7 +753,7 @@ def summarize(content):
         _write_artifact_py(
             extension_root / "shadowed_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="shadowed_type", label="Extension Version")
@@ -837,7 +837,7 @@ def summarize(content):
         _write_artifact_py(
             base_root / "shadowed_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="shadowed_type", label="Base Version")
@@ -849,7 +849,7 @@ def summarize(content):
         _write_artifact_py(
             extension_root / "shadowed_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="shadowed_type", label="Extension Version")
@@ -879,7 +879,7 @@ def summarize(content):
         _write_artifact_py(
             base_root / "shadowed_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="shadowed_type", label="Base Version")
@@ -896,7 +896,7 @@ def summarize(content):
         _write_artifact_py(
             framework_root / "shadowed_type",
             '''
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 
 @artifact(description="Fixture artifact.", name="shadowed_type", label="Framework")
@@ -987,7 +987,7 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
     _write_artifact_py(
         extension_root / "late_discovery_fixture",
         """
-from framework.artifacts import artifact
+from agentflow_core.artifacts import artifact
 
 @artifact(description="Late extension", name="late_discovery_fixture", label="Late", stream_result=False)
 def summarize(content, _type):

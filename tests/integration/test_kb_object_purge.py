@@ -157,8 +157,8 @@ async def test_crashed_object_purge_retains_intent_until_exact_operator_reconcil
         [receipt] = list(await session.scalars(sa.select(KnowledgeBaseObjectDeletion)))
     script = """
 import asyncio, os, sys
-from framework.database.connection import tenant_context
-import framework.batch.kb_object_purge as purge
+from agentflow_core.database.connection import tenant_context
+import agentflow_core.batch.kb_object_purge as purge
 class StoppedStorage:
     async def purge_kb_object_keys(self, *args):
         os._exit(0)

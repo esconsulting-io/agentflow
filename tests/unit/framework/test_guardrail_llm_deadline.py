@@ -23,7 +23,7 @@ def test_the_background_guardrail_deadline_is_a_positive_integer_from_its_own_se
             sys.executable,
             "-c",
             (
-                "from config import settings; "
+                "from agentflow_core.config import settings; "
                 "print(settings.DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, "
                 "settings.DEFAULT_GUARDRAIL_REQUEST_TIMEOUT)"
             ),

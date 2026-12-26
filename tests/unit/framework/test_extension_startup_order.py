@@ -51,7 +51,7 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
         textwrap.dedent(
             f"""\
             from pathlib import Path
-            from framework.extensions import AgentFlowExtension
+            from agentflow_core.extensions import AgentFlowExtension
 
             extension = AgentFlowExtension(
                 id="startup-prompt-refresh",

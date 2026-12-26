@@ -335,7 +335,7 @@ def test_dynamic_prompt_must_register_folder_canonical_name(tmp_path: Path):
         tmp_path,
         "customer_alias",
         [
-            "from framework.prompts.block_registry import prompt_block",
+            "from agentflow_core.prompts.block_registry import prompt_block",
             "",
             "@prompt_block(name='different_name')",
             "async def render():",
@@ -359,7 +359,7 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
         tmp_path,
         "customer_alias",
         [
-            "from framework.prompts.block_registry import prompt_block",
+            "from agentflow_core.prompts.block_registry import prompt_block",
             "",
             "@prompt_block(name='framework_block')",
             "async def render():",

@@ -501,6 +501,22 @@ uv pip install --python "$RUNNER_TEMP/package-env/bin/python" -r "$RUNNER_TEMP/c
 '''
 
 [[checks]]
+name = "package-side-by-side"
+workflow = "package-runtime.yml"
+ci_job = "wheel"
+ci_step = "Verify Core alongside the SDK and consumer packages"
+scope = "always"
+mode = "full"
+services = "postgres+redis"
+runner = "package"
+command = "bash tests/installed_side_by_side.sh"
+[checks.env]
+CUSTOMER_TOOLKITS_ENABLED = "false"
+DD_TRACE_ENABLED = "false"
+ENVIRONMENT = "development"
+LITELLM_LOCAL_MODEL_COST_MAP = "true"
+
+[[checks]]
 name = "package-runtime"
 workflow = "package-runtime.yml"
 ci_job = "wheel"

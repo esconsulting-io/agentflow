@@ -2,7 +2,7 @@
 
 The checks are ``snapshot_problems``, ``public_import_problems`` and ``private_reexports`` in
 ``scripts/check_extension_api.py``. The script keeps ``--update``, which records an additive surface change in
-``verification/extension_api_v1.json`` and refuses a breaking one unless ``EXTENSION_API_VERSION`` was bumped.
+``verification/extension_api_v2.json`` and refuses a breaking one unless ``EXTENSION_API_VERSION`` was bumped.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from scripts import check_extension_api as api
 SNAPSHOT_ID = "LAYER-3/api-snapshot"
 PUBLIC_IMPORTS_ID = "LAYER-3/public-imports"
 PRIVATE_REEXPORT_ID = "LAYER-3/private-reexport"
-SNAPSHOT = "verification/extension_api_v1.json"
+SNAPSHOT = "verification/extension_api_v2.json"
 
 
 def run_snapshot(repo: Repo) -> Iterator[Finding]:

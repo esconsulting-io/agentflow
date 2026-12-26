@@ -14,18 +14,7 @@ import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-REPO_TOP_LEVEL_NAMES = (
-    "agentflow_core",
-    "agents",
-    "app",
-    "config",
-    "connection_providers",
-    "content_packs",
-    "framework",
-    "main",
-    "prompts",
-    "tools",
-)
+REPO_TOP_LEVEL_NAMES = ("agentflow_core",)
 FRAMEWORK_PACKAGES = sorted(
     f"agentflow_core.{path.name}"
     for path in (REPO_ROOT / "agentflow_core").iterdir()
@@ -119,7 +108,7 @@ def test_framework_root_imports_only_standard_library_modules():
         "before = set(sys.modules)\n"
         "import agentflow_core\n"
         "loaded = {mod for mod in set(sys.modules) - before if mod.partition('.')[0] not in sys.stdlib_module_names}\n"
-        "assert loaded == {'agentflow_core', 'agentflow_core._legacy_names', "
+        "assert loaded == {'agentflow_core', "
         "'agentflow_core._exports'}, sorted(loaded)\n"
     )
     subprocess.run([sys.executable, "-S", "-c", script], cwd=REPO_ROOT, check=True)

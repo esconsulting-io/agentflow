@@ -1,7 +1,7 @@
 """Shared HTTP contracts and lifecycle helpers for tool-backed artifact actions.
 
-Extensions reach these through ``app.extension_artifacts``; their names and signatures are part of the public extension
-API snapshot (verification/extension_api_v1.json, rulebook LAYER-3).
+Extensions use agentflow_core.app.extension_artifacts. Their public signatures are recorded in
+verification/extension_api_v2.json (rulebook LAYER-3).
 """
 
 from __future__ import annotations

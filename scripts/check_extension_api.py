@@ -1,8 +1,7 @@
 """Keep the extension API explicit and versioned (rulebook LAYER-3, roadmap C24).
 
-1. Snapshot: every name in ``__all__`` of the public extension roots is recorded under its historical key
-   in ``verification/extension_api_v1.json`` with its kind and, for callables and classes, its parameter shape.
-   Any drift fails until ``--update`` records it, so every
+1. Snapshot: every export of the public extension roots is recorded in verification/extension_api_v2.json with its
+   kind and, for callables and classes, its parameter shape. Any drift fails until ``--update`` records it, so every
    surface change is a reviewed snapshot diff (CODEOWNERS). A breaking change (a removed name, a changed kind, a
    removed or renamed parameter, a parameter that became required) is refused by ``--update`` unless
    ``EXTENSION_API_VERSION`` is above the snapshot's ``api_version``.
@@ -32,12 +31,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from agentflow_core._legacy_names import old_name
 from agentflow_core.extensions.check_imports import CORE_PACKAGES, PUBLIC_ROOTS, public_modules
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SNAPSHOT_PATH = ROOT / "verification" / "extension_api_v1.json"
+SNAPSHOT_PATH = ROOT / "verification" / "extension_api_v2.json"
 FIRST_PARTY = CORE_PACKAGES
 DOC_GLOBS = ("docs/**/*.md", "*.md", "examples/**/*.md")
 EXAMPLE_GLOBS = ("examples/**/*.py",)
@@ -46,7 +44,7 @@ ADVANCED_HOST_IMPORTS: dict[tuple[str, str], str] = {}
 # Docs written for Core contributors, not extension authors: their examples are Core code and import Core internals.
 CORE_CONTRIBUTOR_DOCS: dict[str, str] = {
     "docs/engineering/": "the rulebook and rules-engine guides show Core code that rules accept or reject",
-    "docs/api-errors.md": "Core raise sites import app.api_errors; its extension example uses app.extension_api",
+    "docs/api-errors.md": "Core raise sites import agentflow_core.app.api_errors",
     "docs/route-authorization.md": "SEC-2 route policies on Core's own routers; extensions do not declare Core routes",
 }
 _PY_BLOCK = re.compile(r"^```(?:python|py)[^\n]*\n(.*?)^```", re.DOTALL | re.MULTILINE)
@@ -97,7 +95,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
     testing = importlib.import_module("agentflow_core.extensions.api.testing")
     result = testing.ExtensionCheckResult
     for target in (result.artifact_view, result.scope_levels, result.settings_section):
-        surface[f"{old_name(testing.__name__)}.ExtensionCheckResult.{target.__name__}"] = describe(target)
+        surface[f"{testing.__name__}.ExtensionCheckResult.{target.__name__}"] = describe(target)
     for name in public_modules():
         module = importlib.import_module(name)
         exported = getattr(module, "__all__", None)
@@ -111,7 +109,7 @@ def current_surface() -> dict[str, dict[str, Any]]:
             continue
         for method, target in inspect.getmembers(group, callable):
             if not method.startswith("_"):
-                surface[f"framework.extensions.AgentFlowAPI.{group_name}.{method}"] = describe(target)
+                surface[f"agentflow_core.extensions.AgentFlowAPI.{group_name}.{method}"] = describe(target)
     return surface
 
 
@@ -167,7 +165,6 @@ def write_snapshot(surface: dict[str, dict[str, Any]], api_version: int) -> None
 
 
 def _is_public(module: str) -> bool:
-    module = old_name(module)
     return any(module == root or module.startswith(root + ".") for root in PUBLIC_ROOTS)
 
 
@@ -223,8 +220,8 @@ def _example_package(rel: str) -> str | None:
 
 PUBLIC_IMPORTS_FIX = (
     "Import from agentflow_core.extensions, agentflow_core.extensions.api.<capability>, "
-    "agentflow_core.app.extension_api or agentflow_core.app.extension_artifacts; "
-    "add what is missing to the extension API."
+    "agentflow_core.app.extension_api or "
+    "agentflow_core.app.extension_artifacts; add what is missing to the extension API."
 )
 SNAPSHOT_FIX = "review the surface change, then run `python scripts/check_extension_api.py --update`."
 

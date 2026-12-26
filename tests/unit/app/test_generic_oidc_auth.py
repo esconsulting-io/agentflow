@@ -505,9 +505,9 @@ def _python(code: str, *flags: str) -> subprocess.CompletedProcess[str]:
 def test_the_deprecated_auth0_middleware_path_warns_and_keeps_the_extension_names():
     names = "parse_special_keys, get_current_principal, get_current_user, security, AuthenticatedPrincipal"
     code = (
-        f"from app.middleware.auth0_middleware import {names}, AUTH0_KEY_PREFIX, AUTH0_CLAIM_KEY\n"
-        "import app.extension_api as api\n"
-        "from app.middleware.auth.claims import CLAIM_KEY_PREFIX, parse_special_keys as current\n"
+        f"from agentflow_core.app.middleware.auth0_middleware import {names}, AUTH0_KEY_PREFIX, AUTH0_CLAIM_KEY\n"
+        "import agentflow_core.app.extension_api as api\n"
+        "from agentflow_core.app.middleware.auth.claims import CLAIM_KEY_PREFIX, parse_special_keys as current\n"
         "assert (get_current_principal, get_current_user, security, AuthenticatedPrincipal) == "
         "(api.get_current_principal, api.get_current_user, api.security, api.AuthenticatedPrincipal)\n"
         "assert parse_special_keys is current and AUTH0_KEY_PREFIX == CLAIM_KEY_PREFIX\n"
@@ -515,7 +515,7 @@ def test_the_deprecated_auth0_middleware_path_warns_and_keeps_the_extension_name
     )
 
     imported = _python(code, "-W", "ignore::DeprecationWarning")
-    strict = _python("import app.middleware.auth0_middleware", "-W", "error::DeprecationWarning")
+    strict = _python("import agentflow_core.app.middleware.auth0_middleware", "-W", "error::DeprecationWarning")
 
     assert imported.returncode == 0, imported.stderr
     assert imported.stdout.strip().splitlines()[-1] == "agentflow"

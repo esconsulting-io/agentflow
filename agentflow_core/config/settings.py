@@ -14,7 +14,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_core import PydanticUseDefault
 from pydantic_settings import NoDecode, SettingsConfigDict
 
-from agentflow_core._legacy_names import runtime_name
+from agentflow_core._legacy_names import new_name
 from agentflow_core.config.agent_mcp_login import check_agent_mcp_login_settings
 from agentflow_core.config.auth_settings import (
     AuthSettings,
@@ -616,14 +616,23 @@ AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 
 
-def _content_packages(raw: str) -> list[str]:
-    names = (runtime_name(module.strip()) for module in raw.split(",") if module.strip())
+def _checked_module(setting: str, module: str) -> str:
+    replacement = new_name(module)
+    if replacement != module:
+        raise ValueError(f"{setting}: replace {module!r} with {replacement!r}")
+    return module
+
+
+def _content_packages(setting: str, default: str) -> list[str]:
+    names = (
+        _checked_module(setting, module.strip()) for module in os.getenv(setting, default).split(",") if module.strip()
+    )
     return list(dict.fromkeys(names))
 
 
 # The default installation composes bundled agents; an explicit empty value is extension-only.
-AGENTFLOW_AGENT_PACKAGES = _content_packages(os.getenv("AGENTFLOW_AGENT_PACKAGES", "agentflow_core.bundled.agents"))
-AGENTFLOW_TOOL_PACKAGES = _content_packages(os.getenv("AGENTFLOW_TOOL_PACKAGES", "agentflow_core.bundled.tools"))
+AGENTFLOW_AGENT_PACKAGES = _content_packages("AGENTFLOW_AGENT_PACKAGES", "agentflow_core.bundled.agents")
+AGENTFLOW_TOOL_PACKAGES = _content_packages("AGENTFLOW_TOOL_PACKAGES", "agentflow_core.bundled.tools")
 AGENTFLOW_DEFAULT_CONTENT_ENABLED = _env_bool("AGENTFLOW_DEFAULT_CONTENT_ENABLED", default=True)
 DEFAULT_FIRST_PARTY_MODULES = ("agentflow_core.first_party.brand", "agentflow_core.first_party.model_council")
 
@@ -631,7 +640,7 @@ DEFAULT_FIRST_PARTY_MODULES = ("agentflow_core.first_party.brand", "agentflow_co
 def _validated_first_party(modules: tuple[str, ...]) -> tuple[str, ...]:
     if not all(isinstance(module, str) for module in modules):
         raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
-    names = tuple(runtime_name(module) for module in modules)
+    names = tuple(_checked_module("AGENTFLOW_FIRST_PARTY_MODULES", module) for module in modules)
     if len(set(names)) != len(names) or any(name not in DEFAULT_FIRST_PARTY_MODULES for name in names):
         raise ValueError("AGENTFLOW_FIRST_PARTY_MODULES must list distinct exact supported first-party module paths")
     return names

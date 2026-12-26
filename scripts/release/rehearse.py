@@ -78,13 +78,17 @@ INHERITED_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SSL_CERT_FILE")
 # Run by an installed environment's interpreter (`python -I -c`), so they use that package and its psycopg.
 CORE_HEAD = (
     "import json\n"
-    "from framework.extensions.migrations import build_migration_plan\n"
+    "from importlib.util import find_spec\n"
+    "if find_spec('agentflow_core'):\n"
+    "    from agentflow_core.extensions.migrations import build_migration_plan\n"
+    "else:\n"
+    "    from framework.extensions.migrations import build_migration_plan\n"
     "plan = build_migration_plan([])\n"
     "print(json.dumps({target.target_id: target.head for target in plan.targets}))\n"
 )
 PENDING = (
     "import json, sys\n"
-    "from framework.extensions.migrations import build_migration_plan, pending_revisions\n"
+    "from agentflow_core.extensions.migrations import build_migration_plan, pending_revisions\n"
     "core = build_migration_plan([]).targets[0]\n"
     "steps = pending_revisions(core, [sys.argv[1]])\n"
     "print(json.dumps([[step.revision, step.backward_compatible] for step in steps]))\n"
@@ -111,10 +115,17 @@ TABLE_COUNTS = (
 # Run by the baseline's interpreter: a KB row made by that release's own model, for releases whose create route fails.
 CREATE_KB_ROW = (
     "import asyncio, os, sys\n"
-    "from config.settings import DEFAULT_EMBEDDING_MODEL\n"
-    "from framework.knowledge.kb_config import KnowledgeBaseSettings\n"
-    "from framework.knowledge.knowledge_base import KnowledgeBase\n"
-    "from framework.database.connection import close_database, tenant_context\n"
+    "from importlib.util import find_spec\n"
+    "if find_spec('agentflow_core'):\n"
+    "    from agentflow_core.config.settings import DEFAULT_EMBEDDING_MODEL\n"
+    "    from agentflow_core.knowledge.kb_config import KnowledgeBaseSettings\n"
+    "    from agentflow_core.knowledge.knowledge_base import KnowledgeBase\n"
+    "    from agentflow_core.database.connection import close_database, tenant_context\n"
+    "else:\n"
+    "    from config.settings import DEFAULT_EMBEDDING_MODEL\n"
+    "    from framework.knowledge.kb_config import KnowledgeBaseSettings\n"
+    "    from framework.knowledge.knowledge_base import KnowledgeBase\n"
+    "    from framework.database.connection import close_database, tenant_context\n"
     "async def main():\n"
     "    async with tenant_context(os.environ['TENANT']):\n"
     "        config = {'embedding_model': DEFAULT_EMBEDDING_MODEL}\n"
@@ -129,9 +140,12 @@ CREATE_KB_ROW = (
 # framework.storage since 0.11.0rc1, framework.services before.
 ENSURE_BUCKET = (
     "import asyncio, os\n"
-    "try:\n"
+    "from importlib.util import find_spec\n"
+    "if find_spec('agentflow_core'):\n"
+    "    from agentflow_core.storage.s3_service import S3Service\n"
+    "elif find_spec('framework.storage'):\n"
     "    from framework.storage.s3_service import S3Service\n"
-    "except ImportError:\n"
+    "else:\n"
     "    from framework.services.s3_service import S3Service\n"
     "asyncio.run(S3Service(os.environ['TENANT']).ensure_bucket_provisioned())\n"
 )

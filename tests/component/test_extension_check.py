@@ -31,8 +31,8 @@ def test_example_and_replaced_skill_pass(tmp_path: Path) -> None:
     (skill / "SKILL.md").write_text("---\ndescription: Alternate research instructions\n---\nResearch carefully.")
     (tmp_path / "alternate.py").write_text("""
 from pathlib import Path
-from framework.extensions import AgentFlowExtension, register_scope_resolver
-from framework.extensions import ConversationScopePolicy, PersonalScopePolicy
+from agentflow_core.extensions import AgentFlowExtension, register_scope_resolver
+from agentflow_core.extensions import ConversationScopePolicy, PersonalScopePolicy
 
 class Declared(ConversationScopePolicy, PersonalScopePolicy):
     async def resolve_scope_path(self, **kwargs): return None
@@ -71,7 +71,7 @@ def test_unused_declarations_fail_without_exposing_settings(tmp_path: Path) -> N
         (chart / filename).write_text("private-value")
     (tmp_path / "misconfigured.py").write_text("""
 from pathlib import Path
-from framework.extensions import AgentFlowExtension, register_scope_directory_provider, register_scope_resolver
+from agentflow_core.extensions import AgentFlowExtension, register_scope_directory_provider, register_scope_resolver
 
 class Directory:
     scope_levles = ["private-value"]
@@ -129,7 +129,7 @@ extension = AgentFlowExtension(
 
 def test_registration_failure_reports_redacted_cause(tmp_path: Path) -> None:
     (tmp_path / "missing_dependency.py").write_text("""
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowExtension
 
 def register():
     raise ModuleNotFoundError("No module named 'example_package' api_key=private-value")
@@ -149,7 +149,7 @@ def test_unexpected_failure_reports_only_exception_type(tmp_path: Path) -> None:
     (artifact / "ARTIFACT.py").write_text("raise ValueError('private-value')")
     (tmp_path / "broken_artifact.py").write_text("""
 from pathlib import Path
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowExtension
 
 extension = AgentFlowExtension(id="broken-artifact", version="1.0.0", content_root=Path(__file__).parent / "content")
 """)
@@ -167,7 +167,7 @@ def test_invalid_packaged_view_reports_owner_and_line(tmp_path: Path) -> None:
     (artifact / "EXAMPLE.json").write_text('{"key":"private-value"}')
     (tmp_path / "invalid_view.py").write_text("""
 from pathlib import Path
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowExtension
 
 extension = AgentFlowExtension(id="view-pack", version="1.0.0", content_root=Path(__file__).parent / "content")
 """)
@@ -184,7 +184,7 @@ def test_cache_coverage_warns_without_recording_provider(tmp_path, monkeypatch):
 
     (tmp_path / "cache_dates.py").write_text("""
 from datetime import date
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowExtension
 
 def setup(af):
     af.budgets.scoped_cache_coverage("places", recorded_since=date(2026, 3, 1))

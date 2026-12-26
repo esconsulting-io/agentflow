@@ -96,8 +96,8 @@ async def test_durable_backfill_resumes_uploaded_checkpoint_without_reparse_and_
 import asyncio, os, sys
 from pathlib import Path
 import sqlalchemy as sa
-from framework.database.connection import tenant_context, get_async_session
-from framework.batch import legacy_extraction_backfill as backfill
+from agentflow_core.database.connection import tenant_context, get_async_session
+from agentflow_core.batch import legacy_extraction_backfill as backfill
 from tests.integration.tools.kb_files_world import in_memory_s3
 async def run():
     async with tenant_context(sys.argv[1]):
