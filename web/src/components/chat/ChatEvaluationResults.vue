@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { shallowRef, watch } from 'vue';
-import { AcornButton, AcornLoadingIndicator, AcornStack, AcornTable, AcornText } from '@es-agentflow/acorn-ui-vue';
+import { AcornButton, AcornDisclosure, AcornMarkdown, AcornLoadingIndicator, AcornStack, AcornTable, AcornText } from '@es-agentflow/acorn-ui-vue';
 import type { ChatQuestionSetContext } from '../../lib/chat-question-set';
 import { candidateStats, type CandidateStats } from '../../lib/evaluations/analysis';
 import { evaluationsPath } from '../../lib/evaluations/contracts';
 import { formatModelName } from '../../lib/model-display';
 import { partialCost, formatUsd, readable } from '../lab/evaluations/evaluation-format';
 
-const props = defineProps<{ runId: string; context: ChatQuestionSetContext }>();
+const props = defineProps<{ runId: string; notes?: string; context: ChatQuestionSetContext }>();
 const result = shallowRef<{ name: string; partialCost: string | null; stats: CandidateStats[]; labels: Map<number,string>; agreement: boolean }>();
 const failed = shallowRef(false);
 const path = () => evaluationsPath + '?run=' + encodeURIComponent(props.runId);
@@ -59,5 +59,8 @@ watch(() => [props.runId, props.context.repository.key], async (_, _old, cleanup
     <AcornText v-if="result?.partialCost" size="sm"><p>Cost · {{ result.partialCost }}</p></AcornText>
     <AcornText v-if="failed" size="sm"><p>Couldn’t load results.</p></AcornText>
     <AcornLoadingIndicator v-else-if="!result" variant="spinner" aria-label="Loading results" />
+    <AcornDisclosure v-if="notes" label="Unverified agent notes">
+      <AcornMarkdown :content="notes" :heading-level="4" />
+    </AcornDisclosure>
   </AcornStack>
 </template>
