@@ -185,7 +185,7 @@ async function closeDetail() {
   await nextTick();if(source?.isConnected)source.focus({preventScroll:true});
 }
 function setDetailTab(tab:KnowledgeBaseDetailTab){detailTab.value=tab;}
-defineExpose({recoveryOpen,recoverySource,detailSource,openRecovery,closeRecovery,searchState,searchPreviewOpen,searchPreviewSource,openSearchPreview,closeSearchPreview,runSearch,retrySearch,rerunSearch,documentPreview,detailError,openDocument,closeDocumentPreview,fileStates,uploadFiles,removeFile,detailId,detailTitle,record,files,content,detailState,detailTab,loadDetail,closeDetail,setDetailTab});
+defineExpose({visibleRecords,recoveryOpen,recoverySource,detailSource,openRecovery,closeRecovery,searchState,searchPreviewOpen,searchPreviewSource,openSearchPreview,closeSearchPreview,runSearch,retrySearch,rerunSearch,documentPreview,detailError,openDocument,closeDocumentPreview,fileStates,uploadFiles,removeFile,detailId,detailTitle,record,files,content,detailState,detailTab,loadDetail,closeDetail,setDetailTab});
 function sortBy(next: KnowledgeBaseSort) { sort.value = next; }
 function acceptList(rows: KnowledgeBaseSummary[]) {
   const selected = detailId.value

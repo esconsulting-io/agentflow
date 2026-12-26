@@ -109,11 +109,6 @@
       "count": 1
     }
   },
-  "src/components/knowledge-bases/KnowledgeBaseRecoveryPanel.vue": {
-    "acorn/loading-feedback-stays-with-its-owner": {
-      "count": 2
-    }
-  },
   "src/components/knowledge-bases/KnowledgeBaseReplacement.vue": {
     "acorn/loading-feedback-stays-with-its-owner": {
       "count": 2
