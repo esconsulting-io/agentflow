@@ -7,9 +7,9 @@ name: Auto promote
 #
 # Runs only while the repository variable AUTO_PROMOTE_ENABLED is `true`. The reference deployment is configured by the
 # repository variables REFERENCE_ROLLOUT_REPOSITORY (whose publish-image.yml deploys dev-next) and
-# REFERENCE_SUITE_REPOSITORY (whose dev-next-e2e.yml tests it), read with the token secret below: Actions and Contents
-# read on the first, Actions read on the second. Without them the run fails and nothing is promoted. A failed stable
-# Release cut of an rc stops automatic promotion of that rc until a person deals with it.
+# REFERENCE_SUITE_REPOSITORY (whose dev-next-e2e.yml tests it). The secret REFERENCE_DEV_NEXT_READ_TOKEN needs
+# Actions and Contents read on the first, Actions read on the second. Without them the run fails and nothing is
+# promoted. A failed stable Release cut of an rc stops automatic promotion of that rc until a person deals with it.
 
 on:
   schedule:
@@ -54,9 +54,7 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          # The fallback to the old secret name goes away after the repository swap (the new repository has only
-          # REFERENCE_DEPLOYMENT_READ_TOKEN).
-          REFERENCE_TOKEN: ${{ secrets.REFERENCE_DEPLOYMENT_READ_TOKEN || secrets.SYNCLY_DEV_NEXT_READ_TOKEN }}
+          REFERENCE_TOKEN: ${{ secrets.REFERENCE_DEV_NEXT_READ_TOKEN }}
           REFERENCE_ROLLOUT_REPOSITORY: ${{ vars.REFERENCE_ROLLOUT_REPOSITORY }}
           REFERENCE_SUITE_REPOSITORY: ${{ vars.REFERENCE_SUITE_REPOSITORY }}
         run: python -m scripts.release.auto_promote --github-output "$GITHUB_OUTPUT"

@@ -10,8 +10,7 @@ any letter run or camelCase word, case ignored: for a customer "acme" it catches
 ``AcmeUS`` and ``searchAcmeEmails``, but not a name inside a longer lowercase word. Only the immutable migration
 revisions (``agentflow_core/migrations/versions/``) are exempt.
 
-Existing hits are ratcheted per file in verification/rules_baseline.json; each baselined file has its reviewed
-reason in ``REASONS`` below. Add a name to the denylist with ``python scripts/check_customer_names.py --hash NAME``.
+Every finding blocks the check. Add a name to the denylist with ``python scripts/check_customer_names.py --hash NAME``.
 """
 
 from __future__ import annotations
@@ -35,17 +34,6 @@ EXEMPT_PREFIXES = (
 _WORD = re.compile(r"[A-Za-z]+")
 # Where a camelCase word starts inside a letter run: an uppercase letter after a lowercase one.
 _CAMEL = re.compile(r"(?<=[a-z])[A-Z]")
-
-_SECRET = (
-    "Fallback to the old repository secret name next to its neutral replacement, until the repository swap: the "
-    "current repository holds only the old secret. Remove the fallback (and this entry) after the swap."
-)
-# Why each baselined file still names a customer. Reviewed by a Core owner; a file leaves when its count reaches 0.
-REASONS: dict[str, str] = {
-    ".github/workflows/auto-promote.yml": _SECRET,
-    ".github/workflows/release-cut.yml": _SECRET,
-    "CHANGELOG.md": "A past release's generated notes quote a merged PR title; kept as written (owner decision).",
-}
 
 
 def name_hash(name: str) -> str:
@@ -111,7 +99,7 @@ RULE = Rule(
     id=_ID,
     title="hosted customer named in Core",
     detector=Script(run),
-    mode="ratchet",
+    mode="block",
     waivers="none",
     scope=Scope(include=SCOPE, exclude=tuple(f"{prefix}**" for prefix in EXEMPT_PREFIXES), suffixes=()),
     fix=(

@@ -1,7 +1,6 @@
 """Deprecated entry point for the NEUT-1 customer-name gate.
 
-The check is rule `NEUT-1/customer-names` in rules/neut_1_customer_names.py; its per-file counts are in
-verification/rules_baseline.json and the reviewed reasons in that rule file. Run it with `make rules`.
+Run the blocking rule `NEUT-1/customer-names` (rules/neut_1_customer_names.py) with `make rules`.
 
     python -m scripts.check_customer_names              # the gate
     python -m scripts.check_customer_names --report     # current counts per file

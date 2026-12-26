@@ -91,7 +91,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [MIG-5/imports](#mig_5_imports) | revision or migration helper imports live application code | block | visitor |
 | [MIG-5/hot-table](#mig_5_hot_table) | single-statement rewrite of a hot table | block | visitor |
 | [MIG-5/retired-helper](#mig_5_retired_helper) | revision imports a frozen helper retired before it | block | script |
-| [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | ratchet | script |
+| [NEUT-1/customer-names](#neut_1_customer_names) | hosted customer named in Core | block | script |
 | [OBS-1/expected-error-level](#obs_1_expected_error_level) | expected condition (not_found / validation_failed) logged at ERROR | block | visitor |
 | [OBS-1/log-and-reraise](#obs_1_log_and_reraise) | except block logs at ERROR and re-raises | block | visitor |
 | [OBS-2/stdlib-logger](#obs_2_stdlib_logger) | stdlib logging.getLogger outside agentflow_core/logging | block | visitor |
@@ -4005,7 +4005,7 @@ def downgrade() -> None:
 
 ## NEUT-1/customer-names: hosted customer named in Core
 
-- Mode: ratchet
+- Mode: block
 - Detector: script in `rules/neut_1_customer_names.py`
 - Scope: **; excluding agentflow_core/migrations/versions/**
 - Waiver: none

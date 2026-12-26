@@ -270,9 +270,8 @@ jobs:
         id: pins
         if: needs.plan.outputs.channel != 'alpha'
         env:
-          # Reads REFERENCE_ROLLOUT_REPOSITORY. The fallback to the old secret name goes away after the repository
-          # swap (the new repository has only REFERENCE_PIN_READ_TOKEN).
-          GH_TOKEN: ${{ secrets.REFERENCE_PIN_READ_TOKEN || secrets.SYNCLY_PIN_READ_TOKEN }}
+          # Reads REFERENCE_ROLLOUT_REPOSITORY.
+          GH_TOKEN: ${{ secrets.REFERENCE_PIN_READ_TOKEN }}
           REFERENCE_ROLLOUT_REPOSITORY: ${{ vars.REFERENCE_ROLLOUT_REPOSITORY }}
         run: |
           set -euo pipefail
