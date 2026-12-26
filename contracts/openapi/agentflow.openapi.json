@@ -11580,6 +11580,11 @@
             "default": false,
             "title": "Stream",
             "type": "boolean"
+          },
+          "suggest_settings": {
+            "default": false,
+            "title": "Suggest Settings",
+            "type": "boolean"
           }
         },
         "required": [
@@ -11686,6 +11691,11 @@
             "default": 0.125,
             "title": "Overlap Percentage",
             "type": "number"
+          },
+          "suggest_settings": {
+            "default": false,
+            "title": "Suggest Settings",
+            "type": "boolean"
           },
           "website_url": {
             "title": "Website Url",
@@ -32000,6 +32010,16 @@
             },
             "title": "Multi Vector Fields",
             "type": "array"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuggestedSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -51978,6 +51998,100 @@
           "success"
         ],
         "title": "SuccessResponse",
+        "type": "object"
+      },
+      "SuggestedSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_size": {
+            "maximum": 4000.0,
+            "minimum": 200.0,
+            "title": "Chunk Size",
+            "type": "integer"
+          },
+          "chunking_strategy": {
+            "enum": [
+              "recursive",
+              "markdown",
+              "html",
+              "code",
+              "json"
+            ],
+            "title": "Chunking Strategy",
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "group": {
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Group",
+            "type": "string"
+          },
+          "icon": {
+            "enum": [
+              "book",
+              "article",
+              "beaker",
+              "calculator",
+              "calendar",
+              "business_center"
+            ],
+            "title": "Icon",
+            "type": "string"
+          },
+          "icon_color": {
+            "enum": [
+              "blue",
+              "green",
+              "purple",
+              "orange",
+              "gray"
+            ],
+            "title": "Icon Color",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "overlap_percent": {
+            "maximum": 25.0,
+            "minimum": 0.0,
+            "title": "Overlap Percent",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[^,]+$",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "group",
+          "tags",
+          "icon",
+          "icon_color",
+          "chunking_strategy",
+          "chunk_size",
+          "overlap_percent"
+        ],
+        "title": "SuggestedSettings",
         "type": "object"
       },
       "SystemPromptPreviewRequest": {

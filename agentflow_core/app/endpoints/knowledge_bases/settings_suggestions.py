@@ -1,7 +1,7 @@
 """Opt-in KB drafting from the same text a user can inspect in preview."""
 
 import json
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -33,14 +33,8 @@ class SuggestedSettings(BaseModel):
 
 
 async def suggest_kb_settings(
-    results: list[dict[str, Any]], kind: Literal["files", "website"], principal: AuthenticatedPrincipal
+    excerpts: list[str], kind: Literal["files", "website"], principal: AuthenticatedPrincipal
 ) -> SuggestedSettings:
-    excerpts = [
-        text
-        for result in results[:3]
-        for chunk in result["chunks"][:3]
-        if (text := chunk["content_preview"][:400].strip())
-    ]
     if not excerpts:
         raise ApiError(
             422,

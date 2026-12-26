@@ -156,6 +156,15 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
         raise
 
 
+def _settings_excerpts(results: list[dict[str, Any]]) -> list[str]:
+    return [
+        text
+        for result in results[:3]
+        for chunk in result["chunks"][:3]
+        if (text := chunk["content_preview"][:400].strip())
+    ]
+
+
 def _base_preview_suggestions(
     metadata_keys: set[str],
     *,
@@ -341,7 +350,7 @@ async def preview_knowledge_base(
         )
 
         if suggest_settings:
-            suggestions["settings"] = await suggest_kb_settings(results, "files", current_user)
+            suggestions["settings"] = await suggest_kb_settings(_settings_excerpts(results), "files", current_user)
         return {
             "preview": {
                 "files": results,
@@ -568,7 +577,7 @@ async def preview_website_knowledge_base(
     pages = list(page_map.values())
     suggestions = _base_preview_suggestions(metadata_keys, enable_llm_enrichment=enable_llm_enrichment)
     if suggest_settings:
-        suggestions["settings"] = await suggest_kb_settings(pages, "website", current_user)
+        suggestions["settings"] = await suggest_kb_settings(_settings_excerpts(pages), "website", current_user)
     warnings: list[str] = []
     if crawl_delay > preview_crawl_delay:
         warnings.append("Preview crawl delay capped at 1 second per request.")

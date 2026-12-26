@@ -6138,6 +6138,10 @@ export type BodyPreviewKnowledgeBaseApiV1KnowledgeBasesPreviewPost = {
      * Stream
      */
     stream?: boolean;
+    /**
+     * Suggest Settings
+     */
+    suggest_settings?: boolean;
 };
 
 /**
@@ -6192,6 +6196,10 @@ export type BodyPreviewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPost
      * Overlap Percentage
      */
     overlap_percentage?: number;
+    /**
+     * Suggest Settings
+     */
+    suggest_settings?: boolean;
     /**
      * Website Url
      */
@@ -16941,6 +16949,7 @@ export type KnowledgeBasePreviewSuggestions = {
      * Multi Vector Fields
      */
     multi_vector_fields: Array<string>;
+    settings?: SuggestedSettings | null;
 };
 
 /**
@@ -27417,6 +27426,48 @@ export type SuccessResponse = {
      * Success
      */
     success: boolean;
+};
+
+/**
+ * SuggestedSettings
+ */
+export type SuggestedSettings = {
+    /**
+     * Chunk Size
+     */
+    chunk_size: number;
+    /**
+     * Chunking Strategy
+     */
+    chunking_strategy: 'recursive' | 'markdown' | 'html' | 'code' | 'json';
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Group
+     */
+    group: string;
+    /**
+     * Icon
+     */
+    icon: 'book' | 'article' | 'beaker' | 'calculator' | 'calendar' | 'business_center';
+    /**
+     * Icon Color
+     */
+    icon_color: 'blue' | 'green' | 'purple' | 'orange' | 'gray';
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Overlap Percent
+     */
+    overlap_percent: number;
+    /**
+     * Tags
+     */
+    tags: Array<string>;
 };
 
 /**
