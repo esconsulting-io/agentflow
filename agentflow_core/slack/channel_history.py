@@ -4,9 +4,9 @@ from typing import Any
 
 from slack_sdk.web.async_client import AsyncWebClient
 
-from agentflow_core import ToolRuntimeContext
 from agentflow_core.database.base import SLACK_THREAD_ORIGIN_TYPE
 from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import ToolRuntimeContext
 from agentflow_core.slack.events import SlackThreadRef
 from agentflow_core.slack.identity import slack_member_identity
 from agentflow_core.slack.stream_sink import SlackStreamError, _call_slack_api, _ensure_ok
