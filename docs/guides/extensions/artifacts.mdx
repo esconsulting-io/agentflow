@@ -139,8 +139,8 @@ availability, which sync preserves. They cannot edit a system type's definition.
 ## Include content files in your package
 
 Include every content file as package data. A `uv_build` wheel includes everything in the package directory. List the
-content files in `source-include` so source distributions keep them too, as the Hello example's `pyproject.toml`
-does:
+content files in `source-include` so source distributions keep them too, as the `pyproject.toml` that
+[`agentflow extension new`](/guides/extensions/extension-new) generated for the Hello example does:
 
 ```toml
 [tool.uv.build-backend]

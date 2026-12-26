@@ -1,0 +1,81 @@
+---
+title: "The extension new command"
+description: "Options, naming rules and generated files of agentflow extension new, which creates an independent extension package from Core's templates."
+sidebarTitle: "agentflow extension new"
+keywords: ["agentflow extension new", "scaffold", "--link", "--core-path", "--agent-id", "extension package", "CORE_REF"]
+---
+
+`agentflow extension new` creates an independent extension package from templates bundled with Core. The
+[getting-started guide](/guides/extending-agentflow) walks through it end to end; this page lists what the command
+accepts and produces.
+
+```bash
+uv run --project agentflow agentflow extension new NAME [options]
+```
+
+The `agentflow` command comes with the `agentflow-backend` package. In a Core checkout, run it with `uv run` as above.
+It creates `NAME-extension/` in the current directory and refuses to write into a directory that exists and is not
+empty.
+
+## Options
+
+| Option | Effect |
+| --- | --- |
+| `NAME` | Lowercase project name of up to 48 letters, digits and single hyphens, starting with a letter, such as `acme` or `acme-desk`. |
+| `--display-name TEXT` | The agent's display label. Defaults to the title-cased name, such as `Acme Desk`. |
+| `--icon KEY` | The agent's icon, an exact key from Core's `UI_ICON_KEYS` contract. Defaults to `chat`. `--help` lists the valid keys. |
+| `--no-input` | Accept the defaults for the display name and icon instead of prompting. Use it in scripts and CI. |
+| `--skill` | Add a formal greeting skill. |
+| `--artifact` | Add a greeting card artifact with a packaged view and sample data. |
+| `--kb` | Add a website knowledge base template. |
+| `--agent-id UUID` | Use this lowercase hyphenated UUID for the agent instead of a new random one, for example when regenerating a package for an agent that is already deployed. |
+| `--git` | Initialize a Git repository in the new directory and make the first commit. |
+| `--link` | Add the package to Core's `.env.local` so `make up` and `make local` load it. Needs a Core checkout. |
+| `--core-path PATH` | The Core checkout to use for `--link` and for the package's uv source. Detected automatically when `agentflow-backend` is installed from a Core checkout, as with `uv run --project agentflow`. `--link` and `--core-path` fail if no checkout is found. |
+
+## Generated names
+
+For a `NAME` of `acme-desk`, the package uses these names:
+
+| Item | Name |
+| --- | --- |
+| Directory and distribution | `acme-desk-extension` |
+| Python package and descriptor module | `acme_desk_extension`, `acme_desk_extension.extension` |
+| Extension `id` | `acme-desk-extension` |
+| Agent | `AcmeDeskAgent`, a sub-agent of MainAgent |
+| Tool | `acme_desk_greet` |
+| Prompt block | `acme_desk_role` |
+| Skill (`--skill`) | `acme-desk-greeting` |
+| Artifact (`--artifact`) | `acme_desk_card` |
+| KB template (`--kb`) | `acme_desk_docs` |
+
+## Generated files
+
+| File | Purpose |
+| --- | --- |
+| `pyproject.toml` | Pins `agentflow-backend[brand]` to the running Core version, adds a pytest dev group and includes every content file in source distributions. With a Core checkout, `[tool.uv.sources]` points uv at it by relative path. |
+| `PACKAGE/extension.py` | The `AgentFlowExtension` descriptor and its `setup(af)` callback. |
+| `PACKAGE/agents.py`, `PACKAGE/tools.py` | The agent and the greeting tool. |
+| `PACKAGE/content/` | The role prompt block and any optional skill, artifact or KB template. |
+| `tests/test_extension.py` | Offline checks with [`check_extension`](/guides/extensions/testing). |
+| `.github/workflows/check.yml` | Builds a Core wheel from the commit in the `CORE_REF` repository variable, using the `CORE_READ_TOKEN` secret, and runs the tests against it without local uv sources. |
+| `Dockerfile` | Builds on the Core production image given by `AGENTFLOW_IMAGE` and installs the package without changing Core's installed packages. |
+| `.env.local.example` | The two `.env.local` settings that load the package. |
+| `README.md`, `.gitignore` | Instructions for this package, with the exact Core image commands for its pinned version. |
+
+## Loading the package
+
+Core loads the package when `.env.local` in the Core checkout sets both values:
+
+```bash
+AGENTFLOW_EXTENSION_MODULES=acme_desk_extension.extension
+PYTHONPATH=/absolute/path/to/acme-desk-extension
+```
+
+`--link` writes them for you. It appends to an existing `AGENTFLOW_EXTENSION_MODULES` (comma-separated) or
+`PYTHONPATH` (separated by `:` on Linux and macOS) instead of replacing it, leaves a value that already lists the
+package unchanged, and refuses to edit an `.env.local` that is a symlink. Without `--link`, the command prints the two
+lines. Restart `make up` or `make local` after changing `.env.local`.
+
+To deploy the package elsewhere, set the same two variables in that environment, or build the generated `Dockerfile`
+as shown in [Build the container image](/guides/extending-agentflow#build-your-first-extension).

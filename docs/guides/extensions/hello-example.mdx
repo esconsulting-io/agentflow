@@ -13,6 +13,22 @@ A Core checkout ships two complete, tested extensions under `examples/`:
   personal memory within the selected Plant. See the [scope provider reference](/guides/extensions/scopes) for the
   contracts it implements.
 
+## Hello is the generated scaffold plus marked additions
+
+`examples/hello_extension/` is exactly what this command generates, plus a few example additions:
+
+```bash
+agentflow extension new hello --skill --artifact --kb --no-input --agent-id ed477293-5999-46eb-b650-d900103c595d
+```
+
+Its `pyproject.toml`, `README.md`, `Dockerfile`, `.github/` workflow and `tests/test_extension.py` are generated;
+`conftest.py` and `tests/test_example_additions.py` are additions. A line added to a generated file ends with an
+`# example addition` comment. Longer additions sit between `example addition: begin` and `example addition: end`
+comments, and the example's README lists every added file. Core's test suite generates a fresh scaffold with the same
+command and fails on any other difference, so the example always shows what
+[`agentflow extension new`](/guides/extensions/extension-new) produces. The generated test is quoted in
+[Test an extension](/guides/extensions/testing#write-assertions-with-check_extension).
+
 ## The Hello package
 
 ```text

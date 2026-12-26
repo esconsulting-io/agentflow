@@ -104,8 +104,7 @@ def test_hello_example_is_the_scaffold_plus_marked_additions(tmp_path, monkeypat
         ("hello_extension/agents.py", "python", None, "docs/guides/extensions/hello-example.mdx"),
         # The rest of pyproject.toml holds the Core version, which each Release PR moves on.
         ("pyproject.toml", "toml", "[tool.uv.build-backend]", "docs/guides/extensions/artifacts.mdx"),
-        # result.names is in no release yet, so the generated test stays on the unpublished page.
-        ("tests/test_extension.py", "python", None, "docs/extension-reference.md"),
+        ("tests/test_extension.py", "python", None, "docs/guides/extensions/testing.mdx"),
     ],
 )
 def test_extension_reference_quotes_the_hello_example(relative, language, section, page):

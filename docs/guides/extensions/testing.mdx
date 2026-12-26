@@ -46,6 +46,7 @@ extension roots still fail loading.
 
 Import `check_extension` from `agentflow_core.extensions.api.testing`. Pass the same dotted descriptor module you would
 put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in your Python environment.
+This is the test `agentflow extension new hello --skill --artifact --kb` generates:
 
 ```python
 import pytest
@@ -58,17 +59,31 @@ def result():
     return check_extension("hello_extension.extension")
 
 
-def test_extension_loads_cleanly(result):
+def test_extension(result):
     assert not result.warnings, result.summary
+    assert "HelloAgent" in result.names("agent")
+    assert "hello_greet" in result.names("tool")
+    assert "hello_role" in result.names("prompt")
+
+
+def test_formal_greeting(result):
+    assert "hello-greeting" in result.names("skill")
 
 
 def test_greeting_card(result):
     assert result.artifact_view("hello_card").example_data == {"message": "Hello, Sam!"}
+
+
+def test_website_template(result):
+    assert "hello_docs" in result.names("KB template")
 ```
 
 This runs the same offline composition and validation as `python -m agentflow_core.bootstrap.check_extensions`. Each
 call starts a fresh interpreter and discards it on success, error or timeout. Reuse the result for several assertions.
 
+- `result.names("tool")` gives the sorted names this extension added of one kind. The kinds are the ones the summary
+  counts, such as `"agent"`, `"tool"`, `"prompt"`, `"skill"`, `"artifact"` and `"KB template"`. A kind with nothing
+  added gives an empty tuple.
 - `result.scope_levels("places")` gives the ordered typed `ScopeLevel` declarations for a directory. Only hierarchies
   declared entirely with `ScopeLevel` objects are returned. An empty tuple means there is no typed hierarchy,
   including when levels are missing or declared as plain dictionaries. This checks the hierarchy and rule flags. It
