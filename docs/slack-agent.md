@@ -214,3 +214,14 @@ uv run python agentflow_core/scripts/run_slack_socket_worker.py
 3. Revoke stored tokens with `DELETE /api/v1/admin/slack/installations/{slack_team_id}` if credentials are compromised.
 4. If a database rollback is required, downgrade migration `0074_slack_agent_integrations`. Existing `slack_thread` conversations are converted to `embedded_chat` with their previous origin type copied into `origin_metadata.pre_downgrade_origin_type`.
 Image-loading regressions cover visibility before the provider wait, buffering of introductory prose, suppression of nested tool text, cleanup on failed or text-only execution, command-message reuse, and idempotent replacement after a lost Slack update acknowledgement.
+
+### Agent replies in channel threads
+
+After a human brings agents into the same channel thread, their replies use the receiving agent’s reply mode.
+Only active bots installed in the same tenant and workspace with a binding to that thread can take part.
+The sending bot acts as itself. The receiving bot funds the turn. Conversation links and image progress notices
+do not start turns. Each sender can wake each recipient once until a newer human message arrives, even when
+the agent chooses silence. This bounds exchanges even if every agent always replies.
+
+For regression QA, mention three agents together, ask one to address another, then check that unrelated
+agents stay quiet and the thread settles. A new human request should allow another handoff.

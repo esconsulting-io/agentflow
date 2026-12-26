@@ -1398,6 +1398,57 @@ class SlackIntegrationService:
                 raise
             return existing_after_race, False
 
+    async def start_human_turn(self, tenant_id: str, conversation_id: str, message_ts: str) -> None:
+        """Only a newer human message can reopen peer turns, even across concurrent workers."""
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, None) as session:
+            await session.execute(
+                sa.update(SlackThreadBinding)
+                .where(
+                    SlackThreadBinding.bot_id == self.bot_id,
+                    SlackThreadBinding.conversation_id == conversation_id,
+                    SlackThreadBinding.archived_at.is_(None),
+                    sa.func.coalesce(SlackThreadBinding.last_slack_message_ts, "") < message_ts,
+                )
+                .values(
+                    last_slack_message_ts=message_ts,
+                    extra_metadata=SlackThreadBinding.extra_metadata.op("-")(sa.literal("peer_senders", type_=sa.Text)),
+                )
+            )
+
+    async def claim_peer_turn(
+        self, tenant_id: str, binding: SlackThreadBinding, user_id: str, message_ts: str
+    ) -> SlackBot | None:
+        """Each active peer in this thread may wake this recipient once per human turn."""
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, None) as session:
+            peer = (
+                await session.execute(
+                    sa.select(SlackBot)
+                    .join(SlackInstallation, SlackInstallation.bot_id == SlackBot.id)
+                    .join(SlackThreadBinding, SlackThreadBinding.bot_id == SlackBot.id)
+                    .where(
+                        SlackBot.id != self.bot_id,
+                        SlackBot.is_active,
+                        SlackInstallation.live(),
+                        SlackInstallation.slack_team_id == binding.slack_team_id,
+                        SlackInstallation.bot_user_id == user_id,
+                        SlackThreadBinding.slack_team_id == binding.slack_team_id,
+                        SlackThreadBinding.slack_channel_id == binding.slack_channel_id,
+                        SlackThreadBinding.slack_thread_ts == binding.slack_thread_ts,
+                        SlackThreadBinding.archived_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if peer is None:
+                return None
+            target = await session.get(SlackThreadBinding, binding.id, with_for_update=True)
+            if target is None or target.archived_at is not None or (target.last_slack_message_ts or "") >= message_ts:
+                return None
+            senders = target.extra_metadata.get("peer_senders", [])
+            if user_id in senders:
+                return None
+            target.extra_metadata = {**target.extra_metadata, "peer_senders": [*senders, user_id]}
+            return peer
+
     async def update_thread_binding_metadata(
         self,
         *,

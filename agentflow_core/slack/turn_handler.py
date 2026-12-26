@@ -18,7 +18,7 @@ from agentflow_core.channels.runtime import ChannelRuntimeService
 from agentflow_core.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from agentflow_core.config.settings import settings as deployment_settings
 from agentflow_core.conversation_management.conversation_service import ConversationService
-from agentflow_core.database.migration_models import SlackThreadBinding
+from agentflow_core.database.migration_models import SlackBot, SlackThreadBinding
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import redact_text
 from agentflow_core.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
@@ -38,6 +38,7 @@ from agentflow_core.slack.assistant_surface import (
     set_assistant_thread_title,
 )
 from agentflow_core.slack.events import (
+    SLACK_NOTICE_METADATA,
     SLACK_THREAD_GRANT_SOURCE,
     SlackAssistantContext,
     SlackRoute,
@@ -192,6 +193,7 @@ class SlackAgentTurnHandler:
         *,
         slack_team_id: str,
         slack_user_id: str | None,
+        peer: SlackBot | None = None,
     ) -> _ResolvedTurnContext:
         """Gate the installation and resolve the bot client plus the acting user link.
 
@@ -208,6 +210,16 @@ class SlackAgentTurnHandler:
             slack_team_id=slack_team_id,
         )
         slack_client = self._client_for_token(tokens.bot_token)
+        charged_principal_id = slack_bot_identity(self._tenant_id, self._integration_service.bot_id).user_id
+        if peer is not None:
+            return _ResolvedTurnContext(
+                slack_client=slack_client,
+                bot_token=tokens.bot_token,
+                principal_user_id=slack_bot_identity(self._tenant_id, peer.id).user_id,
+                email=None,
+                display_name=peer.name,
+                charged_principal_id=charged_principal_id,
+            )
         user_link = None
         if slack_user_id:
             user_link = await self._integration_service.find_user_link_by_slack_user(
@@ -216,7 +228,6 @@ class SlackAgentTurnHandler:
                 slack_user_id=slack_user_id,
             )
         await self._integration_service.require_bot(tenant_id=self._tenant_id)
-        charged_principal_id = slack_bot_identity(self._tenant_id, self._integration_service.bot_id).user_id
         member = None
         access = SlackWorkspaceAccessService()
         if await access.enabled(tenant_id=self._tenant_id, team_id=slack_team_id):
@@ -325,6 +336,7 @@ class SlackAgentTurnHandler:
             slack_channel_id=turn.channel_id,
             slack_thread_ts=turn.thread_ts,
         )
+        peer = None
         if turn.route == "message.thread":
             if binding is None:
                 return
@@ -334,6 +346,12 @@ class SlackAgentTurnHandler:
             ]
             if scope not in bot.bot_scopes:
                 return
+            if turn.bot_id:
+                peer = await self._integration_service.claim_peer_turn(
+                    self._tenant_id, binding, _require_slack_user(turn.user_id), turn.message_ts
+                )
+                if peer is None:
+                    return
             if "app_mentions:read" in bot.bot_scopes and "<@" in turn.text:
                 installation = await self._integration_service.get_installation(
                     tenant_id=self._tenant_id, slack_team_id=turn.team_id
@@ -343,8 +361,12 @@ class SlackAgentTurnHandler:
                     mention.kind == "user" and mention.id == installation.bot_user_id
                     for mention in parse_slack_mrkdwn_mentions(turn.text, allow_broad_mentions=True)
                 ):
-                    return
-        context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
+                    if peer is None:
+                        return
+                    turn = replace(
+                        turn, route="app_mention", origin_metadata={**turn.origin_metadata, "route": "app_mention"}
+                    )
+        context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id, peer=peer)
         await self._handle_thread_turn(turn, context, binding=binding)
 
     async def _handle_thread_turn(
@@ -391,6 +413,7 @@ class SlackAgentTurnHandler:
                         channel=turn.channel_id,
                         thread_ts=turn.thread_ts,
                         text=f"<{url}|Open conversation in the app>",
+                        metadata=SLACK_NOTICE_METADATA,
                         unfurl_links=False,
                         unfurl_media=False,
                     )
@@ -414,6 +437,8 @@ class SlackAgentTurnHandler:
             return
         if agent_id is None:
             agent_id = await self._resolve_runtime_agent_id()
+        if not turn.bot_id and turn.route in {"app_mention", "message.thread"} and conversation_id is not None:
+            await self._integration_service.start_human_turn(self._tenant_id, conversation_id, turn.message_ts)
         await set_assistant_thread_title(context.slack_client, turn)
 
         try:

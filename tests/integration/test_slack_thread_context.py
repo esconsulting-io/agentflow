@@ -6,6 +6,7 @@ registers, against real PostgreSQL thread bindings, conversations and grants; on
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 import json
@@ -193,6 +194,8 @@ async def bound_thread(processing_tenant: str, monkeypatch: pytest.MonkeyPatch) 
     with entity_resolvers_for_testing({SLACK_THREAD_REF_SYSTEM: thread_context.resolve_slack_thread_entities}):
         yield {
             "tenant": processing_tenant,
+            "receiver": bot,
+            "agent_id": agent_id,
             "conversation_id": conversation_id,
             "other_conversation_id": other_conversation_id,
             "refs": [dict(ref) for ref in turn.context_refs],
@@ -324,3 +327,47 @@ async def test_channel_access_denied_before_reading_history(bound_thread, channe
     with pytest.raises(ToolError, match="unavailable"):
         await read_slack_channel(channel, runtime=runtime)
     assert not bound_thread["slack"].calls
+
+
+async def test_bound_peer_turns_are_finite_even_with_concurrent_delivery(bound_thread: dict[str, Any]) -> None:
+    tenant = bound_thread["tenant"]
+    receiver = bound_thread["receiver"]
+    peer = SlackIntegrationService(bot_id=uuid.uuid4())
+    thread = {
+        "tenant_id": tenant,
+        "slack_team_id": TEAM_ID,
+        "slack_channel_id": CHANNEL_ID,
+        "slack_thread_ts": THREAD_TS,
+    }
+    binding = await receiver.get_thread_binding(**thread)
+    await peer.save_bot(
+        tenant_id=tenant,
+        agent_id=bound_thread["agent_id"],
+        name="Peer",
+        commands=["/peer"],
+        bot_scopes=["channels:history"],
+        is_active=True,
+        updated_by_user_id="test-admin",
+    )
+    await peer.save_installation(
+        tenant_id=tenant,
+        slack_team_id=TEAM_ID,
+        bot_token="xoxb-peer",
+        app_id="APEER",
+        bot_user_id="UPEER",
+        installed_by_user_id="test-admin",
+    )
+
+    async def claim(ts: str):
+        return await receiver.claim_peer_turn(tenant, binding, "UPEER", ts)
+
+    assert await claim(TRIGGER_TS) is None
+    await peer.create_thread_binding(**thread, conversation_id=bound_thread["other_conversation_id"])
+    await receiver.start_human_turn(tenant, binding.conversation_id, THREAD_TS)
+    results = await asyncio.gather(claim(TRIGGER_TS), claim(TRIGGER_TS))
+    assert [r.id for r in results if r is not None] == [peer.bot_id]
+    await receiver.start_human_turn(tenant, binding.conversation_id, THREAD_TS)
+    assert await claim("1737677101.000400") is None
+    await receiver.start_human_turn(tenant, binding.conversation_id, "1737677102.000400")
+    assert await claim(TRIGGER_TS) is None
+    assert (await claim("1737677103.000400")).id == peer.bot_id
