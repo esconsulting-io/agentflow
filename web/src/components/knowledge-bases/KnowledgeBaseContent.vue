@@ -16,7 +16,7 @@ const columns=[{field:'source',label:'Source'},{field:'chunk',label:'Chunk'},{fi
 function sortBy(field:NonNullable<KnowledgeBaseContentSort>['field']){if(props.loading)return;sort.value=sort.value?.field!==field?{field,direction:'asc'}:sort.value.direction==='asc'?{field,direction:'desc'}:null;}
 </script>
 <template>
- <AcornStack><div class="kb-content-header"><AcornHeading size="sm"><h3>Document chunks</h3></AcornHeading><AcornText v-if="!loading&&!model.error" size="sm"><p>{{ model.rows.length }} {{ model.rows.length===1?'chunk':'chunks' }} on this page</p></AcornText></div>
+ <AcornStack><AcornHeading size="sm"><h3>Document chunks</h3></AcornHeading>
  <AcornText v-if="model.error&&!loading" size="sm" role="alert"><p>{{ model.error }}</p></AcornText>
  <AcornTable identity-size="compact" v-else row-dividers="header-only"><table v-responsive-columns="tableColumns.knowledgeContent" aria-label="Knowledge base content" class="kb-content-table"><colgroup><col class="kb-content-source"><col class="kb-content-index"><col></colgroup>
   <thead><tr><th v-for="column in columns" :key="column.field" scope="col" :data-acorn-table-numeric="column.field==='chunk' ? '' : undefined" :aria-sort="sort?.field===column.field?(sort.direction==='asc'?'ascending':'descending'):'none'"><button type="button" data-acorn-table-header-action :disabled="loading" @click="sortBy(column.field)">{{ column.label }}<AppIcon :name="sort?.field===column.field ? sort.direction==='asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button></th></tr></thead>
@@ -26,4 +26,4 @@ function sortBy(field:NonNullable<KnowledgeBaseContentSort>['field']){if(props.l
   </tbody>
  </table></AcornTable></AcornStack>
 </template>
-<style scoped>.kb-content-header{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:var(--acorn-space-sm)}.kb-content-table{min-inline-size:640px}.kb-content-source{inline-size:25%}.kb-content-index{inline-size:12%}.kb-content-excerpt{display:block;max-inline-size:36rem}</style>
+<style scoped>.kb-content-table{min-inline-size:640px}.kb-content-source{inline-size:25%}.kb-content-index{inline-size:12%}.kb-content-excerpt{display:block;max-inline-size:36rem}</style>
