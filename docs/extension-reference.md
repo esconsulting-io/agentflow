@@ -186,7 +186,7 @@ examples/hello_extension/hello_extension/
   content/artifacts/greeting_card/ARTIFACT.py    # artifact definition
   content/artifacts/greeting_card/VIEW.a2mdx     # packaged view
   content/artifacts/greeting_card/EXAMPLE.json   # preview data
-  agent.py                                       # HelloAgent, a sub-agent of MainAgent
+  agents.py                                      # HelloAgent, a sub-agent of MainAgent
   tools.py                                       # the pick_greeting tool
   content/prompts/static/hello_role/PROMPT.md    # HelloAgent's role prompt block
   content/skills/greeting-etiquette/SKILL.md     # an on-demand playbook for HelloAgent
@@ -196,27 +196,25 @@ examples/hello_extension/hello_extension/
 `extension.py` is the whole composition boundary:
 
 ```python
+"""The extension descriptor AgentFlow loads from ``AGENTFLOW_EXTENSION_MODULES=hello_extension.extension``."""
+
 from pathlib import Path
 
-from agentflow_core.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension, ExtensionApiRouterMount
 
 
-def register() -> None:
-    """Register the extension's code: the agent implementation, its default tool and one authenticated route."""
-    from agentflow_core.extensions import ExtensionApiRouterMount, register_agent_tool_defaults, register_api_router
-    from agentflow_core.extensions.api.agents import AgentFactory
-    from hello_extension import api, tools as _tools  # noqa: F401  # imports the @tool definitions
-    from hello_extension.agent import HelloAgent
+def setup(af: AgentFlowAPI) -> None:
+    from hello_extension import api, tools  # noqa: F401  # importing tools runs the @tool decorators
+    from hello_extension.agents import HelloAgent
 
-    AgentFactory.register_implementation("HelloAgent", HelloAgent)
-    register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
-    register_api_router("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
+    af.agents.add("HelloAgent", HelloAgent, tools={"pick_greeting"})
+    af.routes.add("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
 
 
 extension = AgentFlowExtension(
     id="hello-extension",
     version="0.1.0",
-    register=register,
+    setup=setup,
     content_root=Path(__file__).resolve().parent / "content",
 )
 ```
@@ -267,34 +265,26 @@ entry into a Plant and keep conversation reads and personal memory within the se
 
 An agent is a class decorated with `@agent` (a root agent a user chats with) or `@sub_agent` (a worker that one or
 more parent agents delegate to; sub-agents can also be chat roots). Core registers its built-in agents from
-`agents/`; an extension registers its own in `register()`:
+`agentflow_core/bundled/agents/`. The [Hello example](#walkthrough-the-hello-extension) declares its sub-agent in `agents.py` and registers
+it with `af.agents.add` in `setup(af)`.
 
 ```python
+"""HelloAgent: a sub-agent of MainAgent that greets people in the language they ask for."""
+
 from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(
-    agent_id="ed477293-5999-46eb-b650-d900103c595d",  # stable UUID; generate one per agent and never change it
+    agent_id="ed477293-5999-46eb-b650-d900103c595d",
     name="HelloAgent",
-    parents=[MAIN_AGENT_NAME],  # agents that can delegate to this one
+    parents=[MAIN_AGENT_NAME],
     description="Greets a person by name in a requested language. Delegate any request to greet someone.",
-    icon="chat",  # a key from agentflow_core.ui_icon_contract.UI_ICON_KEYS
+    icon="chat",
     label="Hello",
     verbosity="low",
 )
 class HelloAgent(SubAgent):
     """Greets people in the language they ask for."""
-```
-
-```python
-def register() -> None:
-    from agentflow_core.extensions.api.agents import AgentFactory
-    from agentflow_core.extensions import register_agent_tool_defaults
-    from hello_extension import tools as _tools  # imports the @tool definitions
-    from hello_extension.agent import HelloAgent
-
-    AgentFactory.register_implementation("HelloAgent", HelloAgent)
-    register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
 ```
 
 What each piece does:
@@ -304,7 +294,7 @@ What each piece does:
   reads when deciding to delegate.
 - **Instructions.** Agents carry no prompt text in code. Give the agent its role with a prompt block whose
   frontmatter targets it (`agents: [HelloAgent]`); it also receives the shared Core blocks.
-- **Tools.** `register_agent_tool_defaults` assigns tools when a tenant's catalog converges. The framework adds the
+- **Tools.** The `tools` argument to `af.agents.add` assigns tools when a tenant's catalog converges. The framework adds the
   tools an agent's resources require (for example `load_skill` once a skill is assigned).
 - **Skills and knowledge bases.** A skill whose frontmatter lists the agent in `agents:` is assigned to it, and so
   is a knowledge base created from a KB template that lists it.
@@ -475,7 +465,7 @@ and include the following entries in `pyproject.toml` (see the [complete example
 
 ```toml
 [tool.setuptools.package-data]
-hello_extension = ["content/artifacts/*/VIEW.a2mdx", "content/artifacts/*/EXAMPLE.json"]
+hello_extension = ["content/**/*.md", "content/**/*.yaml", "content/artifacts/*/VIEW.a2mdx", "content/artifacts/*/EXAMPLE.json"]
 ```
 
 [Build and check the installed wheel](../examples/hello_extension/README.md#check-the-installed-wheel) before deployment.
@@ -1832,14 +1822,21 @@ if they should be deleted.
 
 Import `check_extension` from `agentflow_core.extensions.api.testing`. Pass the same dotted descriptor module
 you would put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in
-your Python environment. This works from a checkout or an installed Core wheel.
+your Python environment. The [Hello test](../examples/hello_extension/tests/test_hello_extension.py) adds the
+example package to the import path for the duration of the test.
 
 ```python
+from pathlib import Path
+
 from agentflow_core.extensions.api.testing import check_extension
 
-result = check_extension("hello_extension.extension")
-card = result.artifact_view("greeting_card")
-assert card.example_data["language"] == "French"
+
+def test_hello_extension(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    result = check_extension("hello_extension.extension")
+    assert result.warnings == ()
+    card = result.artifact_view("greeting_card")
+    assert card.example_data == {"language": "French", "message": "Bonjour, Camille !"}
 ```
 
 With the Hello package on your Python path, this runs the same offline composition and validation as

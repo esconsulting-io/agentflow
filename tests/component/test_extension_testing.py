@@ -16,11 +16,8 @@ def test_extension_checks_are_isolated_and_only_return_owned_declarations(tmp_pa
     monkeypatch.setenv("TEST_LANGUAGE", "English")
     (tmp_path / "sample.py").write_text("""
 import os
-from hello_extension.extension import extension as hello, register as register_hello
-from framework.extensions import (
-    AgentFlowExtension, ScopeLevel, SettingsField, SettingsSection,
-    register_scope_directory_provider, register_settings_section,
-)
+from hello_extension.extension import extension as hello, setup as setup_hello
+from agentflow_core.extensions import AgentFlowExtension, ScopeLevel, SettingsField, SettingsSection
 
 class Places:
     scope_levels = (
@@ -29,17 +26,17 @@ class Places:
     async def list_scope_options(self, **kwargs):
         raise AssertionError("No requests during composition")
 
-def register():
+def setup(af):
     assert "PARENT_SECRET" not in os.environ and "DATABASE_URL" not in os.environ
-    register_hello()
-    register_scope_directory_provider("places", Places())
-    register_settings_section(SettingsSection("greetings", "Greetings", (
+    setup_hello(af)
+    af.scopes.directory("places", Places())
+    af.settings.section(SettingsSection("greetings", "Greetings", (
         SettingsField("language", "Language", "text", default=os.environ["TEST_LANGUAGE"]),
     )))
     if os.environ.get("FAIL_CHECK"):
         raise RuntimeError("api_key=hidden-value")
 
-extension = AgentFlowExtension("sample", "1.0.0", register, content_root=hello.content_root)
+extension = AgentFlowExtension("sample", "1.0.0", setup=setup, content_root=hello.content_root)
 """)
     card = hello / "hello_extension/content/artifacts/greeting_card"
 

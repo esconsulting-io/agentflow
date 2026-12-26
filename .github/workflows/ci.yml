@@ -602,6 +602,10 @@ jobs:
       - uses: ./.github/actions/install-gitleaks
         if: steps.diff.outputs.code != 'false'
 
+      - name: Check the example extensions
+        if: steps.diff.outputs.code != 'false'
+        run: uv run --locked python -m pytest -q examples/hello_extension/tests examples/northwind_extension/tests
+
       - name: Run unit and component tests across ${{ env.WORKERS }} workers
         if: steps.diff.outputs.code != 'false'
         env:

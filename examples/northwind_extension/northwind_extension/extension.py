@@ -2,7 +2,8 @@
 
 from typing import Literal
 
-from framework.extensions import (
+from agentflow_core.extensions import (
+    AgentFlowAPI,
     AgentFlowExtension,
     AuthPrincipal,
     ConversationScopePolicy,
@@ -12,11 +13,8 @@ from framework.extensions import (
     ScopePath,
     ScopeRef,
     TenantMapping,
-    register_scope_directory_provider,
-    register_scope_resolver,
-    register_tenant_mapping_provider,
 )
-from framework.extensions.api.persistence import get_current_tenant
+from agentflow_core.extensions.api.persistence import get_current_tenant
 
 TENANT = "northwind"
 PROVIDER = "northwind"
@@ -103,11 +101,11 @@ class Northwind(ConversationScopePolicy, PersonalScopePolicy):
             raise PermissionError
 
 
-def register() -> None:
+def setup(af: AgentFlowAPI) -> None:
     directory = Northwind()
-    register_scope_directory_provider(PROVIDER, directory)
-    register_scope_resolver(PROVIDER, directory)
-    register_tenant_mapping_provider(PROVIDER, directory)
+    af.scopes.directory(PROVIDER, directory)
+    af.scopes.resolver(PROVIDER, directory)
+    af.scopes.tenant_mapping(PROVIDER, directory)
 
 
-extension = AgentFlowExtension(id="northwind-extension", version="0.1.0", register=register)
+extension = AgentFlowExtension(id="northwind-extension", version="0.1.0", setup=setup)

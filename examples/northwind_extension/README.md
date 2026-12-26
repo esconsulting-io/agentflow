@@ -9,9 +9,10 @@ Neither sees Turin. People can choose a Region to list its Plants. They can ente
 From the Core checkout, run the import and startup checks, then the HTTP scenario with disposable PostgreSQL.
 
 ```sh
-uv run python -m framework.extensions.check_imports examples/northwind_extension/northwind_extension
+uv run --locked python -m pytest examples/northwind_extension/tests
+uv run python -m agentflow_core.extensions.check_imports examples/northwind_extension/northwind_extension
 PYTHONPATH=examples/northwind_extension AGENTFLOW_EXTENSION_MODULES=northwind_extension.extension \
-  uv run python -m framework.bootstrap.check_extensions
+  uv run python -m agentflow_core.bootstrap.check_extensions
 make test-changed ARGS=tests/integration/test_northwind_extension.py
 ```
 

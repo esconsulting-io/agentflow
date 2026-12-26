@@ -5,7 +5,7 @@ import os
 from fastapi import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
-from agentflow_core.extensions import AgentFlowExtension, AuthPrincipal, register_runtime_auth_provider
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension, AuthPrincipal
 from examples.northwind_extension.northwind_extension import extension as northwind
 
 
@@ -25,7 +25,7 @@ class KeycloakSignIn:
         return to_plugin_auth_principal(user)
 
 
-def register() -> None:
+def setup(af: AgentFlowAPI) -> None:
     if os.environ.get("ENVIRONMENT") != "development" or os.environ.get("LOCAL_DEVELOPMENT") != "true":
         raise RuntimeError("The browser fixture requires local development")
     northwind.TENANT = os.environ["TENANT"]
@@ -34,8 +34,8 @@ def register() -> None:
         ("keycloak", os.environ["E2E_OIDC_ISSUER"], "02053b9a-d0e4-47e2-9cf4-09276409a4ab"): northwind.LYON,
         ("keycloak", os.environ["E2E_OIDC_ISSUER"], "02053b9a-d0e4-47e2-9cf4-09276409a4ac"): northwind.AUSTIN,
     }
-    northwind.register()
-    register_runtime_auth_provider("northwind", KeycloakSignIn())
+    northwind.setup(af)
+    af.auth.runtime_provider("northwind", KeycloakSignIn())
 
 
-extension = AgentFlowExtension(id="northwind-browser", version="0.1.0", register=register)
+extension = AgentFlowExtension(id="northwind-browser", version="0.1.0", setup=setup)

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions.api.tools import tool
 
 _GREETINGS = {"english": "Hello", "french": "Bonjour", "spanish": "Hola", "japanese": "Konnichiwa"}
 

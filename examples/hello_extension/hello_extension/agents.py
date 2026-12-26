@@ -1,6 +1,6 @@
 """HelloAgent: a sub-agent of MainAgent that greets people in the language they ask for."""
 
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(
