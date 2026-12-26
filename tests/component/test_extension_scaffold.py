@@ -70,7 +70,7 @@ def test_generated_extension_installs_and_passes_its_checks(tmp_path, monkeypatc
             "--python",
             sys.executable,
             "--offline",
-            "--no-build-isolation",
+            "--no-cache",
             "--no-deps",
             "--target",
             str(installed),

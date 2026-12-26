@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.13.4,<0.14"]
+build-backend = "uv_build"
 
 [project]
 name = "{{ name }}-extension"
@@ -11,22 +11,21 @@ dependencies = ["agentflow-backend[brand]=={{ core_version }}"]
 [dependency-groups]
 dev = ["pytest>=8"]
 
-[tool.setuptools]
-packages = ["{{ package }}"]
-
-[tool.setuptools.package-data]
-{{ package }} = [
-    "content/prompts/static/*/PROMPT.md",
+[tool.uv.build-backend]
+module-root = ""
+# The wheel includes the entire package. Keep its content in source distributions too.
+source-include = [
+    "{{ package }}/content/prompts/static/*/PROMPT.md",
 {% if skill %}
-    "content/skills/*/SKILL.md",
+    "{{ package }}/content/skills/*/SKILL.md",
 {% endif %}
 {% if artifact %}
-    "content/artifacts/*/ARTIFACT.py",
-    "content/artifacts/*/VIEW.a2mdx",
-    "content/artifacts/*/EXAMPLE.json",
+    "{{ package }}/content/artifacts/*/ARTIFACT.py",
+    "{{ package }}/content/artifacts/*/VIEW.a2mdx",
+    "{{ package }}/content/artifacts/*/EXAMPLE.json",
 {% endif %}
 {% if kb %}
-    "content/knowledge_bases/*/KB.yaml",
+    "{{ package }}/content/knowledge_bases/*/KB.yaml",
 {% endif %}
 ]
 {% if core_path %}

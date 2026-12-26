@@ -289,8 +289,6 @@ security = [
     "pip-audit>=2.10.1",
 ]
 test = [
-    # Build the generated extension wheel offline against the test environment.
-    "setuptools>=77",
     # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
     # CVE-2026-150312 is fixed in 7.2.0.
     "pypdf>=7.2.0",
