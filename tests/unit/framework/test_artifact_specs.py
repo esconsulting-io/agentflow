@@ -16,9 +16,11 @@ from agentflow_core.artifacts.progress import (
 )
 from agentflow_core.artifacts.specs import (
     ArtifactContentValidationError,
+    ArtifactStateValidationError,
     artifact,
     get_content_schema,
     normalize_artifact_content,
+    normalize_artifact_state,
 )
 from agentflow_core.artifacts.summarizers import get_summarizer
 from agentflow_core.database.base import ArtifactData
@@ -816,3 +818,9 @@ def test_report_chart_rows_use_the_shared_component_validation_before_persistenc
     with pytest.raises(ArtifactContentValidationError) as error:
         normalize_artifact_content("report", {"content": "```chart\n" + json.dumps(spec) + "\n```"})
     assert "finite number" in error.value.feedback
+
+
+def test_stale_discard_cannot_overwrite_an_agent_creation_receipt():
+    created = normalize_artifact_state("draft_agent", {"created": True, "agent_id": "agent_1"})
+    with pytest.raises(ArtifactStateValidationError):
+        normalize_artifact_state("draft_agent", {**created, "discarded": True})

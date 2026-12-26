@@ -4,7 +4,7 @@ import type { WireState } from "./state.ts";
 import { catalogRevision, config, promptBlock, subRow } from "./state.ts";
 import { createPromptRefusal } from "./instructions.ts";
 
-const configKeys = ["description", "icon", "llm_config", "voice", "style", "verbosity", "reply_mode", "require_approval", "tool_ids", "knowledge_base_ids", "skill_ids", "artifact_type_ids", "guardrail_ids", "parent_ids"] as const;
+const configKeys = ["description", "icon", "llm_config", "voice", "style", "verbosity", "reply_mode", "tool_ids", "knowledge_base_ids", "skill_ids", "artifact_type_ids", "guardrail_ids", "parent_ids"] as const;
 
 /** A runtime model as `GET /api/v1/models` lists it (ModelInfo). `available` and `provider_accessible` decide whether it can run. */
 export function modelInfo(id: string, options: { name?: string; available?: boolean; providerAccessible?: boolean | null } = {}) {
@@ -77,7 +77,6 @@ export const createDomain: WireDomain = {
     saved.tool_count = (saved.tool_ids as string[]).length;
     // SubAgent
     const row = { ...subRow(), id, name, label, display_name: label ?? name, description: String(body.description), icon: saved.icon as null, icon_color: (body.icon_color ?? null) as null, enabled: true, tool_count: saved.tool_count as number,
-      require_approval: saved.require_approval as boolean,
       voice: saved.voice as string, style: saved.style as string, verbosity: saved.verbosity as string, prompt_chips: saved.prompt_chips as never[], prompt_chips_source: saved.prompt_chips_source as string,
       tool_ids: saved.tool_ids as string[], knowledge_base_ids: saved.knowledge_base_ids as never[], skill_ids: saved.skill_ids as never[], artifact_type_ids: saved.artifact_type_ids as never[], guardrail_ids: saved.guardrail_ids as never[] };
     if (request.writesEnabled) {

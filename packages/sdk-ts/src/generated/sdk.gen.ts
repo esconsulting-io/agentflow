@@ -1901,7 +1901,11 @@ export const unassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDelete =
 export const assignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPut = <ThrowOnError extends boolean = false>(options: Options<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutData, ThrowOnError>): RequestResult<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponses, AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutErrors, ThrowOnError> => (options.client ?? client).put<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponses, AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**

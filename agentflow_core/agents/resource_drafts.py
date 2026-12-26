@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.artifacts.state_models import ArtifactStreamStatus
@@ -44,6 +44,12 @@ class ResourceDraftState(BaseModel):
     assigned: bool = False
     discarded: bool = False
     discarded_at: str | None = None
+
+    @model_validator(mode="after")
+    def exclusive_resolution(self) -> "ResourceDraftState":
+        if self.created and self.discarded:
+            raise ValueError("A created draft cannot be discarded.")
+        return self
 
 
 class GuardrailDraftContent(BaseModel):

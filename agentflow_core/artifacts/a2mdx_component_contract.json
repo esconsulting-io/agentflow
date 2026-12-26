@@ -619,10 +619,12 @@
     "children": "none",
     "catalog": {
       "attributes": [
+        "auto_markers",
         "currency",
         "group_key",
         "id",
         "label_key",
+        "markers",
         "rows",
         "series",
         "title",

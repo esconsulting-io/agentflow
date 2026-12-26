@@ -198,7 +198,6 @@ async def export_agent(
             "icon_color",
             "animation_type",
             "reply_mode",
-            "require_approval",
             "locked_arguments",
             AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
             "ui_created",
@@ -246,7 +245,6 @@ async def export_agent(
         settings = {
             **agent_definition_document(row)["definition"],
             **resources,
-            "require_approval": metadata.get("require_approval", False),
             "available": cast(bool, row.available),
             "keep_messages": cast(int, row.keep_messages),
             "reply_mode": reply_mode(metadata),
@@ -338,6 +336,10 @@ async def import_agent(
         for chip in configuration["prompt_chips"]:
             if chip["target_agent_name"] is not None:
                 chip["target_agent_name"] = request.bindings.prompt_chip_agent_names[chip["target_agent_name"]]
+    configuration["sub_agent_assignment_overrides"] = {
+        request.bindings.sub_agent_ids[key]: value
+        for key, value in configuration["sub_agent_assignment_overrides"].items()
+    }
     configuration["tool_assignment_overrides"] = {
         {**request.bindings.tool_ids, **request.bindings.required_tool_ids}[key]: value
         for key, value in configuration["tool_assignment_overrides"].items()

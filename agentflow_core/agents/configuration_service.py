@@ -490,8 +490,8 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
     )
     result = await session.execute(
         text("""
-        INSERT INTO agent_subagents (parent_id, child_id)
-        SELECT CAST(:agent_id AS varchar(255)), child_id FROM agent_subagents
+        INSERT INTO agent_subagents (parent_id, child_id, config)
+        SELECT CAST(:agent_id AS varchar(255)), child_id, config FROM agent_subagents
         WHERE parent_id = :source_agent_id AND archived_at IS NULL AND child_id <> :agent_id
         RETURNING child_id
     """),
@@ -554,7 +554,7 @@ class AgentConfigurationService:
         icon_color: str | None = None,
         animation_type: str | None = None,
         kb_retrieval_options: KBRetrievalOptions | None = None,
-        require_approval: bool = False,
+        sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = None,
         available: bool = True,
         voice: str | None = None,
         style: str | None = None,
@@ -611,7 +611,7 @@ class AgentConfigurationService:
             icon_color=icon_color,
             animation_type=animation_type,
             kb_retrieval_options=kb_retrieval_options,
-            require_approval=require_approval,
+            sub_agent_assignment_overrides=sub_agent_assignment_overrides or {},
             available=available,
             voice=voice,
             style=style,
@@ -779,12 +779,49 @@ class AgentConfigurationService:
         return success
 
     @staticmethod
-    async def assign_sub_agent(parent_id: str, child_id: str) -> None:
+    async def assign_sub_agent(
+        parent_id: str,
+        child_id: str,
+        *,
+        overrides: ToolAssignmentOverrides | None = None,
+        principal: AuthenticatedPrincipal | None = None,
+    ) -> None:
         """Assign ``child_id`` as a sub-agent of ``parent_id``. Idempotent.
 
         Raises ``ValueError`` when the link would create a cycle.
         """
-        await AgentConfigurationService._change_parent(child_id, parent_id, assigned=True)
+        db = await get_database()
+        async with write_scope(db, None) as session:
+            await AgentConfigurationService._change_parent(child_id, parent_id, assigned=True, session=session)
+            if overrides is not None:
+                await AgentConfigurationService._save_child_policies(
+                    session, parent_id, {child_id: overrides}, principal
+                )
+
+    @staticmethod
+    async def _save_child_policies(
+        session: AsyncSession,
+        parent_id: str,
+        overrides: dict[str, ToolAssignmentOverrides],
+        principal: AuthenticatedPrincipal | None,
+    ) -> None:
+        if not overrides:
+            return
+        if principal is not None:
+            await require_approval_overrides_within_policy(
+                session, principal, {key: value.require_approval for key, value in overrides.items()}, sub_agents=True
+            )
+        await session.execute(
+            text("""
+            UPDATE agent_subagents r SET config=incoming.value, updated_at=CURRENT_TIMESTAMP
+            FROM jsonb_each(CAST(:configs AS jsonb)) incoming
+            WHERE r.parent_id=:parent AND r.child_id=incoming.key AND r.archived_at IS NULL
+        """),
+            {
+                "parent": parent_id,
+                "configs": json.dumps({key: value.model_dump(exclude_none=True) for key, value in overrides.items()}),
+            },
+        )
 
     @staticmethod
     async def unassign_sub_agent(parent_id: str, child_id: str) -> None:
@@ -1037,7 +1074,7 @@ class _AgentCreation:
     icon_color: str | None
     animation_type: str | None
     kb_retrieval_options: KBRetrievalOptions | None
-    require_approval: bool
+    sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides]
     available: bool
     voice: str | None
     style: str | None
@@ -1157,8 +1194,8 @@ class _AgentCreation:
             )
         if self.block_mutations is not None and self.block_ids is None:
             raise InvalidPromptCompositionError("block_mutations require block_ids")
-        if not isinstance(self.require_approval, bool):
-            raise AgentConfigurationConflict("require_approval must be a boolean")
+        if set(self.sub_agent_assignment_overrides) - set(self.sub_agent_ids or []):
+            raise AgentConfigurationConflict("Overrides require an assigned sub-agent")
 
         self.agent_id = str(uuid.uuid4())
         self._created_at = utc_now_aware()
@@ -1211,9 +1248,6 @@ class _AgentCreation:
                 else {}
             ),
             **(self.creation_metadata if self.creation_metadata is not None else {}),
-            "require_approval": self.source_agent.metadata.get("require_approval", False)
-            if self.source_agent is not None and self.source_agent.metadata is not None
-            else self.require_approval,
             "ui_created": True,
             "created_via": "api",
         }
@@ -1380,6 +1414,9 @@ class _AgentCreation:
         )
         if self.sub_agent_ids:
             await AgentConfigurationService._add_children_in_session(session, self.agent_id, self.sub_agent_ids)
+            await AgentConfigurationService._save_child_policies(
+                session, self.agent_id, self.sub_agent_assignment_overrides, self.audit_principal
+            )
             self.agent_config.sub_agent_count = len(self.sub_agent_ids)
         # The selected guardrail instances commit with the agent row (the flush above satisfies the
         # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.

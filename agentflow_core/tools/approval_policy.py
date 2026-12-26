@@ -50,7 +50,11 @@ def workspace_approval(row: ToolCatalogRow) -> ApprovalConfig | None:
 
 
 async def require_approval_overrides_within_policy(
-    session: AsyncSession, principal: AuthenticatedPrincipal, require_approval: Mapping[str, bool | None]
+    session: AsyncSession,
+    principal: AuthenticatedPrincipal,
+    require_approval: Mapping[str, bool | None],
+    *,
+    sub_agents: bool = False,
 ) -> None:
     """Refuse a non-admin's agent override that turns off approval the workspace requires; tightening is allowed.
 
@@ -61,8 +65,28 @@ async def require_approval_overrides_within_policy(
     waived = [tool_id for tool_id, required in require_approval.items() if required is False]
     if not waived:
         return
-    rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, tool_ids=waived)
-    if required := sorted(row.name for row in rows if workspace_approval(row) is not None):
+    if sub_agents:
+        from sqlalchemy import select
+
+        from agentflow_core.agents.agent_factory import AgentFactory
+        from agentflow_core.agents.sub_agent import SubAgent
+        from agentflow_core.database.migration_models import Agent
+
+        names = await session.scalars(select(Agent.name).where(Agent.id.in_(waived), Agent.is_system_agent.is_(True)))
+        AgentFactory.ensure_implementations_registered()
+        implementations = AgentFactory.list_implementations()
+        required = []
+        for name in names:
+            implementation = implementations[name]
+            if not issubclass(implementation, SubAgent):
+                raise ValueError(f"{name} is not a sub-agent")
+            default = implementation._sub_agent_definition.approval_config
+            if default is not None and default.enabled:
+                required.append(name)
+    else:
+        rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, tool_ids=waived)
+        required = [row.name for row in rows if workspace_approval(row) is not None]
+    if required:
         raise ApprovalWaiverDenied(
-            f"Only a tenant admin can turn off approval the workspace requires for: {', '.join(required)}."
+            f"Only a tenant admin can turn off approval the workspace requires for: {', '.join(sorted(required))}."
         )

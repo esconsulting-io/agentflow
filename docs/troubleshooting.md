@@ -84,7 +84,6 @@ Each row left out increments the DogStatsD counter
 |---|---|---|
 | `system_agent_not_in_release` | WARNING `agent_catalog.system_agent_not_in_release` | A system agent row whose implementation this process does not register. Expected while tasks of two releases serve one tenant during a rolling deploy or step-back; it stops when the rollout finishes. If it persists, the agent was removed from code without a migration retiring its rows (see `0511_retire_agentflow_designer`). |
 | `malformed_tool_authority_metadata` | ERROR `agent_catalog.row_skipped` | An assigned tool's catalog or assignment metadata is invalid. |
-| `invalid_sub_agent_approval_setting` | ERROR `agent_catalog.row_skipped` | A custom sub-agent's `require_approval` setting is malformed. |
 | exception class name | ERROR `agent_catalog.row_skipped` | Any other per-agent enrichment failure. |
 
 ERROR lines read `Skipping agent '<id>' ('<name>') in /agents listing: <reason>`

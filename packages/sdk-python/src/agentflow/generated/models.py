@@ -13200,6 +13200,14 @@ ApiV1AgentsAgentIdSubAgentsSubAgentIdPutPathSubAgentIdParameter = TypeAliasType(
 )
 
 
+class ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest(
+    RootModel[ToolAssignmentConfig | None]
+):
+    root: ToolAssignmentConfig | None = Field(
+        ..., description='Assignment configuration to set', title='Body'
+    )
+
+
 ApiV1AgentsAgentIdSubAgentsSubAgentIdRunPostPathAgentIdParameter = TypeAliasType(
     "ApiV1AgentsAgentIdSubAgentsSubAgentIdRunPostPathAgentIdParameter",
     Annotated[str, Field(..., description='The parent agent id', title='Agent Id')],
@@ -18560,9 +18568,11 @@ class AgentCreateRequest(BaseModel):
     prompt_block_ids: list[str] | None = Field(None, title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
-    require_approval: bool | None = Field(False, title='Require Approval')
     skill_ids: list[str] | None = Field(None, title='Skill Ids')
     style: Style | None = Field('default', title='Style')
+    sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = Field(
+        None, title='Sub Agent Assignment Overrides'
+    )
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
     tool_approval_overrides: dict[str, bool] | None = Field(
         None,
@@ -18670,11 +18680,6 @@ class AgentDetail(BaseModel):
     prompt_chips: list[PromptChip] = Field(..., title='Prompt Chips')
     prompt_chips_source: PromptChipsSource = Field(..., title='Prompt Chips Source')
     reply_mode: ReplyMode = Field(..., title='Reply Mode')
-    require_approval: bool = Field(
-        ...,
-        description="Whether a parent's delegation to this agent requires approval.",
-        title='Require Approval',
-    )
     resolved_llm_config: ResolvedLLMConfig
     revision: int = Field(..., title='Revision')
     role: Role = Field(..., title='Role')
@@ -19014,7 +19019,6 @@ class AgentUpdateRequest(BaseModel):
     name: str | None = Field(None, title='Name')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
-    require_approval: bool | None = Field(None, title='Require Approval')
     style: Style | None = Field('default', title='Style')
     verbosity: Verbosity | None = Field('low', title='Verbosity')
     voice: Voice | None = Field('default', title='Voice')
@@ -21788,7 +21792,6 @@ class PortableAgentConfigurationInput(BaseModel):
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
-    require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,
         description="Tools derived by the destination's resource requirements.",
@@ -21796,6 +21799,9 @@ class PortableAgentConfigurationInput(BaseModel):
     )
     skill_ids: list[str] = Field(..., title='Skill Ids')
     style: Style | None = Field('default', title='Style')
+    sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = Field(
+        None, title='Sub Agent Assignment Overrides'
+    )
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
     tool_approval_overrides: dict[str, bool] | None = Field(
         None, title='Tool Approval Overrides'
@@ -21846,7 +21852,6 @@ class PortableAgentConfigurationOutput(BaseModel):
     prompt_block_ids: list[str] = Field(..., title='Prompt Block Ids')
     prompt_chips: PromptChips | None = Field(None, title='Prompt Chips')
     reply_mode: ReplyMode | None = Field('when_relevant', title='Reply Mode')
-    require_approval: bool | None = Field(False, title='Require Approval')
     required_tool_ids: list[str] = Field(
         ...,
         description="Tools derived by the destination's resource requirements.",
@@ -21854,6 +21859,9 @@ class PortableAgentConfigurationOutput(BaseModel):
     )
     skill_ids: list[str] = Field(..., title='Skill Ids')
     style: Style | None = Field('default', title='Style')
+    sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = Field(
+        None, title='Sub Agent Assignment Overrides'
+    )
     sub_agent_ids: list[str] | None = Field(None, title='Sub Agent Ids')
     tool_assignment_overrides: dict[str, ToolAssignmentOverrides] | None = Field(
         None, title='Tool Assignment Overrides'

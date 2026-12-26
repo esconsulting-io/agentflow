@@ -42,7 +42,6 @@ from agentflow_core.agent_request_options import (
     validate_optional_id_list,
 )
 from agentflow_core.agent_tool_requirements import RequiredToolError
-from agentflow_core.agents.agent_factory import AgentFactory
 from agentflow_core.agents.catalog import list_agent_catalog
 from agentflow_core.agents.configuration_service import (
     AgentConfigurationService,
@@ -131,7 +130,7 @@ from agentflow_core.personalization import (
 from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
 from agentflow_core.tools.approval_policy import ApprovalWaiverDenied
-from agentflow_core.tools.assignment import ToolAssignmentOverrides
+from agentflow_core.tools.assignment import ToolAssignmentConfig, ToolAssignmentOverrides, assignment_overrides
 from agentflow_core.tools.registry import tool_registry
 from agentflow_core.utils.json_types import JsonObject
 from agentflow_core.utils.prompt_validation import validate_prompt_block_ids
@@ -224,7 +223,6 @@ class AgentDetail(AgentSummary):
     style: ResponseStyle
     verbosity: ResponseVerbosity
     reply_mode: ReplyMode
-    require_approval: bool = Field(description="Whether a parent's delegation to this agent requires approval.")
     animation_type: str | None
 
 
@@ -288,7 +286,6 @@ class AgentCreateRequest(_AgentSettings):
     animation_type: str | None = None
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     reply_mode: ReplyMode = "when_relevant"
-    require_approval: StrictBool = False
     available: StrictBool = True
     max_turns: int = Field(default=DEFAULT_MAX_TURNS, strict=True, ge=0, le=2_147_483_647)
     keep_messages: int = Field(
@@ -300,6 +297,7 @@ class AgentCreateRequest(_AgentSettings):
     )
     additional_context: dict[str, Any] | None = None
     sub_agent_ids: list[str] = Field(default_factory=list)
+    sub_agent_assignment_overrides: dict[str, ToolAssignmentOverrides] = Field(default_factory=dict)
     tool_assignment_overrides: dict[str, ToolAssignmentOverrides] = Field(default_factory=dict)
     voice: ResponseVoice = "default"
     style: ResponseStyle = "default"
@@ -328,6 +326,8 @@ class AgentCreateRequest(_AgentSettings):
         nulls = sorted(name for name in self.model_fields_set if getattr(self, name) is None and name in _NULL_REJECTED)
         if nulls:
             raise ValueError(f"Fields cannot be null; omit them for the template: {', '.join(nulls)}")
+        if set(self.sub_agent_assignment_overrides) - set(self.sub_agent_ids):
+            raise ValueError("Overrides require an assigned sub-agent")
         if self.block_mutations is not None:
             if self.prompt_block_ids is None:
                 raise ValueError("block_mutations require prompt_block_ids to select the created blocks")
@@ -416,7 +416,6 @@ class AgentUpdateRequest(_AgentSettings):
     additional_context: dict[str, Any] | SkipJsonSchema[None] = None
     max_turns: int | SkipJsonSchema[None] = None
     reply_mode: ReplyMode | SkipJsonSchema[None] = None
-    require_approval: StrictBool | SkipJsonSchema[None] = None
     voice: ResponseVoice | SkipJsonSchema[None] = None
     style: ResponseStyle | SkipJsonSchema[None] = None
     verbosity: ResponseVerbosity | SkipJsonSchema[None] = None
@@ -610,12 +609,6 @@ def _summaries(
     ]
 
 
-def _requires_delegation_approval(config: Any) -> bool:
-    """The approval flag a parent's delegation enforces, resolved by the same call that configures the runtime."""
-    approval = AgentFactory.sub_agent_approval_config(config)
-    return approval is not None and approval.enabled
-
-
 async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentDetail:
     catalog, parents = await _catalog(current_user, include_unavailable=True, detail_agent_id=agent_id)
     if agent_id not in catalog:
@@ -640,7 +633,6 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
         style=config.style,
         verbosity=config.verbosity,
         reply_mode=reply_mode(config.metadata),
-        require_approval=_requires_delegation_approval(config),
         animation_type=(config.metadata or {}).get("animation_type"),
     )
 
@@ -799,12 +791,12 @@ async def _create_agent(
             animation_type=request.animation_type,
             kb_retrieval_options=request.kb_retrieval_options,
             creation_metadata={"reply_mode": request.reply_mode} if "reply_mode" in request.model_fields_set else None,
-            require_approval=request.require_approval,
             available=request.available,
             max_turns=request.max_turns,
             keep_messages=request.keep_messages,
             additional_context=request.additional_context,
             sub_agent_ids=request.sub_agent_ids,
+            sub_agent_assignment_overrides=request.sub_agent_assignment_overrides,
             tool_assignment_overrides=request.tool_assignment_overrides,
             expected_tool_ids=expected_tool_ids,
             prior_disabled_tool_ids=prior_disabled_tool_ids,
@@ -999,7 +991,9 @@ async def _sub_agent_summary(child_id: str, current_user: AuthenticatedPrincipal
     return summaries[0]
 
 
-async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: AuthenticatedPrincipal) -> AgentSummary:
+async def _assign_sub_agent(
+    agent: Any, sub_agent_id: str, current_user: AuthenticatedPrincipal, body: ToolAssignmentConfig | None = None
+) -> AgentSummary:
     child = await load_assignment_agent(sub_agent_id, current_user)
     db = await get_database()
     child_config = await AgentDefinitionStore(db).get_agent(sub_agent_id)
@@ -1008,7 +1002,17 @@ async def _assign_sub_agent(agent: Any, sub_agent_id: str, current_user: Authent
     if not child_config.available:
         raise _unavailable(sub_agent_id, child.name)
     try:
-        await AgentConfigurationService.assign_sub_agent(agent.id, sub_agent_id)
+        if body is None:
+            await AgentConfigurationService.assign_sub_agent(agent.id, sub_agent_id)
+        else:
+            await AgentConfigurationService.assign_sub_agent(
+                agent.id,
+                sub_agent_id,
+                overrides=ToolAssignmentOverrides.model_validate(assignment_overrides(body)),
+                principal=current_user,
+            )
+    except ApprovalWaiverDenied as exc:
+        raise ApiError(status.HTTP_403_FORBIDDEN, ErrorCode.TOOL_APPROVAL_WAIVER_FORBIDDEN, str(exc)) from exc
     except AgentNotAssignableError as exc:
         raise ApiError(
             status.HTTP_409_CONFLICT, ErrorCode.AGENT_NOT_ASSIGNABLE, str(exc), {"sub_agent_id": sub_agent_id}
@@ -1047,6 +1051,7 @@ SUB_AGENT_ASSIGNMENTS = AgentAssignmentSpec(
     write_policy=authorize(AGENT_AUTHOR, detail=_AUTHOR_MESSAGE),
     list_assigned=_list_sub_agents,
     assign=_assign_sub_agent,
+    assign_body=ToolAssignmentConfig,
     unassign=_unassign_sub_agent,
 )
 router.include_router(agent_assignment_router(SUB_AGENT_ASSIGNMENTS))

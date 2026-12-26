@@ -29,6 +29,10 @@ flowchart LR
 | **Extension package** | Product / installation engineers | Custom `@agent` and `@sub_agent` classes, Python `@tool` functions, dynamic `@prompt_block` builders, `@artifact` definitions and A2MDX views, skills, KB templates, mention providers, custom FastAPI routes, auth/scope/tenant providers, scheduled jobs, isolated extension migrations |
 | **Tenant runtime** | Tenant admins and SDK/API clients | Per-agent tool/skill/artifact/KB assignments, custom SugarBun JavaScript/TypeScript tools and toolkits, Prompt Builder composition, MCP servers, guardrail policies, tenant settings overrides |
 
+<Note>
+A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}` lets tenant administrators override editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `style`, `verbosity`, `voice`) and editable metadata (`label`, `icon_color`, `animation_type`). Overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Editing `name` or other system-owned fields returns HTTP `409` (`AGENT_SYSTEM_READONLY`).
+</Note>
+
 ## How an extension loads
 
 An extension is a Python package with one descriptor module. The module exports an `AgentFlowExtension` object whose

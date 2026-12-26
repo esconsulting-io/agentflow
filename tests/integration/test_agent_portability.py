@@ -156,6 +156,7 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         client,
         parent_ids=[source_parent["id"]],
         sub_agent_ids=[source_child["id"]],
+        sub_agent_assignment_overrides={source_child["id"]: {"require_approval": True}},
         tool_ids=[tools[0]],
         skill_ids=[skill_id_for("skill-authoring")],
         artifact_type_ids=[artifact_id_for("draft_skill")],
@@ -167,7 +168,6 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         reply_mode="always",
         additional_context={"instructions": ["Keep the context intact"]},
         animation_type="pulse",
-        require_approval=True,
         prompt_chips=[
             {
                 "icon": "chat",
@@ -249,6 +249,9 @@ async def test_agent_export_import_rebinds_behavior_and_rejects_partial_or_inacc
         expected[kind] = [mapping[key] for key in expected[kind]]
         if kind != "prompt_block_ids":
             expected[kind].sort()
+    expected["sub_agent_assignment_overrides"] = {
+        destination_child["id"]: settings["sub_agent_assignment_overrides"][source_child["id"]]
+    }
     expected["tool_assignment_overrides"] = {
         {**bindings["tool_ids"], **bindings["required_tool_ids"]}[key]: value
         for key, value in settings["tool_assignment_overrides"].items()

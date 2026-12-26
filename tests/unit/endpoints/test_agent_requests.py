@@ -112,9 +112,9 @@ def test_create_rejects_update_prompt_mutation() -> None:
 
 
 @pytest.mark.parametrize(("model", "kwargs"), [(AgentCreateRequest, _NAME), (AgentUpdateRequest, {})])
-def test_mutations_reject_coerced_flags(model, kwargs) -> None:
+def test_mutations_reject_retired_agent_approval(model, kwargs) -> None:
     with pytest.raises(ValidationError, match="require_approval"):
-        model(**kwargs, require_approval="true")
+        model(**kwargs, require_approval=True)
 
 
 def test_update_rejects_coerced_availability() -> None:
@@ -134,7 +134,7 @@ def test_create_rejects_duplicate_and_noncanonical_ids() -> None:
 
 @pytest.mark.parametrize(
     "field",
-    ["available", "name", "label", "description", "llm_config", "icon", "require_approval"],
+    ["available", "name", "label", "description", "llm_config", "icon"],
 )
 def test_update_rejects_ambiguous_nulls(field: str) -> None:
     with pytest.raises(ValidationError, match="cannot be null"):

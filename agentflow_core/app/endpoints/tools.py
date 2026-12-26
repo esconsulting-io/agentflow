@@ -136,6 +136,7 @@ from agentflow_core.tools.argument_locks import (
     lockable_arguments,
     resolve_workspace_models,
 )
+from agentflow_core.tools.assignment import ToolAssignmentConfig, assignment_overrides
 from agentflow_core.tools.custom_api_runtime import CustomApiTool
 from agentflow_core.tools.history import (
     TOOL_CONFIGURATION_DEFINITION_FIELDS,
@@ -273,22 +274,6 @@ class AgentToolSummary(_ToolFields):
     """A tool assigned to an agent."""
 
     assignment: ToolAssignment
-
-
-class ToolAssignmentConfig(BaseModel):
-    """The agent's overrides for an assigned tool; an omitted field clears that override."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    approval_required: StrictBool | None = None
-    approval_timeout: ApprovalTimeoutSeconds | None = None
-    execution_timeout: float | None = Field(default=None, ge=1, le=300)
-
-    @model_validator(mode="after")
-    def _timeout_needs_approval(self) -> ToolAssignmentConfig:
-        if self.approval_timeout is not None and self.approval_required is not True:
-            raise ValueError("approval_timeout requires approval_required=true")
-        return self
 
 
 class _ToolDefinitionValidators(BaseModel):
@@ -1872,17 +1857,6 @@ async def _list_agent_tools(
     return await _agent_tool_summaries(agent, current_user, include_unavailable=include_unavailable, session=session)
 
 
-def _assignment_overrides(body: ToolAssignmentConfig) -> dict[str, Any]:
-    overrides: dict[str, Any] = {}
-    if body.approval_required is not None:
-        overrides["require_approval"] = body.approval_required
-    if body.approval_timeout is not None:
-        overrides["approval_timeout"] = body.approval_timeout
-    if body.execution_timeout is not None:
-        overrides["execution_timeout"] = body.execution_timeout
-    return overrides
-
-
 async def _assign_tool(
     agent: AgentRef, tool_id: UUID, current_user: AuthenticatedPrincipal, body: ToolAssignmentConfig | None
 ) -> AgentToolSummary:
@@ -1906,7 +1880,7 @@ async def _assign_tool(
                     ErrorCode.TOOL_UNAVAILABLE,
                     f"Tool '{tool.name}' is unavailable and cannot be assigned to an agent.",
                 )
-            overrides = None if body is None else _assignment_overrides(body)
+            overrides = None if body is None else assignment_overrides(body)
             if overrides is not None:
                 await require_approval_overrides_within_policy(
                     session, current_user, {tool.id: overrides.get("require_approval")}

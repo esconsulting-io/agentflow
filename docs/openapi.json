@@ -1373,11 +1373,6 @@
             "title": "Reply Mode",
             "type": "string"
           },
-          "require_approval": {
-            "default": false,
-            "title": "Require Approval",
-            "type": "boolean"
-          },
           "skill_ids": {
             "items": {
               "type": "string"
@@ -1403,6 +1398,13 @@
               "Narrative",
               "Step-by-Step"
             ]
+          },
+          "sub_agent_assignment_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ToolAssignmentOverrides"
+            },
+            "title": "Sub Agent Assignment Overrides",
+            "type": "object"
           },
           "sub_agent_ids": {
             "items": {
@@ -1752,11 +1754,6 @@
             "title": "Reply Mode",
             "type": "string"
           },
-          "require_approval": {
-            "description": "Whether a parent's delegation to this agent requires approval.",
-            "title": "Require Approval",
-            "type": "boolean"
-          },
           "resolved_llm_config": {
             "$ref": "#/components/schemas/ResolvedLLMConfig"
           },
@@ -1924,7 +1921,6 @@
           "style",
           "verbosity",
           "reply_mode",
-          "require_approval",
           "animation_type"
         ],
         "title": "AgentDetail",
@@ -6552,10 +6548,6 @@
             ],
             "title": "Reply Mode",
             "type": "string"
-          },
-          "require_approval": {
-            "title": "Require Approval",
-            "type": "boolean"
           },
           "style": {
             "enum": [
@@ -40397,11 +40389,6 @@
             "title": "Reply Mode",
             "type": "string"
           },
-          "require_approval": {
-            "default": false,
-            "title": "Require Approval",
-            "type": "boolean"
-          },
           "required_tool_ids": {
             "description": "Tools derived by the destination's resource requirements.",
             "items": {
@@ -40435,6 +40422,13 @@
               "Narrative",
               "Step-by-Step"
             ]
+          },
+          "sub_agent_assignment_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ToolAssignmentOverrides"
+            },
+            "title": "Sub Agent Assignment Overrides",
+            "type": "object"
           },
           "sub_agent_ids": {
             "items": {
@@ -40708,11 +40702,6 @@
             "title": "Reply Mode",
             "type": "string"
           },
-          "require_approval": {
-            "default": false,
-            "title": "Require Approval",
-            "type": "boolean"
-          },
           "required_tool_ids": {
             "description": "Tools derived by the destination's resource requirements.",
             "items": {
@@ -40746,6 +40735,13 @@
               "Narrative",
               "Step-by-Step"
             ]
+          },
+          "sub_agent_assignment_overrides": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ToolAssignmentOverrides"
+            },
+            "title": "Sub Agent Assignment Overrides",
+            "type": "object"
           },
           "sub_agent_ids": {
             "items": {
@@ -72808,6 +72804,24 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ToolAssignmentConfig"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Assignment configuration to set",
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -72857,7 +72871,7 @@
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Unprocessable Entity"
           }
         },
         "security": [

@@ -4,7 +4,7 @@
     min-inline-size: 0;
   }
 
-  &,
+  &:not(acorn-panel[data-acorn-chat-artifact] > acorn-stack),
   & acorn-breadcrumb > nav > ol {
     flex-wrap: nowrap;
   }
