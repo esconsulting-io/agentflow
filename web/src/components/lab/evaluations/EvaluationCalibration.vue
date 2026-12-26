@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { onBeforeUnmount, shallowRef, ref } from "vue";
 import type { RunJudgeCalibration } from "@es-agentflow/sdk";
-import { AcornButton, AcornText } from "@es-agentflow/acorn-ui-vue";
+import EvaluationConfirmation from "./EvaluationConfirmation.vue";
+import { AcornButton, AcornText, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { formatModelName } from "../../../lib/model-display";
 import type { ReviewApi, Run } from "../../../lib/evaluations/contracts";
 import { formatRatio } from "./evaluation-format";
-const props = defineProps<{ api: ReviewApi; run: Run; owner: boolean }>();
+const props = defineProps<{ api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
+const emit = defineEmits<{ blind: []; reserved: [] }>();
+const confirming = ref(false);
+const source = ref<HTMLElement | null>(null);
+function requestHoldout(event: MouseEvent) { source.value = event.currentTarget as HTMLElement; confirming.value = true; }
 const result = shallowRef<RunJudgeCalibration & { can_reserve?: boolean }>();
 const canImprove = ref(false);
 const failed = ref(false);
@@ -13,11 +18,13 @@ const reserving = ref(false);
 const saved = ref("");
 const reserveError = ref("");
 async function reserve() {
-  if (!props.api.reserve || reserving.value) return;
+  confirming.value = false;
+  if (!props.api.reserve || reserving.value || saved.value) return;
   reserving.value = true;
   reserveError.value = "";
   try {
     saved.value = (await props.api.reserve(props.run.id, controller.signal)).name;
+    emit("reserved");
   } catch (error) {
     reserveError.value = error instanceof Error ? error.message : "Couldn’t save the holdout.";
   } finally {
@@ -45,26 +52,31 @@ void load();
   </div>
   <div v-if="result && !result.groups.length && !run.is_holdout">
     <dt>Judge calibration</dt>
-    <dd>Choose Review answers blind in Run actions to compare your verdicts with the judge.</dd>
+    <dd><AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="emit('blind')">Review answers blind</button></AcornButton></dd>
   </div>
   <div v-for="(group, index) in result?.groups" :key="index">
-    <dt>Judge agreement · {{ group.method === 'model' ? formatModelName(group.model_id) : 'Tool requirements' }}<template v-if="result && result.groups.length > 1"> · {{ group.judge_contract_sha256.slice(0,8) }}</template></dt>
+    <dt>Judge agreement<template v-if="result && (result.groups.length > 1 || group.method !== 'model' || group.model_id !== run.judge.model_id)"> · {{ group.method === 'model' ? formatModelName(group.model_id) : 'Tool requirements' }}</template><template v-if="result && result.groups.length > 1"> · {{ group.judge_contract_sha256.slice(0,8) }}</template></dt>
     <dd>
       <span>{{ formatRatio(group.agreement) }} · {{ group.count }} {{ group.count === 1 ? 'review' : 'reviews' }}</span>
       <div v-if="group.confusion_matrix.judge_pass_human_fail">Judge passed, human failed · {{ group.confusion_matrix.judge_pass_human_fail }}</div>
       <div v-if="group.confusion_matrix.judge_fail_human_pass">Judge failed, human passed · {{ group.confusion_matrix.judge_fail_human_pass }}</div>
+      <template v-if="!saved && !run.is_holdout && canImprove && result && index === result.groups.length - 1">
+        <AcornStack direction="inline" gap="--acorn-space-sm">
+          <AcornButton variant="secondary" size="sm">
+            <a :href="`/chat/conversations?layout=focused&judgeRun=${run.id}`">Improve judge in chat</a>
+          </AcornButton>
+          <AcornButton v-if="owner && api.reserve && result?.can_reserve" variant="secondary" size="sm" :loading="reserving">
+            <button type="button" :disabled="reserving || busy" @click="requestHoldout">Save reviews as holdout</button>
+          </AcornButton>
+        </AcornStack>
+        <EvaluationConfirmation :open="confirming" title="Save reviews as holdout?"
+          message="This saves the current reviews for testing and excludes the original question sets from improvement."
+          confirm="Save holdout" cancel="Cancel" :source="source" @accept="reserve" @dismiss="confirming = false" />
+        <AcornText v-if="reserveError" size="sm"><p role="alert">{{ reserveError }}</p></AcornText>
+      </template>
     </dd>
   </div>
   <div v-if="saved || run.is_holdout">
-    <dt>Holdout</dt><dd>{{ saved || "Excluded from improvement" }}</dd>
-  </div>
-  <div v-else-if="canImprove">
-    <AcornButton variant="secondary" size="sm">
-      <a :href="`/chat/conversations?layout=focused&judgeRun=${run.id}`">Improve judge in chat</a>
-    </AcornButton>
-    <AcornButton v-if="owner && api.reserve && result?.can_reserve" variant="ghost" size="sm" :loading="reserving">
-      <button type="button" :disabled="reserving" @click="reserve">Save reviews as holdout</button>
-    </AcornButton>
-    <AcornText v-if="reserveError" size="sm"><p role="alert">{{ reserveError }}</p></AcornText>
+    <dt>Holdout</dt><dd role="status">{{ saved || "Excluded from improvement" }}</dd>
   </div>
 </template>

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bestAtTarget, candidateStats, dominatedBy, estimateRunCost, familyColor, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
+  bestAtTarget, canReviewAnswers, candidateStats, dominatedBy, estimateRunCost, familyColor, judgeAgreement, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
   runProgress, wilsonInterval, worstOutcome,
 } from "../src/lib/evaluations/analysis.ts";
 import type { CandidateStats } from "../src/lib/evaluations/analysis.ts";
@@ -208,4 +208,24 @@ test("answer diff marks only candidate tokens missing from the expected answer",
   assert.equal(parts?.map(part => part.text).join(""), 'get_weather(city="Lyon", unit="c")');
   assert.deepEqual(answerDiff("same words", "same words"), [{ text: "same words", changed: false }]);
   assert.equal(answerDiff("x".repeat(maxDiffLength + 1), "y"), null);
+});
+
+test("blind review only offers the current answer and judgment after scoring finishes", () => {
+  const answer = attempt(0, 1, "pass");
+  const grade = answer.judge_attempts[0]!;
+  grade.human_review_available = true;
+  assert.equal(canReviewAnswers(run([answer], "running")), false);
+  assert.equal(canReviewAnswers(run([answer])), true);
+  assert.equal(canReviewAnswers(run([answer, attempt(0, 1, "fail", { attempt_number: 2 })])), false);
+  answer.judge_attempts.push({ ...grade, id: "rescore", attempt_number: 2, human_review_available: false });
+  assert.equal(canReviewAnswers(run([answer])), false);
+});
+
+test("judge agreement shows scored verdicts without a matched cohort and preserves an explicit empty cohort", () => {
+  const result = candidate(0, 0.5, 0.01);
+  result.verdict_comparison = { false_passes: 1, false_failures: 0, paired: 0, improved: 0, regressed: 0, repeated: 0, inconsistent: 0 };
+  const [item] = candidateStats(run([attempt(0, 1, "pass"), attempt(0, 2, "fail"), attempt(0, 3, "error")]), report([result]));
+  assert.deepEqual(judgeAgreement(item!), { passed: 1, scored: 2, false_passes: 1, false_failures: 0 });
+  result.matched = { passed: 0, scored: 0, excluded: 3, false_passes: null, false_failures: null };
+  assert.deepEqual(judgeAgreement(item!), result.matched);
 });

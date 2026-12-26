@@ -8,13 +8,14 @@ import type { CollectionRowActivateRequestDetail, CollectionValue, FilterSetChan
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";
-import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analysis";
+import { judgeAgreement, type CandidateStats, type ParetoAxis } from "../../../lib/evaluations/analysis";
 import { choiceFilter, emptyFilters, filterChoices } from "../../../lib/collection-filters";
 import type { Metric } from "../../../lib/evaluations/contracts";
 import { candidateIdentity, formatCount, formatRatio, formatSeconds, formatUsd, metricLabel } from "./evaluation-format";
 
 const props = defineProps<{
   agreement?: boolean;
+  queued: boolean;
   questions: number;
   summary?: Run["repetition_summary"];
   stats: readonly CandidateStats[]; frontier: readonly string[]; bestValue: string | null; target: number | null;
@@ -23,7 +24,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ changes: [change: string, position: number]; candidate: [position: number, opener: HTMLElement] }>();
 const { collectionHost, narrow } = useNarrowCollection(480);
-const compact = computed(() => props.stats.length === 1 || props.agreement || !!props.summary);
+const compact = computed(() => props.stats.length === 1 || props.agreement || !!props.summary || props.queued);
 const showInterval = computed(() => compact.value && props.stats.length > 1 && !props.agreement && props.stats.some(s => s.interval));
 const paired = computed(() => props.stats.some(item => item.changes));
 const baseline = defineModel<string | null>("baseline", { required: true });
@@ -58,7 +59,7 @@ const rows = computed(() => {
   const identities = candidates.map(item => {
     const label = props.label(item.position);
     const effort = item.modelId && !props.agreement ? props.reasoning(item.position) : undefined;
-    return { item, ...candidateIdentity(label, effort) };
+    return { item, match: props.agreement ? judgeAgreement(item) : null, ...candidateIdentity(label, effort) };
   });
   const { key, descending } = sort.value;
   return identities.sort((a, b) => {
@@ -113,7 +114,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 <template>
   <AcornCard role="region" aria-labelledby="evaluation-leaderboard-heading">
     <div slot="header" class="evaluation-leaderboard-header">
-      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : "Leaderboard" }}</h3></AcornHeading>
+      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : queued ? "Candidates" : "Leaderboard" }}</h3></AcornHeading>
       <slot name="actions" />
       <AcornMenu v-if="stats.length && !compact" label="Leaderboard options" placement="bottom-end" @menu-select="selectBaseline">
         <AcornButton variant="secondary" size="icon-sm">
@@ -135,7 +136,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
       </AcornMenu>
     </div>
     <AcornStack gap="sm">
-      <AcornText v-if="compact" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> · {{ summary.trials_per_question }} trials each</template></p></AcornText>
+      <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> · {{ summary.trials_per_question }} trials each</template></p></AcornText>
       <AcornText v-if="paired && !stats.some(item => item.changes?.significant)" size="sm"><p>No statistically significant improvement over baseline.</p></AcornText>
       <AcornCollection ref="collectionHost" :value="collection" @collection-filter-change-request="updateFilters"
         @collection-clear-request="filters = emptyFilters" @collection-row-activate-request="openRow">
@@ -161,7 +162,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="{ item, name, modelLabel, effort } in rows" :key="item.id" :data-acorn-collection-row="item.id"
+              <tr v-for="{ item, match, name, modelLabel, effort } in rows" :key="item.id" :data-acorn-collection-row="item.id"
                 :aria-selected="item.id === selected ? 'true' : 'false'"
                 :aria-label="compact ? name : `${name}, rank ${rank.get(item.id)}${item.id === selected ? ', selected' : ''}`">
                 <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) }}</td>
@@ -180,25 +181,30 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                     <AcornBadge v-if="item.id === baseline" class="evaluation-leaderboard-badge" size="sm" tone="neutral">Baseline</AcornBadge>
                   </div>
                   <AcornText v-if="narrow" size="sm" tone="secondary"><p>
-                    <template v-if="agreement && item.report.matched">
-                      {{ item.report.matched.passed }}/{{ item.report.matched.scored }} matched<br>
-                      False passes {{ item.report.matched.false_passes ?? '—' }}<br>
-                      False failures {{ item.report.matched.false_failures ?? '—' }}
+                    <template v-if="match?.scored">
+                      {{ match.passed }}/{{ match.scored }} matched<br>
+                      False passes {{ match.false_passes ?? '—' }}<br>
+                      False failures {{ match.false_failures ?? '—' }}
                     </template>
-                    <template v-else>{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"> · 95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
-                    <template v-if="!compact"><br>{{ formatUsd(item.costPerAttempt) }} per attempt · p90 {{ formatSeconds(item.latencyP90) }}</template>
+                    <template v-else-if="!agreement && item.judged">{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"> · 95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
+                    <template v-else>No scores yet</template>
+                    <template v-if="!compact && (item.costPerAttempt !== null || item.latencyP90 !== null)">
+                      <br><span v-if="item.costPerAttempt !== null" data-acorn-table-numeric>{{ formatUsd(item.costPerAttempt) }} per attempt</span>
+                      <template v-if="item.costPerAttempt !== null && item.latencyP90 !== null"> · </template>
+                      <span v-if="item.latencyP90 !== null" data-acorn-table-numeric>p90 {{ formatSeconds(item.latencyP90) }}</span>
+                    </template>
                   </p></AcornText>
                 </th>
                 <td v-if="!narrow" data-acorn-table-numeric>
-                  {{ agreement && item.report.matched ? (item.report.matched.scored ? item.report.matched.passed + '/' + item.report.matched.scored : "—")
+                  {{ match ? (match.scored ? match.passed + '/' + match.scored : "—")
                     : stats.length === 1 ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
-                  <AcornText v-if="agreement && item.counts.error + item.counts.unjudged > 0" size="sm" tone="secondary">
-                    <span>{{ item.judged }}/{{ item.planned }} scored</span>
+                  <AcornText v-if="match && item.planned !== null && match.scored < item.planned" size="sm" tone="secondary">
+                    <span>{{ match.scored }}/{{ item.planned }} scored</span>
                   </AcornText>
                 </td>
                 <template v-if="agreement && !narrow">
-                  <td data-acorn-table-numeric>{{ item.report.matched?.false_passes ?? '—' }}</td>
-                  <td data-acorn-table-numeric>{{ item.report.matched?.false_failures ?? '—' }}</td>
+                  <td data-acorn-table-numeric>{{ match?.false_passes ?? '—' }}</td>
+                  <td data-acorn-table-numeric>{{ match?.false_failures ?? '—' }}</td>
                 </template>
                 <td v-if="showInterval && !narrow" data-acorn-table-numeric>{{ item.interval ? formatRatio(item.interval.low) + ' – ' + formatRatio(item.interval.high) : '—' }}</td>
                 <td v-if="paired">

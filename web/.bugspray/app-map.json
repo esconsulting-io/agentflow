@@ -1312,6 +1312,7 @@
         "saves": "parent-draft",
         "layout": "item-management",
         "addPlacement": "after-list",
+        "addLabel": "visible",
         "agentScope": "shared-across-candidates",
         "candidateSettings": "model-and-reasoning",
         "groupLabel": "field-legend",
@@ -1648,6 +1649,7 @@
       ],
       "facts": {
         "search": "text",
+        "searchState": "url",
         "filters": "none",
         "opens": "page"
       },
@@ -1664,8 +1666,7 @@
       ],
       "facts": {
         "task": "read-table",
-        "questionPreview": "single-line-ellipsis",
-        "primaryCellMaxWidth": "300px"
+        "questionPreview": "wrap"
       },
       "modes": [
         {
@@ -1698,6 +1699,7 @@
       ],
       "facts": {
         "search": "text",
+        "searchState": "url",
         "filters": "none",
         "opens": "page"
       },
@@ -1867,8 +1869,7 @@
       "facts": {
         "opens": "drawer",
         "narrowColumns": "question-and-expected-answer",
-        "questionPreview": "single-line-ellipsis",
-        "primaryCellMaxWidth": "300px"
+        "questionPreview": "wrap"
       },
       "modes": [
         {
@@ -2584,7 +2585,8 @@
           "facts": {
             "task": "inspect",
             "markPresentation": "inset-button-swatch",
-            "legendAlignment": "centered-label-and-swatch"
+            "legendAlignment": "centered-label-and-swatch",
+            "legend": "visible-outcomes"
           }
         },
         {
@@ -2801,6 +2803,7 @@
       ],
       "facts": {
         "selection": "url-answer",
+        "narrowColumns": "question-with-attempt-and-verdict",
         "selectedRowStyle": "acorn-pressed-background"
       },
       "modes": [
@@ -2859,6 +2862,7 @@
         "placement": "root-workspace-companion",
         "scope": "selected-candidate",
         "keeps": "filtered-attempts",
+        "grade": "candidate-badge",
         "actions": "surface-header-rerun-menu",
         "copyLink": "title-icon-on-hover-and-focus"
       },
@@ -3419,8 +3423,8 @@
         "src/components/lab/evaluations/EvaluationQuestionResults.vue"
       ],
       "facts": {
-        "primaryCellMaxWidth": "300px",
-        "primaryCellOverflow": "single-line-ellipsis",
+        "primaryCellOverflow": "wrap",
+        "narrowColumns": "question-with-attempt-and-verdict",
         "selection": "url-answer",
         "selectedRowStyle": "acorn-pressed-background"
       },
@@ -3489,6 +3493,7 @@
         "placement": "root-workspace-companion",
         "selection": "url",
         "keeps": "filtered-attempts",
+        "grade": "candidate-badge",
         "actions": "surface-header-rerun-menu",
         "copyLink": "title-icon-on-hover-and-focus"
       },

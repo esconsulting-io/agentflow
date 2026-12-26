@@ -220,7 +220,8 @@ const setsCatalog = catalog(props.repository.sets, "Couldn’t load question set
 const setNames = computed(() => new Map([...setsCatalog.known.value].map(([id, set]) => [id, set.name])));
 const { rows: runs, loading: runsLoading, loaded: runsLoaded, message: runsError, unavailable: runsUnavailable, load: loadRuns } = runsCatalog;
 const { rows: sets, loading: setsLoading, loaded: setsLoaded, message: setsError, unavailable: setsUnavailable, load: loadSets, update: updateSet } = setsCatalog;
-const runSearch = ref(""), setSearch = ref("");
+const runSearch = computed(() => route.value.params.get("runSearch") ?? "");
+const setSearch = computed(() => route.value.params.get("setSearch") ?? "");
 function owner(id: string | null) { return id === null ? "Built-in" : id === viewer.value?.userId ? "You" : id; }
 function creatorName(set: QuestionSet) {
   if (set.source === "packaged") return "Built-in";
@@ -578,8 +579,8 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           <template #default="{ tab }">
             <template v-if="tab === route.tab">
               <AcornViewResult v-if="tab === 'runs'" :value="runFeedback" @view-result-action-request="runsCatalog.reload">
-                <AcornCollection ref="collectionHost" :value="runCollection" @collection-query-request="runSearch = $event.detail.query"
-                  @collection-clear-request="runSearch = ''" @pagination-page-request="loadRuns($event.detail.page)">
+                <AcornCollection ref="collectionHost" :value="runCollection" @collection-query-request="change({ runSearch: $event.detail.query || null }, true)"
+                  @collection-clear-request="change({ runSearch: null }, true)" @pagination-page-request="loadRuns($event.detail.page)">
                   <RunTable :value="runTable" @data-table-row-activate-request.prevent="showRun(String($event.detail.id), 'row')">
                       <template #cell="{row,column,columnId,value}">
                         <TableRecordIdentity v-if="columnId === 'run'" :name="String(value)" :icon="narrow ? undefined : 'page.evaluations'"
@@ -601,8 +602,8 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
                 <AcornViewResult :value="setFeedback" @view-result-action-request="setsCatalog.reload">
                   <AcornStack>
                     <AcornButton v-if="selection.length" variant="secondary" size="sm"><button type="button" @click="beginSetup($event.currentTarget as HTMLButtonElement)">Run selected ({{ selection.length }})</button></AcornButton>
-                    <AcornCollection ref="collectionHost" :value="setCollection" @collection-query-request="setSearch = $event.detail.query"
-                      @collection-clear-request="setSearch = ''" @pagination-page-request="loadSets($event.detail.page)">
+                    <AcornCollection ref="collectionHost" :value="setCollection" @collection-query-request="change({ setSearch: $event.detail.query || null }, true)"
+                      @collection-clear-request="change({ setSearch: null }, true)" @pagination-page-request="loadSets($event.detail.page)">
                       <SetTable :value="setTable" @data-table-row-activate-request.prevent="activateSet">
                       <template #cell="{row,columnId,value}">
                         <AcornCheckbox v-if="columnId === 'select'" size="sm"><label><input v-model="selection" type="checkbox" :disabled="!!selectionPurpose && selectionPurpose !== setPurpose(row)" :value="row.id" :aria-label="`Select ${row.name}`"></label></AcornCheckbox>

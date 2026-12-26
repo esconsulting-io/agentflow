@@ -166,7 +166,7 @@ function selectedChoices(key: string) {
 }
 const collection = computed<CollectionValue>(() => ({
   title: "Question results", placement: "embedded", header: "hidden", headingLevel: 3,
-  search: { label: "Search questions, expected answers and judge reasons", query: search.value },
+  search: { label: "Search questions and answers", query: search.value },
   showClearFilters: false,
   filterSet: {
     label: grouped.value ? "Filter questions" : "Filter answers",
@@ -275,7 +275,7 @@ function closeAnswer() {
                 <tr v-else><th scope="col" class="question-column">Question</th><th scope="col" data-acorn-table-numeric>Attempts</th><th scope="col" data-acorn-table-numeric>Passed</th><th scope="col" data-acorn-table-numeric>Needs review</th></tr>
               </thead>
               <thead v-else>
-                <tr><th scope="col" :class="{ 'question-column': canGroup }">Question</th><th v-if="position === undefined" scope="col">Candidate</th><th scope="col" data-acorn-table-numeric>{{ repeated ? "Trial" : "Attempt" }}</th><th scope="col">Status</th><th scope="col">{{ matchingVerdicts ? 'Agreement' : 'Verdict' }}</th></tr>
+                <tr><th scope="col" :class="{ 'question-column': canGroup && !narrow }">Question</th><template v-if="!narrow"><th v-if="position === undefined" scope="col">Candidate</th><th scope="col" data-acorn-table-numeric>{{ repeated ? "Trial" : "Attempt" }}</th><th scope="col">Status</th></template><th scope="col">{{ matchingVerdicts ? 'Agreement' : 'Verdict' }}</th></tr>
               </thead>
               <tbody v-if="grouped">
                 <template v-for="group in questionGroups" :key="group.id">
@@ -296,7 +296,7 @@ function closeAnswer() {
                     <template v-if="!narrow && comparison && group.scores">
                       <td data-acorn-table-numeric>{{ group.scores.before }}/{{ comparison.trials }} {{ matchingVerdicts ? 'matched' : 'passed' }}</td>
                       <td data-acorn-table-numeric>{{ group.scores.after }}/{{ comparison.trials }} {{ matchingVerdicts ? 'matched' : 'passed' }}</td>
-                      <td class="attempt-status">{{ group.change }}</td>
+                      <td v-if="!narrow" class="attempt-status">{{ group.change }}</td>
                     </template>
                     <template v-else-if="!narrow && matchingVerdicts">
                       <td><AcornMarkdown :content="reviewedTurns(group.attempts[0]!.question.turns[0]!)[0]?.candidate_answer ?? ''" /></td>
@@ -385,14 +385,17 @@ function closeAnswer() {
                       @activate="select(row.attempt.id, $event.currentTarget as HTMLElement)">
                       <template #label><AcornText><span class="question-text">{{ questionText(row) }}</span></AcornText></template>
                     </TableRecordIdentity>
+                    <AcornText v-if="narrow" size="sm" tone="secondary">
+                      <span class="question-text"><template v-if="position === undefined">{{ row.candidateLabel }} · </template>{{ attemptLabel(row) }}<template v-if="row.attempt.status !== 'completed' && readable(row.attempt.status) !== outcomeLabel(row.outcome)"> · {{ readable(row.attempt.status) }}</template></span>
+                    </AcornText>
                   </th>
-                  <td v-if="position === undefined">
+                  <td v-if="!narrow && position === undefined">
                     <AcornModelChip v-if="row.attempt.model_id" :model="row.attempt.model_id" :label="row.modelLabel"
                       :reasoning-effort="row.effort" presentation="inline" />
                     <template v-else>{{ row.candidateLabel }}</template>
                   </td>
-                  <td data-acorn-table-numeric>{{ repeated ? attemptLabel(row) : row.attempt.attempt_number }}</td>
-                  <td class="attempt-status">{{ readable(row.attempt.status) }}</td>
+                  <td v-if="!narrow" data-acorn-table-numeric>{{ repeated ? attemptLabel(row) : row.attempt.attempt_number }}</td>
+                  <td v-if="!narrow" class="attempt-status">{{ readable(row.attempt.status) }}</td>
                   <td>{{ outcomeLabel(row.outcome) }}</td>
                 </tr>
               </tbody>

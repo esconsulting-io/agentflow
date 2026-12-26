@@ -10,7 +10,7 @@ import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
 import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, QuestionSet, Run } from "../../../lib/evaluations/contracts";
-import { latestAttempts } from "../../../lib/evaluations/analysis";
+import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analysis";
 import { formatUsd } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
@@ -48,8 +48,7 @@ const bulkLabels = { "rerun-failed": "Rerun failed attempts", rejudge: "Score sa
 const reviewChat = ref("");
 watch(() => props.run.id, () => { reviewChat.value = ""; });
 const menuItems = computed(() => [
-  ...(props.repository.reviews && !active.value && props.run.questions.some(q =>
-    latestAttempts(q.candidate_attempts).some(a => latestJudge(a)?.human_review_available)) ? [
+  ...(props.repository.reviews && canReviewAnswers(props.run) ? [
     { value: "blind", label: "Review answers blind", icon: "page.evaluations", reason: busyReason.value },
   ] as const : []),
   ...(props.admin && props.run.status === "completed" && !props.run.is_skill_preview ? [

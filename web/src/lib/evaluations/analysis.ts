@@ -1,5 +1,5 @@
 import type { Attempt, CandidateReport, Metric, Reasoning, Report, Run, SetupOptions } from "./contracts.ts";
-import { attemptOutcome, runAttemptOutcome, runActive } from "./state.ts";
+import { attemptOutcome, latestJudge, runAttemptOutcome, runActive } from "./state.ts";
 import type { AttemptOutcome } from "./state.ts";
 
 export function estimateRunCost(models: SetupOptions["models"], candidates: string[], judge: string | null, turnCounts: number[], trials: number) {
@@ -85,6 +85,15 @@ export function nearestRank(values: readonly number[], percentile: number): numb
 
 const mean = (values: readonly number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+export function judgeAgreement({ report, counts, judged }: CandidateStats) {
+  if (report.matched) return report.matched;
+  return {
+    scored: judged, passed: counts.pass,
+    false_passes: report.verdict_comparison?.false_passes,
+    false_failures: report.verdict_comparison?.false_failures,
+  };
+}
 
 export function candidateStats(run: Run, report: Report): CandidateStats[] {
   const byPosition = new Map<number, Attempt[]>();
@@ -216,6 +225,11 @@ export function bestAtTarget(stats: readonly CandidateStats[], axis: ParetoAxis,
   if (!Number.isFinite(targetPercent)) return undefined;
   return plottable(stats, axis).filter(point => point.accuracy * 100 >= targetPercent)
     .sort((a, b) => a.x - b.x || b.accuracy - a.accuracy)[0]?.item;
+}
+
+export function canReviewAnswers(run: Run) {
+  return !runActive(run) && run.questions.some(q =>
+    latestAttempts(q.candidate_attempts).some(a => latestJudge(a)?.human_review_available));
 }
 
 export function latestAttempts(attempts: readonly Attempt[]): Attempt[] {

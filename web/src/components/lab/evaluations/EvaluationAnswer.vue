@@ -218,14 +218,6 @@ async function openArtifact(reference: ChatArtifactRef) {
     </Teleport>
     <AcornBox ref="evidence" v-drawer-scroll-fade class="answer-evidence" :data-question-layout="layout" inset="md">
       <AcornStack>
-        <AcornInlineAlert v-if="scoredJudgment" class="answer-verdict" :tone="judgment === 'pass' ? 'success' : 'critical'" announcement="off">
-          <div class="answer-verdict-message" data-acorn-inline-alert-message>
-            <span data-acorn-inline-alert-icon aria-hidden="true">
-              <AppIcon :name="judgment === 'pass' ? 'status.success' : 'action.close'" />
-            </span>
-            <AcornText size="md" weight="medium"><span>{{ matchingVerdicts ? (judgment === 'pass' ? 'Agree' : 'Disagree') : readable(judgment) }}</span></AcornText>
-          </div>
-        </AcornInlineAlert>
         <slot name="context" />
         <AcornText v-if="copyLinkNotice" size="sm" role="status"><p>{{ copyLinkNotice }}</p></AcornText>
         <AcornText v-if="outsideFilters" size="sm" role="status"><p>This answer is outside the current filters.</p></AcornText>
@@ -235,6 +227,9 @@ async function openArtifact(reference: ChatArtifactRef) {
               <dt><AcornText size="sm" tone="secondary"><span>Candidate</span></AcornText></dt>
               <dd>
                 <div class="eval-answer-model">
+                  <AcornBadge v-if="scoredJudgment" size="sm" :tone="judgmentTone[judgment]">
+                    {{ matchingVerdicts ? (judgment === 'pass' ? 'Agree' : 'Disagree') : readable(judgment) }}
+                  </AcornBadge>
                   <AcornModelChip :model="attempt.model_id ?? undefined" :label="label" presentation="inline" />
                   <AcornText size="sm" tone="secondary">
                     <span><template v-if="(run.trials_per_question ?? 1) > 1">Trial {{ question.trial_number }}<template v-if="attempt.attempt_number > 1"> · Retry {{ attempt.attempt_number - 1 }}</template></template><template v-else>Attempt {{ attempt.attempt_number }}</template><template v-if="attempt.status !== 'completed'"> · {{ readable(attempt.status) }}</template></span>
@@ -352,7 +347,6 @@ async function openArtifact(reference: ChatArtifactRef) {
 </template>
 <style scoped>
 .answer-evidence { flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; overscroll-behavior: contain; }
-.answer-verdict-message { align-items: center; }
 .answer-value { display: grid; gap: var(--acorn-space-xs); }
 .eval-answer-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
 .eval-review-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

@@ -370,7 +370,7 @@ async function launch() {
       <AcornInput>
         <AcornFormField label="Evaluation name"
           :error-message="nameOverLimit ? `Use ${evaluationRunNameLimit} characters or fewer.` : undefined">
-          <input v-model="name" name="name" type="text" placeholder="Use a default label" :disabled="busy">
+          <input v-model="name" name="name" type="text" placeholder="Optional" :disabled="busy">
         </AcornFormField>
       </AcornInput>
       <SettingsSection variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
@@ -381,7 +381,7 @@ async function launch() {
             :disabled="busy || !!source" :help-text="agentHelp" />
           <div>
             <fieldset data-acorn-fieldset>
-              <legend v-if="!reviewRun">Candidates for this agent</legend>
+              <legend v-if="!reviewRun">Candidates</legend>
               <AcornStack gap="--acorn-space-md">
                 <AcornItemManagement v-show="candidateItems.length" class="evaluation-candidates" label="Candidates" :items="candidateItems" editable icon-row-actions
                   :disabled="busy" :editing-id="candidateEdit?.id" :apply-disabled="!candidateEdit?.model || !candidateEdit?.reasoning"
@@ -396,8 +396,8 @@ async function launch() {
                   <p :id="candidateWarningId" data-acorn-inline-alert-message>{{ candidateWarning }}</p>
                 </AcornInlineAlert>
                 <AcornButton variant="secondary" size="sm"><button ref="addCandidateButton" type="button"
-                  aria-label="Add candidate" title="Add candidate" :disabled="busy || !!candidateEdit" @click="addCandidate">
-                  <AppIcon name="action.add" data-acorn-button-icon="start" />
+                  :disabled="busy || !!candidateEdit" @click="addCandidate">
+                  <AppIcon name="action.add" data-acorn-button-icon="start" />Add candidate
                 </button></AcornButton>
               </AcornStack>
             </fieldset>
