@@ -20,9 +20,9 @@ test('a new creation draft has independent retained source and advanced state',(
 test('ingestion validates optional and coupled boundaries and exposes the effective rounded overlap',()=>{
  const draft=defaultKnowledgeBaseDraft();
  for(const size of['','200','4000'])assert.equal(validateKnowledgeBaseAdvanced({...draft,chunkSize:size,chunkOverlap:''}).chunkSize,undefined);
- for(const size of['199','4001','Infinity','NaN'])assert.ok(validateKnowledgeBaseAdvanced({...draft,chunkSize:size}).chunkSize);
+ for(const size of['199','4001','200.5','Infinity','NaN'])assert.ok(validateKnowledgeBaseAdvanced({...draft,chunkSize:size}).chunkSize);
  for(const overlap of['','0','100'])assert.equal(validateKnowledgeBaseAdvanced({...draft,chunkSize:'200',chunkOverlap:overlap}).chunkOverlap,undefined);
- for(const overlap of['-1','101','NaN','Infinity'])assert.ok(validateKnowledgeBaseAdvanced({...draft,chunkSize:'200',chunkOverlap:overlap}).chunkOverlap);
+ for(const overlap of['-1','101','10.5','NaN','Infinity'])assert.ok(validateKnowledgeBaseAdvanced({...draft,chunkSize:'200',chunkOverlap:overlap}).chunkOverlap);
  assert.deepEqual(effectiveKnowledgeBaseOverlap(draft),{percentage:.15,characters:180,changed:false});assert.equal(effectiveKnowledgeBaseOverlap({...draft,chunkOverlap:'0'})?.percentage,.05);assert.equal(effectiveKnowledgeBaseOverlap({...draft,chunkOverlap:'600'})?.percentage,.25);assert.equal(effectiveKnowledgeBaseOverlap({...draft,chunkSize:''}),null);
  assert.equal(effectiveKnowledgeBaseOverlap({...draft,chunkOverlap:'181'})?.percentage,.1508);
 });

@@ -11335,6 +11335,7 @@
         "src/components/knowledge-bases/KnowledgeBaseCreate.vue",
         "src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue",
         "src/components/knowledge-bases/KnowledgeBaseFileSource.vue",
+        "src/components/knowledge-bases/KnowledgeBaseAdvanced.vue",
         "src/components/CreateDrawer.vue"
       ],
       "facts": {
@@ -11360,6 +11361,22 @@
           }
         }
       ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "knowledge-base-create-discard",
+      "name": "Discard knowledge base draft",
+      "kind": "dialog",
+      "view": "/context/knowledge-bases",
+      "parent": "knowledge-base-create",
+      "files": [
+        "src/components/knowledge-bases/KnowledgeBaseCreate.vue",
+        "src/components/DiscardChangesDialog.vue"
+      ],
+      "facts": {
+        "task": "discard-draft",
+        "trigger": "leave-dirty-setup"
+      },
       "declaredIn": "src/lib/routed-views.ts"
     },
     {

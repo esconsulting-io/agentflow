@@ -24,9 +24,31 @@ test('local/knowledge-base.create.open',async({page})=>{
  await expect(selectionCount(page)).toHaveCount(0);
  await input(page).setInputFiles(file());await expect(name(page)).toHaveValue('');await expect(panel(page).getByRole('textbox',{name:'Description',exact:true})).toHaveValue('');await expect(panel(page).getByRole('combobox',{name:'Visibility',exact:true})).toHaveText('Private');await openSettingsSection(panel(page),'Appearance settings');await expect(panel(page).getByRole('textbox',{name:'Icon',exact:true})).toHaveValue('book');await expect(panel(page).getByRole('textbox',{name:'Icon color',exact:true})).toHaveValue('blue');
 });
-test('local/knowledge-base.create.cancel',async({page})=>{const api=await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await name(page).fill('Discarded draft');await cancel(page);await expect(panel(page)).toHaveCount(0);await expect(create(page)).toBeFocused();expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
-test('local/knowledge-base.create.close',async({page})=>{await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await name(page).fill('Local changes');await page.keyboard.press('Escape');await expect(panel(page)).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);});
-test('local/knowledge-base.create.reopen',async({page})=>{await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await name(page).fill('Discard');await cancel(page);await create(page).click();await expect(picker(page)).toBeVisible();await expect(name(page)).toHaveCount(0);await expect(selectionCount(page)).toHaveCount(0);await expect(selected(page)).toHaveCount(0);});
+const discard=(page:Page)=>page.getByRole('alertdialog').getByRole('button',{name:'Discard changes'}).click();
+test('local/knowledge-base.create.cancel',async({page})=>{
+ const api=await installKnowledgeBases(page);await open(page);
+ await cancel(page);
+ await expect(create(page)).toBeFocused();
+ expect(api.calls.every(c=>c.method==='GET')).toBe(true);
+});
+test('local/knowledge-base.create.close',async({page})=>{
+ const api=await installKnowledgeBases(page);await open(page);
+ await input(page).setInputFiles(file());await name(page).fill('Local changes');
+ await page.keyboard.press('Escape');
+ const dialog=page.getByRole('alertdialog',{name:'Discard knowledge base draft?'});
+ await dialog.getByRole('button',{name:'Keep editing'}).click();
+ await expect(name(page)).toBeFocused();
+ await expect(name(page)).toHaveValue('Local changes');
+ await expect(selected(page)).toContainText('guide.txt');
+ expect(api.calls.every(c=>c.method==='GET')).toBe(true);
+});
+test('local/knowledge-base.create.reopen',async({page})=>{
+ await installKnowledgeBases(page);await open(page);
+ await input(page).setInputFiles(file());await cancel(page);await discard(page);
+ await expect(create(page)).toBeFocused();
+ await create(page).click();await expect(picker(page)).toBeVisible();
+ await expect(name(page)).toHaveCount(0);await expect(selected(page)).toHaveCount(0);
+});
 test('local/knowledge-base.create.source-type',async({page})=>{
  await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await name(page).fill('Retained');
  await source(page,'Upload files').press('ArrowRight');
@@ -82,7 +104,7 @@ test('local/knowledge-base.create.visibility',async({page})=>{
 test('local/knowledge-base.create.visibility-contract',async({page})=>{
  await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());
  await choose(page,'Visibility','Public');
- await cancel(page);await create(page).click();await input(page).setInputFiles(file('new.txt'));
+ await cancel(page);await discard(page);await create(page).click();await input(page).setInputFiles(file('new.txt'));
  await expect(panel(page).getByRole('combobox',{name:'Visibility',exact:true})).toHaveText('Private');
 });
 test('local/knowledge-base.list.icon-color',async({page})=>{const api=await installKnowledgeBases(page);Object.assign(api.records[0],{icon:'database',iconColor:'blue'});await page.goto(path);const icon=page.getByRole('button',{name:'Open Alpha handbook',exact:true}).locator('[data-record-icon]');await expect(icon).toHaveAttribute('data-record-icon','database');expect(await icon.evaluate(e=>(e as HTMLElement).style.color)).toContain('--acorn-avatar-palette-light-blue-foreground');});
@@ -99,5 +121,5 @@ test('KP03 creation opens a modal drawer and retains the catalog at desktop and 
  await openSettingsSection(panel(page),'Ingestion and indexing settings');await openSettingsSection(panel(page),'Multi-vector');await panel(page).getByRole('switch',{name:'Enable multi-vector',exact:true}).check();await panel(page).getByRole('spinbutton',{name:'description alpha',exact:true}).scrollIntoViewIfNeeded();await expect(panel(page).getByRole('spinbutton',{name:'description alpha',exact:true})).toBeInViewport();
  await expect(panel(page).getByRole('button',{name:'Close knowledge base creation',exact:true})).toBeInViewport();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  if(process.env.KB_SCREENSHOT_DIR)await page.screenshot({path:info.outputPath('create-narrow.png')});
- await page.keyboard.press('Escape');await expect(panel(page)).toHaveCount(0);await expect(create(page)).toBeFocused();
+ await page.keyboard.press('Escape');await discard(page);await expect(panel(page)).toHaveCount(0);await expect(create(page)).toBeFocused();
 });
