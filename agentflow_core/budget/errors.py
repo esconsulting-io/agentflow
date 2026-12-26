@@ -28,9 +28,7 @@ class RunBudgetReached(RuntimeError):
     """The run's own spend cap denied the call before dispatch; no monthly cap was the reason."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "This run's spend has reached its cap, so this call was refused. No provider request was sent."
-        )
+        super().__init__("The call's maximum cost exceeds the remaining run budget. No provider request was sent.")
 
 
 class UserBudgetLimitReached(BudgetLimitReached):

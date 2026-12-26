@@ -11865,8 +11865,8 @@ export type EvaluationAttemptTokensResponse = {
  *
  * ``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls
  * that were admitted and have no exact charge yet, so money may have moved; it
- * is never a cost. ``remaining_usd`` is the cap less both. A run cap holds
- * nothing: calls in flight can take its settled spend past the cap.
+ * is never a cost. ``remaining_usd`` is the cap less both.
+ * Run caps reserve each call's price ceiling until settlement.
  */
 export type EvaluationBudgetLimitResponse = {
     /**
@@ -13232,7 +13232,7 @@ export type EvaluationRunCreateRequest = {
     /**
      * Max Cost Usd
      *
-     * Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
+     * Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.
      */
     max_cost_usd?: string | null;
     /**

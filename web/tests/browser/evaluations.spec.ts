@@ -5,7 +5,7 @@ import { addFirstManualQuestion, chooseSetAction, setActionTrigger } from "./eva
 import { clickSettledClose } from './drawer-actions';
 
 const entry = "/lab/evals";
-const headroomRail = (page: import("@playwright/test").Page) => page.getByRole("complementary", { name: "Monthly headroom", exact: true });
+const headroomRail = (page: import("@playwright/test").Page) => page.getByRole("complementary", { name: "Monthly budget remaining", exact: true });
 const headroomValue = (page: import("@playwright/test").Page, label: string) =>
   headroomRail(page).locator("dl > div")
     .filter({ has: page.getByRole("term").and(page.getByText(label, { exact: true })) }).getByRole("definition");
@@ -226,7 +226,7 @@ test("Evaluation catalog searches clear from the search field", async ({ page })
 test.describe("question set creation", () => {
   test.use({ acceptDownloads: true });
 
-  test("defaults to upload and reviews questions from the downloaded template", async ({ page }) => {
+  test("defaults to manual entry and imports questions from the downloaded template", async ({ page }) => {
     await page.goto(entry + "?tab=sets");
     const collectionTitle = page.getByRole("heading", { name: "Evaluations", level: 1, exact: true });
     const typography = await collectionTitle.evaluate(element => {
@@ -246,6 +246,8 @@ test.describe("question set creation", () => {
     await expect(title).toHaveCSS("font-size", typography.fontSize);
     await expect(title).toHaveCSS("font-weight", typography.fontWeight);
     await expect(title).toHaveCSS("line-height", typography.lineHeight);
+    await expect(creation.getByRole("radio", { name: "Add manually", exact: true })).toBeChecked();
+    await creation.getByText("Upload", { exact: true }).first().click();
     const fileTitle = creation.getByRole("heading", { name: "Question file", exact: true });
     const fileTitleSize = await fileTitle.evaluate(element => getComputedStyle(element).fontSize);
     expect(parseFloat(fileTitleSize)).toBeLessThan(parseFloat(typography.fontSize));
@@ -253,7 +255,6 @@ test.describe("question set creation", () => {
     await expect(sources).toHaveCount(2);
     await expect(sources.nth(0)).toHaveAccessibleName("Upload");
     await expect(sources.nth(1)).toHaveAccessibleName("Add manually");
-    await expect(creation.getByRole("radio", { name: "Upload", exact: true })).toBeChecked();
     await expect(creation.getByRole("region", { name: "Questions", exact: true })).toBeHidden();
     const options = creation.getByRole("group", { name: "Question entry method", exact: true }).locator("[data-acorn-radio-options]");
     const nameField = creation.locator("acorn-input").filter({ has: page.getByRole("textbox", { name: "Name", exact: true }) });
@@ -289,7 +290,7 @@ test.describe("question set creation", () => {
     await creation.getByText("Add manually", { exact: true }).click();
     await expect(questions.getByText("In the company wiki.", { exact: true })).toBeVisible();
     await creation.getByRole("button", { name: "Save question set", exact: true }).click();
-    await expect(page.getByRole("link", { name: "Onboarding review", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Onboarding review", exact: true })).toBeVisible();
   });
 
   test("manual entry opens the add dialog from the empty collection", async ({ page }) => {
@@ -297,7 +298,6 @@ test.describe("question set creation", () => {
     await page.getByRole("button", { name: "New question set", exact: true }).click();
     const creation = page.getByRole("main", { name: "New question set", exact: true });
     await creation.getByRole("textbox", { name: "Name", exact: true }).fill("Support review");
-    await creation.getByRole("radio", { name: "Upload", exact: true }).press("ArrowRight");
     await expect(creation.getByRole("radio", { name: "Add manually", exact: true })).toBeChecked();
     await expect(creation.getByRole("combobox", { name: "Question set environment", exact: true })).toBeVisible();
     await expect(creation.getByRole("link", { name: "Download CSV template", exact: true })).toBeHidden();
@@ -309,7 +309,9 @@ test.describe("question set creation", () => {
     await expect(creation.getByRole("button", { name: "Who is on call for support?", exact: true })).toBeVisible();
     await expect(creation.getByRole("heading", { name: "Questions", exact: true })).toBeFocused();
     await creation.getByRole("button", { name: "Save question set", exact: true }).click();
-    await expect(page.getByRole("link", { name: "Support review", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Support review", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Run evaluation", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Remove Support review", exact: true })).toBeVisible();
   });
 });
 
@@ -335,7 +337,6 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await addFirstManualQuestion(page, "Where is the checklist?", "In the handbook.");
   await page.getByRole("button", { name: "Save question set" }).click();
   const set = page.getByRole("link", { name: "Review readiness", exact: true });
-  await set.click();
   const main = page.getByRole("main", { name: "Review readiness", exact: true });
   const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb", exact: true });
   await expect(page.getByRole("heading", { name: "Review readiness", level: 1 })).toBeVisible();
@@ -447,9 +448,9 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "New evaluation", level: 1, exact: true })).toBeFocused();
   await expect(wizard.locator("[data-acorn-settings-card]")).toHaveCount(4);
   const summary = headroomRail(page);
-  await expect(headroomValue(page, "Shared monthly headroom")).toHaveText("$72.50");
-  await expect(headroomValue(page, "Personal monthly headroom")).toHaveText("$18.00");
-  await expect(summary.getByRole("term")).toHaveText(["Shared monthly headroom", "Personal monthly headroom"]);
+  await expect(headroomValue(page, "Shared remaining")).toHaveText("$72.50");
+  await expect(headroomValue(page, "Personal remaining")).toHaveText("$18.00");
+  await expect(summary.getByRole("term")).toHaveText(["Shared remaining", "Personal remaining"]);
   await expect(page.getByRole("tablist", { name: "Evaluation sections" })).toBeHidden();
   await expect(search).toBeHidden();
   const run = wizard.getByRole("button", { name: "Run evaluation", exact: true });
@@ -528,7 +529,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
       await expect(cost).toBeInViewport();
       expect(await summary.boundingBox()).toEqual(summaryBefore);
     } else {
-      await expect(wizard.getByRole("complementary", { name: "Monthly headroom", exact: true })).toHaveCount(1);
+      await expect(wizard.getByRole("complementary", { name: "Monthly budget remaining", exact: true })).toHaveCount(1);
       await cancel.scrollIntoViewIfNeeded();
       await expect(run).toBeInViewport();
       const limitsBox = (await limits.boundingBox())!;
@@ -597,8 +598,8 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await run.click();
   await expect(page).toHaveURL(/run=demo-/);
   await expect(page.getByRole("heading", { name: "Onboarding essentials", level: 1, exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  const runDetails = page.getByRole("tabpanel", { name: "Settings", exact: true });
+  await page.getByRole("tab", { name: "Run details", exact: true }).click();
+  const runDetails = page.getByRole("tabpanel", { name: "Run details", exact: true });
   await expect(runDetails.getByRole("definition").filter({ hasText: "Onboarding essentials" })).toBeVisible();
   const runJudge = runDetails.getByRole("definition").filter({ has: page.locator('acorn-model-chip[model="openai/gpt-5.4-mini"]') });
   await expect(runJudge.locator('acorn-model-chip[model="openai/gpt-5.4-mini"]')).toHaveText("GPT-5.4 Mini");
@@ -661,10 +662,7 @@ test("evaluation candidates use the same managed rows for one or many and edit t
   await newModel.click();
   await page.getByRole("menuitem", { name: /^Model:/ }).click();
   await page.getByRole("menuitemradio", { name: "Claude Haiku 4.5", exact: true }).click();
-  await expect(applyNew).toBeDisabled();
-  await newModel.click();
-  await page.getByRole("menuitem", { name: "Effort: Choose", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Off", exact: true }).click();
+  await expect(applyNew).toBeEnabled();
   await applyNew.click();
   const edit = list.getByRole("button", { name: "Edit Claude Haiku 4.5 · Off", exact: true });
   await expect(edit).toBeFocused();
@@ -731,8 +729,8 @@ test("Run selected returns to the same question sets and discards wizard edits",
 
 test("local/lab.evals.run.lifecycle", async ({ page }) => {
   await page.goto(entry + "?run=demo-queued");
-  await page.getByRole("tab", { name: "Settings", exact: true }).click();
-  const runDetails = page.getByRole("tabpanel", { name: "Settings", exact: true });
+  await page.getByRole("tab", { name: "Run details", exact: true }).click();
+  const runDetails = page.getByRole("tabpanel", { name: "Run details", exact: true });
   await expect(runDetails.getByText("$2.00 budget", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel run" }).click();
   await page.getByRole("button", { name: "Keep running" }).click();
@@ -747,7 +745,7 @@ test("local/lab.evals.run.lifecycle", async ({ page }) => {
   const wizard = page.getByRole("form", { name: "Set up a repeat run", exact: true });
   await expect(page.getByRole("heading", { name: "Set up a repeat run", level: 1, exact: true })).toBeFocused();
   await expect(wizard.getByText(/^Saved questions from this run/)).toBeVisible();
-  await expect(headroomRail(page).getByRole("term")).toHaveText(["Shared monthly headroom", "Personal monthly headroom"]);
+  await expect(headroomRail(page).getByRole("term")).toHaveText(["Shared remaining", "Personal remaining"]);
   await expect(wizard.getByRole("switch", { name: "Limit run cost", exact: true })).toBeChecked();
   await expect(wizard.getByRole("textbox", { name: "Maximum cost (USD)", exact: true })).toHaveValue("2.00");
   await expect(page.getByRole("tablist", { name: "Evaluation run sections" })).toBeHidden();
@@ -995,14 +993,14 @@ test("local/lab.evals.results.compare", async ({ page, context }) => {
   await targetEditor.getByRole("button", { name: "Save", exact: true }).click();
   await expect(chartCard.getByRole("button", { name: /^Best at target: Claude Haiku 4\.5/ })).toBeVisible();
   await expect(fastTrophy).toBeVisible();
-  const settings = tabs.getByRole("tab", { name: "Settings", exact: true });
+  const settings = tabs.getByRole("tab", { name: "Run details", exact: true });
   await overview.press("End");
   await expect(settings).toBeFocused();
   await expect(overview).toHaveAttribute("aria-selected", "true");
   await settings.press("Enter");
   await expect(settings).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/runTab=settings/);
-  const runDetails = page.getByRole("tabpanel", { name: "Settings", exact: true });
+  const runDetails = page.getByRole("tabpanel", { name: "Run details", exact: true });
   await expect(runDetails.getByText("Launched by", { exact: true })).toBeVisible();
   await expect(runDetails.getByRole("link", { name: "View source experiment", exact: true })).toHaveAttribute("href", "/lab/experiments/onboarding");
   await page.reload();
@@ -1047,12 +1045,10 @@ test("a named evaluation keeps the same name in the Runs table and run details",
   const surfaceTitle = breadcrumb.getByText(name, { exact: true });
   for (const width of [768, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const title of [surfaceTitle, heading]) {
-      await expect(title).toHaveCSS("overflow-x", "hidden");
-      await expect(title).toHaveCSS("text-overflow", "ellipsis");
-      await expect(title).toHaveCSS("white-space", "nowrap");
-      await expect.poll(() => title.evaluate(element => element.scrollWidth > element.clientWidth && element.clientWidth > 0)).toBe(true);
-    }
+    await expect(surfaceTitle).toHaveCSS("text-overflow", "ellipsis");
+    await expect.poll(() => heading.evaluate(element =>
+      element.clientWidth > 0 && element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight
+    )).toBe(true);
     await expect(page.getByRole("button", { name: "Copy run link", exact: true })).toBeInViewport();
     await expect(page.getByRole("button", { name: "Run actions", exact: true })).toBeInViewport();
   }
@@ -1490,7 +1486,7 @@ test("attempt outcomes change from cards to aligned rows on phones", async ({ pa
   await page.goto(entry + "?run=demo-onboarding");
   const grid = page.getByRole("group", { name: "Attempt outcomes" });
   const cards = grid.locator("acorn-card");
-  await expect(cards).toHaveCount(6);
+  await expect(cards).toHaveCount(2);
   const layout = () => cards.evaluateAll(items => items.map(item => {
     const label = item.querySelector("dt")!.getBoundingClientRect();
     const count = item.querySelector("dd")!.getBoundingClientRect();
@@ -1503,7 +1499,7 @@ test("attempt outcomes change from cards to aligned rows on phones", async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(async () => (await layout()).every(item => item.inline)).toBe(true);
   const narrow = await layout();
-  expect(new Set(narrow.map(item => item.top)).size).toBe(6);
+  expect(new Set(narrow.map(item => item.top)).size).toBe(2);
   expect(new Set(narrow.map(item => item.right)).size).toBe(1);
   await expect(grid.getByRole("button", { name: "Passed attempts, 1" })).not.toHaveAttribute("aria-haspopup");
 });
@@ -1518,9 +1514,9 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
   const overview = tabs.getByRole("tab", { name: "Overview", exact: true });
   const questions = tabs.getByRole("tab", { name: "Questions", exact: true });
-  await expect(tabs.getByRole("tab")).toHaveText(["Overview", "Questions", "Settings"]);
-  await tabs.getByRole("tab", { name: "Settings", exact: true }).click();
-  const runDetails = page.getByRole("tabpanel", { name: "Settings", exact: true });
+  await expect(tabs.getByRole("tab")).toHaveText(["Overview", "Questions", "Run details"]);
+  await tabs.getByRole("tab", { name: "Run details", exact: true }).click();
+  const runDetails = page.getByRole("tabpanel", { name: "Run details", exact: true });
   const detailValue = (label: string) => runDetails.locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).getByRole("definition");
   await expect(detailValue("Attempts scored")).toHaveText("2 of 2");
   await expect(detailValue("Cost")).toHaveText("$0.03 of $2.00 budget");
@@ -1528,10 +1524,10 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   await overview.click();
   const metrics = progress.getByRole("group", { name: "Attempt outcomes" });
   const tiles = metrics.locator("acorn-metric-tile[data-acorn-metric-tile-ready]");
-  await expect(tiles).toHaveCount(6);
+  await expect(tiles).toHaveCount(2);
   await expect(progress.getByText("1 question has a failed attempt.", { exact: true })).toHaveCount(0);
-  await expect(tiles.locator('dt > .evaluation-outcome-mark[aria-hidden="true"]')).toHaveCount(6);
-  await expect(metrics.getByRole("button")).toHaveCount(6);
+  await expect(tiles.locator('dt > .evaluation-outcome-mark[aria-hidden="true"]')).toHaveCount(2);
+  await expect(metrics.getByRole("button")).toHaveCount(2);
   const table = page.getByRole("table", { name: "Question results" });
 
   await metrics.getByRole("button", { name: "Passed attempts, 1", exact: true }).press("Enter");
@@ -1554,18 +1550,7 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   await expect(table.getByRole("cell", { name: "Fail", exact: true })).toBeVisible();
 
   await overview.click();
-  await metrics.getByRole("button", { name: "Errors, 0", exact: true }).click();
-  await expect(questions).toHaveAttribute("aria-selected", "true");
-  await expect(page).toHaveURL(/runTab=questions.*verdict=error/);
-  await expect(page.getByRole("heading", { name: "No matching answers" })).toBeVisible();
-
-  for (const [label, verdict] of [["Not judged, 0", "unscored"], ["Running, 0", "running"]]) {
-    await overview.click();
-    await metrics.getByRole("button", { name: label, exact: true }).click();
-    await expect(questions).toHaveAttribute("aria-selected", "true");
-    await expect(page).toHaveURL(new RegExp(`runTab=questions.*verdict=${verdict}`));
-    await expect(page.getByRole("heading", { name: "No matching answers" })).toBeVisible();
-  }
+  await expect(metrics.getByRole("button", { name: /, 0$/ })).toHaveCount(0);
 
   await page.goto(entry + "?run=demo-queued");
   await metrics.getByRole("button", { name: "Pending, 2", exact: true }).click();
@@ -1573,14 +1558,16 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   await expect(page.getByRole("button", { name: "Verdict: Pending", exact: true })).toBeVisible();
 });
 
-test("the failed count includes an earlier attempt after a retry", async ({ page }) => {
+test("a retry replaces the counted failure while preserving the previous answer", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&questionView=checks");
   await page.getByRole("button", { name: "Rerun", exact: true }).click();
   await page.getByRole("menuitem", { name: "Rerun candidate", exact: true }).click();
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
   await tabs.getByRole("tab", { name: "Overview", exact: true }).click();
-  await page.getByRole("button", { name: "Failed attempts, 1", exact: true }).click();
-  await expect(tabs.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Pending, 1", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Failed attempts, 1", exact: true })).toBeHidden();
+  await tabs.getByRole("tab", { name: "Questions", exact: true }).click();
+  await page.getByRole("button", { name: "By attempt", exact: true }).click();
   const table = page.getByRole("table", { name: "Question results" });
   const priorAttempt = table.getByRole("row").filter({
     has: page.getByRole("button", { name: /Claude Haiku 4\.5, attempt 1$/ }),
@@ -1608,8 +1595,7 @@ test("Evaluation results clear search and filters independently", async ({ page 
   await page.getByRole("option", { name: "All attempts passed", exact: true }).click();
   await page.getByRole("listbox").press("Escape");
   await expect(page.getByRole("heading", { name: "No matching questions", exact: true })).toBeVisible();
-  await clearFilters.press("Enter");
-  await expect(search).toBeFocused();
+  await page.getByRole("button", { name: "Remove Question outcome filter", exact: true }).press("Enter");
   await expect(search).toHaveValue(query);
   await expect(question.getByRole("cell")).toHaveText(["1", "0", "1"]);
 
@@ -1619,7 +1605,7 @@ test("Evaluation results clear search and filters independently", async ({ page 
   await clearSearch.click();
   await expect(search).toBeEmpty();
   await expect(page.getByRole("button", { name: "Remove Question outcome filter", exact: true })).toBeVisible();
-  await expect(clearFilters).toBeVisible();
+  await expect(clearFilters).toBeHidden();
   const expand = question.getByRole("button", { name: "What should I do on my first day?", exact: true });
   await question.getByRole("cell", { name: "2", exact: true }).click();
   await expect(expand).toHaveAttribute("aria-expanded", "true");
@@ -1770,7 +1756,7 @@ test("local/lab.evals.results.compare review filters, transcripts and keyboard a
   const passed = table.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ });
   await expect(table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ })).toBeFocused();
   await expect(passed).toBeHidden();
-  await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await page.getByRole("button", { name: "Remove Candidate filter", exact: true }).click();
   await expect(passed).toBeVisible();
   await table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ }).click();
   await expect(page).toHaveURL(/answer=answer-2/);
@@ -1848,6 +1834,7 @@ test("local/lab.evals.question-sets.manage imports questions and retains recorde
   await page.getByRole("tab", { name: "Question sets" }).click();
   await page.getByRole("button", { name: "New question set" }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Tool expectations");
+  await page.getByText("Upload", { exact: true }).click();
   const picker = page.getByRole("button", { name: "Choose question file", exact: true });
   await expect(picker).toBeVisible();
   await expect(page.getByLabel("Question file", { exact: true })).toBeHidden();
@@ -1864,7 +1851,7 @@ test("local/lab.evals.question-sets.manage imports questions and retains recorde
   await review.getByRole("button", { name: "Update question", exact: true }).click();
   await expect(createSave).toBeEnabled();
   await createSave.click();
-  await page.getByRole("link", { name: "Tool expectations" }).click();
+  await expect(page.getByRole("heading", { name: "Tool expectations" })).toBeVisible();
   await page.getByRole("button", { name: "Where is the onboarding guide?", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Expected tools for turn 1" })).toHaveValue("handbook_search");
   await clickSettledClose(page.getByRole("button", { name: "Close question settings" }));

@@ -14,6 +14,7 @@ from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationRunBudgetResponse,
 )
 from agentflow_core.budget.funder_admission import AdmissionLimit
+from agentflow_core.evals.candidate_verdicts import scoring_verdict
 from agentflow_core.evals.run_models import (
     EvaluationCandidateReport,
     EvaluationModelConfig,
@@ -58,7 +59,90 @@ class EvaluationAttemptFailureResponse(BaseModel):
     reason: str = Field(description="Why the judge failed the answer.")
 
 
+class VerdictComparison(BaseModel):
+    false_passes: int = 0
+    false_failures: int = 0
+    paired: int = 0
+    improved: int = 0
+    regressed: int = 0
+    repeated: int = 0
+    inconsistent: int = 0
+
+
+def compare_verdicts(run: Any, executions: dict[int, list[Any]]) -> dict[int, VerdictComparison]:
+    if not run.questions or not all(q.turns[0].get("reviewed_turn_count") for q in run.questions):
+        return {}
+    questions = {q.id: q for q in run.questions}
+    matches = {
+        position: {
+            a.question_id: score[1] == "pass"
+            for a in attempts
+            if (score := scoring_verdict(a)) is not None
+            and score[0].verdict is not None
+            and score[0].verdict.get("method") == "verdict_match"
+        }
+        for position, attempts in executions.items()
+    }
+    result = {}
+    baseline = matches.get(0, {})
+    for position, scores in matches.items():
+        counts = VerdictComparison()
+        groups: dict[int, list[bool]] = {}
+        for key, agrees in scores.items():
+            question = questions[key]
+            groups.setdefault(question.position // run.trials_per_question, []).append(agrees)
+            if not agrees:
+                if question.turns[0]["expected_answer"] == "pass":
+                    counts.false_failures += 1
+                else:
+                    counts.false_passes += 1
+            if position != 0 and key in baseline:
+                counts.paired += 1
+                counts.improved += int(agrees and not baseline[key])
+                counts.regressed += int(not agrees and baseline[key])
+        for values in groups.values():
+            if len(values) == run.trials_per_question and len(values) > 1:
+                counts.repeated += 1
+                counts.inconsistent += int(len(set(values)) > 1)
+        result[position] = counts
+    return result
+
+
+class MatchedResults(BaseModel):
+    """Only latest slots with a completed verdict for every configuration."""
+
+    scored: int
+    passed: int
+    excluded: int
+    false_passes: int | None = None
+    false_failures: int | None = None
+
+
+def matched_results(run: Any, executions: dict[int, list[Any]]) -> dict[int, MatchedResults]:
+    scores = {
+        position: {a.question_id: score[1] for a in attempts if (score := scoring_verdict(a)) is not None}
+        for position, attempts in executions.items()
+    }
+    common = set.intersection(*(set(items) for items in scores.values())) if scores else set()
+    reviews = {q.id: q.turns[0]["expected_answer"] for q in run.questions if q.turns[0].get("reviewed_turn_count")}
+    results = {}
+    for position, verdicts in scores.items():
+        misses = {key for key in common if verdicts[key] == "fail"}
+        results[position] = MatchedResults(
+            scored=len(common),
+            passed=len(common) - len(misses),
+            excluded=len(run.questions) - len(common),
+            false_passes=sum(reviews[key] == "fail" for key in misses) if len(reviews) == len(run.questions) else None,
+            false_failures=sum(reviews[key] == "pass" for key in misses)
+            if len(reviews) == len(run.questions)
+            else None,
+        )
+    return results
+
+
 class EvaluationCandidateReportResponse(BaseModel):
+    matched: MatchedResults
+    verdict_comparison: VerdictComparison | None = Field(default=None, exclude_if=lambda v: v is None)
     model_config = ConfigDict(extra="forbid")
 
     candidate_position: int
@@ -189,6 +273,8 @@ def evaluation_run_report_response(
     for attempt in latest_candidate_attempts(run.questions):
         executions[attempt.candidate_position].append(attempt)
         labels[attempt.candidate_position] = attempt.label
+    comparisons = compare_verdicts(run, executions)
+    matched = matched_results(run, executions)
     judgings = {
         position: [
             (attempt.question_id, max(attempt.judge_attempts, key=lambda judge: judge.attempt_number))
@@ -223,6 +309,8 @@ def evaluation_run_report_response(
         candidates=[
             EvaluationCandidateReportResponse(
                 candidate_position=candidate.candidate_position,
+                matched=matched[candidate.candidate_position],
+                verdict_comparison=comparisons.get(candidate.candidate_position),
                 label=labels[candidate.candidate_position],
                 agent_id=candidate.agent_id,
                 model_id=candidate.model_id,

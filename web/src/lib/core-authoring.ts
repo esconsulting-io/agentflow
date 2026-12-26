@@ -26,7 +26,7 @@ export async function authoringConversation(request: RequestOptions, agentId: st
   return parseConversationCreateResponse(data).conversation;
 }
 
-export async function* authoringEvents(request: RequestOptions, agentId: string, conversationId: string, text: string, messageId: string, origin: Origin) {
+export async function* authoringEvents(request: RequestOptions, agentId: string, conversationId: string | null, text: string, messageId: string, origin: Origin) {
   const options = request({stream:true});
   const connection = new AbortController();
   try {

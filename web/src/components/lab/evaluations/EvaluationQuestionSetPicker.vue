@@ -1,15 +1,25 @@
 <script setup lang="ts">
+import { setPurpose } from "./evaluation-format";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { AcornComboboxRef, ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import type { CatalogPage, EvaluationsRepository, QuestionSet } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ repository: EvaluationsRepository; disabled: boolean }>();
+const props = defineProps<{ repository: EvaluationsRepository; disabled: boolean; reviews?: boolean }>();
 const emit = defineEmits<{ loaded: [sets: QuestionSet[]] }>();
 const selected = defineModel<string[]>({ required: true });
 const picker = ref<AcornComboboxRef | null>(null);
 const status = ref<"loading" | "ready" | "error">("loading");
-const choices = shallowRef<{ value: string; label: string }[]>([]);
+const setsById = shallowRef(new Map<string, QuestionSet>());
+const choices = computed(() => {
+  const first = setsById.value.get(selected.value[0] ?? "");
+  const catalog = [...setsById.value.values()];
+  const mixed = new Set(catalog.map(setPurpose)).size > 1;
+  return catalog.filter(set =>
+    (!first || setPurpose(set) === setPurpose(first)) &&
+    (props.reviews === undefined || !!set.questions[0]?.turns[0]?.reviewed_turn_count === props.reviews)
+  ).map(set => ({ value: set.id, label: mixed ? `${set.name} · ${setPurpose(set)}` : set.name }));
+});
 const labels = computed(() => new Map(choices.value.map(option => [option.value, option.label])));
 const value = computed(() => selected.value.map(id => ({ value: id, label: labels.value.get(id) ?? id })));
 const options = computed(() => {
@@ -31,7 +41,7 @@ async function load() {
       cursor = page.next;
     } while (cursor !== null);
     const all = [...sets.values()];
-    choices.value = all.map(set => ({ value: set.id, label: set.name.trim() || set.id }));
+    setsById.value = sets;
     emit("loaded", all);
     status.value = "ready";
   } catch {

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
+import hashlib
 import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -27,7 +28,12 @@ from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payl
 from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
 from agentflow_core.app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
 from agentflow_core.app.endpoints.eval_question_set_listing import evaluation_page_context
-from agentflow_core.app.endpoints.eval_question_set_routes import _user_only, router as question_sets_router
+from agentflow_core.app.endpoints.eval_question_set_routes import (
+    _user_only,
+    create_evaluation_question_set,
+    router as question_sets_router,
+)
+from agentflow_core.app.endpoints.eval_question_sets import EvaluationQuestionSetRequest, EvaluationQuestionSetResponse
 from agentflow_core.app.endpoints.eval_report_responses import (
     EvaluationRunReportResponse,
     budget_limit_response,
@@ -36,6 +42,7 @@ from agentflow_core.app.endpoints.eval_report_responses import (
 )
 from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationBulkActionResponse,
+    EvaluationMonthlyBudgetResponse,
     EvaluationRejudgeRequest,
     EvaluationRerunFailedRequest,
     EvaluationRerunRequest,
@@ -117,6 +124,7 @@ from agentflow_core.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
+    EvaluationJudgeContract,
     InsufficientJudgeEvidence,
     capture_judge_contract,
     parse_judge_reply,
@@ -140,6 +148,7 @@ from agentflow_core.evals.judge_reviews import (
     get_run_judge_calibration,
     get_run_judge_reviews,
     record_judge_review,
+    reviewed_judge_inputs,
 )
 from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from agentflow_core.evals.run_models import EvaluationBulkKind, EvaluationModelConfig
@@ -382,6 +391,61 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
         raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Evaluation run was not found") from exc
 
 
+async def save_review_set(
+    run: EvaluationRunRecord, principal: AuthenticatedPrincipal, split: Literal["development", "holdout"]
+) -> tuple[EvaluationQuestionSetResponse, list[dict[str, Any]]]:
+    examples = await reviewed_judge_inputs(run.id)
+    if run.status != "completed" or not examples:
+        raise ApiError(
+            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Choose a completed run with reviewed model answers."
+        )
+    if split == "holdout" and any(row["used"] for row in examples):
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_RUN_REQUEST_INVALID,
+            "These answers were already used for improvement. Choose fresh answers.",
+        )
+    try:
+        request = EvaluationQuestionSetRequest.model_validate(
+            {
+                "name": f"Judge {split} · {run.name or run.id}",
+                "questions": [
+                    {
+                        "scenario_id": row["id"],
+                        "tool_effects_mode": "isolated",
+                        "turns": [
+                            {
+                                "question": row["content"],
+                                "expected_answer": row["human"],
+                                "reviewed_turn_count": row["turn_count"],
+                                "reviewer_type": "human",
+                                "review_split": split,
+                            }
+                        ],
+                    }
+                    for row in examples
+                ],
+            }
+        )
+    except ValueError as exc:
+        raise ApiError(
+            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "A reviewed answer has incomplete evidence."
+        ) from exc
+    key = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
+    return await create_evaluation_question_set(request, principal, idempotency_key=f"reviews-{key}"), examples
+
+
+@router.post("/runs/{run_id}/judge-holdout", response_model=EvaluationQuestionSetResponse)
+async def save_judge_holdout(
+    run_id: str, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
+) -> EvaluationQuestionSetResponse:
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
+    if run.owner_user_id != current_user.user_id:
+        raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can reserve its answers.")
+    saved, _ = await save_review_set(run, current_user, "holdout")
+    return saved
+
+
 @router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)
 async def show_judge_calibration(
     run_id: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
@@ -389,7 +453,11 @@ async def show_judge_calibration(
     require_user_principal(current_user, detail="Judge calibration requires a user principal.")
     await _require_private_preview_access(run_id, current_user)
     try:
-        return await get_run_judge_calibration(run_id)
+        result = await get_run_judge_calibration(run_id)
+        if result.label_count:
+            examples = await reviewed_judge_inputs(run_id)
+            result.can_reserve = bool(examples) and not any(row["used"] for row in examples)
+        return result
     except JudgeReviewNotFound as exc:
         raise ApiError(404, ErrorCode.EVALUATION_JUDGE_REVIEW_NOT_FOUND, str(exc)) from exc
 
@@ -626,6 +694,15 @@ async def _monthly_budget_fields(current_user: AuthenticatedPrincipal) -> dict[s
     }
 
 
+@router.get("/monthly-budget")
+async def evaluation_monthly_budget(
+    http_request: StarletteRequest,
+    current_user: AuthenticatedPrincipal = _RUN_USER,
+) -> EvaluationMonthlyBudgetResponse:
+    principal = await get_execution_principal(http_request, current_user)
+    return EvaluationMonthlyBudgetResponse(**await _monthly_budget_fields(principal))
+
+
 async def _bulk_action_preflight(
     run: Any,
     current_user: AuthenticatedPrincipal,
@@ -766,15 +843,9 @@ async def execute_evaluation_run(
         return "failed"
 
     async def record_judge_failure(judge: Any, exc: Exception) -> None:
+        contract = _dispatch_contract()
         if not await EvaluationRunService.start_judge_attempt(
-            run_id=run_id,
-            ownership=ownership,
-            judge_attempt_id=judge.id,
-            judge_contract=capture_judge_contract(
-                instructions=JUDGE_INSTRUCTIONS,
-                role=EVALUATION_JUDGE_ROLE,
-                response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
-            ),
+            run_id=run_id, ownership=ownership, judge_attempt_id=judge.id, judge_contract=contract
         ):
             return
         await EvaluationRunService.record_judge_attempt(
@@ -859,7 +930,9 @@ class _JudgeRequest(BaseAgentRequest):
     message: str
 
 
-async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str], model: str):
+async def _judge_evidence(
+    attempt: Any, question: Any, turn_answers: list[str], model: str, instructions: str = JUDGE_INSTRUCTIONS
+):
     judge_message = None
     raw_trace = await get_conversation_trace(attempt.conversation_id)
     artifacts = await ArtifactService.get_artifacts_by_conversation(attempt.conversation_id)
@@ -891,6 +964,7 @@ async def _judge_evidence(attempt: Any, question: Any, turn_answers: list[str], 
                 ],
                 trace=judge_trace,
                 max_chars=JUDGE_MAX_CHARS,
+                instructions=instructions,
             )
             await ensure_judge_capacity(judge_message, model)
     except InsufficientJudgeEvidence as exc:
@@ -920,6 +994,37 @@ def _judge_verdict(
     return outcome
 
 
+def score_reviewed_verdict(judge_id: str, answer: str, expected: str, turn_count: int) -> EvaluationJudgeAttemptUpdate:
+    try:
+        reply = parse_judge_reply({"assistant_message": answer}, turn_count=turn_count)
+    except ValueError as exc:
+        category = (
+            "insufficient_judge_evidence" if isinstance(exc, InsufficientJudgeEvidence) else "invalid_judge_verdict"
+        )
+        return EvaluationJudgeAttemptUpdate(
+            judge_attempt_id=judge_id,
+            status="failed",
+            error=redact_text(str(exc), max_chars=500),
+            error_category=category,
+        )
+    verdict = "pass" if reply.verdict == expected else "fail"
+    reason = f"Judge returned {reply.verdict}. Review was {expected}."
+    return EvaluationJudgeAttemptUpdate(
+        judge_attempt_id=judge_id,
+        status="completed",
+        verdict={"verdict": verdict, "reason": reason, "method": "verdict_match"},
+        turn_verdicts=[{"turn": 1, "verdict": verdict, "reason": reason}],
+    )
+
+
+def _dispatch_contract() -> EvaluationJudgeContract:
+    return capture_judge_contract(
+        instructions=JUDGE_INSTRUCTIONS,
+        role=EVALUATION_JUDGE_ROLE,
+        response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
+    )
+
+
 def _build_judge_executor(
     *,
     run_id: str,
@@ -930,15 +1035,18 @@ def _build_judge_executor(
     failure_status,
 ):
     async def execute_judge(question: Any, attempt: Any, judge: Any, turn_answers: list[str]) -> None:
-        if not await EvaluationRunService.start_judge_attempt(
-            run_id=run_id,
-            ownership=ownership,
-            judge_attempt_id=judge.id,
-            judge_contract=capture_judge_contract(
-                instructions=JUDGE_INSTRUCTIONS,
-                role=EVALUATION_JUDGE_ROLE,
+        reviewed_count = question.turns[0].get("reviewed_turn_count")
+        contract = (
+            capture_judge_contract(
+                instructions="Compare the structured verdict to the saved review by exact equality.",
+                role="Deterministic verdict match v1",
                 response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
-            ),
+            )
+            if reviewed_count is not None
+            else _dispatch_contract()
+        )
+        if not await EvaluationRunService.start_judge_attempt(
+            run_id=run_id, ownership=ownership, judge_attempt_id=judge.id, judge_contract=contract
         ):
             return
         judge_conversation_id: str | None = None
@@ -958,6 +1066,12 @@ def _build_judge_executor(
             else None
         )
         try:
+            if reviewed_count is not None:
+                outcome = score_reviewed_verdict(
+                    judge.id, turn_answers[0], question.turns[0]["expected_answer"], reviewed_count
+                )
+                await EvaluationRunService.record_judge_attempt(run_id=run_id, ownership=ownership, outcome=outcome)
+                return
             async with (
                 deadline,
                 prepare_eval_attempt(scoring_request, judge_candidate_attempt_id=attempt.id) as scoring_resources,
@@ -966,7 +1080,7 @@ def _build_judge_executor(
                     if skill_preview is not None:
                         await require_private_preview_access(run_id, current_user.user_id)
                     tool_failures, judge_message = await _judge_evidence(
-                        attempt, question, turn_answers, judge.model_id
+                        attempt, question, turn_answers, judge.model_id, contract.instructions
                     )
                     if judge_message is not None:
                         judge_reasoning = ReasoningConfig.model_validate(judge.reasoning)
@@ -987,7 +1101,7 @@ def _build_judge_executor(
                                     execute_agent_chat,
                                     request=judge_request,
                                     id=judge.judge_agent_id,
-                                    current_user=current_user.past_run_cap(),
+                                    current_user=current_user,
                                     credentials=None,
                                     evaluation=EvalChatContext(
                                         experiment_id=judge.id,
@@ -1107,8 +1221,11 @@ async def _verify_candidate_turn(
 
 def _candidate_request(*, attempt: Any, question_turn, turn, resources) -> BaseAgentRequest:
     # Every turn resolves the same conversation by its experiment origin.
+    settings = request_settings(attempt.request_overrides)
+    if question_turn.get("reviewed_turn_count") is not None:
+        settings["response_format"] = EVALUATION_JUDGE_RESPONSE_FORMAT
     candidate_request = BaseAgentRequest(
-        **request_settings(attempt.request_overrides),
+        **settings,
         message=question_turn["question"],
         message_id=_turn_message_id(attempt.id, turn),
         stream=False,

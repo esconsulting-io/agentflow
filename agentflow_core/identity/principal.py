@@ -108,13 +108,6 @@ class AuthenticatedPrincipal(BaseModel):
     #: Present in stored evaluation-job principal snapshots; never set or read.
     admin_tenant_name: str | None = None
 
-    def past_run_cap(self) -> AuthenticatedPrincipal:
-        """This principal with its calls counted toward its run's spend but never refused by the run's cap."""
-        if self.runtime_run_budget is None:
-            return self
-        counted = self.runtime_run_budget.model_copy(update={"enforced": False})
-        return self.model_copy(update={"runtime_run_budget": counted})
-
     @field_validator("token_use", mode="before")
     @classmethod
     def _known_token_use(cls, value: object) -> TokenUse | None:

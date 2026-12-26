@@ -102,6 +102,10 @@ logger = get_logger()
 class ModelStreamMixin:
     """Produce the stream consumed by Agent._process_chat_turn."""
 
+    def _response_artifacts(self, _messages: list[dict[str, Any]], _response: str, /) -> str:
+        """Agent-owned artifact markup for the final response, processed like streamed content."""
+        return ""
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -1089,6 +1093,12 @@ class _ChatStream:
         if self.artifact_middleware:
             artifact_processing_started = time.perf_counter()
             try:
+                if not self.tool_calls_buffer and self.finish_reason not in {"length", "content_filter"}:
+                    suffix = self.agent._response_artifacts(self.messages, self.content_buffer)
+                    if suffix:
+                        processed = await self.artifact_middleware.process_chunk(suffix)
+                        async for processed_event in self._emit_processed_artifact_content(processed):
+                            yield processed_event, None
                 final_content = await self.artifact_middleware.flush()
             finally:
                 self.agent_artifact_processing_seconds += max(0.0, time.perf_counter() - artifact_processing_started)

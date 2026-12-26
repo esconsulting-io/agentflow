@@ -2469,14 +2469,8 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
 async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_on_one_counter(
     funded_processing_tenant, monkeypatch
 ) -> None:
-    """Fails when a capped run's candidate call is admitted, or a judge call refused, after its spend reached the cap,
-    or when any of its calls goes uncounted.
-
-    Each fake turn makes one call through real dispatch accounting and settles
-    0.25 USD, the run's whole cap. The worker is killed mid-candidate, the job
-    is recovered, and the completed candidate is judged and re-judged past the cap,
-    while a rerun of the interrupted candidate is denied. The interrupted call's
-    exact late charge is counted past the cap, exactly once.
+    """A worker interruption keeps its reservation until late settlement. The recovered candidate, judge
+    and rejudge share the same cap. A further candidate cannot fit even though a small balance remains.
     """
 
     context, fence, authority = funded_processing_tenant
@@ -2603,12 +2597,12 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
                     {"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}},
                     {"model_id": "anthropic/claude-sonnet-4-6", "reasoning": {"mode": "omitted"}},
                 ],
-                "max_cost_usd": "0.25",
+                "max_cost_usd": "1.00025",
             },
         )
         assert created.status_code == 202, created.text
         run_id = created.json()["id"]
-        assert Decimal(created.json()["max_cost_usd"]) == Decimal("0.25")
+        assert Decimal(created.json()["max_cost_usd"]) == Decimal("1.00025")
         run_counter = RunCounter(fence.shard, run_id)
         first, second = created.json()["questions"][0]["candidate_attempts"]
 
@@ -2620,7 +2614,7 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
         with contextlib.suppress(asyncio.CancelledError):
             await worker
         hang_experiment = None
-        assert (await runs.read(run_counter))[1:] == (0, 0)
+        assert (await runs.read(run_counter))[1:] == (0, Decimal("0.25025"))
 
         job_id = (await EvaluationRunService.get_run(run_id=run_id)).active_job_id
         async with database.async_session_factory() as session, session.begin():
@@ -2639,8 +2633,8 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
         assert completed_attempt["status"] == "completed"
         judge = completed_attempt["judge_attempts"][0]
         assert (judge["status"], judge["error_category"]) == ("completed", None)
-        assert (run["status"], Decimal(run["max_cost_usd"])) == ("completed", Decimal("0.25"))
-        assert (await runs.read(run_counter))[1:] == (Decimal("0.50"), 0)
+        assert (run["status"], Decimal(run["max_cost_usd"])) == ("completed", Decimal("1.00025"))
+        assert (await runs.read(run_counter))[1:] == (Decimal("0.50"), Decimal("0.25025"))
 
         # The interrupted call's exact receipt arrives late and is counted once.
         async with tenant_context(tenant):
@@ -2689,14 +2683,14 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
         "status": "available",
         "unavailable_reason": None,
         "limit": {
-            "cap_usd": "0.25000000",
+            "cap_usd": "1.00025000",
             "settled_usd": "1",
             "held_usd": "0",
-            "remaining_usd": "0",
+            "remaining_usd": "0.00025000",
         },
     }
     # The list is tenant-wide, so other tests' runs in this tenant are listed too.
-    assert [Decimal(item["max_cost_usd"]) for item in listed if item["id"] == run_id] == [Decimal("0.25")]
+    assert [Decimal(item["max_cost_usd"]) for item in listed if item["id"] == run_id] == [Decimal("1.00025")]
     async with database.async_session_factory() as session:
         phases = dict(
             (
@@ -2715,19 +2709,14 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
 
 @pytest.mark.parametrize(
     ("concurrent", "call_cost", "cap", "completed"),
-    [(6, Decimal("0.01"), "0.60", 6), (2, Decimal("0.20"), "0.20", 2)],
-    ids=["spend_below_cap", "executions_pass_cap"],
+    [(6, Decimal("0.01"), "2.00", 6), (2, Decimal("0.12"), "0.50050", 2)],
+    ids=["spend_below_cap", "insufficient_for_judging"],
 )
-async def test_capped_run_judges_every_completed_attempt_and_refuses_the_ones_not_started_at_the_cap(
+async def test_capped_run_checks_candidate_and_judge_reservations(
     funded_processing_tenant, monkeypatch, concurrent, call_cost, cap, completed
 ) -> None:
-    """Fails when a run call waits for or is denied by the run's other calls in flight, when an attempt that
-    completed is not judged because the run's spend passed its cap, or when an attempt starts after that. Also fails
-    when a follow-up is not estimated at what its own model and reasoning cost here, or when the auto-approve budget
-    counts this run at less than its cap or its settled spend.
-
-    Each call's worst case is 0.25025 USD, so the calls in flight together always exceed the cap by estimate.
-    Below the cap all six attempts complete. When the first two pass it, both are judged and the other four refused.
+    """Every concurrent call reserves $0.25025. The tight run fits two candidates but cannot fund judging.
+    Complete runs supply follow-up estimates, and automatic launches count against their conversation.
     """
 
     context, fence, authority = funded_processing_tenant
@@ -2873,10 +2862,11 @@ async def test_capped_run_judges_every_completed_attempt_and_refuses_the_ones_no
         {("completed", None): completed, ("failed", "run_budget"): 6 - completed}
     )
     for attempt in attempts:
-        judged = "completed" if attempt["status"] == "completed" else "not_run"
+        judged = "not_run"
+        if attempt["status"] == "completed":
+            judged = "completed" if completed == 6 else "failed"
         assert [judge["status"] for judge in attempt["judge_attempts"]] == [judged]
-    # Each candidate call costs its setup's price and each judge call call_cost; both setups answer equally often.
-    settled = completed * (Decimal("1.5") + 1) * call_cost
+    settled = completed * (Decimal("1.5") + int(completed == 6)) * call_cost
 
     async def estimate(*candidates: ReasoningConfig) -> str | None:
         follow_up = EvaluationRunCreateRequest(
@@ -2893,8 +2883,9 @@ async def test_capped_run_judges_every_completed_attempt_and_refuses_the_ones_no
         return preview["estimated_cost_usd"]
 
     async with tenant_context(tenant):
-        assert await estimate(ReasoningConfig()) == str(3 * 2 * call_cost)
-        assert await estimate(ReasoningConfig(), high) == str(3 * (2 + 3) * call_cost)
+        if completed == 6:
+            assert await estimate(ReasoningConfig()) == str(3 * 2 * call_cost)
+            assert await estimate(ReasoningConfig(), high) == str(3 * (2 + 3) * call_cost)
         assert await estimate(ReasoningConfig.from_effort("low"), high) is None
         counted = await auto_launch_spend(principal, improver_conversation, "second")
     assert counted == max(Decimal(cap), settled)

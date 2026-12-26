@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { estimateRunCost } from "../../../lib/evaluations/analysis";
+import { formatUsd, formatBudgetUsd, questionLabel } from "./evaluation-format";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import { AcornBadge, AcornButton, AcornCheckbox, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput,
-  AcornStack, AcornSwitch } from "@es-agentflow/acorn-ui-vue";
+  AcornStack, AcornSwitch, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import { AcornItemManagement } from "@es-agentflow/acorn-ui-vue/item-management";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import CreateWizardPage from "../../CreateWizardPage.vue";
@@ -15,19 +17,27 @@ import { effortLabel } from "../../../lib/agents/reasoning";
 import { formatModelName, type ModelChoice } from "../../../lib/model-display";
 import EvaluationSelect from "./EvaluationSelect.vue";
 import { attempts, evaluationRunNameLimit, hasDistinctCandidates, makeReasoning, reasoningChoice, validCap, validInput } from "../../../lib/evaluations/state";
-import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
+import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Report, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; position?: number }>();
+const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; sourceReport?: Report | null; position?: number }>();
 const emit = defineEmits<{ close: []; launched: [run: Run]; "sets-loaded": [sets: QuestionSet[]] }>();
 const available = ref<SetupOptions | null>(null);
 const name = ref(props.source?.name ?? "");
 const runName = computed(() => name.value.trim());
 const nameOverLimit = computed(() => [...runName.value].length > evaluationRunNameLimit);
 const selected = ref(props.source ? [...props.source.question_set_ids] : [...props.selected]);
+const sets = ref<QuestionSet[]>([]);
+function loaded(items: QuestionSet[]) {
+  sets.value = items;
+  emit("sets-loaded", items);
+}
+const selectedQuestions = computed(() => sets.value.filter(set => selected.value.includes(set.id)).flatMap(set => set.questions));
+const reviewRun = computed(() => Boolean((props.source?.questions ?? selectedQuestions.value)[0]?.turns[0]?.reviewed_turn_count));
+const judgeAgentId = "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a";
 const originals = props.source ? [...new Map(attempts(props.source).map(item => [item.candidate_position, item])).values()]
   .filter(item => props.position === undefined || item.candidate_position === props.position) : [];
 const agent = ref(originals[0]?.agent_id ?? "");
-const candidate = computed(() => available.value?.models.map(item => ({
+const candidate = computed(() => available.value?.models.filter(item => !reviewRun.value || item.judge).map(item => ({
   value: item.id, label: item.name, model: item.id, provider: item.provider, judge: item.judge,
 })) ?? []);
 function savedReasoning(config?: Reasoning) {
@@ -44,25 +54,42 @@ const judgeSelection = ref(props.source?.judge.model_id ?? configuredJudge);
 const judgeModel = computed(() => judgeSelection.value === configuredJudge ? "" : judgeSelection.value);
 const judgeReasoning = ref(savedReasoning(props.source?.judge.reasoning));
 const needsReasoning = computed(() => configs.value.some(item => item.model && !item.reasoning) ||
-  Boolean(judgeModel.value && !judgeReasoning.value));
+  Boolean(!reviewRun.value && judgeModel.value && !judgeReasoning.value));
 const runCandidates = computed<RunInput["candidates"]>(() => configs.value.map(item => ({
   model_id: item.model,
   reasoning: item.original && item.model === item.original.model_id && item.reasoning === reasoningChoice(item.original.reasoning)
     ? item.original.reasoning : makeReasoning(item.reasoning),
-  ...(item.original ? { source_candidate_position: item.original.candidate_position } : {}),
+  ...(item.original && reuse.value === "replay" ? { source_candidate_position: item.original.candidate_position } : {}),
 })));
 const maxCost = ref(props.source?.max_cost_usd?.replace(/(\.\d{2})0+$/, "$1") ?? "");
-const capEnabled = ref(Boolean(maxCost.value));
+const trials = ref(String(props.source?.trials_per_question ?? 1));
+const repeated = computed(() => Number(trials.value) > 1);
+const optionalCap = ref(Boolean(maxCost.value));
+const capEnabled = computed(() => repeated.value || optionalCap.value);
+const savedRows = computed(() => props.source?.questions.filter(q => (q.trial_number ?? 1) === 1) ?? []);
+const selectedRows = ref(savedRows.value.map(q => q.id));
+const reuse = ref("replay");
+const acknowledged = ref(false);
 const capNeedsAmount = computed(() => capEnabled.value && !validCap(maxCost.value));
 const capSwitchId = useId(), capAmountId = useId();
 const currentSets = ref(false);
+watch(currentSets, active => {
+  if (active && reviewRun.value) selected.value = [];
+});
 const savedQuestions = computed(() => props.source && !currentSets.value);
 const agentHelp = computed(() => {
-  if (!agent.value || savedQuestions.value || !available.value?.agents.length ||
+  if (reviewRun.value || !agent.value || savedQuestions.value || !available.value?.agents.length ||
     available.value.agents.some(item => item.id === agent.value)) return undefined;
   return props.source ? "Turn off Use current question sets to use this saved agent." : "Select an eligible agent.";
 });
 const candidateWarning = computed(() => {
+  if (!savedQuestions.value && sets.value.length) {
+    const questions = selectedQuestions.value;
+    if (questions.some(q => Boolean(q.turns[0]?.reviewed_turn_count) !== reviewRun.value)) {
+      return "Run reviewed answers separately from agent questions.";
+    }
+    if (new Set(questions.map(q => q.turns[0]?.review_split)).size > 1) return "Run development and holdout sets separately.";
+  }
   if (!runCandidates.value.length) return "Add at least one candidate to run the evaluation.";
   if (!savedQuestions.value && configs.value.some(item => item.model && !candidate.value.some(option => option.value === item.model))) {
     return "Choose an available model for each candidate.";
@@ -94,7 +121,7 @@ const draft = computed(() => JSON.stringify([runName.value, agent.value, [...sel
     const values = candidateEdit.value?.id === item.id ? candidateEdit.value : item;
     return [values.model, values.reasoning, item.original?.candidate_position];
   }), judgeSelection.value,
-  judgeReasoning.value, capEnabled.value, capEnabled.value ? maxCost.value : null, currentSets.value]));
+  judgeReasoning.value, trials.value, reuse.value, selectedRows.value, capEnabled.value, capEnabled.value ? maxCost.value : null, currentSets.value]));
 const initialDraft = shallowRef(draft.value);
 let leave: (() => void) | undefined;
 const requiresLeaveGuard = computed(() => busy.value || draft.value !== initialDraft.value);
@@ -130,6 +157,28 @@ function reasoningOptions(id: string, value: string) {
   const settings = efforts.length ? efforts.map(effort => effort === "none" ? "disabled" : effort) : ["disabled"];
   return choose(value, [...new Set(settings)].map(value => ({ value, label: value === "disabled" ? "Off" : effortLabel(value) })), effortLabel(value));
 }
+function modelEffort(id: string) {
+  const model = available.value?.models.find(item => item.id === id);
+  const effort = model?.defaultEffort;
+  const options = reasoningOptions(id, "");
+  return options.find(option => option.value === (effort === "none" ? "disabled" : effort))?.value
+    ?? (options.length === 1 ? options[0]!.value : "");
+}
+let customized = false;
+watch([agent, reviewRun], ([, review], [, previous]) => {
+  if (props.source || (review === previous && (customized || candidateEdit.value))) return;
+  customized = false;
+  candidateEdit.value = null;
+  const current = available.value?.agents.find(item => item.id === agent.value);
+  const model = !reviewRun.value && candidate.value.find(option => option.value === current?.model);
+  const configured = savedReasoning(current?.reasoning ?? undefined);
+  const reasoning = model && reasoningOptions(model.value, "").some(option => option.value === configured)
+    ? configured : model ? modelEffort(model.value) : "";
+  configs.value = [{ id: crypto.randomUUID(), model: model ? model.value : "", reasoning }];
+});
+watch(() => candidateEdit.value?.model, (model, previous) => {
+  if (candidateEdit.value && previous !== undefined && model) candidateEdit.value.reasoning = modelEffort(model);
+});
 const candidateReasoningChoices = computed(() => {
   const edit = candidateEdit.value;
   if (!edit?.model) return [];
@@ -139,7 +188,8 @@ const candidateItems = computed(() => configs.value.map(item => {
   if (!item.model) return { id: item.id, label: "Model not selected" };
   const model = candidate.value.find(option => option.value === item.model)?.label ?? formatModelName(item.model);
   const reasoning = reasoningOptions(item.model, item.reasoning).find(option => option.value === item.reasoning)?.label;
-  return { id: item.id, label: `${model} · ${reasoning ?? "Choose reasoning"}` };
+  const prefix = item.original?.label && reuse.value === "replay" ? item.original.label + " · " : "";
+  return { id: item.id, label: `${prefix}${model} · ${reasoning ?? "Choose reasoning"}` };
 }));
 async function load() {
   loading.value = true; error.value = "";
@@ -167,31 +217,61 @@ onMounted(() => {
 onBeforeUnmount(() => lifetime.abort());
 
 const input = computed<RunInput | null>(() => {
-  if (!available.value || error.value || capNeedsAmount.value || needsReasoning.value) return null;
-  if (!savedQuestions.value && (!available.value.agents.some(item => item.id === agent.value) ||
+  if (candidateWarning.value || !available.value || error.value || needsReasoning.value) return null;
+  if (!savedQuestions.value && ((!reviewRun.value && !available.value.agents.some(item => item.id === agent.value)) ||
     configs.value.some(item => !available.value?.models.some(model => model.id === item.model)) ||
-    judgeModel.value && !available.value.models.some(item => item.id === judgeModel.value && item.judge))) return null;
+    !reviewRun.value && judgeModel.value && !available.value.models.some(item => item.id === judgeModel.value && item.judge))) return null;
   const body: RunInput = {
+    ...(!capNeedsAmount.value && repeated.value ? { trials_per_question: Number(trials.value) } : {}),
+    ...(props.source && reuse.value === "questions_and_judge" ? { source_reuse: reuse.value } : {}),
+    ...(savedQuestions.value && selectedRows.value.length !== savedRows.value.length ? { source_question_ids: selectedRows.value } : {}),
     ...(runName.value ? { name: runName.value } : {}),
-    agent_id: agent.value,
+    agent_id: reviewRun.value && !props.source ? judgeAgentId : agent.value,
     question_set_ids: savedQuestions.value ? [...props.source!.question_set_ids] : [...selected.value],
     candidates: runCandidates.value,
-    ...judgeModel.value ? { judge: {
+    ...!reviewRun.value && judgeModel.value ? { judge: {
       model_id: judgeModel.value,
       reasoning: props.source?.judge.model_id === judgeModel.value && reasoningChoice(props.source.judge.reasoning) === judgeReasoning.value
         ? props.source.judge.reasoning : makeReasoning(judgeReasoning.value),
     } } : {},
-    max_cost_usd: capEnabled.value ? maxCost.value : null,
+    max_cost_usd: capEnabled.value && !capNeedsAmount.value ? maxCost.value : null,
     ...(props.source ? { source_run_id: props.source.id, use_current_question_sets: currentSets.value } : {}),
   };
   return validInput(body) ? body : null;
 });
+// Repeated runs require a cap. Until it is entered, price one preflight trial across the selected repetitions.
+const repetitions = computed(() => capNeedsAmount.value ? Number(trials.value) : 1);
 const fingerprint = computed(() => input.value ? JSON.stringify(input.value) : null);
 const retryLaunch = computed(() => !!fingerprint.value && unconfirmedLaunches.value.has(fingerprint.value));
 const accepted = computed(() => response.value?.fingerprint === fingerprint.value ? response.value.value : null);
+const volume = computed(() => {
+  if (!accepted.value) return "";
+  const attempts = accepted.value.candidate_slots * repetitions.value;
+  const judgments = accepted.value.judge_slots * repetitions.value;
+  return `${attempts} ${attempts === 1 ? "attempt" : "attempts"}` +
+    (reviewRun.value ? "" : ` · ${judgments} ${judgments === 1 ? "judgment" : "judgments"}`);
+});
+const replayCost = computed(() => {
+  const { source, sourceReport } = props;
+  if (!source || sourceReport?.run_id !== source.id || sourceReport.status !== "completed" ||
+      sourceReport.total_cost.status !== "available" || sourceReport.total_cost.value === null ||
+      !savedQuestions.value || reuse.value !== "replay" || selectedRows.value.length !== savedRows.value.length ||
+      configs.value.length !== sourceReport.candidates.length ||
+      configs.value.some(row => row.model !== row.original?.model_id || row.reasoning !== savedReasoning(row.original?.reasoning)) ||
+      (!reviewRun.value && (judgeModel.value !== source.judge.model_id || judgeReasoning.value !== savedReasoning(source.judge.reasoning)))) return null;
+  return sourceReport.total_cost.value * Number(trials.value) / (source.trials_per_question ?? 1);
+});
+const estimate = computed(() => {
+  if (!available.value || !accepted.value) return null;
+  const questions = savedQuestions.value ? savedRows.value.filter(row => selectedRows.value.includes(row.id)) : selectedQuestions.value;
+  const count = questions.length * configs.value.length * Number(trials.value);
+  if (count !== accepted.value.candidate_slots * repetitions.value) return null;
+  return replayCost.value ?? estimateRunCost(available.value.models, configs.value.map(item => item.model),
+    reviewRun.value ? null : accepted.value.judge.model_id, questions.map(q => q.turns.length), Number(trials.value));
+});
 const headroom = computed(() => [
-  { label: "Shared monthly headroom", amount: monthlyBudget.value?.shared_budget?.remaining_usd },
-  { label: "Personal monthly headroom", amount: monthlyBudget.value?.user_budget?.remaining_usd },
+  { label: "Shared remaining", amount: monthlyBudget.value?.shared_budget?.remaining_usd },
+  { label: "Personal remaining", amount: monthlyBudget.value?.user_budget?.remaining_usd },
 ]);
 const judgeChoices = computed(() => {
   const resolved = judgeModel.value ? undefined : accepted.value?.judge.model_id;
@@ -226,7 +306,9 @@ watch([fingerprint, retry], ([key], _previous, cleanup) => {
   }, 250);
   cleanup(() => { clearTimeout(timer); controller.abort(); });
 });
-const ready = computed(() => accepted.value?.budget_status === "available" && !checking.value && !busy.value && !candidateEdit.value);
+const effects = computed(() => accepted.value?.tool_effects_to_acknowledge ?? []);
+watch(accepted, () => { acknowledged.value = false; });
+const ready = computed(() => !capNeedsAmount.value && (!effects.value.length || acknowledged.value) && accepted.value?.budget_status === "available" && !checking.value && !busy.value && !candidateEdit.value);
 const launchLabel = computed(() => {
   if (checking.value) return "Checking limits…";
   return retryLaunch.value ? "Retry launch" : "Run evaluation";
@@ -245,6 +327,7 @@ function applyCandidate(id: string) {
   const edit = candidateEdit.value;
   const item = configs.value.find(item => item.id === id);
   if (!edit || edit.id !== id || !item || !edit.model || !edit.reasoning) return;
+  customized = true;
   item.model = edit.model;
   item.reasoning = edit.reasoning;
   candidateEdit.value = null;
@@ -263,7 +346,7 @@ async function launch() {
   const request = unconfirmedLaunches.value.get(key) ?? crypto.randomUUID();
   busy.value = true;
   try {
-    const run = await props.repository.launch(body, request, lifetime.signal);
+    const run = await props.repository.launch(effects.value.length ? { ...body, acknowledged_tool_effects: effects.value } : body, request, lifetime.signal);
     if (!lifetime.signal.aborted) {
       unconfirmedLaunches.value.delete(key);
       emit("launched", run);
@@ -291,13 +374,15 @@ async function launch() {
           <input v-model="name" name="name" type="text" placeholder="Use a default label" :disabled="busy">
         </AcornFormField>
       </AcornInput>
-      <SettingsSection variant="card" title="Agent and candidates">
+      <SettingsSection variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
+        <EvaluationSelect v-if="source && !reviewRun" v-model="reuse" label="Agent configuration" :disabled="busy"
+          :choices="[{value:'replay',label:'Saved configuration'},{value:'questions_and_judge',label:'Current configuration'}]" />
         <div data-acorn-settings-rows>
-          <EvaluationSelect v-model="agent" label="Agent under test" :choices="agentChoices"
+          <EvaluationSelect v-if="!reviewRun" v-model="agent" label="Agent under test" :choices="agentChoices"
             :disabled="busy || !!source" :help-text="agentHelp" />
           <div>
             <fieldset data-acorn-fieldset>
-              <legend>Candidates for this agent</legend>
+              <legend v-if="!reviewRun">Candidates for this agent</legend>
               <AcornStack gap="--acorn-space-md">
                 <AcornItemManagement v-show="candidateItems.length" class="evaluation-candidates" label="Candidates" :items="candidateItems" editable icon-row-actions
                   :disabled="busy" :editing-id="candidateEdit?.id" :apply-disabled="!candidateEdit?.model || !candidateEdit?.reasoning"
@@ -322,31 +407,41 @@ async function launch() {
       </SettingsSection>
       <SettingsSection variant="card" title="Questions">
         <AcornStack gap="--acorn-space-md">
-          <AcornCheckbox v-if="source"><label><input v-model="currentSets" type="checkbox" :disabled="busy">Use current question sets</label></AcornCheckbox>
+          <AcornCheckbox v-if="source"><label><input v-model="currentSets" type="checkbox" :disabled="busy">{{ reviewRun ? 'Choose another question set' : 'Use current question sets' }}</label></AcornCheckbox>
           <template v-if="savedQuestions">
-            <AcornText size="sm"><p>Saved questions from this run ({{ source?.questions.length }})</p></AcornText>
-            <AcornText v-for="question in source?.questions" :key="question.id" size="sm"><p>{{ question.turns[0]?.question }}</p></AcornText>
+            <AcornText size="sm"><p>Saved questions from this run ({{ savedRows.length }})</p></AcornText>
+            <AcornCheckbox v-for="(question,index) in savedRows" :key="question.id"><label>
+              <input v-model="selectedRows" type="checkbox" :value="question.id" :disabled="busy"><template v-if="reviewRun">Answer {{ index + 1 }} · </template>{{ questionLabel(question.turns[0]) }}
+            </label></AcornCheckbox>
+            <AcornText v-if="!selectedRows.length" role="alert"><p>Select at least one question.</p></AcornText>
           </template>
-          <EvaluationQuestionSetPicker v-else v-model="selected" :repository="repository" :disabled="busy"
-            @loaded="$emit('sets-loaded', $event)" />
+          <EvaluationQuestionSetPicker v-else v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy"
+            @loaded="loaded" />
+          <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy"
+            :choices="['1','2','3','4','5'].map(value => ({value,label:value}))" />
+          <AcornTooltip v-if="estimate !== null">
+            <span tabindex="0"><AcornText size="sm" tone="secondary"><span>{{ volume }} · Estimated {{ formatUsd(estimate) }}</span></AcornText></span>
+            <template #content><span v-if="replayCost !== null">Based on the original run’s cost per trial. Actual usage varies.</span><span v-else>Assumes {{ reviewRun ? '5k input tokens per review' : '20k input tokens per agent turn and 5k per judgment' }} and 500 output tokens per call at uncached rates. Actual usage varies.</span></template>
+          </AcornTooltip>
+          <AcornText v-else-if="accepted" size="sm" tone="secondary"><p>{{ volume }}</p></AcornText>
         </AcornStack>
       </SettingsSection>
-      <SettingsSection variant="card" title="Judge settings">
+      <SettingsSection v-if="!reviewRun" variant="card" title="Judge settings">
         <ModelReasoningPicker v-model="judgeSelection" v-model:reasoning="judgeReasoning" label="Model and reasoning"
           :choices="judgeChoices" :reasoning-choices="judgeReasoningChoices" :notice="judgeNotice" :disabled="busy" />
       </SettingsSection>
       <SettingsSection variant="card" title="Run limits">
         <div data-acorn-settings-rows>
-          <div data-acorn-settings-action-row>
+          <div v-if="!repeated" data-acorn-settings-action-row>
             <label :for="capSwitchId"><AcornText><span>Limit run cost</span></AcornText></label>
             <AcornSwitch>
-              <input :id="capSwitchId" v-model="capEnabled" type="checkbox" role="switch" :aria-controls="capAmountId" :disabled="busy">
+              <input :id="capSwitchId" v-model="optionalCap" type="checkbox" role="switch" :aria-controls="capAmountId" :disabled="busy">
             </AcornSwitch>
           </div>
           <div :id="capAmountId" :hidden="!capEnabled">
             <AcornInput>
               <AcornFormField label="Maximum cost (USD)" width="small"
-                :help-text="capEnabled && !maxCost ? 'Enter an amount to run with a cost limit.' : undefined"
+                :help-text="repeated ? 'Required for multiple trials.' : capEnabled && !maxCost ? 'Enter an amount to run with a cost limit.' : undefined"
                 :error-message="invalidCap ? 'Enter an amount above $0 and below $10 million, with up to eight decimal places.' : undefined">
                 <input v-model="maxCost" inputmode="decimal" placeholder="e.g. 2.00" required :disabled="busy || !capEnabled">
               </AcornFormField>
@@ -355,6 +450,9 @@ async function launch() {
         </div>
       </SettingsSection>
     </AcornStack>
+    <AcornCheckbox v-if="effects.length"><label><input v-model="acknowledged" type="checkbox" :disabled="busy">
+      Allow these tools to make live changes during this run: {{ effects.join(', ') }}
+    </label></AcornCheckbox>
     <AcornStack v-if="preflightError || accepted?.budget_status === 'unavailable' || (retryLaunch && !busy)" gap="--acorn-space-sm">
       <AcornInlineAlert v-if="preflightError" tone="critical" announcement="assertive">
         <p data-acorn-inline-alert-message>{{ preflightError }}</p>
@@ -371,13 +469,13 @@ async function launch() {
     </AcornStack>
     <template #rail>
       <aside :aria-labelledby="headroomHeadingId">
-        <AcornHeading size="lg"><h2 :id="headroomHeadingId">Monthly headroom</h2></AcornHeading>
+        <AcornHeading size="lg"><h2 :id="headroomHeadingId">Monthly budget remaining</h2></AcornHeading>
         <AcornInformationList layout="stacked" separators="none">
           <dl aria-live="polite">
             <div v-for="row in headroom" :key="row.label">
               <dt>{{ row.label }}</dt>
               <dd>
-                <template v-if="row.amount">${{ row.amount }}</template>
+                <template v-if="row.amount">{{ formatBudgetUsd(Number(row.amount)) }}</template>
                 <AcornBadge v-else tone="neutral" size="sm">N/A</AcornBadge>
               </dd>
             </div>

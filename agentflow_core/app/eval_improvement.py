@@ -31,7 +31,11 @@ from agentflow_core.app.endpoints import evals
 from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
 from agentflow_core.app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
 from agentflow_core.app.endpoints.agents import tenant_model_policy
-from agentflow_core.app.endpoints.eval_run_responses import EvaluationRunCandidateResponse
+from agentflow_core.app.endpoints.eval_run_responses import (
+    EvaluationRunCandidateResponse,
+    EvaluationRunResponse,
+    run_candidate_responses,
+)
 from agentflow_core.app.endpoints.evaluation_configurations import (
     adopt_run_candidate,
     apply_run_candidate_to_source,
@@ -65,6 +69,8 @@ from agentflow_core.evals.improvement import (
     run_untrusted_label,
     setup_in_use,
 )
+from agentflow_core.evals.judge_contract import EVALUATION_JUDGE_AGENT_ID
+from agentflow_core.evals.judge_reviews import includes_holdout, reserved_sets
 from agentflow_core.evals.run_models import EvaluationRunReport
 from agentflow_core.evals.run_requests import EvaluationCandidateCreateRequest, EvaluationRunCreateRequest
 from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
@@ -182,8 +188,26 @@ async def _not_readable(scope: Scope, receive: Receive, send: Send) -> None:  # 
     )
 
 
+def _summary(detail: EvaluationRunResponse) -> dict[str, JsonValue]:
+    return {
+        "is_holdout": detail.is_holdout,
+        "baseline_position": detail.source_evaluation.baseline_candidate_position if detail.source_evaluation else 0,
+        "trial_summary": detail.trial_summary.model_dump(mode="json") if detail.trial_summary else None,
+        "repetition_summary": detail.repetition_summary.model_dump(mode="json", exclude={"questions"})
+        if detail.repetition_summary
+        else None,
+    }
+
+
 async def _require_evaluation_conversation(request: Request) -> None:
-    conversation_id = request.path_params.get("conversation_id")
+    params = request.path_params
+    conversation_id = params.get("conversation_id")
+    if (conversation_id or params.get("run_id") or params.get("question_set_id")) and await includes_holdout(
+        run_id=params.get("run_id"),
+        sets=[params["question_set_id"]] if "question_set_id" in params else None,
+        conversation=conversation_id,
+    ):
+        raise ToolError("Holdout data is excluded from improvement.", error_type="NOT_ALLOWED")
     if conversation_id is None:
         return
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -272,6 +296,10 @@ class ApplicationEvalImprovement:
         if response.headers.get("content-type") != "application/json":
             raise ToolError(f"{path} does not return JSON.", error_type="UNSUPPORTED_RESPONSE")
         body: Any = json.loads(content)
+        if request.url.path in (f"{API_PREFIX}/evals/question-sets", f"{API_PREFIX}/evals/question-sets/page"):
+            hidden = await reserved_sets()
+            key = "items" if "items" in body else "question_sets"
+            body[key] = [item for item in body[key] if item["id"] not in hidden]
         if _LOCKED_VALUE_ROUTE.fullmatch(request.url.path):
             body = (
                 [_without_locked_values(tool) for tool in body]
@@ -285,16 +313,40 @@ class ApplicationEvalImprovement:
         elif run := re.match(f"{API_PREFIX}/evals/runs/([^/]+)", request.url.path):
             trust = await run_untrusted_label(run[1])
             if request.url.path == RUN_REPORT_ROUTE.format(run_id=run[1]):
-                body = {"agent_now": await self._agent_now(run[1], principal), **body}
+                try:
+                    detail = await evals.get_evaluation_run(run[1], principal)
+                except HTTPException as exc:
+                    raise _tool_error(exc) from exc
+                body = {**_summary(detail), "agent_now": await self._agent_now(detail, principal), **body}
+                failed = {
+                    (c["candidate_position"], f["question_id"]) for c in body["candidates"] for f in c["failures"]
+                }
+                body["remaining_failures"] = []
+                for question in detail.questions:
+                    latest = {}
+                    for attempt in question.candidate_attempts:
+                        pos = attempt.candidate_position
+                        if (pos, question.id) in failed and (
+                            pos not in latest or attempt.attempt_number > latest[pos].attempt_number
+                        ):
+                            latest[pos] = attempt
+                    if latest:
+                        body["remaining_failures"].append(
+                            {
+                                "question_id": question.id,
+                                "turns": [turn.model_dump(mode="json") for turn in question.turns],
+                                "answers": [
+                                    {"position": pos, "answer": a.candidate_answer} for pos, a in latest.items()
+                                ],
+                            }
+                        )
         return body if trust is None else {"content_trust": trust, **body}
 
-    async def _agent_now(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue] | None:
-        """The evaluated agent as its chats run now, and whether the run's baseline is that agent; None when the agent
-        is deleted or ``principal`` cannot see it, as the agent read refuses it."""
-        try:
-            run = await evals.get_evaluation_run(run_id, principal)
-        except HTTPException as exc:
-            raise _tool_error(exc) from exc
+    async def _agent_now(
+        self, run: EvaluationRunResponse, principal: AuthenticatedPrincipal
+    ) -> dict[str, JsonValue] | None:
+        """Whether the baseline still matches the visible agent."""
+        run_id = run.id
         baseline = run.candidates[BASELINE_CANDIDATE_POSITION]
         try:
             await load_visible_agent_config(baseline.agent_id, principal)
@@ -323,15 +375,32 @@ class ApplicationEvalImprovement:
         return self._catalog
 
     async def _agent_name(self, agent_id: str, principal: AuthenticatedPrincipal) -> JsonValue:
+        if agent_id == EVALUATION_JUDGE_AGENT_ID:
+            return (await load_configurable_agent(agent_id, principal)).name
         agent = await self.get(f"{API_PREFIX}/agents/{agent_id}", {}, principal)
         assert isinstance(agent, dict), "The agent read returns an object"
         return agent["display_name"]
+
+    async def _check_launch(self, request: EvaluationRunCreateRequest, principal: AuthenticatedPrincipal) -> None:
+        await load_configurable_agent(request.agent_id, principal)
+        if request.use_current_question_sets:
+            if (
+                not request.source_run_id
+                or not request.question_set_ids
+                or not set(request.question_set_ids) <= await reserved_sets()
+            ):
+                raise ToolError("Validation requires a reserved holdout set.", error_type="NOT_ALLOWED")
+            if not await includes_holdout(run_id=request.source_run_id):
+                return
+        elif not await includes_holdout(run_id=request.source_run_id, sets=request.question_set_ids):
+            return
+        raise ToolError("Holdout data is excluded from improvement.", error_type="NOT_ALLOWED")
 
     async def launch_preview(
         self, request: EvaluationRunCreateRequest, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
         try:
-            await load_configurable_agent(request.agent_id, principal)
+            await self._check_launch(request, principal)
             preflight = await evals.evaluation_run_preflight(request, principal)
             source = (
                 None
@@ -353,7 +422,11 @@ class ApplicationEvalImprovement:
         if question_set_ids is None:
             assert source is not None, "A run without question sets names its source run"
             question_set_ids = source.question_set_ids
-        changes = await candidate_changes(request.agent_id, candidates, await tenant_model_policy(principal))
+        changes = await candidate_changes(
+            request.agent_id,
+            run_candidate_responses(source)[1:] if request.use_current_question_sets else candidates,
+            await tenant_model_policy(principal),
+        )
         return {
             "agent_name": await self._agent_name(request.agent_id, principal),
             "estimated_cost_usd": None if estimate is None else str(estimate),
@@ -377,16 +450,23 @@ class ApplicationEvalImprovement:
         self, request: EvaluationRunCreateRequest, idempotency_key: str, principal: AuthenticatedPrincipal
     ) -> dict[str, JsonValue]:
         try:
-            await load_configurable_agent(request.agent_id, principal)
+            await self._check_launch(request, principal)
             run_id = await evals.queue_evaluation_run(request, principal=principal, idempotency_key=idempotency_key)
             run = await evals.get_evaluation_run(run_id, principal)
         except HTTPException as exc:
             raise _tool_error(exc) from exc
+        if request.use_current_question_sets:
+            return {
+                "run_id": run.id,
+                "status": run.status,
+                "next_step": "Call wait_for_eval_run for aggregate validation results.",
+            }
         baseline = run.candidates[BASELINE_CANDIDATE_POSITION]
         assert baseline.model_id is not None, "An evaluation candidate records its model"
         return {
             "run_id": run.id,
             "status": run.status,
+            "next_step": "Call wait_for_eval_run with only this run_id. Review remaining_failures before concluding.",
             "question_count": len(run.questions) // run.trials_per_question,
             "trials_per_question": run.trials_per_question,
             "max_cost_usd": str(run.max_cost_usd) if run.max_cost_usd is not None else None,
@@ -396,11 +476,81 @@ class ApplicationEvalImprovement:
         }
 
     async def run_report(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue]:
+        if await includes_holdout(run_id=run_id):
+            try:
+                detail = await evals.get_evaluation_run(run_id, principal)
+                aggregate = await evals.get_evaluation_run_report(run_id, principal)
+            except HTTPException as exc:
+                raise _tool_error(exc) from exc
+            # Holdout answers, failure reasons, overrides and per-question records never enter model context.
+            return {
+                **_summary(detail),
+                **aggregate.model_dump(
+                    mode="json",
+                    include={
+                        "run_id": True,
+                        "status": True,
+                        "question_count": True,
+                        "trials_per_question": True,
+                        "total_cost": True,
+                        "total_execution_time": True,
+                        "planned_attempts": True,
+                        "eligible_attempts": True,
+                        "candidates": {
+                            "__all__": {
+                                "candidate_position",
+                                "model_id",
+                                "reasoning_in_use",
+                                "matched",
+                                "verdict_comparison",
+                                "planned_attempts",
+                                "eligible_attempts",
+                                "scored_attempts",
+                                "passed_attempts",
+                                "failed_attempts",
+                                "conditional_accuracy",
+                                "planned_task_success",
+                                "scoring_coverage",
+                                "cost",
+                                "latency",
+                                "tokens",
+                                "execution_errors",
+                                "judge_errors",
+                            }
+                        },
+                    },
+                ),
+            }
         report = await self.get(RUN_REPORT_ROUTE.format(run_id=run_id), {}, principal)
         assert isinstance(report, dict), "The report read returns an object"
         return report
 
+    async def prepare_judge_evaluation(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue]:
+        await self.require_changeable_run(run_id, principal)
+        run = await evals.require_tenant_evaluation_run(run_id, principal, allow_skill_preview=False)
+        if run.status != "completed":
+            raise ToolError("Select a completed evaluation.", error_type="VALIDATION_ERROR")
+        await load_configurable_agent(EVALUATION_JUDGE_AGENT_ID, principal)
+        try:
+            saved, examples = await evals.save_review_set(run, principal, "development")
+        except HTTPException as exc:
+            raise _tool_error(exc) from exc
+        return {
+            "agent_id": EVALUATION_JUDGE_AGENT_ID,
+            "question_set_id": saved.id,
+            "review_count": len(examples),
+            "reviews": [
+                {"input": r["content"], "human_verdict": r["human"], "original_judge_verdict": r["original"]}
+                for r in examples
+            ],
+        }
+
     async def require_changeable_run(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
+        if await includes_holdout(run_id=run_id):
+            raise ToolError("Holdout data is excluded from improvement.", error_type="NOT_ALLOWED")
+        await self.require_report_access(run_id, principal)
+
+    async def require_report_access(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
         try:
             run = await evals.get_evaluation_run(run_id, principal)
             for agent_id in dict.fromkeys(candidate.agent_id for candidate in run.candidates):

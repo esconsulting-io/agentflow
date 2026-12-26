@@ -819,10 +819,10 @@ export const routedViews = {
           kind: 'form',
           parent: 'evaluation-create',
           files: ['src/components/lab/evaluations/EvaluationSetup.vue', 'src/components/lab/evaluations/EvaluationQuestionSetPicker.vue'],
-          facts: { task: 'configure-question-sets', saves: 'parent-draft' },
+          facts: { task: 'configure-question-sets', trials: 'one-to-five-with-cost-limit-for-repeats', estimate: 'model-rates-and-token-assumptions', saves: 'parent-draft' },
           modes: {
             current: { name: 'Search and select existing question sets', facts: { control: 'multi-combobox', search: 'catalog', allowsCreate: 'false', fieldLayout: 'horizontal', selectionLayout: 'truncate', emptySelection: 'field-help' } },
-            frozen: { name: 'Use questions recorded in a previous run', facts: { source: 'saved-run', access: 'read-only' } },
+            frozen: { name: 'Use questions recorded in a previous run', facts: { source: 'saved-run', selection: 'all-or-subset', configuration: 'saved-or-current' } },
           },
         },
         'evaluation-judge-settings': {
@@ -867,10 +867,10 @@ export const routedViews = {
           ...createRegion('Create question set', 'form', ['src/components/lab/evaluations/EvaluationsWorkspace.vue',
             'src/components/lab/evaluations/EvaluationSetEditor.vue', 'src/components/CreateWorkspace.vue']),
           facts: { task: 'create', saves: 'itself', presentation: 'full-page', source: 'catalog',
-            launchingView: 'hidden', actions: 'panel-footer', returnsTo: 'question-sets' },
+            launchingView: 'hidden', actions: 'panel-footer', returnsTo: 'saved-question-set' },
           modes: {
-            upload: { name: 'Upload questions for review', facts: { default: 'yes', source: 'file', review: 'after-import' } },
-            manual: { name: 'Enter questions manually', facts: { source: 'manual-entry', review: 'from-empty' } },
+            upload: { name: 'Upload questions for review', facts: { source: 'file', review: 'after-import' } },
+            manual: { name: 'Enter questions manually', facts: { default: 'yes', source: 'manual-entry', review: 'from-empty' } },
           },
         },
         'question-set-create-questions': {
@@ -948,6 +948,10 @@ export const routedViews = {
             'question-sets-collection': {
               name: 'Saved question sets',
               kind: 'collection',
+              modes: {
+                agent: { name: 'Choose agent questions', facts: { selection: 'agent' } },
+                judge: { name: 'Choose recorded answers', facts: { selection: 'one-review-split' } },
+              },
               files: ['src/components/lab/evaluations/EvaluationsWorkspace.vue'],
               facts: {
                 search: 'text',
@@ -977,7 +981,7 @@ export const routedViews = {
           name: 'Question set editor',
           kind: 'record-editor',
           files: ['src/components/lab/evaluations/EvaluationsWorkspace.vue', 'src/components/lab/evaluations/EvaluationSetEditor.vue'],
-          facts: { saves: 'itself', item: 'saved-question-set' },
+          facts: { saves: 'itself', item: 'saved-question-set', run: 'prefilled-evaluation' },
           modes: {
             manage: { name: 'Manage an editable question set', facts: { canRename: 'yes' } },
             inspect: { name: 'Inspect a read-only question set', facts: { canRename: 'no' } },
@@ -1213,6 +1217,15 @@ export const routedViews = {
             score: { name: 'Score saved answers', facts: { action: 'score-saved-answers' } },
           },
         },
+        'evaluation-blind-review': {
+          name: 'Blind answer review', kind: 'form',
+          files: ['src/components/lab/evaluations/EvaluationBlindReview.vue', 'src/components/lab/evaluations/EvaluationHumanReview.vue', 'src/components/lab/evaluations/EvaluationQuestion.vue'],
+          facts: { trigger: 'run-actions', selection: 'unreviewed-answers', hides: 'judge-and-candidate' },
+          modes: {
+            review: { name: 'Grade the recorded conversation', facts: { action: 'save-verdict' } },
+            done: { name: 'Return to judge calibration', facts: { destination: 'run-details' } },
+          },
+        },
         'evaluation-rejudge-setup': {
           name: 'Re-judge answers', kind: 'form', parent: 'evaluation-run-actions',
           files: ['src/components/lab/evaluations/EvaluationRunActions.vue', 'src/components/ModelReasoningPicker.vue'],
@@ -1253,7 +1266,7 @@ export const routedViews = {
               name: 'Candidate leaderboard filters',
               kind: 'collection',
               files: ['src/components/lab/evaluations/EvaluationLeaderboard.vue'],
-              facts: { presentation: 'inside-leaderboard-card', headingDescription: 'none', filterSet: 'frontier-and-accuracy-target', oneClickFilter: 'option-label-plus-check', menuFilter: 'trailing-chevron' },
+              facts: { presentation: 'inside-leaderboard-card', paired: 'question-changes-open-filtered-questions', headingDescription: 'none', filterSet: 'frontier-and-accuracy-target', oneClickFilter: 'option-label-plus-check', menuFilter: 'trailing-chevron' },
               modes: {
                 frontier: { name: 'Restrict results to frontier candidates', facts: { filter: 'frontier-only' } },
                 target: { name: 'Restrict results to candidates meeting the current target', facts: { filter: 'meets-target' } },
@@ -1269,9 +1282,11 @@ export const routedViews = {
                 presentation: 'card',
                 headerWrap: 'none',
                 headerActions: 'native-table-sort-buttons',
-                identity: 'single-line-ellipsis',
+                identity: 'wrap-on-narrow-screens',
                 modelIdentity: 'inline-chip-with-reasoning-effort',
                 statusPlacement: 'candidate-cell',
+                singleCandidateRank: 'hidden',
+                judgeErrors: 'matched-false-passes-and-failures',
                 metricLayout: 'text-only',
                 progress: 'scored-over-planned',
                 scroll: 'table',
@@ -1825,7 +1840,7 @@ export const routedViews = {
               name: 'Question attempt details',
               kind: 'information-list',
               parent: 'evaluation-answer-panel',
-              files: ['src/components/lab/evaluations/EvaluationAnswer.vue', 'src/components/lab/evaluations/EvaluationQuestion.vue'],
+              files: ['src/components/lab/evaluations/EvaluationAnswer.vue', 'src/components/lab/evaluations/EvaluationHumanReview.vue', 'src/components/lab/evaluations/EvaluationQuestion.vue'],
               modes: {
                 inspect: {
                   name: 'Inspect a saved attempt',
@@ -1883,16 +1898,16 @@ export const routedViews = {
           },
         },
         settings: {
-          label: 'Settings',
+          label: 'Run details',
           type: 'other',
           reviewPath: '/lab/evals?run=:runId&runTab=settings',
-          reviewScope: 'Read-only run metadata, configuration and source links.',
+          reviewScope: 'Run details, human agreement and judge review in chat.',
           regions: {
             'evaluation-run-details': {
               name: 'Run details',
               kind: 'information-list',
-              files: ['src/components/lab/evaluations/EvaluationResults.vue'],
-              facts: { scope: 'run-metadata', access: 'read-only', presentation: 'settings-tab' },
+              files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationCalibration.vue', 'src/components/chat/ChatEvaluationResults.vue'],
+              facts: { calibration: 'standard-judge-candidates', improvement: 'focused-chat', scope: 'run-metadata', access: 'read-only', presentation: 'settings-tab' },
               modes: {
                 read: {
                   name: 'Read run progress, launch, configuration and budget details',

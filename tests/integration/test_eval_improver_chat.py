@@ -320,7 +320,21 @@ async def chat(
 ):
     """One user turn with the improver, or with an agent that delegates to it, in a new conversation or the given
     one; returns the improver's tool results and the approvals it asked for with previews."""
-    llm = ScriptedLLM(steps, answer=answer)
+    inspections = []
+    for step in steps:
+        if callable(step) or step[0] != "launch_eval_run":
+            continue
+        args = step[1]
+        targets = (
+            [{"source_run_id": args["source_run_id"]}]
+            if args.get("source_run_id")
+            else [{"question_set_id": key} for key in args.get("question_set_ids", [])]
+        )
+        for target in targets:
+            read = ("inspect_evaluation", {"agent_id": args["agent_id"], **target})
+            if read not in inspections:
+                inspections.append(read)
+    llm = ScriptedLLM([*inspections, *steps], answer=answer)
     ServiceRegistry.register("llm_service", llm)
     manager = get_approval_manager()
     register = manager.register_pending_request
@@ -359,7 +373,7 @@ async def chat(
             current_user=principal,
             credentials=None,
         )
-    return llm.results, [(*ask, preview) for ask, preview in zip(asked, previews, strict=True)]
+    return llm.results[len(inspections) :], [(*ask, preview) for ask, preview in zip(asked, previews, strict=True)]
 
 
 async def lock_budget(principal: AuthenticatedPrincipal, budget: str) -> None:
@@ -549,8 +563,8 @@ async def test_chat_reads_the_evaluated_agents_context_and_opens_an_available_it
 
 
 async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_it(improver):
-    """Fails if a launch within the locked budget of unasked launches waits for approval, if one beyond it (or any
-    launch without a budget) runs unasked, if an approved launch counts against the budget, if a launch lacks the
+    """Fails if a launch within the locked budget waits for approval, if one beyond it runs unasked or a
+    workspace-only launch pauses, if an approved launch counts against the budget, if a launch lacks the
     agent as configured at position 0, or if a source-run launch does not reuse its selected questions, question
     sets and judge; or if a launch the server would reject asks first, or refuses an effort the model does not
     support without naming the ones it does."""
@@ -573,9 +587,12 @@ async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_i
     unknown_source = {**launches[0], "source_run_id": "eval_" + uuid4().hex[:24]}
     unsupported = {**launches[0], "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "max"}}]}
 
-    (refused, refused_effort, *without_budget), asked_without_budget = await chat(
-        improver, [("launch_eval_run", launch) for launch in (unknown_source, unsupported, *launches)]
+    monthly = {k: v for k, v in launches[0].items() if k != "max_cost_usd"}
+    (refused, refused_effort, uncapped, *without_budget), asked_without_budget = await chat(
+        improver, [("launch_eval_run", launch) for launch in (unknown_source, unsupported, monthly, *launches)]
     )
+    queued_monthly = json.loads(uncapped)
+    assert queued_monthly["run_id"] and queued_monthly["max_cost_usd"] is None
     await lock_budget(improver, "1.5")
     within_budget, asked_within_budget = await chat(improver, [("launch_eval_run", launch) for launch in launches])
 
@@ -584,7 +601,7 @@ async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_i
     asks = [
         [arguments["candidates"] for _, arguments, _ in asked] for asked in (asked_without_budget, asked_within_budget)
     ]
-    assert asks == [[launch["candidates"] for launch in launches], [launches[1]["candidates"]]]
+    assert asks == [[], [launches[1]["candidates"]]]
     for result, launch in zip([*without_budget, *within_budget], [*launches, *launches], strict=True):
         queued = json.loads(result)
         assert [(c["candidate_position"], c["label"], c["model_id"]) for c in queued["candidates"]] == [
@@ -669,11 +686,17 @@ async def test_waits_for_a_run_and_reads_it_by_field_but_no_other_route_or_tenan
     )
     detail = await improvement.get(run_path, {}, improver)
 
-    assert json.loads(pending) == {"finished": False, "status": "queued", "attempts": {"pending": 4}}
+    progress = json.loads(pending)
+    assert progress["finished"] is False and progress["status"] == "queued" and progress["attempts"] == {"pending": 4}
     result = json.loads(finished)
     report = result["report"]
     assert result["finished"] is True
+    assert report["repetition_summary"]["candidates"] == detail["repetition_summary"]["candidates"]
+    assert "questions" not in report["repetition_summary"]
     assert report["status"] == "completed" and report["candidates"][0]["passed_attempts"] == 2
+    assert [(f["turns"][0]["question"], f["answers"]) for f in report["remaining_failures"]] == [
+        ("1 + 3?", [{"position": 0, "answer": "4"}])
+    ] * 2
     assert report["candidates"][0]["failures"] == [
         {"question_id": row["question_id"], "scenario_id": "sum-1", "reason": "Adds an explanation."}
         for row in report["questions"]
@@ -771,7 +794,7 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
     )
     assert "candidates.0.overrides.prompt_blocks.unsaved.0.name" in without_name
     assert "candidates.0.overrides.prompt_blocks.unsaved.0.message" in for_the_user_turn
-    assert [arguments["candidates"][0]["label"] for _, arguments, _ in asked] == ["Number only"]
+    assert asked == []
     queued = json.loads(launched)
     await execute(queued["run_id"], improver)
     candidates = {candidate["candidate_position"]: candidate for candidate in queued["candidates"]}
@@ -982,6 +1005,7 @@ async def test_an_agent_on_inherited_settings_is_compared_applied_and_rolled_bac
         "question_set_ids": [await question_set(improver, count=1)],
     }
 
+    await lock_budget(improver, "0.50")
     (launched,), [(_, _, preview)] = await chat(improver, [("launch_eval_run", launch)])
     queued = json.loads(launched)
     runs = ScriptedLLM([])
@@ -1183,9 +1207,10 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
         improver,
         [("wait_for_eval_run", {"run_id": run_id, "max_wait_seconds": 0}), ("apply_configuration", new_agent)],
         approve=False,
-        answer="Short answers pass every question.\n" + show.format(run_id),
+        answer="Short answers pass every question.",
     )
 
+    assert json.loads(finished)["report"]["run_id"] == run_id
     [shown] = await evaluation_results(run_id)
     read = await artifacts_endpoint.get_artifact(shown.id, improver)
     assert (read.artifact_type, read.content) == ("evaluation_results", {"run_id": run_id})
@@ -1221,9 +1246,7 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
     assert await evaluation_results(missing) == []
     assert "status" in refused and "409" in refused
     assert (await AgentDefinitionStore(db).get_agent(agent_id)).revision == revision
-    assert [tool for tool, _, _ in asked] == ["launch_eval_run"]
-    # The scripted provider records no spend, so the source run gives no estimate.
-    assert asked[0][2]["estimated_cost_usd"] is None
+    assert asked == []
     run = await EvaluationRunService.get_run(run_id=json.loads(launched)["run_id"])
     original = await EvaluationRunService.get_run(run_id=source["run_id"])
     assert run is not None and original is not None
@@ -1372,7 +1395,7 @@ async def test_a_launch_after_reading_answers_from_a_conversation_with_untrusted
     reading_conversation = await launch_conversation(json.loads(launched)["run_id"])
     sources = await conversation_untrusted_sources(reading_conversation)
     assert {(source.tool_name, source.content_trust) for source in sources} == {
-        (tool, UNTRUSTED_WEB) for tool, _ in reads
+        (tool, UNTRUSTED_WEB) for tool, _ in [*reads, ("inspect_evaluation", {})]
     }
     assert [(preview["kind"], preview["reason"]) for _, _, preview in asked] == [("evaluation_launch", REASON)]
 
@@ -1392,6 +1415,7 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
         "source_run_id": run_id,
     }
 
+    await lock_budget(improver, "0.50")
     (read, launched), asked = await chat(
         improver,
         [("agentflow_get", {"path": f"{API_PREFIX}/evals/runs/{run_id}"}), ("launch_eval_run", launch)],
@@ -1417,7 +1441,7 @@ async def test_the_main_agent_delegates_an_improvement_to_the_improver(improver)
         "source": {"run_id": run_id, "name": None},
         "question_set_names": [asked_set.name],
         "auto_approved_usd": "0",
-        "auto_approve_budget_usd": None,
+        "auto_approve_budget_usd": "0.50",
         "tools_with_effects": [],
         "baseline": {"model_id": MODEL, "reasoning": LOW},
         "candidates": [
@@ -1559,7 +1583,7 @@ async def test_only_an_agents_owner_or_an_admin_improves_it_and_a_private_tool_s
         ],
     )
     assert json.loads(context)["id"] == agent_id
-    assert [asked_tool for asked_tool, _, _ in asked] == ["launch_eval_run"]
+    assert asked == []
     assert json.loads(waited)["finished"] is True
     created = await AgentDefinitionStore(db).get_agent(json.loads(adopted)["agent"]["agent_id"])
     assert (created.name, created.created_by_user_id) == (name, owner.user_id)
@@ -1653,3 +1677,142 @@ async def test_only_an_agents_owner_or_an_admin_improves_it_and_a_private_tool_s
     (shown,), _ = await chat(improver, [("agentflow_get", report)])
     assert json.loads(hidden)["agent_now"] is None
     assert json.loads(shown)["agent_now"] is not None
+
+
+@pytest.mark.parametrize("holdout", [True, False])
+async def test_judge_reviews_use_blinded_evidence_and_exclude_holdouts(improver, improvement, holdout):
+    """Only development labels may reach the improver. Replaying a label never sends it to the candidate."""
+    run_id = await seed_run(improver, agent_id=await evaluated_agent(improver), questions=1)
+    await execute(run_id, improver)
+    run = await EvaluationRunService.get_run(run_id=run_id)
+    assert run is not None
+    candidate = run.questions[0].candidate_attempts[0]
+    judge = candidate.judge_attempts[0]
+    await evals_endpoint.review_judge_attempt(
+        run_id, judge.id, evals_endpoint.JudgeReviewInput(verdict="fail", expected_revision=0), improver
+    )
+    if holdout:
+        saved = await evals_endpoint.save_judge_holdout(run_id, improver)
+        assert saved.questions[0].turns[0].review_split == "holdout"
+        (finished,), _ = await chat(improver, [("wait_for_eval_run", {"run_id": run_id})])
+        aggregate = json.loads(finished)["report"]
+        assert aggregate["is_holdout"] is True
+        assert aggregate["candidates"][0]["matched"]["passed"] == 1
+        assert not {"questions", "remaining_failures", "agent_now", "judge"} & aggregate.keys()
+        assert "failures" not in aggregate["candidates"][0]
+        assert all(key not in finished for key in (candidate.id, judge.id, run.questions[0].id, judge.conversation_id))
+        with pytest.raises(ToolError, match="Holdout"):
+            await improvement.require_changeable_run(run_id, improver)
+        with pytest.raises(ToolError, match="Holdout"):
+            await improvement.prepare_judge_evaluation(run_id, improver)
+        for path in (
+            f"/evals/runs/{run_id}",
+            f"/evals/question-sets/{saved.id}",
+            f"/conversations/{judge.conversation_id}/messages",
+        ):
+            with pytest.raises(ToolError, match="Holdout"):
+                await improvement.get(API_PREFIX + path, {}, improver)
+    else:
+        result = await improvement.prepare_judge_evaluation(run_id, improver)
+        saved = await EvaluationRunService.get_question_set(question_set_id=result["question_set_id"])
+        assert saved is not None
+        assert saved.questions[0].scenario_id == candidate.id
+        (inspection,), _ = await chat(
+            improver, [("inspect_evaluation", {"question_set_id": saved.id, "agent_id": result["agent_id"]})]
+        )
+        inspected = json.loads(inspection)
+        assert inspected["evaluated_role"] == "judge"
+        assert inspected["agent_name"] == "EvaluationJudgeAgent"
+        assert inspected["agent_id"] == result["agent_id"]
+        async with get_async_session() as session:
+            message = await session.scalar(
+                text("SELECT content FROM conversation_parts WHERE conversation_id=:id AND id=:message"),
+                {"id": judge.conversation_id, "message": f"message_{judge.id}"},
+            )
+        assert message and result["reviews"] == [
+            {"input": message, "human_verdict": "fail", "original_judge_verdict": "pass"}
+        ]
+        with pytest.raises(evals_endpoint.ApiError) as conflict:
+            await evals_endpoint.save_judge_holdout(run_id, improver)
+        assert conflict.value.status_code == 409
+
+
+async def test_launch_requires_successful_inspection_of_the_same_source(improver):
+    agent_id = await evaluated_agent(improver)
+    source = await question_set(improver)
+    other = await question_set(improver)
+
+    def launch(_):
+        return "launch_eval_run", {
+            "agent_id": agent_id,
+            "question_set_ids": [source],
+            "max_cost_usd": "1",
+            "reason": REASON,
+            "candidates": [{"label": "Higher", "model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}],
+        }
+
+    def inspect(key):
+        return ("inspect_evaluation", {"agent_id": agent_id, "question_set_id": key})
+
+    results, asked = await chat(improver, [launch, inspect(other), launch, inspect(source), launch])
+    assert "inspect_evaluation" in results[0] and "inspect_evaluation" in results[2]
+    evidence = json.loads(results[3])
+    assert evidence["model"] and evidence["examples"][0]["turns"][0]["question"]
+    assert asked == [] and json.loads(results[4])["run_id"]
+
+
+async def test_validate_frozen_comparison_without_exposing_holdout(improver):
+    """A tool launch may change the dataset only after reading the completed comparison, never edit it."""
+    agent = await evaluated_agent(improver)
+    original = await seed_run(improver, agent_id=agent, questions=1)
+    await execute(original, improver)
+    run = await EvaluationRunService.get_run(run_id=original)
+    judge = run.questions[0].candidate_attempts[0].judge_attempts[0]
+    await evals_endpoint.review_judge_attempt(
+        original, judge.id, evals_endpoint.JudgeReviewInput(verdict="fail", expected_revision=0), improver
+    )
+    await evals_endpoint.save_judge_holdout(original, improver)
+    draft = {"label": "Higher", "model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}
+    draft["overrides"] = {"prompt_blocks": {"unsaved": [{"name": "brief_answers", "body": "Answer briefly."}]}}
+    dev = await launch_and_execute(improver, agent, draft, 1)
+    args = {
+        "agent_id": agent,
+        "development_run_id": dev["run_id"],
+        "holdout_set_id": run.question_set_ids[0],
+        "reason": REASON,
+        "max_cost_usd": "1",
+    }
+    await lock_budget(improver, "0.50")
+    results, asked = await chat(
+        improver,
+        [
+            ("inspect_evaluation", {"source_run_id": dev["run_id"]}),
+            ("replay_eval_run", args),
+            ("wait_for_eval_run", {"run_id": dev["run_id"]}),
+            ("replay_eval_run", {**args, "candidates": [draft]}),
+            ("replay_eval_run", args),
+        ],
+        conversation_id=await launch_conversation(dev["run_id"]),
+    )
+    assert len(asked) == 1
+    assert {
+        "resource": "prompt_blocks",
+        "added": [{"name": "brief_answers", "body": "Answer briefly."}],
+        "removed": [],
+    } in asked[0][2]["candidates"][0]["changes"]
+    assert "wait_for_eval_run" in results[-4]
+    inspection = json.loads(results[-5])
+    assert inspection["evaluated_role"] == "responding_agent"
+    assert inspection["report"]["candidates"] == json.loads(results[-3])["report"]["candidates"]
+    assert "candidates" in results[-2]
+    validation = json.loads(results[-1])
+    assert "candidates" not in validation
+    await execute(validation["run_id"], improver)
+    detail = await evals_endpoint.get_evaluation_run(validation["run_id"], improver)
+    source = await evals_endpoint.get_evaluation_run(dev["run_id"], improver)
+    assert detail.candidates == source.candidates
+    assert detail.is_holdout and detail.trials_per_question == 3 and detail.question_set_ids == run.question_set_ids
+    (finished,), _ = await chat(improver, [("wait_for_eval_run", {"run_id": detail.id})])
+    report = json.loads(finished)["report"]
+    assert report["trial_summary"]["question_count"] == 1
+    assert "questions" not in report and "questions" not in report["repetition_summary"]

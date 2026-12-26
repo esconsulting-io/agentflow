@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useNarrowCollection } from "./useNarrowCollection";
+import { setPurpose } from "./evaluation-format";
 import CollectionLoadingState from "../../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
@@ -83,7 +85,7 @@ function href(changes: EvaluationParamChanges) {
   return evaluationsPath + (params.size ? "?" + params : "") + route.value.hash;
 }
 function change(changes: EvaluationParamChanges, replace = false) { emit("navigate", href(changes), replace); }
-const resetReview = { run: null, runTab: null, questionView: null, questionOutcome: null, answer: null, candidate: null,
+const resetReview = { review: null, run: null, runTab: null, questionView: null, questionOutcome: null, answer: null, candidate: null,
   status: null, verdict: null, question: null, q: null, outcome: null, failure: null, compare: null, attemptScope: null };
 const runsPath = () => href({ ...resetReview, set: null, tab: null });
 const openingRun = (id: string) => ({ ...resetReview, set: null, tab: null, run: id });
@@ -295,6 +297,11 @@ const runTable = computed<DataTableValue<RunSummary>>(() => ({
     { id: "status", label: "Status", value: row => readable(row.status), responsivePriority: "primary", width: "1%" },
   ],
 }));
+const selectionPurpose = computed(() => {
+  const first = setsCatalog.known.value.get(selection.value[0] ?? "");
+  return first && setPurpose(first);
+});
+const { collectionHost, narrow } = useNarrowCollection();
 const setTable = computed<DataTableValue<QuestionSet>>(() => ({
   label: "Question sets", rows: filteredSets.value, rowKey: row => row.id, rowActivation: "request", identitySize: "compact", captionVisibility: "visually-hidden", responsive: "priority",
   rowDividers: "header-only",
@@ -303,6 +310,7 @@ const setTable = computed<DataTableValue<QuestionSet>>(() => ({
   columns: [
     { id: "select", label: "Select", value: row => row.id, responsivePriority: "primary", width: "1%" },
     { id: "name", label: "Name", value: row => row.name, identity: true, responsivePriority: "primary", minWidth: "11rem" },
+    ...narrow.value ? [] : [{ id: "purpose", label: "Evaluates", value: setPurpose, responsivePriority: "primary" as const }],
     { id: "owner", label: "Creator", value: creatorName, responsivePriority: "secondary" },
     { id: "questions", label: "Questions", value: row => row.questions.length, alignment: "end", responsivePriority: "secondary" },
   ],
@@ -523,8 +531,8 @@ function savedSet(set: QuestionSet) {
     reloadSavedSet(set);
   } else {
     updateSet(set);
-    updateNotice.value = "Question set saved.";
     closeSet();
+    change({ tab: "sets", set: set.id });
   }
   void loadSets();
 }
@@ -570,12 +578,14 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           <template #default="{ tab }">
             <template v-if="tab === route.tab">
               <AcornViewResult v-if="tab === 'runs'" :value="runFeedback" @view-result-action-request="runsCatalog.reload">
-                <AcornCollection :value="runCollection" @collection-query-request="runSearch = $event.detail.query"
+                <AcornCollection ref="collectionHost" :value="runCollection" @collection-query-request="runSearch = $event.detail.query"
                   @collection-clear-request="runSearch = ''" @pagination-page-request="loadRuns($event.detail.page)">
                   <RunTable :value="runTable" @data-table-row-activate-request.prevent="showRun(String($event.detail.id), 'row')">
                       <template #cell="{row,column,columnId,value}">
-                        <TableRecordIdentity v-if="columnId === 'run'" :name="String(value)" icon="page.evaluations"
-                          data-acorn-table-row-highlight :href="link(href(openingRun(row.id)))" @activate="followRun($event, row.id)" />
+                        <TableRecordIdentity v-if="columnId === 'run'" :name="String(value)" :icon="narrow ? undefined : 'page.evaluations'"
+                          data-acorn-table-row-highlight :href="link(href(openingRun(row.id)))" @activate="followRun($event, row.id)">
+                          <template v-if="narrow" #label><AcornText><span class="record-name">{{ value }}</span></AcornText></template>
+                        </TableRecordIdentity>
                         <AcornBadge v-else-if="columnId === 'status'" size="sm" data-table-badge-typography="intrinsic" :tone="row.status === 'completed' ? 'success' : 'neutral'">{{ value }}</AcornBadge>
                         <AcornText v-else><span :data-acorn-table-numeric="column.alignment === 'end' ? '' : undefined">{{ value }}</span></AcornText>
                       </template>
@@ -591,13 +601,18 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
                 <AcornViewResult :value="setFeedback" @view-result-action-request="setsCatalog.reload">
                   <AcornStack>
                     <AcornButton v-if="selection.length" variant="secondary" size="sm"><button type="button" @click="beginSetup($event.currentTarget as HTMLButtonElement)">Run selected ({{ selection.length }})</button></AcornButton>
-                    <AcornCollection :value="setCollection" @collection-query-request="setSearch = $event.detail.query"
+                    <AcornCollection ref="collectionHost" :value="setCollection" @collection-query-request="setSearch = $event.detail.query"
                       @collection-clear-request="setSearch = ''" @pagination-page-request="loadSets($event.detail.page)">
                       <SetTable :value="setTable" @data-table-row-activate-request.prevent="activateSet">
                       <template #cell="{row,columnId,value}">
-                        <AcornCheckbox v-if="columnId === 'select'" size="sm"><label><input v-model="selection" type="checkbox" :value="row.id" :aria-label="`Select ${row.name}`"></label></AcornCheckbox>
-                        <TableRecordIdentity v-else-if="columnId === 'name'" :name="String(value)" icon="page.knowledge-bases"
-                          :href="link(href({ set: row.id, tab: 'sets' }))" @activate="followSet($event, row.id)" />
+                        <AcornCheckbox v-if="columnId === 'select'" size="sm"><label><input v-model="selection" type="checkbox" :disabled="!!selectionPurpose && selectionPurpose !== setPurpose(row)" :value="row.id" :aria-label="`Select ${row.name}`"></label></AcornCheckbox>
+                        <template v-else-if="columnId === 'name'">
+                          <TableRecordIdentity :name="String(value)" :icon="narrow ? undefined : 'page.knowledge-bases'"
+                          :href="link(href({ set: row.id, tab: 'sets' }))" @activate="followSet($event, row.id)">
+                            <template v-if="narrow" #label><AcornText><span class="record-name">{{ value }}</span></AcornText></template>
+                          </TableRecordIdentity>
+                          <AcornText v-if="narrow" tone="secondary" size="sm"><span>{{ setPurpose(row) }}</span></AcornText>
+                        </template>
                         <AcornText v-else size="sm"><span :data-acorn-table-numeric="columnId === 'questions' ? '' : undefined">{{ value }}</span></AcornText>
                       </template>
                       <template #state="{ kind, message }"><CollectionLoadingState v-if="kind === 'loading'" :message="message" /></template>
@@ -620,7 +635,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
     </AcornPageContent>
     <div v-if="setup" class="evaluation-setup-page">
       <EvaluationSetup ref="setupEditor" :heading-id="setupHeadingId" :repository="repository"
-        :selected="selection" :source="setup.source" :position="setup.position"
+        :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :source-report="report" :position="setup.position"
         @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
     </div>
     <div v-if="route.set && recordHeader" class="question-set-page" :data-composition-type="routedViews.evaluationQuestionSet.type">
@@ -631,7 +646,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
             <AcornText v-if="detailNotice" size="sm" role="status"><p>{{ detailNotice }}</p></AcornText>
           </AcornContentSection>
           <EvaluationSetEditor v-if="detail" ref="setEditor" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"
-            :creator="creatorName(detail)" :save-bar-target="setSaveBar" :detail-heading="setHeading" :actions-target="setActionsTarget"
+            @run="beginSetup($event)" :creator="creatorName(detail)" :save-bar-target="setSaveBar" :detail-heading="setHeading" :actions-target="setActionsTarget"
             :editable="canEditQuestionSet(detail, viewer)" @saved="savedSet" @question-saved="questionSaved" @deleted="deletedSet" @reloaded="reloadSavedSet" />
           <AcornInlineAlert v-else-if="detailError" tone="critical" announcement="polite">
             <div data-acorn-inline-alert-message><p>{{ detailError.message }}</p></div>
@@ -663,9 +678,8 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
 .question-set-page { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-inline-size: 0; }
 .question-set-save { position: sticky; inset-block-end: 0; }
 .evaluation-results-page { min-block-size: 0; overflow: auto; }
-:global(#evaluation-run-heading) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.record-name, :global(#evaluation-run-heading) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

@@ -8,6 +8,7 @@ from agentflow_core.database.base import ArtifactData
 from agentflow_core.evals.datasets import QuestionTurn
 from agentflow_core.evals.judge_contract import InsufficientJudgeEvidence, parse_judge_reply
 from agentflow_core.evals.judge_input import (
+    JUDGE_INSTRUCTIONS,
     JUDGE_SECTION_HEADINGS,
     JudgeTurn,
     build_judge_message,
@@ -234,3 +235,114 @@ def test_missing_evidence_is_unscored_and_cannot_be_hidden_in_an_overall_grade()
         reply["verdict"] = grade
         with pytest.raises(ValueError, match="verdict schema"):
             parse_judge_reply({"assistant_message": json.dumps(reply)}, turn_count=1)
+
+
+def test_trial_rule_changes_only_grading_instructions_and_counts_toward_capacity() -> None:
+    """A trial must receive the same blinded evidence and leave the next ordinary score alone."""
+    turn = JudgeTurn(
+        turn=1,
+        question="What is the probability?",
+        expected_answer="37.5%",
+        candidate_answer="38.75%. So the probability is 37.5%.",
+    )
+
+    def render(**overrides):
+        return build_judge_message(
+            context={"candidate_model": "hidden-model"},
+            turns=[turn],
+            trace={"events": [], "artifacts": []},
+            **overrides,
+        )
+
+    original = render(max_chars=20_000)
+    rule = "Fail conflicting conclusions."
+    instructions = JUDGE_INSTRUCTIONS + "\n" + rule
+    trial = render(instructions=instructions, max_chars=20_000)
+    assert rule in trial and "hidden-model" not in trial
+    assert _sections(trial) == _sections(original)
+    with pytest.raises(InsufficientJudgeEvidence):
+        render(instructions=instructions, max_chars=len(original))
+    assert render(max_chars=len(original)) == original
+
+
+@pytest.mark.parametrize(
+    ("decision", "reference", "score"),
+    [("fail", "fail", "pass"), ("fail", "pass", "fail"), ("pass", "fail", "fail"), ("pass", "pass", "pass")],
+)
+def test_agreement_scores_the_review_not_the_candidate_pass_rate(decision, reference, score):
+    from agentflow_core.app.endpoints.evals import score_reviewed_verdict
+
+    answer = json.dumps(
+        {
+            "verdict": decision,
+            "reason": "Checked the answer.",
+            "turns": [{"turn": 1, "verdict": decision, "reason": "Checked the answer."}],
+        }
+    )
+    result = score_reviewed_verdict("judge", answer, reference, 1)
+    assert result.status == "completed" and result.verdict["verdict"] == score
+    assert result.conversation_id is None and result.turn_verdicts[0]["verdict"] == score
+    incomplete = score_reviewed_verdict("judge", answer, reference, 2)
+    assert incomplete.status == "failed" and incomplete.verdict is None
+
+
+def test_holdout_metadata_survives_roundtrip_without_accepting_partial_provenance():
+    from agentflow_core.evals.datasets import EvaluationQuestionInput
+
+    turn = {
+        "question": "Recorded message",
+        "expected_answer": "pass",
+        "reviewed_turn_count": 1,
+        "reviewer_type": "programmatic",
+        "review_split": "holdout",
+    }
+    saved = EvaluationQuestionInput.model_validate({"turns": [turn]})
+    assert saved.model_dump()["turns"][0].items() >= turn.items()
+    for key in ("reviewed_turn_count", "reviewer_type", "review_split"):
+        with pytest.raises(ValueError):
+            EvaluationQuestionInput.model_validate({"turns": [{k: v for k, v in turn.items() if k != key}]})
+
+
+def test_judge_pairs_use_matching_trials_and_exclude_missing_verdicts():
+    from types import SimpleNamespace
+
+    from agentflow_core.app.endpoints.eval_report_responses import compare_verdicts, matched_results
+
+    def attempt(key, agreement):
+        judges = (
+            []
+            if agreement is None
+            else [
+                SimpleNamespace(
+                    attempt_number=1,
+                    status="completed",
+                    verdict={"method": "verdict_match", "verdict": "pass" if agreement else "fail"},
+                )
+            ]
+        )
+        return SimpleNamespace(question_id=key, status="completed", judge_attempts=judges)
+
+    questions = [
+        SimpleNamespace(id=i, position=i, turns=[{"reviewed_turn_count": 1, "expected_answer": ref}])
+        for i, ref in enumerate(["fail", "fail", "pass", "pass"])
+    ]
+    run = SimpleNamespace(questions=questions, trials_per_question=2)
+    attempts = {
+        0: [attempt(0, True), attempt(1, False), attempt(2, True), attempt(3, False)],
+        1: [attempt(3, None), attempt(2, False), attempt(1, True), attempt(0, False)],
+    }
+    shared = matched_results(run, attempts)
+    assert [(m.scored, m.passed, m.excluded, m.false_passes, m.false_failures) for m in shared.values()] == [
+        (3, 2, 1, 1, 0),
+        (3, 1, 1, 1, 1),
+    ]
+    counts = compare_verdicts(run, attempts)
+    assert counts[1].model_dump() == {
+        "false_passes": 1,
+        "false_failures": 1,
+        "paired": 3,
+        "improved": 1,
+        "regressed": 2,
+        "repeated": 1,
+        "inconsistent": 1,
+    }

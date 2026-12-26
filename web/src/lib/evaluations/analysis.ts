@@ -1,6 +1,25 @@
-import type { Attempt, CandidateReport, Metric, Reasoning, Report, Run } from "./contracts.ts";
+import type { Attempt, CandidateReport, Metric, Reasoning, Report, Run, SetupOptions } from "./contracts.ts";
 import { attemptOutcome, runAttemptOutcome, runActive } from "./state.ts";
 import type { AttemptOutcome } from "./state.ts";
+
+export function estimateRunCost(models: SetupOptions["models"], candidates: string[], judge: string | null, turnCounts: number[], trials: number) {
+  if (!turnCounts.length || !candidates.length) return null;
+  const price = (id: string, inputThousands: number) => {
+    const rates = models.find(model => model.id === id)?.rates;
+    if (rates?.input == null || rates.output == null) return null;
+    return inputThousands * rates.input + 0.5 * rates.output;
+  };
+  const grading = judge === null ? 0 : price(judge, 5);
+  if (grading === null) return null;
+  const turns = turnCounts.reduce((sum, count) => sum + count, 0);
+  let total = 0;
+  for (const id of candidates) {
+    const answer = price(id, judge === null ? 5 : 20);
+    if (answer === null) return null;
+    total += turns * answer + turnCounts.length * grading;
+  }
+  return total * trials;
+}
 
 export type OutcomeCounts = Record<AttemptOutcome, number>;
 export type ParetoAxis = "cost" | "latency" | "tokens";
@@ -16,7 +35,10 @@ export interface CandidateStats {
   taskSuccess: number | null;
   counts: OutcomeCounts;
   judged: number;
+  skillUsage?: { loaded: number; recorded: number };
   interval: Interval | null;
+  questionCount?: number;
+  changes?: { improved: number; regressed: number; significant: boolean; baseline: number };
   costPerAttempt: number | null;
   totalCost: number | null;
   latencyMean: number | null;
@@ -66,6 +88,7 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 
 export function candidateStats(run: Run, report: Report): CandidateStats[] {
   const byPosition = new Map<number, Attempt[]>();
+  const current = new Set(run.questions.flatMap(q => latestAttempts(q.candidate_attempts)));
   for (const question of run.questions) {
     for (const attempt of question.candidate_attempts) {
       const list = byPosition.get(attempt.candidate_position);
@@ -79,6 +102,8 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
     const latencies: number[] = [], costs: number[] = [], llmCalls: number[] = [], toolCalls: number[] = [];
     const split = { input: 0, output: 0, reasoning: 0, cached: 0, attempts: 0 };
     for (const attempt of attempts) {
+      if (finite(attempt.metrics?.cost?.value)) costs.push(attempt.metrics.cost.value);
+      if (!current.has(attempt)) continue;
       const outcome = attemptOutcome(attempt);
       counts[outcome]++;
       if (outcome === "error") {
@@ -87,7 +112,6 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
       }
       const metrics = attempt.metrics;
       if (!metrics) continue;
-      if (finite(metrics.cost?.value)) costs.push(metrics.cost.value);
       if (attempt.status !== "completed") continue;
       if (finite(metrics.execution_time?.value) && metrics.execution_time.value >= 0) latencies.push(metrics.execution_time.value);
       if (finite(metrics.llm_calls)) llmCalls.push(metrics.llm_calls);
@@ -101,7 +125,16 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
         split.attempts++;
       }
     }
+    const skills = attempts[0]?.overrides?.skills;
+    const recorded = attempts.filter(a => a.status === "completed" && finite(a.metrics?.skill_loads));
+    const loaded = recorded.filter(a => a.metrics!.skill_loads! > 0).length;
     const judged = counts.pass + counts.fail;
+    const summary = run.trial_summary?.status === "available" ? run.trial_summary : null;
+    const comparison = summary?.candidates.find(c => c.candidate_position === candidate.candidate_position);
+    const baseline = run.source_evaluation?.baseline_candidate_position ?? 0;
+    const bounds = comparison ?? (attempts.some(a => a.attempt_number > 1) ? undefined :
+      run.repetition_summary?.candidates.find(c => c.candidate_position === candidate.candidate_position));
+    const questionCount = summary?.question_count ?? run.repetition_summary?.question_count;
     const accuracy = ratio(candidate.conditional_accuracy);
     const partial = [candidate.conditional_accuracy, candidate.cost, candidate.latency, candidate.tokens].some(metric => metric.status === "partial");
     return {
@@ -114,7 +147,14 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
       taskSuccess: ratio(candidate.planned_task_success),
       counts,
       judged,
-      interval: accuracy === null ? null : wilsonInterval(accuracy, judged),
+      skillUsage: recorded.length && (loaded || skills?.unsaved?.length || skills?.add?.length)
+        ? { loaded, recorded: recorded.length } : undefined,
+      questionCount,
+      changes: comparison && baseline != null && baseline !== candidate.candidate_position
+        ? { improved: comparison.improved_questions, regressed: comparison.regressed_questions, significant: comparison.significant_improvement, baseline } : undefined,
+      interval: accuracy === null ? null : bounds?.confidence_lower != null && bounds.confidence_upper != null
+        ? { low: bounds.confidence_lower, high: bounds.confidence_upper }
+        : (run.trials_per_question ?? 1) > 1 ? null : wilsonInterval(accuracy, judged),
       costPerAttempt: usableMetric(candidate.cost),
       totalCost: costs.length ? costs.reduce((sum, value) => sum + value, 0) : null,
       latencyMean: usableMetric(candidate.latency),
@@ -214,7 +254,7 @@ export function runProgress(run: Run, now = Date.now()): RunProgress {
   const completedAt: number[] = [], startedAt: number[] = [];
   let total = 0;
   for (const question of run.questions) {
-    for (const attempt of question.candidate_attempts) {
+    for (const attempt of latestAttempts(question.candidate_attempts)) {
       total++;
       counts[runAttemptOutcome(attempt)]++;
       const started = Date.parse(attempt.metrics?.started_at ?? ""), completed = Date.parse(attempt.metrics?.completed_at ?? "");
@@ -223,7 +263,8 @@ export function runProgress(run: Run, now = Date.now()): RunProgress {
     }
   }
   const created = Date.parse(run.created_at);
-  const elapsedSeconds = Number.isFinite(created) ? Math.max(0, (now - created) / 1000) : null;
+  const end = runActive(run) ? now : Date.parse(run.updated_at);
+  const elapsedSeconds = Number.isFinite(created) && Number.isFinite(end) ? Math.max(0, (end - created) / 1000) : null;
   let etaSeconds: number | null = null;
   const unfinished = counts.pending + counts.running;
   if (runActive(run) && completedAt.length >= 10 && unfinished > 0) {

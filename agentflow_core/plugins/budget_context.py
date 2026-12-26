@@ -33,7 +33,7 @@ class RunBudget(BaseModel):
 
     run_id: str = Field(min_length=1, strict=True)
     cap_usd: Decimal
-    enforced: bool = Field(default=True, description="Whether reaching the cap refuses the call or only counts it.")
+    enforced: bool = Field(default=True, description="Historical snapshot flag. All calls now reserve against the cap.")
 
     @field_validator("run_id")
     @classmethod

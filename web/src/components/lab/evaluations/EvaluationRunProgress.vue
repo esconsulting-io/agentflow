@@ -15,10 +15,12 @@ const props = defineProps<{
 defineEmits<{ outcome: [outcome: RunAttemptOutcome] }>();
 const outcomeMetricLabels = { pass: "Passed attempts", fail: "Failed attempts", error: "Errors", pending: "Pending", running: "Running", unjudged: "Not judged" } as const;
 const runOutcomeOrder = ["pass", "fail", "error", "pending", "running", "unjudged"] as const;
-const metrics = computed(() => runOutcomeOrder.map(outcome => ({
+const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count)
+  ? { pass: "Agreed", fail: "Disagreed" } : undefined);
+const metrics = computed(() => runOutcomeOrder.filter(outcome => props.progress.counts[outcome] > 0).map(outcome => ({
   outcome,
-  label: outcome === "error" || outcome === "pending" ? outcomeMetricLabels[outcome] : outcomeLabels[outcome],
-  accessibleLabel: outcomeMetricLabels[outcome],
+  label: agreement.value && (outcome === "pass" || outcome === "fail") ? agreement.value[outcome] : outcome === "error" || outcome === "pending" ? outcomeMetricLabels[outcome] : outcomeLabels[outcome],
+  accessibleLabel: agreement.value && (outcome === "pass" || outcome === "fail") ? agreement.value[outcome] : outcomeMetricLabels[outcome],
   count: props.progress.counts[outcome].toLocaleString(),
 })));
 const runBanners = {

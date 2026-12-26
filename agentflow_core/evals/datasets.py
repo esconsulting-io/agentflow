@@ -90,6 +90,17 @@ class QuestionTurnMetadata(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     turn_id: StrictStr | None = None
+    reviewer_type: Literal["human", "ai", "programmatic"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_split: Literal["development", "holdout"] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def check_review_source(self) -> Self:
+        fields = (self.reviewed_turn_count, self.reviewer_type, self.review_split)
+        if None in fields and any(value is not None for value in fields):
+            raise ValueError("Reviewed answers require both reviewer type and split")
+        return self
+
+    reviewed_turn_count: int | None = Field(default=None, strict=True, ge=1, exclude_if=lambda value: value is None)
     required_tool_calls: list[StrictStr] = Field(default_factory=list)
     forbidden_tool_calls: list[StrictStr] = Field(default_factory=list)
 
@@ -150,6 +161,15 @@ class EvaluationQuestionInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_turn_ids(self) -> EvaluationQuestionInput:
+        if any(t.reviewed_turn_count is not None for t in self.turns):
+            t = self.turns[0]
+            if (
+                len(self.turns) != 1
+                or t.expected_answer not in {"pass", "fail"}
+                or t.required_tool_calls
+                or t.forbidden_tool_calls
+            ):
+                raise ValueError("A reviewed example requires one verdict reference and no tool requirements")
         if self.tool_effects_mode == "isolated" and self.scenario_id is None:
             raise ValueError("Isolated questions require a stable scenario_id")
         if len({mock.tool_id for mock in self.tool_mocks}) != len(self.tool_mocks) or len(

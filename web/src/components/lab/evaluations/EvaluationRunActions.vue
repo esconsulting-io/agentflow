@@ -10,13 +10,15 @@ import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
 import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, QuestionSet, Run } from "../../../lib/evaluations/contracts";
-import { makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
+import { latestAttempts } from "../../../lib/evaluations/analysis";
+import { formatUsd } from "./evaluation-format";
+import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; busy: boolean; configurationReady: boolean; qualityWarning: string;
   actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null; configurationFormTarget?: HTMLElement | null }>();
-const emit = defineEmits<{ changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
+const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
-const bulk = ref<BulkKind | null>(null), failedOnly = ref(false), includeUnknown = ref(true);
+const bulk = ref<BulkKind | null>(null), failedOnly = ref(false), includeUnknown = ref(false);
 const preflight = ref<BulkPreflight | null>(null), error = ref(""), loading = ref(false), check = ref(0);
 const judge = ref(""), judgeReasoning = ref("default"), judgeModels = ref<{ id: string; name: string; provider?: string; reasoning: string[] }[]>([]);
 const judgeChoices = computed(() => [
@@ -37,12 +39,31 @@ const active = computed(() => runActive(props.run));
 const bulkAvailable = computed(() => !active.value && props.run.status !== "cancelled");
 const busyReason = computed(() => props.busy ? "A run action is in progress." : "");
 const repeatReason = computed(() => busyReason.value || (!props.run.questions.length ? "This run has no recorded questions." : ""));
+const canRerun = computed(() => props.run.questions.some(q => latestAttempts(q.candidate_attempts).some(attempt => {
+  const judge = latestJudge(attempt);
+  return attempt.status === "failed" || attempt.status === "unknown" ||
+    (attempt.status === "completed" && judge?.status === "completed" && judge.verdict?.verdict === "fail");
+})));
 const bulkLabels = { "rerun-failed": "Rerun failed attempts", rejudge: "Score saved answers again" } as const;
+const reviewChat = ref("");
+watch(() => props.run.id, () => { reviewChat.value = ""; });
 const menuItems = computed(() => [
+  ...(props.repository.reviews && !active.value && props.run.questions.some(q =>
+    latestAttempts(q.candidate_attempts).some(a => latestJudge(a)?.human_review_available)) ? [
+    { value: "blind", label: "Review answers blind", icon: "page.evaluations", reason: busyReason.value },
+  ] as const : []),
+  ...(props.admin && props.run.status === "completed" && !props.run.is_skill_preview ? [
+    ...(props.repository.startImprovement && !props.run.is_holdout && !reviewChat.value ? [
+      { value: "start-improvement", label: "Start improvement review", icon: "action.run", reason: busyReason.value },
+    ] as const : []),
+    { value: "improve", label: props.run.is_holdout ? "Review in chat" : props.run.questions[0]?.turns[0]?.reviewed_turn_count ? "Improve judge in chat" : "Improve agent in chat", icon: "action.chat", reason: busyReason.value },
+  ] as const : []),
   { value: "repeat", label: "Set up a repeat run", icon: "action.run", reason: repeatReason.value },
   ...(bulkAvailable.value ? [
-    { value: "rerun-failed", label: bulkLabels["rerun-failed"], icon: "action.rerun", reason: busyReason.value },
-    { value: "rejudge", label: bulkLabels.rejudge, icon: "action.rejudge", reason: busyReason.value },
+    ...(canRerun.value ? [{ value: "rerun-failed", label: bulkLabels["rerun-failed"], icon: "action.rerun", reason: busyReason.value }] as const : []),
+    ...(!props.run.questions[0]?.turns[0]?.reviewed_turn_count ? [
+      { value: "rejudge", label: bulkLabels.rejudge, icon: "action.rejudge", reason: busyReason.value },
+    ] as const : []),
   ] as const : []),
 ] as const);
 const eligibleCount = computed(() => {
@@ -139,7 +160,7 @@ function cancel() {
   }, "Couldn’t confirm that the run was cancelled. Check its status and try again.");
 }
 function openBulk(kind: BulkKind) {
-  failedOnly.value = false; includeUnknown.value = true; judge.value = ""; judgeReasoning.value = "default";
+  failedOnly.value = false; includeUnknown.value = false; judge.value = ""; judgeReasoning.value = "default";
   bulk.value = kind;
   void nextTick(focusDetails);
   if (kind === "rejudge") void props.repository.setup(lifetime.signal).then(options => {
@@ -149,7 +170,16 @@ function openBulk(kind: BulkKind) {
 function selectAction(event: CustomEvent<MenuSelectDetail>) {
   if (props.busy) return;
   const { value } = event.detail;
-  if (value === "repeat" && !repeatReason.value) emit("repeat", undefined, menuButton.value);
+  if (value === "blind") emit("blind");
+  else if (value === "start-improvement" && props.repository.startImprovement && !reviewChat.value) {
+    const start = props.repository.startImprovement, id = props.run.id;
+    void change(async () => {
+      const chat = await start(id, lifetime.signal);
+      if (id === props.run.id) reviewChat.value = chat;
+    }, "Couldn’t confirm the review started. Check Chat before trying again.");
+  }
+  else if (value === "improve") window.location.assign(`/chat/conversations?layout=focused&${props.run.is_holdout ? "reviewRun" : "evalRun"}=${props.run.id}`);
+  else if (value === "repeat" && !repeatReason.value) emit("repeat", undefined, menuButton.value);
   else if (bulkAvailable.value && (value === "rerun-failed" || value === "rejudge")) openBulk(value);
 }
 function closeBulk() {
@@ -187,6 +217,9 @@ function saveConfiguration() {
   <Teleport :to="actionsTarget ?? 'body'" :disabled="!actionsTarget">
     <div class="run-actions">
       <slot name="record-actions" />
+      <AcornButton v-if="reviewChat" variant="secondary" size="sm">
+        <a :href="`/chat/conversations?layout=focused&evalRun=${run.id}&conversation=${encodeURIComponent(reviewChat)}`">Open review in chat</a>
+      </AcornButton>
       <AcornButton v-if="run.status === 'queued' || run.status === 'running'" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="requestCancel">Cancel run</button></AcornButton>
       <AcornMenu label="Run actions" placement="bottom-end" @menu-select="selectAction">
         <AcornButton variant="secondary" size="sm">
@@ -219,7 +252,7 @@ function saveConfiguration() {
       </template>
       <AcornCheckbox v-else><label><input v-model="includeUnknown" type="checkbox" :disabled="busy">Include attempts with unknown outcomes</label></AcornCheckbox>
       <AcornText v-if="loading" size="sm" role="status"><p>Checking retry eligibility…</p></AcornText>
-      <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible · Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"> · Projected cost ${{ preflight.projected_cost_usd }}</span></p></AcornText>
+      <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible · Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"> · Projected cost {{ formatUsd(Number(preflight.projected_cost_usd)) }}</span></p></AcornText>
       <AcornText v-if="preflight?.budget_status === 'unavailable'" size="sm" role="alert"><p>{{ preflight.budget_unavailable_reason || "Budget is unavailable." }}</p></AcornText>
       <div class="run-actions">
         <AcornButton v-if="error && !preflight" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="check++">Retry preflight</button></AcornButton>

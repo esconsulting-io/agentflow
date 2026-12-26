@@ -19,7 +19,18 @@ function readTurn(value: unknown): Turn {
   const question = raw.question ?? raw.user_message;
   const expected = raw.expected_answer ?? raw.reference_response;
   if (!text(question) || !text(expected)) throw new Error("Each turn needs a question and expected answer.");
+  const { reviewer_type, review_split } = raw;
+  const count = raw.reviewed_turn_count;
+  const provenance: Pick<Turn, "reviewer_type" | "review_split"> = {};
+  if (count !== undefined || reviewer_type !== undefined || review_split !== undefined) {
+    if (count === undefined || (reviewer_type !== "human" && reviewer_type !== "ai" && reviewer_type !== "programmatic") ||
+        (review_split !== "holdout" && review_split !== "development")) throw new Error("Invalid review source.");
+    Object.assign(provenance, { reviewer_type, review_split });
+  }
+  if (count !== undefined && (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)) throw new Error("Invalid reviewed turn count.");
   return {
+    ...provenance,
+    ...(count === undefined ? {} : { reviewed_turn_count: count }),
     question: question.trim(), expected_answer: expected.trim(),
     ...(Object.hasOwn(raw, "turn_id") ? { turn_id: optionalId(raw.turn_id) } : {}),
     ...(Object.hasOwn(raw, "required_tool_calls") ? { required_tool_calls: toolNames(raw.required_tool_calls) } : {}),
@@ -97,7 +108,7 @@ export function importQuestions(source: string): CaseInput[] {
 }
 export function canExportCsv(set: SetInput) {
   return set.eval_environment == null && set.questions.every(item => item.tool_effects_mode == null && item.turns.length === 1 && !item.scenario_id && !item.eval_environment &&
-    !item.tool_mocks?.length && item.turns.every(turn => !turn.turn_id && !turn.required_tool_calls?.length && !turn.forbidden_tool_calls?.length));
+    !item.tool_mocks?.length && item.turns.every(turn => !turn.reviewed_turn_count && !turn.turn_id && !turn.required_tool_calls?.length && !turn.forbidden_tool_calls?.length));
 }
 export function exportQuestions(set: SetInput, format: "json" | "csv") {
   if (format === "json") return JSON.stringify(set.questions.map(({ id: _id, ...item }) => ({ ...item, eval_environment: item.eval_environment ?? set.eval_environment })), null, 2);

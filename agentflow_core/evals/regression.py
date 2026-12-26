@@ -17,7 +17,7 @@ class _Projection(BaseModel):
 class _Verdict(_Projection):
     verdict: Literal["pass", "fail"]
     reason: str
-    method: Literal["model", "tool_requirements"] = "model"
+    method: Literal["model", "tool_requirements", "verdict_match"] = "model"
 
 
 class _TurnVerdict(_Verdict):
@@ -112,6 +112,7 @@ def _scored(question: _Question, position: int) -> tuple[_Candidate, _Judge, Eva
     # v3 introduced deterministic tool checks. Retain its receipts under their original digest.
     if deterministic and judge.judge_contract.serialization_version not in {
         "agentflow-judge-json-sections/v3",
+        "agentflow-judge-json-sections/v7",
         JUDGE_SERIALIZATION_VERSION,
     }:
         raise IncomparableRuns("Tool-requirement scores require the versioned deterministic scoring contract")

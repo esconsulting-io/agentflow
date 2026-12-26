@@ -17,6 +17,7 @@ from agentflow_core.context.tool_context import get_auth_principal
 from agentflow_core.database.connection import get_current_tenant, tenant_session_scope
 from agentflow_core.database.conversation_spend import conversation_spend_select
 from agentflow_core.database.migration_models import (
+    ConversationPart,
     ConversationUntrustedContent,
     EvaluationCandidateAttempt,
     EvaluationJudgeAttempt,
@@ -84,7 +85,11 @@ class EvalImprovementRuntime(Protocol):
         """The run's report as ``get`` returns it."""
         ...
 
-    async def require_changeable_run(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
+    async def prepare_judge_evaluation(
+        self, run_id: str, principal: AuthenticatedPrincipal
+    ) -> dict[str, JsonValue]: ...
+
+    async def require_report_access(self, run_id: str, principal: AuthenticatedPrincipal) -> None:
         """Refuse a run ``principal`` cannot read, or whose evaluated agent ``principal`` may not change."""
         ...
 
@@ -271,3 +276,60 @@ async def run_progress(run_id: str, session: AsyncSession | None = None) -> dict
             .group_by(EvaluationCandidateAttempt.status)
         )
     return {"status": status, "attempts": dict(counts.tuples().all())}
+
+
+async def require_inspection(conversation_id: str, request: EvaluationRunCreateRequest) -> None:
+    """Only a successful read of this target and source in this chat qualifies, including after a follow-up."""
+    result = ConversationPart.output_data
+    if request.use_current_question_sets:
+        async with tenant_session_scope(None) as session:
+            completed = await session.scalar(
+                select(ConversationPart.status)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.part_type == "tool_response",
+                    ConversationPart.tool_name == "wait_for_eval_run",
+                    ConversationPart.status == "completed",
+                    ConversationPart.replaced_at.is_(None),
+                    select(EvaluationRequestReceipt.run_id)
+                    .where(
+                        EvaluationRequestReceipt.run_id == request.source_run_id,
+                        EvaluationRequestReceipt.idempotency_key.startswith(
+                            launch_key_prefix(conversation_id), autoescape=True
+                        ),
+                    )
+                    .exists(),
+                    result["report"]["run_id"].astext == request.source_run_id,
+                    result["report"]["status"].astext == "completed",
+                )
+                .limit(1)
+            )
+        if not completed:
+            raise ToolError(
+                "Launch development in this chat and read its results with wait_for_eval_run before validation.",
+                error_type="VALIDATION_ERROR",
+            )
+        return
+    field = "source_run_id" if request.source_run_id else "question_set_id"
+    needed = {request.source_run_id} if request.source_run_id else set(request.question_set_ids or ())
+    source = result[field].astext
+    async with tenant_session_scope(None) as session:
+        inspected = await session.scalars(
+            select(source)
+            .distinct()
+            .where(
+                ConversationPart.conversation_id == conversation_id,
+                ConversationPart.part_type == "tool_response",
+                ConversationPart.tool_name == "inspect_evaluation",
+                ConversationPart.status == "completed",
+                ConversationPart.replaced_at.is_(None),
+                result["agent_id"].astext == request.agent_id,
+                source.in_(needed),
+            )
+        )
+    if missing := needed.difference(inspected):
+        raise ToolError(
+            f"Before launching, call inspect_evaluation with agent_id={request.agent_id} and {field} for each of "
+            f"{sorted(missing)}. Use the returned evidence to choose candidates.",
+            error_type="VALIDATION_ERROR",
+        )

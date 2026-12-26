@@ -157,12 +157,13 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
     run_id: str | None = None
     job_id: str | None = None
     core_packaged_id = "packaged:agentflow:demo:demo_smoke"
+    builtins = [(core_packaged_id, "packaged", 1), ("packaged:agentflow:generic:improver_review", "packaged", 0)]
     extension_packaged_id = "packaged:extension:customer-evals:checks"
     extension_snapshot = extension_registry.snapshot()
     environment_snapshot = eval_environment_registry.snapshot()
 
     try:
-        assert await _listed_question_sets(processing_tenant, owner_user_id) == [(core_packaged_id, "packaged", 1)]
+        assert await _listed_question_sets(processing_tenant, owner_user_id) == builtins
         extension_registry.register(
             LoadedExtension(
                 module_name="customer_evals",
@@ -217,7 +218,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             [turn.model_dump(exclude_defaults=True) for turn in item.turns] for item in questions
         ]
         assert await _listed_question_sets(processing_tenant, owner_user_id) == [
-            (core_packaged_id, "packaged", 1),
+            *builtins,
             (extension_packaged_id, "packaged", 0),
             (other_question_set_id, "user", 0),
             (second_question_set_id, "user", 0),
@@ -229,7 +230,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
         await clone_migrated_tenant(other_tenant)
         try:
             assert await _listed_question_sets(other_tenant, owner_user_id) == [
-                (core_packaged_id, "packaged", 1),
+                *builtins,
                 (extension_packaged_id, "packaged", 0),
             ]
         finally:

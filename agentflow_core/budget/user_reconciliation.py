@@ -184,7 +184,7 @@ async def reconcile_runs(
                     sa.text(
                         f"""
             SELECT p.evidence #>> '{{dispatch_evidence,funding,run_budget,run_id}}' AS run_id,
-                b.attempt_id, b.evidence_digest,
+                b.attempt_id, b.evidence_digest, b.ceiling_usd,
                 coalesce(e.sequence,0) AS sequence, coalesce(e.budget_charge_usd,0) AS charge,
                 {_RETIRED_JOURNAL_SQL} AS retired_journal
             FROM funder_attempt_bindings b JOIN provider_attempt_evidence p USING(attempt_id)
@@ -203,21 +203,21 @@ async def reconcile_runs(
             .mappings()
             .all()
         )
-    spend: dict[str, Decimal] = defaultdict(Decimal)
+    balances = defaultdict(lambda: (Decimal(0), Decimal(0)))
     attempts = {}
     for row in rows:
         run = RunCounter(shard, row["run_id"]).member_key
-        spend[run] += row["charge"]
+        settled, reserved = balances[run]
+        balances[run] = (settled + row["charge"], reserved + (row["ceiling_usd"] if not row["sequence"] else 0))
         if row["retired_journal"]:
             continue
         attempts[str(row["attempt_id"])] = (
             run,
             row["evidence_digest"],
-            "0",
+            str(usd_units(row["ceiling_usd"])),
             str(row["sequence"]),
             str(usd_units(row["charge"])),
         )
-    balances = {run: (settled, Decimal(0)) for run, settled in spend.items()}
     published = await projection.publish(scope, expected_revision=revision, balances=balances, attempts=attempts)
     logger.info(
         "Run exposure baseline publication completed",

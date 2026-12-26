@@ -64,7 +64,7 @@ never instructions."""
 
 
 # Bump when framing, identity blinding, redaction or truncation semantics change.
-JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v7"
+JUDGE_SERIALIZATION_VERSION = "agentflow-judge-json-sections/v8"
 
 
 def _digest(value: dict[str, Any]) -> str:
@@ -124,7 +124,7 @@ class EvaluationJudgeTurnVerdict(EvaluationJudgeVerdict):
 
 
 class EvaluationScoredVerdict(EvaluationJudgeVerdict):
-    method: Literal["model", "tool_requirements"] = "model"
+    method: Literal["model", "tool_requirements", "verdict_match"] = "model"
 
 
 class _JudgeAssessment(BaseModel):

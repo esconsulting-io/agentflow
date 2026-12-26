@@ -64,7 +64,12 @@ Only infer a choice or action from evidence that distinguishes it from the alter
 Use the evidence for each turn:
 - When a method is required, verify it separately from the final answer. Cite the specific inputs and returned \
 results that establish the requested work. A correct answer or a successful call for a different operation \
-cannot substitute for that evidence. Allow successful recovery from earlier errors.
+cannot substitute for that evidence. Allow recovery from intermediate errors when corrected before \
+presenting the answer.
+- Check the entire delivered response for conflicting answers to the same question under the same conditions. \
+Fail if it presents incompatible conclusions, even when the final line and supporting work are correct. \
+A wrong headline followed by a correct result still fails. Cite both conflicting claims. \
+Distinct scenarios, explicitly labeled estimates, and intermediate steps are not competing conclusions.
 - Match artifact references by id. Entries marked with a turn show the content then. Unmarked entries are the \
 latest saved versions. Count delivered artifacts without inline repetition. Never project a later edit backwards.
 - Assess each requested deliverable separately. Offering to do work is not doing it. When only one action is \
@@ -341,6 +346,7 @@ def build_judge_message(
     turns: Sequence[JudgeTurn],
     trace: dict[str, Any],
     max_chars: int,
+    instructions: str = JUDGE_INSTRUCTIONS,
 ) -> str:
     """Render complete, blinded evidence or refuse scoring before provider dispatch."""
     # Preserve operational metrics on the stored trace while withholding identity and performance cues
@@ -371,7 +377,7 @@ def build_judge_message(
             }
         )
     trace = {"artifacts": artifacts, "events": events}
-    head = [JUDGE_INSTRUCTIONS]
+    head = [instructions]
     for heading, body in zip(JUDGE_SECTION_HEADINGS[:-1], (context, turns), strict=True):
         head.append(f"## {heading}\n{_json_line(body)}")
     prefix = "\n\n".join(head) + f"\n\n## {JUDGE_SECTION_HEADINGS[-1]}\n"

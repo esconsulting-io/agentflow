@@ -1,6 +1,9 @@
 import { jsonValue } from "../json-values.ts";
-import { authoringArtifacts } from "../core-authoring.ts";
+import { authoringAgents, authoringArtifacts, authoringEvents } from "../core-authoring.ts";
 import {
+  listJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGet,
+  reviewJudgeAttemptApiV1EvalsRunsRunIdJudgeAttemptsAttemptIdReviewPut,
+  showJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGet,
   createEvaluationQuestionSetApiV1EvalsQuestionSetsPost,
   getArtifactApiV1ArtifactsArtifactIdGet,
   getConversationInfoViewApiV1ConversationsConversationIdInfoGet,
@@ -44,7 +47,7 @@ import type {
   CaseInput, BulkPreflight, CandidateReport, CatalogPage, Environment, EvaluationTranscript, EvaluationsRepository, Metric, MockTemplate, MockTool,
   ModelConfig, MonthlyBudget, Preflight, QuestionAnswers, QuestionSet, Report, Run, RunInput, RunSummary, Viewer,
 } from "./contracts.ts";
-import { EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
+import { evalImproverId, EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
 import { attempts, canEditQuestionSet, canRetry, confirmsQuestionSave, questionInput, questionSetInput, runActive, sameQuestionSetContent, sameQuestionSetRevision, supportsQuestionSave, validCap, validInput } from "./state.ts";
 
 const root = "/api/v1/evals";
@@ -431,6 +434,18 @@ export function createSdkEvaluationsRepository(options: {
   }
   return {
     key, retire,
+    reviews: {
+      reserve: (run, signal) => withClient(signal, async sdk =>
+        parseSet((await sdk.client.post({ ...sdk.request(), url: `${runPath(run)}/judge-holdout` })).data)),
+      list: (run, signal) => withClient(signal, async sdk =>
+        (await listJudgeReviewsApiV1EvalsRunsRunIdJudgeReviewsGet({ ...sdk.request(), path: { run_id: validatedId(run) } })).data),
+      save: (run, judge, body, signal) => withClient(signal, async sdk =>
+        (await reviewJudgeAttemptApiV1EvalsRunsRunIdJudgeAttemptsAttemptIdReviewPut({
+          ...sdk.request(), path: { run_id: validatedId(run), attempt_id: validatedId(judge) }, body,
+        })).data),
+      calibration: (run, signal) => withClient(signal, async sdk =>
+        (await showJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGet({ ...sdk.request(), path: { run_id: validatedId(run) } })).data),
+    },
     viewer: signal => withClient(signal, async (_sdk, viewer) => viewer),
     runs: (cursor, signal) => withClient(signal, async (sdk, _viewer, signal) => {
       const value = (await listEvaluationRunsApiV1EvalsRunsGet({...sdk.request(),query:{limit:pageSize,...(cursor === null ? {} : {cursor})}})).data;
@@ -443,6 +458,16 @@ export function createSdkEvaluationsRepository(options: {
       const parsed = parseRun((await sdk.client.get({ ...sdk.request(), url: runPath(id), query: summaryParams })).data, id);
       if (!runActive(parsed) && (runEpochs.get(id) ?? 0) === startEpoch) terminalRunCache.set(id, parsed);
       return parsed;
+    }),
+    startImprovement: (id, signal) => withClient(signal, async ({ request }, viewer) => {
+      if (!viewer.admin || !/^eval_[a-f0-9]{24}$/.test(id)) throw new EvaluationUnavailable();
+      const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
+      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget. The app shows results. Briefly recommend the next step based on the new comparison, its coverage and uncertainty. Leave the saved agent unchanged.`;
+      for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin)) {
+        if (event.type === "stream_run_started" && event.run_id && event.conversation_id) return event.conversation_id;
+        if (event.type === "error") break;
+      }
+      throw new EvaluationUnavailable();
     }),
     report: (run, signal) => withClient(signal, async (sdk, _viewer, signal, sdkFor) => {
       if (!runActive(run) && !attempts(run).some(attempt => Boolean(attempt.metrics?.held_usd))) {
@@ -569,16 +594,26 @@ export function createSdkEvaluationsRepository(options: {
     }),
     setup: signal => withClient(signal, async (_sdk, _viewer, signal, sdkFor) =>
       setupCache.read("setup", signal, async shared => {
-        const [catalog, models] = await Promise.all([agentCatalog(sdkFor, shared), listAvailableModelsApiV1ModelsGet(sdkFor(shared).request()).then(({data})=>data.map(item=>parseModelInfo(item)))]);
+        const [catalog, definitions, models] = await Promise.all([
+          agentCatalog(sdkFor, shared),
+          authoringAgents(sdkFor(shared).request),
+          listAvailableModelsApiV1ModelsGet(sdkFor(shared).request()).then(({ data }) => data.map(parseModelInfo)),
+        ]);
         shared.throwIfAborted();
+        const resolved = new Map(definitions.map(agent => [agent.id, agent.resolved_llm_config.model]));
         const agents = catalog.filter(agent => agent.is_available).sort((left, right) =>
-          Number(right.name === "MainAgent") - Number(left.name === "MainAgent")).map(agent => ({
-          id: text(agent.id), name: text(agent.display_name || agent.name),
-        }));
+          Number(right.name === "MainAgent") - Number(left.name === "MainAgent")).map(agent => {
+          const reasoning = agent.runtime_overrides?.reasoning ?? agent.runtime_defaults?.reasoning;
+          return {
+            id: text(agent.id), name: text(agent.display_name || agent.name),
+            model: resolved.get(agent.agent_id) ?? agent.runtime_overrides?.model ?? agent.runtime_defaults?.model,
+            reasoning: reasoning?.mode ? { ...reasoning, mode: reasoning.mode } : null,
+          };
+        });
         return {
           agents, models: models.filter(model => model.available && model.provider_accessible !== false).map(model => ({
-            id: model.id, name: model.name || model.id, provider: model.provider || undefined, reasoning: model.supported_reasoning_efforts ?? [],
-            judge: model.capabilities?.supports_json_schema_response_format === true,
+            id: model.id, name: model.name || model.id, provider: model.provider || undefined, reasoning: model.supported_reasoning_efforts ?? [], defaultEffort: model.default_reasoning_effort,
+            rates: model.cost_per_1k_tokens, judge: model.capabilities?.supports_json_schema_response_format === true,
           })),
         };
       }),

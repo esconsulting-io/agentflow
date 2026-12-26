@@ -304,7 +304,8 @@ def test_product_comparison_does_not_ignore_persisted_candidate_request_override
         compare_product_runs(ProductRunReceipt.model_validate(before), ProductRunReceipt.model_validate(after))
 
 
-def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide_a_regression():
+@pytest.mark.parametrize("archived_version", ["v3", "v7"])
+def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide_a_regression(archived_version):
     from agentflow_core.evals.regression import ProductRunReceipt, compare_product_runs, product_scoring_receipt
 
     before = receipt("before", ("pass",))
@@ -322,7 +323,7 @@ def test_deterministic_multiturn_score_retains_only_failed_turns_and_cannot_hide
     assert comparison["status"] == "regression"
     # Archived deterministic failures stay readable, but changing the rubric invalidates a paired gate.
     contract = judge["judge_contract"]
-    contract["serialization_version"] = "agentflow-judge-json-sections/v3"
+    contract["serialization_version"] = f"agentflow-judge-json-sections/{archived_version}"
     contract.pop("sha256")
     encoded = json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
     contract["sha256"] = hashlib.sha256(encoded).hexdigest()

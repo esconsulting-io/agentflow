@@ -22302,7 +22302,7 @@
       },
       "EvaluationBudgetLimitResponse": {
         "additionalProperties": false,
-        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both. A run cap holds\nnothing: calls in flight can take its settled spend past the cap.",
+        "description": "A cap and its admission counter.\n\n``settled_usd`` is exact charges only. ``held_usd`` is retained holds on calls\nthat were admitted and have no exact charge yet, so money may have moved; it\nis never a cost. ``remaining_usd`` is the cap less both.\nRun caps reserve each call's price ceiling until settlement.",
         "properties": {
           "cap_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
@@ -25025,7 +25025,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
+            "description": "Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             "title": "Max Cost Usd"
           },
           "name": {

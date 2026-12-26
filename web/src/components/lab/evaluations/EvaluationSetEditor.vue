@@ -38,10 +38,10 @@ const props = defineProps<{ repository: QuestionSetRepository; set: QuestionSet 
   panelTargets?: { name: HTMLElement; actions: HTMLElement };
   createActionsTarget?: HTMLElement | null;
   saveBarTarget?: HTMLElement | null; detailHeading?: HTMLElement | null; actionsTarget?: HTMLElement | null }>();
-const emit = defineEmits<{ close: []; "check-catalog": []; saved: [set: QuestionSet]; "question-saved": [set: QuestionSet]; deleted: [id: string]; reloaded: [set: QuestionSet] }>();
+const emit = defineEmits<{ run: [launcher: HTMLElement]; close: []; "check-catalog": []; saved: [set: QuestionSet]; "question-saved": [set: QuestionSet]; deleted: [id: string]; reloaded: [set: QuestionSet] }>();
 const confirmed = shallowRef(props.set);
 const catalogCreation = computed(() => !props.set && !props.initialDraft);
-const creationSource = ref<(typeof creationSources)[number]["id"]>("upload");
+const creationSource = ref<(typeof creationSources)[number]["id"]>("manual");
 const uploadedFile = shallowRef<FileUploadItem | null>(null);
 const uploading = computed(() => uploadedFile.value?.status === "uploading");
 const initial = computed(() => JSON.stringify(confirmed.value
@@ -258,6 +258,7 @@ async function uploadQuestions(files: readonly File[]) {
   const file = files[0];
   if (!file || !props.editable || fieldsLocked.value || uploading.value) return;
   const item: FileUploadItem = { id: "question-file", file, status: "uploading", actions: [] };
+  error.value = "";
   uploadedFile.value = item;
   try {
     const source = await file.text();
@@ -271,7 +272,8 @@ async function uploadQuestions(files: readonly File[]) {
     const message = cause instanceof SyntaxError ? "Correct the JSON format and choose the file again."
       : cause instanceof DOMException ? "The file couldn’t be read. Choose it again."
         : cause instanceof Error ? cause.message : "Choose a valid question file and try again.";
-    uploadedFile.value = { ...item, status: "error", message };
+    uploadedFile.value = null;
+    error.value = message;
   }
 }
 async function readFile(files: readonly File[]) {
@@ -343,7 +345,7 @@ const exclusionNotice = computed(() => {
     ? "1 source scenario was excluded because an expected answer was missing."
     : `${count} source scenarios were excluded because expected answers were missing.`;
 });
-const environmentChoices = (current: string | null, fallback = "No environment") => [
+const environmentChoices = (current: string | null, fallback = "No environment (use agent tools)") => [
   { value: "", label: fallback },
   ...environments.value.map(item => ({ value: item.name, label: item.name })),
   ...(current && !environments.value.some(item => item.name === current) ? [{ value: current, label: `${current} (saved)` }] : []),
@@ -709,9 +711,9 @@ async function accept() {
     <div data-acorn-inline-alert-message><p>{{ error }}</p></div>
   </AcornInlineAlert>
   <EvaluationQuestionCollection v-if="set" ref="questionCollection" :questions="value.questions"
-    :environment="value.eval_environment" :editable="editable" :disabled="fieldsLocked"
+    :environment="value.eval_environment" :editable="editable && !set.questions[0]?.turns[0]?.reviewed_turn_count" :disabled="fieldsLocked"
     @open="openQuestion" @add="addQuestion" @add-follow-up="addFollowUp" @import="openImport">
-    <template #settings>
+    <template v-if="!set.questions[0]?.turns[0]?.reviewed_turn_count" #settings>
       <AcornStack gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
         <AcornForm v-if="editable" layout="vertical" control-size="md">
           <form :id="formId" @submit.prevent="save">
@@ -886,6 +888,9 @@ async function accept() {
         </template>
       </div>
     </AcornMenu>
+    <AcornButton variant="primary" size="sm">
+      <button type="button" :disabled="fieldsLocked || hasEdits || !set.questions.length" @click="emit('run', $event.currentTarget as HTMLElement)">Run evaluation</button>
+    </AcornButton>
   </Teleport>
   <CollectionDetailDrawer v-if="recordDialog === 'info'" label="Question set info" dismiss-label="Close question set info"
     size="sm" :return-focus="actionsButton" @close="recordDialog = null">
@@ -928,7 +933,7 @@ async function accept() {
       @clear="clear" />
   </Teleport>
   <EvaluationQuestionDrawer v-if="set" :question="selectedQuestion" :question-index="selected?.questionIndex ?? 0"
-    :turn-index="selected?.turnIndex ?? 0" :saved="selectedQuestionSaved" :editable="editable" :locked="fieldsLocked" :removable="canRemoveSelected"
+    :turn-index="selected?.turnIndex ?? 0" :saved="selectedQuestionSaved" :editable="editable && !selectedQuestion?.turns[0]?.reviewed_turn_count" :locked="fieldsLocked" :removable="canRemoveSelected"
     :repository="repository" :agent-id="agentId" :shared-environment="value.eval_environment"
     :environments="environmentChoices(selectedQuestion?.eval_environment ?? null, value.eval_environment ? `Use question set environment (${value.eval_environment})` : 'No environment')"
     :environment-loading="environmentLoading" :environment-failed="environmentError" :retry-environments="loadEnvironments"

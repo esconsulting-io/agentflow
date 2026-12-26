@@ -245,7 +245,7 @@ async def test_active_old_hold_and_current_period_are_never_retired(monkeypatch)
         assert await authority.redis.hexists(user.prefix + ":attempts", attempt.attempt_id)
         assert await reconcile_runs(sessions, authority, tenant_id=attempt.tenant_id, shard=fence.shard)
         run = RunCounter(fence.shard, budget.run_id)
-        assert (await RunRedisCounter(authority.redis).read(run))[1:] == (0, 0)
+        assert (await RunRedisCounter(authority.redis).read(run))[1:] == (0, 1)
         assert await authority.redis.hexists(run.prefix + ":attempts", attempt.attempt_id)
         assert await authority.redis.pttl(fence.attempt_key(uuid.UUID(attempt.attempt_id))) == -1
         from agentflow_core.budget.funder_period_retirement import _DELETE

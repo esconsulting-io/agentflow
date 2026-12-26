@@ -24410,7 +24410,7 @@ class EvaluationRunCreateRequest(BaseModel):
     max_cost_usd: constr(pattern=r'^(0|[1-9][0-9]{0,6})(\.[0-9]{1,8})?$') | None = (
         Field(
             None,
-            description="Optional USD cap on this run's spend, candidate and judge calls and reruns included. Once settled spend reaches it the run makes no new candidate calls. Calls in progress finish and every completed attempt is still judged, which can take spend past the cap. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
+            description="Optional USD cap on this run's spend, candidate and judge calls and reruns included. Each call must fit the remaining budget at its maximum price, including calls already in flight. A decimal string with at most eight fractional digits. Omit to rely on the monthly caps only.",
             title='Max Cost Usd',
         )
     )

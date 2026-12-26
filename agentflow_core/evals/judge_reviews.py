@@ -53,6 +53,8 @@ async def record_judge_review(
             raise JudgeReviewNotFound("Judge attempt not found in this run")
         if judge["status"] != "completed" or judge["verdict"] is None or judge["judge_contract"] is None:
             raise JudgeReviewConflict("Only completed judge attempts with a recorded rubric can be reviewed")
+        if judge["verdict"].get("method") == "verdict_match":
+            raise JudgeReviewConflict("Review the source answer, not the deterministic comparison")
         EvaluationJudgeContract.model_validate(judge["judge_contract"])
         previous = (
             (
@@ -126,7 +128,7 @@ async def get_run_judge_reviews(run_id: str, *, session: AsyncSession | None = N
 
 class JudgeCalibrationGroup(BaseModel):
     model_id: str
-    method: Literal["model", "tool_requirements"]
+    method: Literal["model", "tool_requirements", "verdict_match"]
     reasoning: dict[str, Any]
     judge_contract_sha256: str
     serialization_version: str
@@ -139,6 +141,7 @@ class JudgeCalibrationGroup(BaseModel):
 
 
 class RunJudgeCalibration(BaseModel):
+    can_reserve: bool = False
     label_count: int
     groups: list[JudgeCalibrationGroup]
 
@@ -189,3 +192,82 @@ async def get_run_judge_calibration(run_id: str, *, session: AsyncSession | None
             JudgeCalibrationGroup.model_validate({**row, **matrix.agreement_metrics(), "confusion_matrix": matrix})
         )
     return RunJudgeCalibration(label_count=sum(group.count for group in groups), groups=groups)
+
+
+async def reserved_sets() -> set[str]:
+    """One query for list filtering, including the original source sets."""
+    async with tenant_session_scope(None) as session:
+        rows = await session.scalars(
+            text("""
+          SELECT question_set_id FROM evaluation_question_set_items WHERE turns->0->>'review_split'='holdout'
+          UNION
+          SELECT jsonb_array_elements_text(r.question_set_ids) FROM evaluation_runs r
+          WHERE r.id IN (
+            SELECT run_id FROM evaluation_questions WHERE turns->0->>'review_split'='holdout'
+            UNION
+            SELECT q.run_id FROM evaluation_candidate_attempts c
+            JOIN evaluation_questions q ON q.id=c.question_id
+            WHERE c.id IN (
+              SELECT scenario_id FROM evaluation_question_set_items WHERE turns->0->>'review_split'='holdout'
+              UNION SELECT scenario_id FROM evaluation_questions WHERE turns->0->>'review_split'='holdout'
+            )
+          )
+        """)
+        )
+        return set(rows)
+
+
+async def includes_holdout(
+    *, run_id: str | None = None, sets: list[str] | None = None, conversation: str | None = None
+) -> bool:
+    """Keep development tools away from held-out sets, runs and their source conversations."""
+    reserved = await reserved_sets()
+    if not reserved:
+        return False
+    if sets and reserved.intersection(sets):
+        return True
+    if not (run_id or conversation):
+        return False
+    async with tenant_session_scope(None) as session:
+        return bool(
+            await session.scalar(
+                text("""
+          SELECT EXISTS (
+            SELECT 1 FROM evaluation_runs r
+            WHERE r.question_set_ids ?| CAST(:sets AS text[]) AND (r.id=:run OR r.id IN (
+              SELECT q.run_id FROM evaluation_questions q
+              JOIN evaluation_candidate_attempts c ON c.question_id=q.id
+              LEFT JOIN evaluation_judge_attempts j ON j.candidate_attempt_id=c.id
+              WHERE c.conversation_id=:conv OR j.conversation_id=:conv
+            ))
+          )
+        """),
+                {"sets": list(reserved), "run": run_id, "conv": conversation},
+            )
+        )
+
+
+async def reviewed_judge_inputs(run_id: str) -> list[dict[str, Any]]:
+    """One example per answer. Only the original blinded message goes to a candidate."""
+    async with tenant_session_scope(None) as session:
+        rows = await session.execute(
+            text("""
+            SELECT DISTINCT ON (c.id) c.id, p.content, jsonb_array_length(q.turns) AS turn_count,
+                   review.verdict AS human, j.verdict->>'verdict' AS original,
+                   c.id IN (
+                     SELECT scenario_id FROM evaluation_question_set_items
+                     WHERE turns->0 ? 'reviewed_turn_count' AND turns->0->>'review_split' IS DISTINCT FROM 'holdout'
+                     UNION SELECT scenario_id FROM evaluation_questions
+                     WHERE turns->0 ? 'reviewed_turn_count' AND turns->0->>'review_split' IS DISTINCT FROM 'holdout'
+                   ) AS used
+              FROM evaluation_questions q
+              JOIN evaluation_candidate_attempts c ON c.question_id=q.id
+              JOIN evaluation_judge_attempts j ON j.candidate_attempt_id=c.id
+              JOIN evaluation_judge_reviews review ON review.judge_attempt_id=j.id
+              LEFT JOIN conversation_parts p ON p.conversation_id=j.conversation_id AND p.id='message_' || j.id
+             WHERE q.run_id=:run AND j.status='completed' AND j.verdict->>'method'='model'
+             ORDER BY c.id, review.reviewed_at DESC, j.attempt_number DESC, review.revision DESC
+        """),
+            {"run": run_id},
+        )
+        return [dict(row) for row in rows.mappings()]
