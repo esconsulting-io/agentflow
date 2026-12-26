@@ -595,6 +595,15 @@ runner = "linux"
 command = 'uv run python -m scripts.local_tests.run --base origin/main --workers "$WORKERS"'
 
 [[checks]]
+name = "extension-examples"
+workflow = "ci.yml"
+ci_job = "test-unit"
+ci_step = "Check the example extensions"
+scope = "code"
+services = "none"
+command = "uv run --locked python -m pytest -q examples/hello_extension/tests examples/northwind_extension/tests"
+
+[[checks]]
 name = "unit"
 workers = 4
 partitions = 1

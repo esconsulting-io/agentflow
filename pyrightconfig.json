@@ -4,7 +4,7 @@
   "pythonVersion": "3.11",
   "typeCheckingMode": "basic",
   "stubPath": "typings",
-  "executionEnvironments": [{"root": "examples", "extraPaths": ["examples/hello_extension","examples/northwind_extension"], "reportMissingModuleSource": false}],
+  "executionEnvironments": [{"root": "examples", "extraPaths": [".", "examples/hello_extension", "examples/northwind_extension"], "reportMissingModuleSource": false}],
   "reportMissingImports": "warning",
   "reportArgumentType": "warning",
   "reportCallIssue": "warning",
