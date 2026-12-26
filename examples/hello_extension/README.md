@@ -37,7 +37,7 @@ uv run pytest
 ```
 
 The tests run Core's offline extension check. No database or model key is needed.
-The package pins agentflow-backend 0.25.0 with the brand extra for Core's built-in extension.
+The package pins agentflow-backend 0.26.0 with the brand extra for Core's built-in extension.
 The editable source in `[tool.uv.sources]` points to your local Core checkout.
 Update that relative path if you move either repository. Remove the source table if your index serves Core.
 
@@ -56,19 +56,19 @@ secret `CORE_READ_TOKEN` to a token with read access to that repository. CI buil
 wheel and ignores local uv sources.
 
 Use the Core Dockerfile's `production` target built from that same commit. The default
-`agentflow:0.25.0` is a local tag. Build it from a Core checkout where you have
+`agentflow:0.26.0` is a local tag. Build it from a Core checkout where you have
 access to the pinned SugarBun source.
 
 ```sh
 make sugarbun-source
-docker build --target production --build-context sugarbun-source=.sugarbun-source -t agentflow:0.25.0 .
+docker build --target production --build-context sugarbun-source=.sugarbun-source -t agentflow:0.26.0 .
 ```
 
 Then run the following commands from this extension directory. If your team already built
 the matching production image, substitute its tag or digest for the local tag.
 
 ```sh
-docker build --build-arg AGENTFLOW_IMAGE=agentflow:0.25.0 -t hello-extension .
+docker build --build-arg AGENTFLOW_IMAGE=agentflow:0.26.0 -t hello-extension .
 docker run --rm hello-extension python -m agentflow_core.bootstrap.check_extensions
 ```
 

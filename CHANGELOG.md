@@ -26,6 +26,36 @@ The first public release. It contains:
   `/record https://example.com/meeting`), so one bot can serve several commands. A command typed without arguments
   now runs with the command name as its message.
 
+## [0.25.0rc1] - 2026-12-26
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`; leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.25.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Protect unsaved knowledge base drafts and validate chunk settings by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/34
+* Confirm discard before continuing KB scope and access tests by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/35
+* Retry PDF vision loading without losing the knowledge base draft by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/37
+* Adopt Bugspray UI review 0.5.8 for short drawer radio hit testing by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/38
+* Unify evaluation reviews and judge calibration with budgeted improvement runs by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/39
+* Show KB model providers once and align Group and Visibility in the creation drawer by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/40
+* Keep evaluation configuration actions available on tied results by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/41
+* Release 0.24.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/36
+* Give evaluation chart hover targets room on both sides by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/42
+* ES-1237 Move Hello and Northwind to setup(af) and test both examples in CI by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/43
+* Show the slash command name to the agent (ES-1254) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/44
+* Teach extension API v2 and reject legacy imports in guides and examples (ES-1236, ES-1238, ES-1239) by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/46
+* ES-1240 Add agentflow extension new with optional content and a scaffold check by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/47
+* ES-1242 Generate examples/hello_extension from the extension scaffold by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/49
+* ES-1244 Publish the extension reference under guides/extensions by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/50
+* [ES-1255] Shared tenant team wiki with full-text search and longer history by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/48
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.24.0rc1...v0.25.0rc1
+
 ## [0.24.0rc1] - 2026-12-26
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
