@@ -52,11 +52,11 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  await expect(detail(page).getByRole('heading', { name: 'Created guide', exact: true })).toBeVisible();
  expect(posts(api)).toHaveLength(1);
 });
-for(const [label,expected] of [['Automatic — Alpha chat (openai)','auto'],['Document text only','native-only'],['Alpha chat (openai)','openai/chat-a']] as const){
- test('PDF creation submits '+label,async({context,page})=>{
+for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['back off','native-only'],['override','openai/other'],['unavailable','native-only']] as const){
+ test('PDF creation submits vision '+mode,async({context,page})=>{
   const models=modelAccessApi();
   await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({json:{
-   model:'native-only',automatic:'openai/chat-a',choices:[{id:'openai/chat-a',name:'Alpha chat',provider:'openai'}],
+   model:mode==='unavailable'?'openai/removed':'openai/chat-a',automatic:null,choices:[{id:'openai/chat-a',name:'Alpha chat',provider:'openai'},{id:'openai/other',name:'Other',provider:'openai'}],
   }}));
   models.catalog.agentflow_catalog_models[1]!.supports_vision=true;
   models.catalog.agentflow_catalog_models[1]!.provider_accessible=false;
@@ -66,9 +66,23 @@ for(const [label,expected] of [['Automatic — Alpha chat (openai)','auto'],['Do
   const api=await start(context,page);
   await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'scan.PDF',mimeType:'application/pdf',buffer:Buffer.from('PDF fixture')});
   await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('PDF guide');
-  await panel(page).getByRole('combobox',{name:'PDF vision model',exact:true}).click();
-  await expect(page.getByRole('option',{name:'Beta chat (anthropic)',exact:true})).toHaveCount(0);
-  await page.getByRole('option',{name:label,exact:true}).click();
+  const toggle=panel(page).getByRole('switch',{name:'Read images in PDFs',exact:true});
+  const picker=panel(page).getByRole('combobox',{name:'PDF vision model',exact:true});
+  await expect(toggle).not.toBeChecked();
+  await expect(picker).toHaveCount(0);
+  if(mode!=='off'){
+   await toggle.click();
+   if(mode==='unavailable'){
+    await expect(picker).toHaveAttribute('data-placeholder-shown','');
+    await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeDisabled();
+    await toggle.click();
+   }else await expect(picker).toContainText('Alpha chat (openai) · Default');
+   if(mode==='back off')await toggle.click();
+   if(mode==='override'){
+    await picker.click();
+    await page.getByRole('option',{name:'Other (openai)',exact:true}).click();
+   }
+  }
   await submit(page);
   await expect.poll(()=>posts(api)[0]?.body.image_text_model).toBe(expected);
  });

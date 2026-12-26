@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed,nextTick,ref,shallowRef,watch } from 'vue';
-import { AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
+import { AcornSwitch,AcornButton,AcornConfigurationForm,AcornContentSection,AcornForm,AcornFormField,AcornInlineAlert,AcornLoadingIndicator,AcornInput,AcornRadio,AcornRadioGroup,AcornSelect,AcornStack,AcornTextArea } from '@es-agentflow/acorn-ui-vue';
 import type { ConfigurationChangeDetail,ConfigurationFormConfiguration,FileUploadItem } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
@@ -14,7 +14,7 @@ import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
 import { mayContainPdf } from '../../lib/knowledge-base-create';
-import { visionOptions, type PdfVision } from '../../lib/pdf-vision';
+import { preferredVisionModel, type PdfVision } from '../../lib/pdf-vision';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
 const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
@@ -32,6 +32,12 @@ const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.leng
 const showVision=computed(()=>props.draft.source==='files'&&props.items.some(item=>mayContainPdf(item.file)));
 const vision=shallowRef<PdfVision|null>(null);
 const visionFailed=ref(false);
+const readImages=computed({
+ get:()=>props.draft.imageTextModel!=='native-only',
+ set:(on:boolean)=>emit('draft',{...props.draft,imageTextModel:on&&vision.value?preferredVisionModel(vision.value):'native-only'}),
+});
+watch(showVision,visible=>{if(!visible&&readImages.value)readImages.value=false;});
+const missingVision=computed(()=>showVision.value&&readImages.value&&!vision.value?.choices.some(choice=>choice.id===props.draft.imageTextModel));
 watch(()=>[props.open && showVision.value,props.modelAccess] as const,async ([active,repository],_,cleanup)=>{
  vision.value=null;
  visionFailed.value=false;
@@ -52,7 +58,7 @@ const modelError = computed(()=>{
  if(!choices.length)return 'No embedding models are available. Check provider access in Model Access.';
  return choices.some(m=>m.id===(props.draft.embeddingModel||saved))?'':'The selected embedding model is unavailable. Choose another model.';
 });
-const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||Boolean(modelError.value));
+const submitDisabled = computed(()=>props.busy||props.blocked||loadingModels.value||missingVision.value||Boolean(modelError.value));
 
 watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onCleanup)=>{
  embedding.value=null;
@@ -175,15 +181,25 @@ watch(()=>props.validationAttempt,async()=>{
       <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
        <div data-acorn-inline-alert-message>{{ modelError }}</div>
       </AcornInlineAlert>
-      <AcornFormField v-if="showVision && vision" label="PDF vision model" help-text="Automatic reads images when a vision model is available. Document text only skips images and scanned pages.">
-       <AcornSelect :value="draft.imageTextModel">
-        <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
-         <option v-for="option in visionOptions(vision,true)" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-       </AcornSelect>
-      </AcornFormField>
+      <template v-if="showVision && (vision || readImages)">
+       <AcornSwitch>
+        <input id="kb-read-images" v-model="readImages" type="checkbox" role="switch" :disabled="!readImages && !vision?.choices.length" aria-labelledby="kb-read-title" aria-describedby="kb-read-help">
+        <label for="kb-read-images">
+         <span id="kb-read-title">Read images in PDFs</span>
+         <span id="kb-read-help" data-switch-description>{{ vision?.choices.length ? 'Make text in images and scans searchable. Model usage may incur charges.' : 'Enable a vision model in Model Access to read images.' }}</span>
+        </label>
+       </AcornSwitch>
+       <AcornFormField v-if="readImages && vision?.choices.length" label="PDF vision model" help-text="Changing this model affects only this knowledge base.">
+        <AcornSelect :value="missingVision ? null : draft.imageTextModel">
+         <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
+          <option v-if="missingVision" disabled selected value="">Choose an available model</option>
+          <option v-for="choice in vision.choices" :key="choice.id" :value="choice.id">{{ choice.name }} ({{ choice.provider }}){{ choice.id===preferredVisionModel(vision)?' · Default':'' }}</option>
+         </select>
+        </AcornSelect>
+       </AcornFormField>
+      </template>
       <AcornInlineAlert v-else-if="visionFailed" tone="warning" announcement="polite">
-       <div data-acorn-inline-alert-message>Unable to load PDF vision choices. The workspace default applies.</div>
+       <div data-acorn-inline-alert-message>Unable to load PDF vision choices. Only document text will be indexed.</div>
       </AcornInlineAlert>
       <div class="kb-create-metadata">
        <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">

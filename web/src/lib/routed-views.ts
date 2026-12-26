@@ -5157,6 +5157,7 @@ export const routedViews = {
     'src/components/model-access/ModelAccessOverview.vue',
 ],
           facts: {
+            pdfVision: 'workspace-model-for-opt-in',
             presentation: 'stacked-cards',
             layout: 'stacked',
             scope: 'tenant',
@@ -5654,7 +5655,7 @@ export const routedViews = {
               name: 'Create from files',
               facts: {
                 source: 'file-upload',
-                pdfVision: 'optional-model-picker',
+                pdfVision: 'off-by-default-with-workspace-model',
                 knowledgeBaseVisibility: 'private-or-public',
               },
             },

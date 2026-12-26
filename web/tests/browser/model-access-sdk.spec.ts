@@ -229,7 +229,7 @@ test('admin sees Automatic resolution and saves a PDF default independently',asy
  const picker=page.getByRole('combobox',{name:'PDF vision model',exact:true});
  await expect(picker).toContainText('Automatic — Alpha chat (openai)');
  await picker.click();
- await page.getByRole('option',{name:'Document text only',exact:true}).click();
+ await page.getByRole('option',{name:'Alpha chat (openai)',exact:true}).click();
  await expect(page.getByText('PDF vision model saved.',{exact:true})).toBeVisible();
- expect(model).toBe('native-only');
+ expect(model).toBe('openai/chat-a');
 });

@@ -100,7 +100,7 @@ defineExpose({ formElement });
             <AcornText size="sm" role="status"><p>Saving embedding model…</p></AcornText>
           </template>
           <span v-else-if="state.status" class="sr-only" role="status" aria-atomic="true">{{ state.status }}</span>
-          <AcornFormField v-if="vision" label="PDF vision model" help-text="Applies to new knowledge bases. Document text only skips images and scanned pages.">
+          <AcornFormField v-if="vision" label="PDF vision model" help-text="Used when someone turns on “Read images in PDFs” for a new knowledge base. Changes save immediately.">
             <AcornSelect :value="vision.model">
               <select data-acorn-select-control :disabled="saving || !state.canEdit || !repository.saveVision" @change="chooseVision">
                 <option v-for="option in visionOptions(vision)" :key="option.value" :value="option.value">{{ option.label }}</option>
