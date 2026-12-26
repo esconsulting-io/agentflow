@@ -796,7 +796,7 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
                 )
             ).one()
         assert tuple(status) == ("completed", actor)
-        assert calls[-1] == (agent_id, actor, f"request {index}", str(service.bot_id))
+        assert calls[-1] == (agent_id, actor, f"/command{index} request {index}", str(service.bot_id))
         assert clients[f"xoxb-command-{index}"].chat_postMessage.await_count == 2
         root = clients[f"xoxb-command-{index}"].chat_postMessage.await_args_list[0].kwargs
         assert root["text"] == f"<@UREQUESTER> started /command{index}"
