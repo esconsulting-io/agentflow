@@ -5,6 +5,7 @@ import type { EvaluationRun } from "../responses/evaluations.ts";
 import type { ChatArtifact, ChatEntry, ChatSnapshot } from "../live-chat.ts";
 
 export const evalImproverId = "7c07bebd-a1d8-4b35-8a93-f6a930e854df";
+export const reviewNextStep = "Give only one short sentence recommending the next action. The app supplies the comparison table. Leave all results, numbers, costs and run IDs to the app.";
 export const evaluationsPath = "/lab/evals";
 export const runStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
 export type RunStatus = typeof runStatuses[number];

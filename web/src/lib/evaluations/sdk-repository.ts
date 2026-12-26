@@ -47,7 +47,7 @@ import type {
   CaseInput, BulkPreflight, CandidateReport, CatalogPage, Environment, EvaluationTranscript, EvaluationsRepository, Metric, MockTemplate, MockTool,
   ModelConfig, MonthlyBudget, Preflight, QuestionAnswers, QuestionSet, Report, Run, RunInput, RunSummary, Viewer,
 } from "./contracts.ts";
-import { evalImproverId, EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
+import { evalImproverId, reviewNextStep, EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
 import { attempts, canEditQuestionSet, canRetry, confirmsQuestionSave, questionInput, questionSetInput, runActive, sameQuestionSetContent, sameQuestionSetRevision, supportsQuestionSave, validCap, validInput } from "./state.ts";
 
 const root = "/api/v1/evals";
@@ -466,7 +466,7 @@ export function createSdkEvaluationsRepository(options: {
       const model = improvementModel(setup, run);
       if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. The app shows results. Briefly recommend the next step based on the new comparison, its coverage and uncertainty. Leave the saved agent unchanged.`;
+      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. Base your recommendation on matched results, coverage and uncertainty. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) return event.conversation_id;
         if (event.type === "error") break;

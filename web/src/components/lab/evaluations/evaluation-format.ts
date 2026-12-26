@@ -65,6 +65,12 @@ export function formatRemaining(value: number) {
 export function formatBudgetUsd(value: number) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 }
+export function partialCost(cost: Metric) {
+  if (cost.status !== "partial" && cost.status !== "incomplete") return null;
+  const { covered_attempts: covered, total_attempts: total } = cost;
+  const coverage = covered !== undefined && total ? `${covered} of ${total} settled` : "Incomplete";
+  return cost.value === null ? coverage : `${formatBudgetUsd(cost.value)} · ${coverage}`;
+}
 export function formatCount(value: number | null | undefined, digits = 0) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   return value.toLocaleString(undefined, { maximumFractionDigits: digits });
