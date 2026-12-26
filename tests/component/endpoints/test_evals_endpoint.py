@@ -1030,7 +1030,10 @@ def test_eval_run_requires_question_set_ids_before_execution(monkeypatch) -> Non
     chat_mock.assert_not_awaited()
 
 
-async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separate(monkeypatch) -> None:
+@pytest.mark.parametrize("charge_unknown", [False, True])
+async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separate(
+    monkeypatch, charge_unknown: bool
+) -> None:
     principal = _user_principal()
     attempt = _candidate_attempt()
     attempt.reasoning = {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None}
@@ -1058,7 +1061,11 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
         attempt.conversation_id = outcome.conversation_id
 
     async def record_judge(**kwargs):
-        lifecycle.append(("judge", kwargs["outcome"].status))
+        outcome = kwargs["outcome"]
+        lifecycle.append(("judge", outcome.status))
+        if charge_unknown:
+            assert outcome.error_category == "charge_unknown"
+            assert outcome.verdict is None
 
     monkeypatch.setattr(evals.EvaluationRunService, "record_candidate_attempt", record_candidate)
     monkeypatch.setattr(evals.EvaluationRunService, "record_judge_attempt", record_judge)
@@ -1073,6 +1080,13 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
 
     async def wait_for_response(response):
         if response.get("conversation_id") == "judge-conversation":
+            if charge_unknown:
+                return {
+                    **response,
+                    "in_progress": False,
+                    "run_status": "failed",
+                    "error": {"error_category": "charge_unknown"},
+                }
             await asyncio.Event().wait()  # The judge never answers; the chat timeout cancels the wait.
         return response
 
@@ -1095,6 +1109,9 @@ async def test_candidate_is_persisted_before_judge_and_judge_failure_stays_separ
     judge_call = next(call for call in chat_mock.await_args_list if call.kwargs["request"].response_format)
     assert judge_call.kwargs["request"].title == "Judge · openai/gpt-5.4-mini · default"
     assert attempt.model_id not in candidate_call.kwargs["request"].title
+    if charge_unknown:
+        cancel_mock.assert_not_awaited()
+        return
     cancel_mock.assert_awaited_once_with(
         "judge-conversation",
         tenant=principal.tenant_name,

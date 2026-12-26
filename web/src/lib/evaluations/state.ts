@@ -143,13 +143,15 @@ export function latestJudge(attempt: Attempt) {
     !latest || judge.attempt_number > latest.attempt_number ? judge : latest, undefined);
 }
 export function attemptReason(attempt: Attempt, judge = latestJudge(attempt)) {
+  if (attempt.error_category === "charge_unknown") return "The provider may have charged for this attempt. Retrying may incur another charge.";
+  if (judge?.error_category === "charge_unknown") return "The answer was saved without a score. The provider may have charged for judging it. Rerunning the judge may cost extra.";
   return attempt.error || judge?.error || judge?.verdict?.reason;
 }
 
 export function attemptOutcome(attempt: Attempt, judge = latestJudge(attempt)): "pass" | "fail" | "error" | "running" | "unjudged" {
   if (["pending", "running"].includes(attempt.status) || ["pending", "running"].includes(judge?.status ?? "")) return "running";
-  if (attempt.error || judge?.error || ["failed", "timed_out", "cancelled"].includes(attempt.status)
-    || ["failed", "timed_out", "cancelled"].includes(judge?.status ?? "")) return "error";
+  if (attempt.error || judge?.error || ["failed", "timed_out", "cancelled", "unknown"].includes(attempt.status)
+    || ["failed", "timed_out", "cancelled", "unknown"].includes(judge?.status ?? "")) return "error";
   if (judge?.verdict?.verdict === "pass" || judge?.verdict?.verdict === "fail") return judge.verdict.verdict;
   return "unjudged";
 }

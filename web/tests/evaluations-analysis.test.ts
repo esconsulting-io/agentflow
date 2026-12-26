@@ -76,6 +76,20 @@ test("candidate stats count outcomes, judged attempts, errors, calls and token s
   assert.ok(row.interval && row.interval.low < 0.5 && row.interval.high > 0.5);
 });
 
+test("a missing judge receipt affects scoring coverage, then a successful rejudge restores it", () => {
+  const saved = attempt(0, 1, "unjudged", { candidate_answer: "Saved answer" });
+  const slot = { ...judge, id: "j1", attempt_number: 1, conversation_id: null, status: "unknown",
+    error_category: "charge_unknown", verdict: null };
+  saved.judge_attempts.push(slot);
+  const result = () => candidateStats(run([saved]), report([candidate(0, null, null)]))[0]!;
+  assert.deepEqual(result().errorsByCategory, [{ category: "charge_unknown", count: 1 }]);
+  assert.equal(result().judged, 0);
+  saved.judge_attempts.push({ ...judge, id: "j2", attempt_number: 2, conversation_id: null,
+    status: "completed", verdict: { verdict: "pass", reason: "Matches." } });
+  assert.equal(result().judged, 1);
+  assert.deepEqual(result().errorsByCategory, []);
+});
+
 test("Wilson interval and nearest-rank percentiles", () => {
   assert.equal(wilsonInterval(0.5, 0), null);
   const interval = wilsonInterval(0.8, 100)!;

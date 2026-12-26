@@ -200,6 +200,26 @@ def _summary(detail: EvaluationRunResponse) -> dict[str, JsonValue]:
     }
 
 
+def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
+    """Use the chat table's matched slots for comparisons. Keep coverage and errors separate."""
+    candidates = report["candidates"]
+    if len(candidates) <= 1:
+        return report
+    per_configuration = {
+        "passed_attempts",
+        "failed_attempts",
+        "conditional_accuracy",
+        "planned_task_success",
+        "scoring_coverage",
+    }
+    return {
+        **report,
+        "candidates": [
+            {key: value for key, value in candidate.items() if key not in per_configuration} for candidate in candidates
+        ],
+    }
+
+
 async def _require_evaluation_conversation(request: Request) -> None:
     params = request.path_params
     conversation_id = params.get("conversation_id")
@@ -484,7 +504,7 @@ class ApplicationEvalImprovement:
             except HTTPException as exc:
                 raise _tool_error(exc) from exc
             # Holdout answers, failure reasons, overrides and per-question records never enter model context.
-            return {
+            report = {
                 **_summary(detail),
                 **aggregate.model_dump(
                     mode="json",
@@ -522,9 +542,10 @@ class ApplicationEvalImprovement:
                     },
                 ),
             }
-        report = await self.get(RUN_REPORT_ROUTE.format(run_id=run_id), {}, principal)
-        assert isinstance(report, dict), "The report read returns an object"
-        return report
+        else:
+            report = await self.get(RUN_REPORT_ROUTE.format(run_id=run_id), {}, principal)
+            assert isinstance(report, dict), "The report read returns an object"
+        return _comparison_report(report)
 
     async def prepare_judge_evaluation(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue]:
         await self.require_changeable_run(run_id, principal)
