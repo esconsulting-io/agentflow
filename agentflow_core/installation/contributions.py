@@ -158,6 +158,7 @@ class ToolRuntimePolicyContribution:
 
 
 DEFAULT_TEAM_WIKI_INDEX_PATH = "index.md"
+TEAM_WIKI_PROMPT_BLOCK = "available_team_wiki"
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +200,7 @@ class ExtensionContributionState:
     tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = field(default_factory=dict)
     scoped_config_sections: dict[str, ScopedConfigSectionHandler] = field(default_factory=dict)
     team_wiki_agents: dict[str, TeamWikiAgentContribution] = field(default_factory=dict)
+    agent_prompt_block_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def copy(self) -> ExtensionContributionState:
         return ExtensionContributionState(**{item.name: dict(getattr(self, item.name)) for item in fields(self)})
@@ -598,6 +600,18 @@ class ExtensionContributionRegistry:
             if existing is not None:
                 raise ExtensionContributionError(f"team wiki access for agent {agent_name!r} is already registered")
             self._state.team_wiki_agents[agent_name] = contribution
+            self._state.agent_prompt_block_defaults[agent_name] = self._state.agent_prompt_block_defaults.get(
+                agent_name, frozenset()
+            ) | {TEAM_WIKI_PROMPT_BLOCK}
+
+    def agent_prompt_block_defaults(self, agent_name: str) -> frozenset[str]:
+        """Prompt blocks a contribution adds to ``agent_name``'s default composition.
+
+        Each joins the default only when the agent's prompt catalog carries it, so a block from content that is
+        switched off is skipped rather than failing tenant setup.
+        """
+        with self._lock:
+            return self._state.agent_prompt_block_defaults.get(agent_name, frozenset())
 
     def team_wiki_agent(self, agent_name: str) -> TeamWikiAgentContribution | None:
         """The agent's team wiki access, or ``None`` when no extension enabled the team wiki for it."""

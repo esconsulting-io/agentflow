@@ -5,8 +5,11 @@ from __future__ import annotations
 import pytest
 
 from agentflow_core.bundled.prompts.dynamic.available_team_wiki.PROMPT import MAX_INDEX_ENTRIES, index_entries
+from agentflow_core.execution_contract import ExecutionType
 from agentflow_core.extensions import register_agent_team_wiki
 from agentflow_core.extensions.contributions import ExtensionContributionError, extension_contribution_registry
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from agentflow_core.wiki.team_access import (
     TeamWikiPermissionError,
     require_team_wiki_delete,
@@ -92,3 +95,25 @@ def test_index_entries_keep_list_items_and_table_rows_up_to_the_cap() -> None:
     assert entries[:3] == ["First", "Second", "y" * 199 + "…"]
     assert len(entries) == MAX_INDEX_ENTRIES and truncated
     assert index_entries("- one\n| a | b |\n| --- | --- |") == (["one", "| a | b |"], False)
+
+
+def test_registration_adds_the_team_wiki_block_to_that_agents_defaults_only_when_the_block_exists(
+    monkeypatch,
+) -> None:
+    """Fails when an agent registered for the team wiki does not get ``available_team_wiki`` by default, when another
+    agent gets it, or when tenant setup's default composition fails because the block is not installed (bundled
+    content switched off)."""
+    register_agent_team_wiki("TeamAgent")
+
+    def defaults(agent_name: str) -> list[str]:
+        catalog = build_prompt_block_catalog(agent_name=agent_name, role=ExecutionType.SUB_AGENT)
+        return default_prompt_block_ids(catalog, agent_name=agent_name)
+
+    other = defaults("OtherAgent")
+    assert "available_team_wiki" not in other
+    team = defaults("TeamAgent")
+    assert team.count("available_team_wiki") == 1
+    assert [block_id for block_id in team if block_id != "available_team_wiki"] == other
+
+    monkeypatch.delitem(prompt_block_registry._blocks, "available_team_wiki")
+    assert defaults("TeamAgent") == other

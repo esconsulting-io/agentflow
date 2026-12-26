@@ -30,6 +30,7 @@ from agentflow_core.database.base import (
 )
 from agentflow_core.database.connection import get_database
 from agentflow_core.database.wiki_store import WikiFulltextKey, WikiStore
+from agentflow_core.installation.contributions import TEAM_WIKI_PROMPT_BLOCK
 from agentflow_core.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.prompts.block_registry import invalidate_prompt_block_cache, invalidate_user_prompt_block_cache
@@ -85,7 +86,6 @@ _CURATION_STOP_WORDS = frozenset(
     }
 )
 MAX_WIKI_CURATION_QUERY_TERMS = 12
-TEAM_WIKI_PROMPT_BLOCK = "available_team_wiki"
 WikiSearchMode = Literal["substring", "fulltext"]
 
 logger = get_logger()
