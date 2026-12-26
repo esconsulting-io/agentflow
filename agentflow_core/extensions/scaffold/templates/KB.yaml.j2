@@ -1,0 +1,11 @@
+schema_version: 1
+kind: knowledge_base_template
+template_only: true
+name: {{ agent }} Docs
+description: Public website documentation for visitors.
+agents: [{{ agent }}]
+source:
+  type: website
+  url_from: tenant.website_url
+defaults:
+  icon: book

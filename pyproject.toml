@@ -123,6 +123,7 @@ datadog = [
 ]
 
 [project.scripts]
+agentflow = "agentflow_core.cli:main"
 agentflow-serve = "agentflow_core.cli:serve"
 agentflow-migrate-tenants = "agentflow_core.scripts.migrate_tenants:main"
 agentflow-audit-artifact-collisions = "agentflow_core.scripts.audit_artifact_catalog_collisions:main"
@@ -234,6 +235,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+"agentflow_core.extensions.scaffold" = ["templates/*.j2"]
 config = ["uvicorn_logging.json"]
 "agentflow_core.config" = ["*.json", "*.yaml"]
 "agentflow_core.bundled.content_packs" = ["**/*.md", "**/*.yaml", "**/*.j2"]
@@ -287,6 +289,8 @@ security = [
     "pip-audit>=2.10.1",
 ]
 test = [
+    # Build the generated extension wheel offline against the test environment.
+    "setuptools>=77",
     # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
     # CVE-2026-150312 is fixed in 7.2.0.
     "pypdf>=7.2.0",

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "{{ name }}-extension"
+version = "0.1.0"
+requires-python = ">=3.11.5,<3.13"
+dependencies = ["agentflow-backend[brand]=={{ core_version }}"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["{{ package }}"]
+
+[tool.setuptools.package-data]
+{{ package }} = [
+    "content/prompts/static/*/PROMPT.md",
+{% if skill %}
+    "content/skills/*/SKILL.md",
+{% endif %}
+{% if artifact %}
+    "content/artifacts/*/ARTIFACT.py",
+    "content/artifacts/*/VIEW.a2mdx",
+    "content/artifacts/*/EXAMPLE.json",
+{% endif %}
+{% if kb %}
+    "content/knowledge_bases/*/KB.yaml",
+{% endif %}
+]
+{% if core_path %}
+
+[tool.uv.sources]
+agentflow-backend = { path = {{ core_path }}, editable = true }
+{% endif %}

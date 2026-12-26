@@ -1,0 +1,33 @@
+# {{ name }} extension
+
+Use Python 3.11 and uv. From this directory, run
+
+```sh
+uv sync
+uv run pytest
+```
+
+The tests run Core's offline extension check. No database or model key is needed.
+The package pins agentflow-backend {{ core_version }} with the brand extra for Core's built-in extension.
+{% if core_path %}
+The editable source in `[tool.uv.sources]` points to your local Core checkout.
+Update that relative path if you move either repository. Remove the source table if your index serves Core.
+{% else %}
+If Core is unavailable on your index, run `uv sync --find-links /path/to/wheels` with the matching
+Core wheel and use `.venv/bin/pytest`, or regenerate with `--core-path /path/to/agentflow`.
+{% endif %}
+
+## Try a greeting
+
+Copy the settings in `.env.local.example` into Core's `.env.local` with this directory's absolute
+path, unless you used `--link`. Keep any existing modules (comma-separated) and paths (colon-separated on Linux).
+Add a model key in Core, run `make up` there and ask “Please greet Sam by name.”
+Edit the display label in `{{ package }}/agents.py`. Keep the UUID stable across deployments.
+If you change the internal agent name, update the matching targets under `content/` too.
+
+## CI and Docker
+
+Set the GitHub Actions variable `CORE_REF` to a Core commit with the pinned version and the
+secret `CORE_READ_TOKEN` to a token with read access to that repository. CI builds the matching
+wheel and ignores local uv sources. For Docker, pass `--build-arg AGENTFLOW_IMAGE=...` to
+`docker build` with the matching Core production image. It supplies the runtime and its launch command.

@@ -1,0 +1,11 @@
+ARG AGENTFLOW_IMAGE=agentflow:{{ core_version }}
+FROM ${AGENTFLOW_IMAGE}
+USER root
+COPY pyproject.toml /extension/
+COPY {{ package }}/ /extension/{{ package }}/
+# Core ships its source in /app and runs from /opt/venv.
+RUN uv build --wheel /app --out-dir /tmp/core-wheel \
+    && uv sync --project /extension --no-dev --inexact --no-sources --find-links /tmp/core-wheel --no-install-package agentflow-backend \
+    && rm -rf /tmp/core-wheel
+ENV AGENTFLOW_EXTENSION_MODULES={{ package }}.extension
+USER agentflow

@@ -1,0 +1,33 @@
+import pytest
+
+from agentflow_core.extensions.api.testing import check_extension
+
+
+@pytest.fixture(scope="module")
+def result():
+    return check_extension("{{ package }}.extension")
+
+
+def test_extension(result):
+    assert not result.warnings, result.summary
+    assert "1 agent" in result.summary
+    assert "1 tool" in result.summary
+    assert "1 prompt" in result.summary
+{% if skill %}
+
+
+def test_formal_greeting(result):
+    assert "1 skill" in result.summary
+{% endif %}
+{% if artifact %}
+
+
+def test_greeting_card(result):
+    assert result.artifact_view("{{ slug }}_card").example_data == {"message": "Hello, Sam!"}
+{% endif %}
+{% if kb %}
+
+
+def test_website_template(result):
+    assert "1 KB template" in result.summary
+{% endif %}

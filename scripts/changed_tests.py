@@ -6,8 +6,7 @@ and for everything when it has no usable map.
 A test module is related when it changed, when it imports a changed first-party module directly or through other
 first-party modules, or when a ``conftest.py`` above it changed or imports changed test-side code (``tests/``).
 The import graph is static and counts every import, including ones inside functions, so it over-selects rather than
-misses. Changes outside Python source (SQL, YAML content, ``pyproject.toml``) map to no test; the full suites still
-cover them in CI.
+misses. Changes outside Python source map only to explicit subprocess tests. The full suites cover them in CI.
 
 Module discovery follows ``scripts/check_cold_imports.py``; ``tests/`` and ``scripts/`` are added because tests
 import both.
@@ -17,6 +16,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict, deque
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 import pickle
 import subprocess
@@ -101,6 +101,20 @@ def _all_import_targets(modules: dict[str, Path], cache: Path | None) -> dict[st
     return {name: targets for name, (_, targets) in current.items()}
 
 
+def subprocess_tests(changed: Iterable[str], root: Path) -> set[str]:
+    """Generated code runs outside the process observed by the test map and import graph."""
+    scaffold = "tests/component/test_extension_scaffold.py"
+    if (root / scaffold).is_file() and any(
+        path in {"pyproject.toml", "agentflow_core/cli.py", "agentflow_core/ui_icon_contract.py"}
+        or path.startswith(
+            ("agentflow_core/extensions/", "agentflow_core/content_sources/", "agentflow_core/decorators/")
+        )
+        for path in changed
+    ):
+        return {scaffold}
+    return set()
+
+
 def related_tests(
     changed: list[str], root: Path = ROOT, cache: Path | None = None, imports: dict[str, set[str]] | None = None
 ) -> list[str]:
@@ -132,7 +146,7 @@ def related_tests(
     # Catalog tests read source bytes without importing the target. Include removed paths too.
     if "scripts.mutation_gate" in known and set(changed).intersection(mutation_gate.guarded_paths()):
         changed_modules.add("scripts.mutation_gate")
-    affected_paths = paths(importers_of(changed_modules))
+    affected_paths = paths(importers_of(changed_modules)) | subprocess_tests(changed, root)
     # A conftest's fixtures reach every test below it, but conftests import much of production, so following
     # production changes through them would select everything. They count only when test-side code changed.
     test_side = paths(importers_of({name for name in changed_modules if name.split(".")[0] == "tests"}))
