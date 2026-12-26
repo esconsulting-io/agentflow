@@ -7,7 +7,7 @@ import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection,
   AcornPageContent, AcornStack,
   AcornTabs, AcornTooltip, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
 import type { PageContentValue, SplitLayoutElement, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
-import { AcornHeading, AcornText } from "../../AcornTypography";
+import { AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import EvaluationBlindReview from "./EvaluationBlindReview.vue";
 import EvaluationCalibration from "./EvaluationCalibration.vue";
@@ -18,7 +18,7 @@ import EvaluationQuestionResults from "./EvaluationQuestionResults.vue";
 import EvaluationComparison from "./EvaluationComparison.vue";
 import EvaluationCandidateMetrics from "./EvaluationCandidateMetrics.vue";
 import EvaluationRunProgress from "./EvaluationRunProgress.vue";
-import { candidateStats, questionDifficulty, runProgress } from "../../../lib/evaluations/analysis";
+import { canReviewAnswers, candidateStats, questionDifficulty, runProgress } from "../../../lib/evaluations/analysis";
 import EvaluationRunActions from "./EvaluationRunActions.vue";
 import { attempts, canRetry, evaluationCandidateLabel, evaluationHref, evaluationRunTab, latestJudge, reasoningChoice, reasoningDisplay, runActive, runAttemptOutcome } from "../../../lib/evaluations/state";
 import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/evaluations/state";
@@ -225,6 +225,9 @@ const questionGroupFilters = computed(() => [candidateFilter.value, choiceFilter
     id: change + "-" + item.position, label: change + " · " + label(item.position),
   })) : []),
 ])]);
+function reviewBlind() {
+  emit("params", { review: "blind", answer: null });
+}
 const matchesReviews = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
 const scoringJudges = computed(() => withModelLabels((props.report?.scoring_judges ?? []).map(judge => ({
   model: judge.model_id,
@@ -400,7 +403,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions @blind="emit('params', { review: 'blind', answer: null })" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
+      <EvaluationRunActions @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
         :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
@@ -438,7 +441,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
       </section>
       <section v-else-if="tab === 'settings'" data-composition-type="other">
         <AcornContentSection>
-          <AcornHeading slot="heading" size="md"><h2>Run details</h2></AcornHeading>
           <AcornStack>
             <AcornInformationList separators="none">
               <dl aria-label="Run details">
@@ -460,8 +462,9 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                     <span v-if="reasoningDisplay(reasoningChoice(run.judge.reasoning))">{{ reasoningDisplay(reasoningChoice(run.judge.reasoning)) }}</span>
                   </span></dd>
                 </div>
-                <EvaluationCalibration v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && run.questions.some(q => q.candidate_attempts.some(a => a.judge_attempts.some(j => j.human_review_available)))"
-                  :key="run.updated_at" :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
+                <EvaluationCalibration v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
+                  :key="run.updated_at" :busy="busy" @blind="reviewBlind" @reserved="emit('changed', { ...run, is_holdout: true })"
+                  :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
                 <div v-if="!matchesReviews && report?.scoring_judges?.some(j => j.model_id !== run.judge.model_id || reasoningChoice(j.reasoning) !== reasoningChoice(run.judge.reasoning))">
                   <dt>Also scored by</dt>
                   <dd><span class="result-line">
@@ -469,7 +472,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                   </span></dd>
                 </div>
                 <div v-for="item in configurations" :key="item.candidate_position">
-                  <dt>{{ matchesReviews ? label(item.candidate_position) : run.agent_configuration?.name || "Candidate" }}</dt>
+                  <dt>{{ matchesReviews ? (item.label ? readable(item.label) : "Judge") : run.agent_configuration?.name || "Candidate" }}</dt>
                   <dd>
                     <AcornModelChip v-if="item.model_id" :model="item.model_id" :label="formatModelName(item.model_id)" :reasoning-effort="candidateReasoning(item.candidate_position)" presentation="inline" />
                     <template v-else>{{ label(item.candidate_position) }}</template>

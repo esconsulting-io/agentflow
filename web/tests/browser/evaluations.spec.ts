@@ -99,6 +99,9 @@ test("local/lab.evals.runs.browse", async ({ page }) => {
   await search.fill("missing");
   await expect(page.getByRole("heading", { name: "No matching runs" })).toBeVisible();
   await search.fill("onboarding");
+  await expect(page).toHaveURL(/runSearch=onboarding/);
+  await page.reload();
+  await expect(search).toHaveValue("onboarding");
   const row = page.getByRole("row", { name: /Support onboarding/ });
   const value = row.locator("acorn-text > span").first();
   await expect(value).toHaveCSS("font-size", "14px");
@@ -113,7 +116,7 @@ test("local/lab.evals.runs.browse", async ({ page }) => {
   const runs = breadcrumb.getByRole("link", { name: "Runs", exact: true });
   const currentRun = breadcrumb.locator('[aria-current="page"]');
   await expect(heading).toBeFocused();
-  await expect(runs).toHaveAttribute("href", /\/lab\/evals$/);
+  await expect(runs).toHaveAttribute("href", /\/lab\/evals\?runSearch=onboarding$/);
   await expect(currentRun).toHaveText("Support onboarding");
   await page.goBack();
   await expect(row).toBeFocused();
@@ -457,7 +460,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   const cancel = wizard.getByRole("button", { name: "Cancel", exact: true });
   await expect(run).toBeDisabled();
   const agent = wizard.getByRole("combobox", { name: "Agent under test", exact: true });
-  const candidateSettings = wizard.getByRole("group", { name: "Candidates for this agent", exact: true });
+  const candidateSettings = wizard.getByRole("group", { name: "Candidates", exact: true });
   const candidate = candidateSettings.getByRole("list", { name: "Candidates", exact: true });
   const label = candidate.getByText("Model not selected", { exact: true });
   const judge = wizard.getByRole("region", { name: "Judge settings", exact: true });
@@ -622,7 +625,8 @@ test("evaluation candidates use the same managed rows for one or many and edit t
   expect((await add.boundingBox())!.y).toBeGreaterThan((await list.boundingBox())!.y);
   const editFirst = list.getByRole("button", { name: "Edit Model not selected", exact: true });
   const removeFirst = list.getByRole("button", { name: "Remove Model not selected", exact: true });
-  for (const button of [add, editFirst, removeFirst]) {
+  await expect(add).toHaveText("Add candidate");
+  for (const button of [editFirst, removeFirst]) {
     await expect(button).toHaveText("");
     await expect(button.locator('svg[data-acorn-button-icon="start"][aria-hidden="true"]')).toBeVisible();
   }
@@ -1090,7 +1094,7 @@ test("the run page keeps its header and restores the filtered attempt table", as
   const title = runPage.getByRole("heading", { name: "Support onboarding", level: 1, exact: true });
   const copyRun = runPage.locator('[slot="title-accessories"]').getByRole("button", { name: "Copy run link" });
   const table = runPage.getByRole("table", { name: "Question results" });
-  const search = runPage.getByRole("searchbox", { name: "Search questions, expected answers and judge reasons" });
+  const search = runPage.getByRole("searchbox", { name: "Search questions and answers" });
   await expect(title).toBeVisible();
   await expect(copyRun).toBeVisible();
   const titleBounds = (await title.boundingBox())!;
@@ -1338,9 +1342,9 @@ test("the leaderboard opens candidate details and filtered questions with siblin
   await expect(questionsPanel).toHaveAttribute("id", (await questionsTab.getAttribute("aria-controls"))!);
   await expect(questionsPanel.getByRole("button", { name: /^Question(?::|$)/ })).toHaveCount(0);
   const table = panel.getByRole("table", { name: "Question results" });
-  await expect(table.getByRole("row").filter({ hasText: "Completed" })).toContainText("Pass");
+  await expect(table.getByRole("row").filter({ hasText: "first day" })).toContainText("Pass");
   await expect(table.getByRole("row")).toHaveCount(2);
-  const search = panel.getByRole("searchbox", { name: "Search questions, expected answers and judge reasons" });
+  const search = panel.getByRole("searchbox", { name: "Search questions and answers" });
   await search.fill("missing question");
   await expect(panel.getByRole("heading", { name: "No matching answers", exact: true })).toBeVisible();
   await search.fill("first day");
@@ -1358,7 +1362,7 @@ test("the leaderboard opens candidate details and filtered questions with siblin
   await panel.getByRole("button", { name: "Remove Verdict filter", exact: true }).click();
   const question = table.getByRole("button", { name: "What should I do on my first day?" });
   await search.fill("first day");
-  await table.getByRole("cell", { name: "Completed", exact: true }).click();
+  await table.getByRole("cell", { name: "Pass", exact: true }).click();
   const evidence = answerPanel(page, "What should I do on my first day?").filter({ has: page.getByRole("button", { name: "Close answer", exact: true }) }).last();
   await expect(evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
   await expect(leaderboard).toBeHidden();
@@ -1562,8 +1566,11 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   await expect(metrics.getByRole("button", { name: /, 0$/ })).toHaveCount(0);
 
   await page.goto(entry + "?run=demo-queued");
+  await expect(page.getByRole("group", { name: "Attempt colors" })).toHaveText("Pending");
+  await expect(page.getByRole("region", { name: "Model performance", exact: true })).toHaveCount(0);
+  await expect(page.getByText("0/0 passed")).toHaveCount(0);
   await metrics.getByRole("button", { name: "Pending, 2", exact: true }).click();
-  await expect(table.getByRole("cell", { name: "Pending", exact: true })).toHaveCount(4);
+  await expect(table.getByRole("cell", { name: "Pending", exact: true })).toHaveCount(2);
   await expect(page.getByRole("button", { name: "Verdict: Pending", exact: true })).toBeVisible();
 });
 
@@ -1588,7 +1595,7 @@ test("a retry replaces the counted failure while preserving the previous answer"
 
 test("Evaluation results clear search and filters independently", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&runTab=questions&questionView=checks");
-  const search = page.getByRole("searchbox", { name: "Search questions, expected answers and judge reasons", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search questions and answers", exact: true });
   const clearFilters = page.getByRole("button", { name: "Clear filters", exact: true });
   const clearSearch = page.getByRole("button", { name: "Clear search", exact: true });
   const show = page.getByRole("button", { name: "Question outcome", exact: true });
@@ -2171,4 +2178,17 @@ test("answer review on a phone returns to the opening matrix cell", async ({ pag
   await expect(split).toHaveAttribute("view", "primary");
   await expect(passed).toBeFocused();
   await expect(passed).toBeInViewport();
+});
+
+test("mobile attempts keep the candidate and verdict together and open the graded answer", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(entry + "?run=demo-onboarding&runTab=questions");
+  const table = page.getByRole("table", { name: "Question results" });
+  const row = table.getByRole("row").filter({ hasText: "Claude Haiku" });
+  await expect(row.getByRole("cell", { name: "Fail", exact: true })).toBeInViewport({ ratio: 1 });
+  await row.getByRole("button").press("Enter");
+  const review = page.locator('dl[aria-label="Answer review"]');
+  await expect(review.getByText("Fail", { exact: true })).toBeVisible();
+  await expect(review.getByText("Expected answer", { exact: true })).toBeVisible();
+  await expect(review.getByText("Judgment", { exact: true })).toBeVisible();
 });

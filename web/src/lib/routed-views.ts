@@ -800,7 +800,7 @@ export const routedViews = {
           parent: 'evaluation-create',
           files: ['src/components/lab/evaluations/EvaluationSetup.vue', 'src/components/ModelReasoningPicker.vue'],
           facts: {
-            task: 'configure-candidates', saves: 'parent-draft', layout: 'item-management', addPlacement: 'after-list',
+            task: 'configure-candidates', saves: 'parent-draft', layout: 'item-management', addPlacement: 'after-list', addLabel: 'visible',
             agentScope: 'shared-across-candidates', candidateSettings: 'model-and-reasoning',
             groupLabel: 'field-legend', rowInset: 'sm',
           },
@@ -923,7 +923,7 @@ export const routedViews = {
               kind: 'collection',
               files: ['src/components/lab/evaluations/EvaluationsWorkspace.vue'],
               facts: {
-                search: 'text',
+                search: 'text', searchState: 'url',
                 filters: 'none',
                 opens: 'page',
               },
@@ -938,7 +938,7 @@ export const routedViews = {
             'new-question-set-turns-table': {
               name: 'New question set turns', kind: 'table',
               files: ['src/components/lab/evaluations/EvaluationQuestionCollection.vue'],
-              facts: { task: 'read-table', questionPreview: 'single-line-ellipsis', primaryCellMaxWidth: '300px' },
+              facts: { task: 'read-table', questionPreview: 'wrap' },
               modes: {
                 'full-columns': { name: 'Read the full set of columns', facts: { columns: 'all', width: 'table-container' } },
                 'priority-columns': { name: 'Read the priority columns in a narrow table', facts: { columns: 'priority', width: 'table-container', remainingOverflow: 'table-scroll' } },
@@ -954,7 +954,7 @@ export const routedViews = {
               },
               files: ['src/components/lab/evaluations/EvaluationsWorkspace.vue'],
               facts: {
-                search: 'text',
+                search: 'text', searchState: 'url',
                 filters: 'none',
                 opens: 'page',
               },
@@ -1053,7 +1053,7 @@ export const routedViews = {
           kind: 'table',
           parent: 'questions-collection',
           files: ['src/components/lab/evaluations/EvaluationQuestionCollection.vue', 'src/components/tables/TableRecordIdentity.vue'],
-          facts: { opens: 'drawer', narrowColumns: 'question-and-expected-answer', questionPreview: 'single-line-ellipsis', primaryCellMaxWidth: '300px' },
+          facts: { opens: 'drawer', narrowColumns: 'question-and-expected-answer', questionPreview: 'wrap' },
           modes: {
             editable: { name: 'Open a question to edit', facts: { opens: 'drawer', task: 'edit' } },
             'read-only': { name: 'Open a question to read its full text', facts: { opens: 'drawer', task: 'inspect' } },
@@ -1390,7 +1390,7 @@ export const routedViews = {
                   facts: {
                     task: 'inspect',
                     markPresentation: 'inset-button-swatch',
-                    legendAlignment: 'centered-label-and-swatch',
+                    legendAlignment: 'centered-label-and-swatch', legend: 'visible-outcomes',
                   },
                 },
                 'pass-rates': {
@@ -1516,7 +1516,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-candidate-question-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
-              facts: { selection: 'url-answer', selectedRowStyle: 'acorn-pressed-background' },
+              facts: { selection: 'url-answer', narrowColumns: 'question-with-attempt-and-verdict', selectedRowStyle: 'acorn-pressed-background' },
               modes: {
                 ...responsiveTableModes,
                 browse: {
@@ -1544,7 +1544,7 @@ export const routedViews = {
               files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationWorkspaceLayout.vue',
                 'src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue', 'src/components/lab/evaluations/EvaluationAnswerWorkspace.vue', 'src/components/lab/evaluations/EvaluationAnswer.vue'],
               facts: { placement: 'root-workspace-companion', scope: 'selected-candidate', keeps: 'filtered-attempts',
-                actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
+                grade: 'candidate-badge', actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
               modes: {
                 split: { name: 'Review evidence beside the candidate’s questions in the main work area', facts: { layout: 'full-work-area-siblings', primary: 'candidate-details' } },
                 compact: { name: 'Review evidence and return to the selected question', facts: { layout: 'companion-only' } },
@@ -1790,7 +1790,7 @@ export const routedViews = {
               kind: 'table',
               parent: 'evaluation-answer-collection',
               files: ['src/components/lab/evaluations/EvaluationQuestionResults.vue'],
-              facts: { primaryCellMaxWidth: '300px', primaryCellOverflow: 'single-line-ellipsis', selection: 'url-answer', selectedRowStyle: 'acorn-pressed-background' },
+              facts: { primaryCellOverflow: 'wrap', narrowColumns: 'question-with-attempt-and-verdict', selection: 'url-answer', selectedRowStyle: 'acorn-pressed-background' },
               modes: {
                 ...responsiveTableModes,
                 attempts: {
@@ -1823,7 +1823,7 @@ export const routedViews = {
               files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationWorkspaceLayout.vue',
                 'src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue', 'src/components/lab/evaluations/EvaluationAnswerWorkspace.vue', 'src/components/lab/evaluations/EvaluationAnswer.vue'],
               facts: { placement: 'root-workspace-companion', selection: 'url', keeps: 'filtered-attempts',
-                actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
+                grade: 'candidate-badge', actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
               modes: {
                 split: { name: 'Review an answer alongside the filtered results', facts: { layout: 'responsive-split', defaultCompanionWidth: '40-percent' } },
                 'review-conversations': { name: 'Read evidence and its conversation in the expanded workspace', facts: { layout: 'full-work-area-siblings' } },

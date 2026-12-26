@@ -13,7 +13,6 @@ import "./evaluation-visuals.css";
 
 const props = defineProps<{
   stats: readonly CandidateStats[];
-  awaitingScores?: boolean;
   frontier: readonly string[];
   selected: string | null;
   label: (position: number) => string;
@@ -124,8 +123,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
             <p>Best at target: {{ label(bestCandidate.position) }}.</p>
           </AcornText>
           <AcornText v-if="!chart.value.data.length" size="sm" role="status">
-            <p v-if="awaitingScores">Waiting for scored attempts.</p>
-            <p v-else>No candidate has both judged accuracy and {{ paretoAxes[axis].short.toLowerCase() }} data.</p>
+            <p>No candidate has both judged accuracy and {{ paretoAxes[axis].short.toLowerCase() }} data.</p>
           </AcornText>
           <div v-else class="evaluation-pareto-graphic">
             <AcornChart ref="plot" class="evaluation-pareto-plot" :label="`Judged accuracy against ${paretoAxes[axis].label.toLowerCase()} by candidate`" kind="scatter"
@@ -162,7 +160,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
             </template>
           </div>
           <AcornText v-if="chart.partial" size="sm" tone="secondary"><p>Some candidates have partial scoring coverage.</p></AcornText>
-          <AcornText v-if="chart.omitted && !awaitingScores" size="sm" tone="secondary">
+          <AcornText v-if="chart.omitted && chart.value.data.length" size="sm" tone="secondary">
             <p>{{ chart.omitted === 1 ? "1 candidate is" : `${chart.omitted} candidates are` }} not plotted because a value is missing{{ log ? " or zero on a log scale" : "" }}.</p>
           </AcornText>
         </AcornStack>

@@ -6,7 +6,6 @@ import AppIcon from "../../AppIcon.vue";
 import type { Report, Run } from "../../../lib/evaluations/contracts";
 import type { CandidateStats, ParetoAxis, QuestionDifficulty } from "../../../lib/evaluations/analysis";
 import { bestAtTarget, defaultTarget, dominatedBy, paretoFrontier } from "../../../lib/evaluations/analysis";
-import { runActive } from "../../../lib/evaluations/state";
 import { settleToolsFocus } from "../../../lib/tools-focus";
 import { judgedAccuracyDefinition, taskSuccessDefinition } from "./evaluation-format";
 import { highlightPaints, paretoAxes } from "./evaluation-scatter";
@@ -50,7 +49,7 @@ function closeQuickView() {
   void nextTick(() => settleToolsFocus(plot.value?.plotFocusTarget(), true, () => !quickOpen.value));
 }
 const rowSelection = computed(() => props.detailsPosition === undefined
-  ? selected.value?.id ?? null : props.stats.find(item => item.position === props.detailsPosition)?.id ?? null);
+  ? (props.run.status === "queued" ? null : selected.value?.id ?? null) : props.stats.find(item => item.position === props.detailsPosition)?.id ?? null);
 function warning(position: number) {
   const item = props.stats.find(row => row.position === position);
   const quality = item?.taskSuccess ?? item?.accuracy ?? null;
@@ -58,6 +57,8 @@ function warning(position: number) {
   return goal !== null && quality !== null && quality * 100 < goal
     ? `${Math.round(quality * 100)}% ${item?.taskSuccess !== null ? "task success" : "accuracy"} is below the ${goal}% target.` : "";
 }
+const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
+const showChart = computed(() => !agreement.value && props.stats.length > 1 && props.stats.some(item => item.accuracy !== null));
 const quickVisible = computed(() => quickOpen.value && selected.value !== undefined && props.detailsPosition === undefined);
 watch(() => props.detailsPosition, (position, previous) => {
   if (position !== undefined || previous === undefined) return;
@@ -70,8 +71,6 @@ const configurationWarning = computed(() => configurationPosition.value === null
 watch([configurationPosition, configurationWarning], ([position, qualityWarning]) => {
   emit("configuration", position, qualityWarning);
 }, { immediate: true });
-const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
-const showChart = computed(() => !agreement.value && props.stats.length > 1);
 </script>
 <template>
   <AcornStack v-if="stats.length" class="candidate-comparison">
@@ -110,7 +109,7 @@ const showChart = computed(() => !agreement.value && props.stats.length > 1);
               </div>
             </AcornPopover>
             <EvaluationParetoChart ref="plot" v-model:axis="axis" v-model:target="target"
-                :log="log" :show-labels="showLabels" :stats="stats" :awaiting-scores="runActive(run) && stats.every(item => item.accuracy === null)" :frontier="frontier"
+                :log="log" :show-labels="showLabels" :stats="stats" :frontier="frontier"
                 :selected="selected?.id ?? null" :label="label" :reasoning="reasoning" :paints="paints" :default-target="fallbackTarget"
                 :best-id="best?.id ?? null" @select="openQuickView" />
           </AcornReportCard>
@@ -129,7 +128,7 @@ const showChart = computed(() => !agreement.value && props.stats.length > 1);
         </template>
       </AcornSplitLayout>
     </AcornCard>
-    <EvaluationLeaderboard :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
+    <EvaluationLeaderboard :queued="run.status === 'queued'" :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
       :selected="rowSelection" :label="label" :reasoning="reasoning"
       @candidate="(position, opener) => emit('candidate', position, opener)">
       <template v-if="stats.length === 1 && !agreement && run.agent_configuration" #actions><slot name="configuration-menu" /></template>

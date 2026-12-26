@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watchEffect } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watchEffect } from "vue";
 import { AcornButton, AcornInformationList, AcornMainContent, AcornMarkdown, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { latestAttempts } from "../../../lib/evaluations/analysis";
@@ -15,6 +15,12 @@ defineEmits<{ close: [] }>();
 const store = inject(answerStoreKey)!;
 const reviewed = ref<Set<string>>();
 const failed = ref(false);
+const heading = ref<HTMLElement>();
+async function advance(id: string) {
+  reviewed.value?.add(id);
+  await nextTick();
+  heading.value?.focus();
+}
 const complete = ref(false);
 const controller = new AbortController();
 onBeforeUnmount(() => controller.abort());
@@ -42,8 +48,8 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
 <template>
   <AcornMainContent variant="constrained">
     <AcornStack>
-      <AcornHeading size="xl"><h1>Blind review</h1></AcornHeading>
-      <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">Back to run details</button></AcornButton>
+      <AcornHeading size="xl"><h1 ref="heading" tabindex="-1">Blind review</h1></AcornHeading>
+      <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">{{ reviewed && !current && !run.is_holdout ? 'View judge agreement' : 'Back to run details' }}</button></AcornButton>
       <AcornButton v-if="failed" variant="secondary" size="sm"><button type="button" @click="load">Retry loading reviews</button></AcornButton>
       <LoadingStatus v-else-if="!reviewed" message="Loading reviews…" />
       <AcornText v-else-if="!current" role="status"><p>No answers left to review.</p></AcornText>
@@ -60,7 +66,7 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
             </dd>
           </div>
           <EvaluationHumanReview v-if="current.question.turns.length === 1 ? answer : complete" blind :api="api" :run="run.id" :judge="current.judge.id"
-            @saved="reviewed.add(current.judge.id)" />
+            @saved="advance(current.judge.id)" />
         </dl>
       </AcornInformationList>
     </AcornStack>

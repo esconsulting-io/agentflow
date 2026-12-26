@@ -18,7 +18,7 @@ const emit = defineEmits<{ "open-attempt": [attemptId: string, opener: HTMLEleme
 const identities = computed(() => new Map(props.stats.map(item => [item.id,
   candidateIdentity(props.label(item.position), item.modelId ? props.reasoning(item.position) : undefined),
 ])));
-const keyItems = [...outcomeOrder.map(outcome => ({ outcome, label: outcomeLabels[outcome] })), { outcome: "pending", label: outcomeLabels.pending }, { outcome: "none", label: "No attempt" }];
+const legend = [...outcomeOrder.map(outcome => ({ outcome, label: outcomeLabels[outcome] })), { outcome: "pending", label: outcomeLabels.pending }, { outcome: "none", label: "No attempt" }];
 const rows = computed(() => [...props.stats].sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position));
 const questionsById = computed(() => new Map(props.run.questions.map(question => [question.id, question])));
 const columns = computed(() => props.difficulty.flatMap(item => {
@@ -53,6 +53,13 @@ const cellFor = (row: number, column: number) => {
   const candidate = rows.value[row], question = columns.value[column];
   return candidate && question ? cells.value.get(`${candidate.position}:${question.questionId}`) : undefined;
 };
+const keyItems = computed(() => {
+  const visible = new Set<string>();
+  for (const candidate of rows.value) {
+    for (const question of columns.value) visible.add(cells.value.get(`${candidate.position}:${question.questionId}`)?.outcome ?? "none");
+  }
+  return legend.filter(item => visible.has(item.outcome));
+});
 function cellLabel(row: number, column: number) {
   const candidate = rows.value[row]!, question = columns.value[column]!, cell = cellFor(row, column);
   if (!cell) return `${props.label(candidate.position)}, question ${question.number}: no attempt`;
