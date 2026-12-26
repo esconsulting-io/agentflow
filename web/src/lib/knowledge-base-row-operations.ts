@@ -33,9 +33,10 @@ export function createKnowledgeBaseRowOperations(){
     const entry:KnowledgeBaseRowOperation={key,contextKey,targetLabel,id:row.id,name:row.name,kind,repository,phase:'pending',job:null,error:null,readbackError:null,checking:false,confirmed:false,rows:null,readVersion:0};
     entries.value=[...entries.value.filter(entry=>entry.key!==key),entry];
     const action=kind==='refresh'?repository.refresh:repository.delete;
+    if(kind==='refresh'&&!row.indexOperation){update(key,{phase:'rejected',error:'This source does not support reindexing.'});return find(key);}
     if(!action){update(key,{phase:'rejected',error:'This operation requires a connected SDK resource.'});return find(key);}
     try{
-      const job=kind==='refresh'?await repository.refresh!(row.id,new AbortController().signal):null;
+      const job=kind==='refresh'?await repository.refresh!(row.id,row.indexOperation!,new AbortController().signal):null;
       if(kind==='delete')await repository.delete!(row.id,new AbortController().signal);
       update(key,{phase:'accepted',job});
     }catch(error){update(key,{phase:definite(error)?'rejected':'uncertain',error:errorMessage(error)});}

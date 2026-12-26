@@ -1,7 +1,7 @@
 import {
   createKbFromFilesApiV1KnowledgeBasesPost, createKbFromUrlApiV1KnowledgeBasesFromUrlPost,
   deleteKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdDelete, getBatchOutputApiV1BatchesBatchIdOutputGet,
-  getBatchStatusApiV1BatchesBatchIdGet, refreshKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdRefreshPost,
+  getBatchStatusApiV1BatchesBatchIdGet,
   removeRetainedSourceApiV1KnowledgeBasesKnowledgeBaseIdSourcesDocumentIdDelete, searchKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdSearchPost,
   uploadKbDocumentsApiV1KnowledgeBasesKnowledgeBaseIdDocumentsPost,
   browseKbContentApiV1KnowledgeBasesKnowledgeBaseIdContentGet,
@@ -11,6 +11,7 @@ import {
 import type {WorkspaceSession} from './core-session.ts';
 import { everyKnowledgeBase } from './agents/knowledge-base-pages.ts';
 import {readKbSourceInventory} from './sdk-kb-source-inventory.ts';
+import {indexRequests, kbIndexOperation} from './sdk-kb-index-operation.ts';
 import {readKnowledgeBaseIndexJob} from './knowledge-base-jobs.ts';
 import { parseKnowledgeBaseCreateJob, parseKBSearchResponse, parseKnowledgeBaseDocumentJob, parseKnowledgeBaseRefreshJob, parseKnowledgeBaseFile, parseKnowledgeBaseDetail, parseKnowledgeBaseContentPage, parseDocumentContent } from "./responses/knowledge-bases.ts";
 import { parseBatchJob, parseBatchOutput } from "./responses/evaluations.ts";
@@ -32,6 +33,7 @@ export interface SdkKnowledgeBasesOptions {
 }
 export function summarizeKnowledgeBase(row: SdkKnowledgeBaseSummary): KnowledgeBaseSummary {
   return { id: row.id, name: row.name, description: row.description ?? '', group: row.group ?? '',
+    indexOperation: kbIndexOperation(row.source_type, row.vector_db_type),
     files: row.file_count, chunks: row.chunk_count, updatedAt: row.updated_at ?? '',
     status: row.processing_status ?? '', requires_refresh: row.requires_refresh,iconColor:row.icon_color,icon:row.icon };
 }
@@ -145,7 +147,7 @@ export function createSdkKnowledgeBasesRepository(options: SdkKnowledgeBasesOpti
       return{id:receipt.knowledge_base_id,operation:{id:receipt.job_id,knowledge_base_id:receipt.knowledge_base_id,status:'accepted',progress_percent:null,safe_error:null}};
     },
     async operation(id,signal){const kbId=creationJobs.get(id);if(!kbId)throw Error('The original creation receipt is unavailable.');const batch=await batches(signal).retrieve(id);const config=batch.metadata?.config;if(batch.id!==id||!config||typeof config!=='object'||!('kb_id'in config)||config.kb_id!==kbId||!['kb_refresh','kb_reindex'].includes(String(batch.metadata?.operation)))throw Error('Creation job identity changed.');return{id,knowledge_base_id:kbId,status:batch.status,progress_percent:batch.progress?.percent??null,safe_error:batch.status==='failed'?{message:'Knowledge base creation failed.'}:null};},
-    async refresh(id,signal){return parseKnowledgeBaseRefreshJob((await refreshKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdRefreshPost({...request(signal)(),path:{knowledge_base_id:id}})).data);},
+    async refresh(id,operation,signal){return parseKnowledgeBaseRefreshJob((await indexRequests[operation]({...request(signal)(),path:{knowledge_base_id:id}})).data);},
     async refreshStatus(id,jobId,signal){return(await readKnowledgeBaseIndexJob(batches(signal),id,jobId)).job;},
     async delete(id,signal){await deleteKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdDelete({...request(signal)(),path:{knowledge_base_id:id}});},
     async upload(id,files,signal){return parseKnowledgeBaseDocumentJob((await uploadKbDocumentsApiV1KnowledgeBasesKnowledgeBaseIdDocumentsPost({...request(signal)(),path:{knowledge_base_id:id},body:{files}})).data);},

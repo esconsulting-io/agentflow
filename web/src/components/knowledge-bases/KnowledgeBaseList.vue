@@ -35,6 +35,7 @@ function unavailableReason(row: KnowledgeBaseSummary, action: 'refresh' | 'delet
     return operation?.kind === 'delete' ? 'Deletion is in progress.' : 'Refresh is in progress.';
   }
   if (action === 'refresh' && !props.canRefresh) return 'Refresh is unavailable in this workspace.';
+  if (action === 'refresh' && !row.indexOperation) return 'This source does not support reindexing.';
   if (action === 'delete' && !props.canDelete) return 'Deletion is unavailable in this workspace.';
   return null;
 }
