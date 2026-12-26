@@ -306,9 +306,10 @@ const stats = computed(() => props.report ? candidateStats(props.run, props.repo
 const difficulty = computed(() => questionDifficulty(props.run));
 const progress = computed(() => runProgress(props.run));
 const spending = computed(() => {
-  const spent = props.report?.total_cost.value ?? null;
+  const cost = props.run.status === "queued" ? null : props.report?.total_cost;
+  const spent = cost?.value ?? null;
   const cap = props.run.max_cost_usd === null ? null : Number(props.run.max_cost_usd);
-  const partial = props.report && partialCost(props.report.total_cost);
+  const partial = cost && partialCost(cost);
   if (partial) return cap === null ? partial : `${partial} · ${formatBudgetUsd(cap)} budget`;
   if (spent === null) return cap === null ? null : `${formatBudgetUsd(cap)} budget`;
   return cap === null ? `${formatBudgetUsd(spent)} spent` : `${formatBudgetUsd(spent)} of ${formatBudgetUsd(cap)} budget`;
