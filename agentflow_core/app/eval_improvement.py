@@ -31,6 +31,7 @@ from agentflow_core.app.endpoints import evals
 from agentflow_core.app.endpoints.agent_assignment_routes import load_configurable_agent, load_visible_agent_config
 from agentflow_core.app.endpoints.agent_lab_source_changes import compare_source_change, roll_back_change
 from agentflow_core.app.endpoints.agents import tenant_model_policy
+from agentflow_core.app.endpoints.eval_calibration import save_review_set
 from agentflow_core.app.endpoints.eval_run_responses import (
     EvaluationRunCandidateResponse,
     EvaluationRunResponse,
@@ -532,7 +533,7 @@ class ApplicationEvalImprovement:
             raise ToolError("Select a completed evaluation.", error_type="VALIDATION_ERROR")
         await load_configurable_agent(EVALUATION_JUDGE_AGENT_ID, principal)
         try:
-            saved, examples = await evals.save_review_set(run, principal, "development")
+            saved, examples = await save_review_set(run, principal, "development")
         except HTTPException as exc:
             raise _tool_error(exc) from exc
         return {
@@ -540,8 +541,7 @@ class ApplicationEvalImprovement:
             "question_set_id": saved.id,
             "review_count": len(examples),
             "reviews": [
-                {"input": r["content"], "human_verdict": r["human"], "original_judge_verdict": r["original"]}
-                for r in examples
+                {"input": r.content, "human_verdict": r.human, "original_judge_verdict": r.original} for r in examples
             ],
         }
 

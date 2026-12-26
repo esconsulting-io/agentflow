@@ -29,7 +29,6 @@ from agentflow_core.evals.judge_contract import (
     EvaluationJudgeTurnVerdict,
     EvaluationScoredVerdict,
 )
-from agentflow_core.evals.judge_reviews import reserved_sets
 from agentflow_core.evals.regression import ProductRunReceipt, request_overrides_digest
 from agentflow_core.evals.repetitions import RepetitionSummary, repetition_summary
 from agentflow_core.evals.run_models import EvaluationAttemptMetrics, EvaluationBulkKind, EvaluationRunListItem
@@ -334,8 +333,7 @@ def run_candidate_responses(run: Any) -> list[EvaluationRunCandidateResponse]:
 
 
 async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
-    metrics = await EvaluationRunService.get_attempt_metrics(run.id)
-    activity = await EvaluationRunService.get_bulk_activity(run)
+    metrics, activity, is_holdout = await EvaluationRunService.get_run_details(run)
     prompt_uses = await get_system_prompt_uses(
         [
             item.conversation_id
@@ -348,11 +346,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
     return EvaluationRunResponse(
         id=run.id,
         name=run.name,
-        is_holdout=bool(run.questions)
-        and (
-            any(q.turns[0].get("review_split") == "holdout" for q in run.questions)
-            or not set(run.question_set_ids).isdisjoint(await reserved_sets())
-        ),
+        is_holdout=is_holdout,
         is_skill_preview=(
             getattr(run, "agent_configuration", None) is not None
             and run.agent_configuration.get("skill_preview") is not None

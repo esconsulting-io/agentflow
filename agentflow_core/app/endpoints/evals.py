@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial
-import hashlib
 import json
 from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -26,17 +24,17 @@ from agentflow_core.app.conversations.conversation_trace_service import get_conv
 from agentflow_core.app.endpoints.cancellation import cancel_active_runs_for_conversation
 from agentflow_core.app.endpoints.chat_replay import existing_chat_response_payload
 from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
+from agentflow_core.app.endpoints.eval_budgets import bulk_action_preflight, monthly_budget, run_budget_response
 from agentflow_core.app.endpoints.eval_bulk_headroom import require_bulk_action_headroom
+from agentflow_core.app.endpoints.eval_calibration import dispatch_contract, save_review_set, score_reviewed_verdict
 from agentflow_core.app.endpoints.eval_question_set_listing import evaluation_page_context
 from agentflow_core.app.endpoints.eval_question_set_routes import (
     _user_only,
-    create_evaluation_question_set,
     router as question_sets_router,
 )
-from agentflow_core.app.endpoints.eval_question_sets import EvaluationQuestionSetRequest, EvaluationQuestionSetResponse
+from agentflow_core.app.endpoints.eval_question_sets import EvaluationQuestionSetResponse
 from agentflow_core.app.endpoints.eval_report_responses import (
     EvaluationRunReportResponse,
-    budget_limit_response,
     evaluation_judge_response,
     evaluation_run_report_response,
 )
@@ -46,7 +44,6 @@ from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationRejudgeRequest,
     EvaluationRerunFailedRequest,
     EvaluationRerunRequest,
-    EvaluationRunBudgetResponse,
     EvaluationRunPreflightResponse,
 )
 from agentflow_core.app.endpoints.eval_run_again import run_again_configurations, run_again_questions
@@ -86,10 +83,6 @@ from agentflow_core.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
-from agentflow_core.budget.attempt_funding import AttemptFundingEvidence
-from agentflow_core.budget.funder_admission import read_admission_headroom, read_run_headroom
-from agentflow_core.budget.funder_authority import AuthorityUnavailable
-from agentflow_core.budget.funder_runtime import runtime_authority
 from agentflow_core.budget.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     observe_provider_dispatch_attempts,
@@ -105,7 +98,6 @@ from agentflow_core.context.tool_context import clear_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.conversations.access_control_service import ConversationAccessDenied
 from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
-from agentflow_core.database.connection import get_async_session
 from agentflow_core.database.job_control.job_claim import BatchJobClaimLost, BatchJobOwnership
 from agentflow_core.domain_errors import CatalogDraftError
 from agentflow_core.error_codes import ErrorCode
@@ -124,7 +116,6 @@ from agentflow_core.evals.judge_contract import (
     EVALUATION_JUDGE_AGENT_NAME,
     EVALUATION_JUDGE_RESPONSE_FORMAT,
     EVALUATION_JUDGE_ROLE,
-    EvaluationJudgeContract,
     InsufficientJudgeEvidence,
     capture_judge_contract,
     parse_judge_reply,
@@ -151,7 +142,7 @@ from agentflow_core.evals.judge_reviews import (
     reviewed_judge_inputs,
 )
 from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
-from agentflow_core.evals.run_models import EvaluationBulkKind, EvaluationModelConfig
+from agentflow_core.evals.run_models import EvaluationModelConfig
 from agentflow_core.evals.run_records import EvaluationRunRecord
 from agentflow_core.evals.run_requests import (
     EvaluationJudgeCreateRequest,
@@ -183,7 +174,7 @@ from agentflow_core.llm.reasoning import (
 from agentflow_core.llm.tenant_model_policy import TenantModelPolicyError
 from agentflow_core.models.candidate_config_overrides import request_settings
 from agentflow_core.observability.enhanced_logger import get_logger
-from agentflow_core.plugins.budget_context import BudgetContext, RunBudget
+from agentflow_core.plugins.budget_context import BudgetContext
 from agentflow_core.security.redaction import redact_text, redact_value
 from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
 from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service
@@ -391,54 +382,11 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
         raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Evaluation run was not found") from exc
 
 
-async def save_review_set(
-    run: EvaluationRunRecord, principal: AuthenticatedPrincipal, split: Literal["development", "holdout"]
-) -> tuple[EvaluationQuestionSetResponse, list[dict[str, Any]]]:
-    examples = await reviewed_judge_inputs(run.id)
-    if run.status != "completed" or not examples:
-        raise ApiError(
-            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Choose a completed run with reviewed model answers."
-        )
-    if split == "holdout" and any(row["used"] for row in examples):
-        raise ApiError(
-            409,
-            ErrorCode.EVALUATION_RUN_REQUEST_INVALID,
-            "These answers were already used for improvement. Choose fresh answers.",
-        )
-    try:
-        request = EvaluationQuestionSetRequest.model_validate(
-            {
-                "name": f"Judge {split} · {run.name or run.id}",
-                "questions": [
-                    {
-                        "scenario_id": row["id"],
-                        "tool_effects_mode": "isolated",
-                        "turns": [
-                            {
-                                "question": row["content"],
-                                "expected_answer": row["human"],
-                                "reviewed_turn_count": row["turn_count"],
-                                "reviewer_type": "human",
-                                "review_split": split,
-                            }
-                        ],
-                    }
-                    for row in examples
-                ],
-            }
-        )
-    except ValueError as exc:
-        raise ApiError(
-            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "A reviewed answer has incomplete evidence."
-        ) from exc
-    key = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
-    return await create_evaluation_question_set(request, principal, idempotency_key=f"reviews-{key}"), examples
-
-
 @router.post("/runs/{run_id}/judge-holdout", response_model=EvaluationQuestionSetResponse)
 async def save_judge_holdout(
     run_id: str, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
 ) -> EvaluationQuestionSetResponse:
+    """Reserve reviewed answers from this run for independent judge validation."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     if run.owner_user_id != current_user.user_id:
         raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can reserve its answers.")
@@ -456,7 +404,11 @@ async def show_judge_calibration(
         result = await get_run_judge_calibration(run_id)
         if result.label_count:
             examples = await reviewed_judge_inputs(run_id)
-            result.can_reserve = bool(examples) and not any(row["used"] for row in examples)
+            return RunJudgeCalibration(
+                label_count=result.label_count,
+                groups=result.groups,
+                can_reserve=bool(examples) and not any(row.used for row in examples),
+            )
         return result
     except JudgeReviewNotFound as exc:
         raise ApiError(404, ErrorCode.EVALUATION_JUDGE_REVIEW_NOT_FOUND, str(exc)) from exc
@@ -652,75 +604,14 @@ async def _require_runnable_candidate_reruns(
     )
 
 
-async def _run_budget_response(run: Any, tenant_id: str) -> EvaluationRunBudgetResponse | None:
-    """The run cap's live counter, or ``None`` when the run has no cap."""
-    if run.max_cost_usd is None:
-        return None
-    try:
-        limit = await read_run_headroom(
-            runtime_authority(), tenant_id=tenant_id, budget=RunBudget(run_id=run.id, cap_usd=run.max_cost_usd)
-        )
-    except AuthorityUnavailable as exc:
-        return EvaluationRunBudgetResponse(status="unavailable", unavailable_reason=str(exc), limit=None)
-    return EvaluationRunBudgetResponse(status="available", unavailable_reason=None, limit=budget_limit_response(limit))
-
-
-async def _monthly_budget_fields(current_user: AuthenticatedPrincipal) -> dict[str, Any]:
-    """The shared and user monthly limits the caller's provider calls are admitted against, as preflight fields."""
-    try:
-        headroom = await read_admission_headroom(
-            get_async_session,
-            runtime_authority(),
-            funding=AttemptFundingEvidence(
-                tenant_id=current_user.tenant_name,
-                captured_at=datetime.now(timezone.utc),
-                context=current_user.runtime_budget_context,
-                user_id=current_user.user_id,
-                principal_type=current_user.principal_kind,
-            ),
-        )
-    except AuthorityUnavailable as exc:
-        return {
-            "budget_status": "unavailable",
-            "budget_unavailable_reason": str(exc),
-            "shared_budget": None,
-            "user_budget": None,
-        }
-    return {
-        "budget_status": "available",
-        "budget_unavailable_reason": None,
-        "shared_budget": budget_limit_response(headroom.funder),
-        "user_budget": budget_limit_response(headroom.user) if headroom.user is not None else None,
-    }
-
-
 @router.get("/monthly-budget")
 async def evaluation_monthly_budget(
     http_request: StarletteRequest,
     current_user: AuthenticatedPrincipal = _RUN_USER,
 ) -> EvaluationMonthlyBudgetResponse:
+    """Show the workspace and user monthly budgets available for evaluations."""
     principal = await get_execution_principal(http_request, current_user)
-    return EvaluationMonthlyBudgetResponse(**await _monthly_budget_fields(principal))
-
-
-async def _bulk_action_preflight(
-    run: Any,
-    current_user: AuthenticatedPrincipal,
-    *,
-    kind: EvaluationBulkKind,
-    count: int,
-    judge: EvaluationModelConfig,
-) -> EvaluationBulkActionPreflightResponse:
-    """Read the run cap and the monthly limits a bulk request's provider calls are admitted against."""
-    return EvaluationBulkActionPreflightResponse(
-        kind=kind,
-        count=count,
-        judge=evaluation_judge_response(judge),
-        projected_cost_usd=await EvaluationRunService.projected_bulk_cost(run, kind=kind, count=count),
-        max_cost_usd=run.max_cost_usd,
-        run_budget=await _run_budget_response(run, current_user.tenant_name),
-        **await _monthly_budget_fields(current_user),
-    )
+    return await monthly_budget(principal)
 
 
 def _turn_message_id(attempt_id: str, turn: int) -> str:
@@ -843,7 +734,7 @@ async def execute_evaluation_run(
         return "failed"
 
     async def record_judge_failure(judge: Any, exc: Exception) -> None:
-        contract = _dispatch_contract()
+        contract = dispatch_contract()
         if not await EvaluationRunService.start_judge_attempt(
             run_id=run_id, ownership=ownership, judge_attempt_id=judge.id, judge_contract=contract
         ):
@@ -994,37 +885,6 @@ def _judge_verdict(
     return outcome
 
 
-def score_reviewed_verdict(judge_id: str, answer: str, expected: str, turn_count: int) -> EvaluationJudgeAttemptUpdate:
-    try:
-        reply = parse_judge_reply({"assistant_message": answer}, turn_count=turn_count)
-    except ValueError as exc:
-        category = (
-            "insufficient_judge_evidence" if isinstance(exc, InsufficientJudgeEvidence) else "invalid_judge_verdict"
-        )
-        return EvaluationJudgeAttemptUpdate(
-            judge_attempt_id=judge_id,
-            status="failed",
-            error=redact_text(str(exc), max_chars=500),
-            error_category=category,
-        )
-    verdict = "pass" if reply.verdict == expected else "fail"
-    reason = f"Judge returned {reply.verdict}. Review was {expected}."
-    return EvaluationJudgeAttemptUpdate(
-        judge_attempt_id=judge_id,
-        status="completed",
-        verdict={"verdict": verdict, "reason": reason, "method": "verdict_match"},
-        turn_verdicts=[{"turn": 1, "verdict": verdict, "reason": reason}],
-    )
-
-
-def _dispatch_contract() -> EvaluationJudgeContract:
-    return capture_judge_contract(
-        instructions=JUDGE_INSTRUCTIONS,
-        role=EVALUATION_JUDGE_ROLE,
-        response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
-    )
-
-
 def _build_judge_executor(
     *,
     run_id: str,
@@ -1036,15 +896,7 @@ def _build_judge_executor(
 ):
     async def execute_judge(question: Any, attempt: Any, judge: Any, turn_answers: list[str]) -> None:
         reviewed_count = question.turns[0].get("reviewed_turn_count")
-        contract = (
-            capture_judge_contract(
-                instructions="Compare the structured verdict to the saved review by exact equality.",
-                role="Deterministic verdict match v1",
-                response_format=cast(dict[str, Any], EVALUATION_JUDGE_RESPONSE_FORMAT),
-            )
-            if reviewed_count is not None
-            else _dispatch_contract()
-        )
+        contract = dispatch_contract(reviewed=reviewed_count is not None)
         if not await EvaluationRunService.start_judge_attempt(
             run_id=run_id, ownership=ownership, judge_attempt_id=judge.id, judge_contract=contract
         ):
@@ -1745,7 +1597,7 @@ async def evaluation_run_preflight(
         judge_slots=slots,
         judge=evaluation_judge_response(judge),
         max_cost_usd=Decimal(request.max_cost_usd) if request.max_cost_usd is not None else None,
-        **await _monthly_budget_fields(current_user),
+        **(await monthly_budget(current_user)).model_dump(),
         **await candidate_config.preflight_tool_effects(
             request.agent_id, configurations, (question_set_ids, snapshot_questions)
         ),
@@ -1855,9 +1707,7 @@ async def preflight_evaluation_rerun_failed(
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     current_user = await get_execution_principal(http_request, current_user)
     sources = failed_candidate_attempts(run.questions, include_unknown=request.include_unknown)
-    return await _bulk_action_preflight(
-        run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run)
-    )
+    return await bulk_action_preflight(run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run))
 
 
 @router.post("/runs/{run_id}/rerun-failed", response_model=EvaluationBulkActionResponse, status_code=202)
@@ -1883,7 +1733,7 @@ async def rerun_failed_evaluation_attempts(
     async def admit(sources: list[Any]) -> None:
         await _require_runnable_candidate_reruns(run, sources, current_user, request)
         require_bulk_action_headroom(
-            await _bulk_action_preflight(
+            await bulk_action_preflight(
                 run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run)
             )
         )
@@ -1915,7 +1765,7 @@ async def preflight_evaluation_rejudge(
     current_user = await get_execution_principal(http_request, current_user)
     targets = rejudge_candidate_attempts(run.questions, only_verdict=request.only_verdict)
     judge = _rejudge_config(run, request)
-    return await _bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
+    return await bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
 
 
 @router.post("/runs/{run_id}/rejudge", response_model=EvaluationBulkActionResponse, status_code=202)
@@ -1944,7 +1794,7 @@ async def rejudge_evaluation_attempts(
             judge_model_ids=[judge.model_id],
         )
         require_bulk_action_headroom(
-            await _bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
+            await bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
         )
 
     try:
@@ -2086,7 +1936,7 @@ async def get_evaluation_run_report(
 ) -> EvaluationRunReportResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
     report = (await EvaluationRunService.get_reports([run]))[run.id]
-    return evaluation_run_report_response(run, report, await _run_budget_response(run, current_user.tenant_name))
+    return evaluation_run_report_response(run, report, await run_budget_response(run, current_user.tenant_name))
 
 
 @router.post("/{agent_id}/chat")

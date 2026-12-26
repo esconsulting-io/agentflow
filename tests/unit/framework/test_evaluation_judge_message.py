@@ -270,7 +270,7 @@ def test_trial_rule_changes_only_grading_instructions_and_counts_toward_capacity
     [("fail", "fail", "pass"), ("fail", "pass", "fail"), ("pass", "fail", "fail"), ("pass", "pass", "pass")],
 )
 def test_agreement_scores_the_review_not_the_candidate_pass_rate(decision, reference, score):
-    from agentflow_core.app.endpoints.evals import score_reviewed_verdict
+    from agentflow_core.app.endpoints.eval_calibration import score_reviewed_verdict
 
     answer = json.dumps(
         {

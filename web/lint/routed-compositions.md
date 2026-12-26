@@ -25,7 +25,7 @@ Root views own their layout. A declared shell has a separate review target. Work
 | `/lab/evals?run=:runId` | Route | — | `tabbed` | workspace | [lab/evaluations/EvaluationsWorkspace.vue](../src/components/lab/evaluations/EvaluationsWorkspace.vue) | Page with tabs | — | — |
 | `/lab/evals?run=:runId` | Tab | Overview (`overview`) | `report` | tab | — | Report | — | Review as `/lab/evals?run=:runId&runTab=overview`. |
 | `/lab/evals?run=:runId` | Tab | Questions (`questions`) | `collection` | tab | — | Collection — Manage resources in a tab | — | Review as `/lab/evals?run=:runId&runTab=questions`. |
-| `/lab/evals?run=:runId` | Tab | Settings (`settings`) | `other` | tab | — | — | — | Read-only run metadata, configuration and source links. Review as `/lab/evals?run=:runId&runTab=settings`. |
+| `/lab/evals?run=:runId` | Tab | Run details (`settings`) | `other` | tab | — | — | — | Run details, human agreement and judge review in chat. Review as `/lab/evals?run=:runId&runTab=settings`. |
 | `/lab/explorer#agent-lab-shell` | Shell | — | `shell-navigation` | root | [lab/AgentLabLayout.vue](../src/components/lab/AgentLabLayout.vue) | Workspace with section navigation | required | Agent Lab. |
 | `/lab/explorer`, `/lab/explorer/c`, `/lab/explorer/:recordId`, `/lab/explorer/c/:recordId` | Route | — | `list-detail` | root | [lab/explorer/AdminExplorerWorkspace.vue](../src/components/lab/explorer/AdminExplorerWorkspace.vue) | List with side panel | — | — |
 | `/configuration/agent#agent-configuration-shell` | Shell | — | `shell-navigation` | root | [agents/AgentsWorkspace.vue](../src/components/agents/AgentsWorkspace.vue) | Workspace with section navigation | required | Agent Configuration. |

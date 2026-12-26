@@ -239,7 +239,6 @@ const input = computed<RunInput | null>(() => {
   };
   return validInput(body) ? body : null;
 });
-// Repeated runs require a cap. Until it is entered, price one preflight trial across the selected repetitions.
 const repetitions = computed(() => capNeedsAmount.value ? Number(trials.value) : 1);
 const fingerprint = computed(() => input.value ? JSON.stringify(input.value) : null);
 const retryLaunch = computed(() => !!fingerprint.value && unconfirmedLaunches.value.has(fingerprint.value));

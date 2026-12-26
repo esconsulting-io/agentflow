@@ -83761,6 +83761,7 @@
     },
     "/api/v1/evals/monthly-budget": {
       "get": {
+        "description": "Show the workspace and user monthly budgets available for evaluations.",
         "operationId": "evaluation_monthly_budget_api_v1_evals_monthly_budget_get",
         "responses": {
           "200": {
@@ -85237,6 +85238,7 @@
     },
     "/api/v1/evals/runs/{run_id}/judge-holdout": {
       "post": {
+        "description": "Reserve reviewed answers from this run for independent judge validation.",
         "operationId": "save_judge_holdout_api_v1_evals_runs__run_id__judge_holdout_post",
         "parameters": [
           {

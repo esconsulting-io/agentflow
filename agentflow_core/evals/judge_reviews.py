@@ -194,10 +194,10 @@ async def get_run_judge_calibration(run_id: str, *, session: AsyncSession | None
     return RunJudgeCalibration(label_count=sum(group.count for group in groups), groups=groups)
 
 
-async def reserved_sets() -> set[str]:
+async def reserved_sets(*, session: AsyncSession | None = None) -> set[str]:
     """One query for list filtering, including the original source sets."""
-    async with tenant_session_scope(None) as session:
-        rows = await session.scalars(
+    async with tenant_session_scope(session) as scoped:
+        rows = await scoped.scalars(
             text("""
           SELECT question_set_id FROM evaluation_question_set_items WHERE turns->0->>'review_split'='holdout'
           UNION
@@ -247,7 +247,16 @@ async def includes_holdout(
         )
 
 
-async def reviewed_judge_inputs(run_id: str) -> list[dict[str, Any]]:
+class ReviewedJudgeInput(BaseModel):
+    id: str
+    content: str | None
+    turn_count: int
+    human: Literal["pass", "fail"]
+    original: Literal["pass", "fail"]
+    used: bool
+
+
+async def reviewed_judge_inputs(run_id: str) -> list[ReviewedJudgeInput]:
     """One example per answer. Only the original blinded message goes to a candidate."""
     async with tenant_session_scope(None) as session:
         rows = await session.execute(
@@ -270,4 +279,4 @@ async def reviewed_judge_inputs(run_id: str) -> list[dict[str, Any]]:
         """),
             {"run": run_id},
         )
-        return [dict(row) for row in rows.mappings()]
+        return [ReviewedJudgeInput.model_validate(row) for row in rows.mappings()]

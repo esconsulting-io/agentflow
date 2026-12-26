@@ -49,6 +49,7 @@ from agentflow_core.evals.datasets import EvaluationQuestionInput
 from agentflow_core.evals.environment_registry import eval_environment_registry
 from agentflow_core.evals.evaluation_lab import EvaluationLabRunReference
 from agentflow_core.evals.judge_contract import JUDGE_SERIALIZATION_VERSION, EvaluationJudgeContract
+from agentflow_core.evals.judge_reviews import reserved_sets
 from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from agentflow_core.evals.question_set_persistence import (
@@ -71,6 +72,7 @@ from agentflow_core.evals.run_builder import (
     validate_run_request,
 )
 from agentflow_core.evals.run_models import (
+    EvaluationAttemptMetrics,
     EvaluationBulkActivity,
     EvaluationBulkKind,
     EvaluationModelConfig,
@@ -1777,6 +1779,19 @@ class EvaluationRunService:
         if not samples:
             return None
         return sum(samples, Decimal(0)) / len(samples) * count
+
+    @staticmethod
+    async def get_run_details(
+        run: EvaluationRun, *, session: AsyncSession | None = None
+    ) -> tuple[dict[str, EvaluationAttemptMetrics], EvaluationBulkActivity | None, bool]:
+        async with session_scope(await get_database(), session) as scoped:
+            metrics = await get_attempt_metrics(run.id, session=scoped)
+            activity = await EvaluationRunService.get_bulk_activity(run, session=scoped)
+            is_holdout = bool(run.questions) and (
+                any(q.turns[0].get("review_split") == "holdout" for q in run.questions)
+                or not set(run.question_set_ids).isdisjoint(await reserved_sets(session=scoped))
+            )
+        return metrics, activity, is_holdout
 
     @staticmethod
     async def get_bulk_activity(

@@ -86,25 +86,33 @@ def compare_verdicts(run: Any, executions: dict[int, list[Any]]) -> dict[int, Ve
     result = {}
     baseline = matches.get(0, {})
     for position, scores in matches.items():
-        counts = VerdictComparison()
+        false_passes = false_failures = paired = improved = regressed = repeated = inconsistent = 0
         groups: dict[int, list[bool]] = {}
         for key, agrees in scores.items():
             question = questions[key]
             groups.setdefault(question.position // run.trials_per_question, []).append(agrees)
             if not agrees:
                 if question.turns[0]["expected_answer"] == "pass":
-                    counts.false_failures += 1
+                    false_failures += 1
                 else:
-                    counts.false_passes += 1
+                    false_passes += 1
             if position != 0 and key in baseline:
-                counts.paired += 1
-                counts.improved += int(agrees and not baseline[key])
-                counts.regressed += int(not agrees and baseline[key])
+                paired += 1
+                improved += int(agrees and not baseline[key])
+                regressed += int(not agrees and baseline[key])
         for values in groups.values():
             if len(values) == run.trials_per_question and len(values) > 1:
-                counts.repeated += 1
-                counts.inconsistent += int(len(set(values)) > 1)
-        result[position] = counts
+                repeated += 1
+                inconsistent += int(len(set(values)) > 1)
+        result[position] = VerdictComparison(
+            false_passes=false_passes,
+            false_failures=false_failures,
+            paired=paired,
+            improved=improved,
+            regressed=regressed,
+            repeated=repeated,
+            inconsistent=inconsistent,
+        )
     return result
 
 

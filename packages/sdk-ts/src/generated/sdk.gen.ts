@@ -3893,6 +3893,8 @@ export const listEvaluationEnvironmentsApiV1EvalsEnvironmentsGet = <ThrowOnError
 
 /**
  * Evaluation Monthly Budget
+ *
+ * Show the workspace and user monthly budgets available for evaluations.
  */
 export const evaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGet = <ThrowOnError extends boolean = false>(options?: Options<EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetData, ThrowOnError>): RequestResult<EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponses, unknown, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -4172,6 +4174,8 @@ export const showJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGet = <Throw
 
 /**
  * Save Judge Holdout
+ *
+ * Reserve reviewed answers from this run for independent judge validation.
  */
 export const saveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPost = <ThrowOnError extends boolean = false>(options: Options<SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostData, ThrowOnError>): RequestResult<SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponses, SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostErrors, ThrowOnError> => (options.client ?? client).post<SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponses, SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

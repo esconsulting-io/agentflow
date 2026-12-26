@@ -169,7 +169,6 @@ def _candidate_attempt(
 def _unstarted_attempt_metrics(monkeypatch) -> None:
     monkeypatch.setattr(evals.candidate_config, "saved_question_tool_policies", AsyncMock(return_value=[]))
     monkeypatch.setattr(eval_run_responses, "get_system_prompt_uses", AsyncMock(return_value={}))
-    monkeypatch.setattr(eval_run_responses, "reserved_sets", AsyncMock(return_value=set()))
     monkeypatch.setattr(evals.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value=None))
     monkeypatch.setattr(
         evals.EvaluationRunService, "get_dispatch_configuration", AsyncMock(return_value=(None, None, "owner"))
@@ -199,10 +198,9 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         evals.EvaluationRunService,
-        "get_attempt_metrics",
-        AsyncMock(return_value=defaultdict(lambda: unstarted)),
+        "get_run_details",
+        AsyncMock(return_value=(defaultdict(lambda: unstarted), None, False)),
     )
-    monkeypatch.setattr(evals.EvaluationRunService, "get_bulk_activity", AsyncMock(return_value=None))
 
 
 def _run(*, status: str = "queued", attempts: list[SimpleNamespace] | None = None) -> SimpleNamespace:
