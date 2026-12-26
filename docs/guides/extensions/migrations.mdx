@@ -1,0 +1,74 @@
+---
+title: "Database migrations"
+description: "Own tenant tables from an extension with an isolated Alembic lineage: revision naming, the private schema, the public DDL guard, ordering and maintenance-mode upgrades."
+sidebarTitle: "Database migrations"
+keywords: ["ExtensionMigrationSet", "Alembic", "extension_migration_schema", "PublicSchemaChangedError", "maintenance mode", "migrations"]
+---
+
+An extension can own tenant database tables by packaging an Alembic `versions/` directory and declaring it on its
+descriptor:
+
+```python
+from pathlib import Path
+
+from agentflow_core.extensions import AgentFlowExtension, ExtensionMigrationSet
+
+extension = AgentFlowExtension(
+    id="welcome",
+    version="0.1.0",
+    migrations=ExtensionMigrationSet(versions_root=Path(__file__).resolve().parent / "migrations" / "versions"),
+)
+```
+
+An extension contributes only a packaged Alembic `versions/` directory. AgentFlow
+owns the migration environment, database connection, ordering, version tables,
+deployment runner, and tenant-provisioning runner; an extension cannot provide an
+`env.py` or an arbitrary migration hook. Keep the descriptor module thin and
+side-effect-free because migration tasks discover descriptors without invoking
+their runtime `setup(af)` callbacks.
+
+Each extension is an independent, single-head lineage. Revision ids must start
+with the descriptor id converted to snake case (for example,
+`customer_agentflow_0001`). AgentFlow applies core first, then configured
+extensions sorted by descriptor id. A failure stops the plan before later
+extensions, catalog synchronization, and readiness verification. Deployment
+and new-tenant provisioning call this same plan.
+
+AgentFlow derives a private PostgreSQL schema and version table for each
+extension. Unqualified Alembic DDL is scoped into that schema. Extension
+migrations must not alter core-owned `public` DDL; a documented data transform
+may update extension-owned rows in a generic public table. Never move, edit, or
+delete historical core migrations when extracting an extension.
+
+Every lineage, core or extension, runs inside the same connection envelope: the operator's
+`AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` and
+`AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS`, UTC, and one transaction per
+revision, so a failed revision rolls back alone and the version table names the
+last revision that committed. The extension's schema comes first on the
+`search_path`, then `public`.
+
+The `public` DDL rule is enforced at migration time. Before a lineage runs,
+AgentFlow snapshots the `public` schema's relations, columns, indexes and
+constraints from `pg_catalog`; after each extension revision, inside that
+revision's transaction, it compares again. Any difference fails the revision
+with `PublicSchemaChangedError` and rolls it back. Inserting or updating rows
+in public tables, and foreign keys from extension tables to public tables, are
+not DDL on `public` and remain allowed.
+
+Extension revisions do not declare `backward_compatible`. Core revisions must
+declare it, and the release rehearsal uses it to decide whether the previous
+release can keep serving during an upgrade. Extension lineages are never
+treated as rolling-compatible (`pending_revisions` reports `False` for every
+extension revision, whatever the file says), so a release that applies an
+extension revision always needs the strict maintenance procedure below.
+
+Removing an extension stops checking and advancing its lineage but preserves
+its schema, version row, and data so reinstalling can resume safely. Deployment
+does not automatically downgrade. Rollback code must tolerate forward schema;
+irreversible data downgrades should fail explicitly and use a backup restore.
+Run migrations in strict maintenance mode because a failure can leave core or
+an earlier extension advanced while a later lineage remains pending. Readiness
+requires the exact core head and every configured extension head.
+
+Inspect the derived schema name in code with `extension_migration_schema(extension_id)` from
+`agentflow_core.extensions.api.persistence`.

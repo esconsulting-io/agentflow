@@ -1,0 +1,74 @@
+---
+title: "Public Python API"
+description: "The import roots extension code may use, what each one exposes, how to check a package's imports, and how Extension API v2 is versioned."
+sidebarTitle: "Public Python API"
+keywords: ["extension api v2", "public imports", "check_imports", "agentflow_core.extensions", "api_version", "compatibility"]
+---
+
+Extension code imports only from the public roots below. Use `agentflow_core.extensions` for installation
+descriptors and registrations, including the admin, machine and runtime auth, scope directory, scope resolver and
+tenant mapping providers and their contracts (`AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeOption`,
+`TenantMapping`). The capability modules under `agentflow_core.extensions.api` group the contracts used in extension
+code. `agentflow_core.plugins` is the host's provider registry and is not a public import root.
+
+## Import roots
+
+| Import path | Contracts |
+| --- | --- |
+| `agentflow_core.extensions` | `AgentFlowExtension`, `AgentFlowAPI`, `ExtensionMigrationSet`, `ExtensionApiRouterMount`, `SettingsSection`, `SettingsField`, `read_settings`, `ScopeLevel`, `ScopeRef`, `ScopePath`, `ScopeOption`, `ScopeManagement`, `ConversationScopePolicy`, `PersonalScopePolicy`, `AuthProvider`, `AuthPrincipal`, `TenantMapping`, `TenantAccess`, `TenantDirectoryProvider`, `MachineRuntimeSessionRequest`, `issue_machine_runtime_session`, `IntegrationManifest`, and the installation registration functions |
+| `agentflow_core.extensions.api.agents` | Agent classes and decorators (`Agent`, `SubAgent`, `@agent`, `@sub_agent`), `AgentFactory` implementation registration, `MAIN_AGENT_NAME`, `RuntimeContext`, `AgentInvocationMode`, `TurnSteps`, `EventType`, `get_agent` |
+| `agentflow_core.extensions.api.tools` | Tool decorator, runtime context, progress, approval declaration, result caching, registered client dependencies (`BaseClientSingleton`, `@depends_on_client`, `get_client`), read-only request context (`get_tenant_id`, `get_user_id`, `get_auth_principal`, `get_bearer_token`), the request-local cache (`ensure_request_cache`) and the verified personal-account subject |
+| `agentflow_core.extensions.api.artifacts` | Current-tenant artifact catalog reads (`get_artifact`, `list_artifacts`), the `@artifact` declaration, actions (`StateAction`, `EventAction`, `ToolAction`, `ArtifactBackendActionRoute`) and `ProgressPhrase` |
+| `agentflow_core.extensions.api.prompts` | Prompt block builders (`@prompt_block`, `static_block`, `wrap_prompt_block`, `xml_attr`), `PromptContext`, and cache behavior (`PromptBlockEmpty`, `SkipPromptBlockCache`) |
+| `agentflow_core.extensions.api.mentions` | Mention definitions, search and hydration providers, and entity resolvers |
+| `agentflow_core.extensions.api.persistence` | Current tenant, explicit tenant context, tenant-scoped SQLAlchemy sessions (`get_async_session`, `bound_tenant_session`) and `extension_migration_schema` |
+| `agentflow_core.extensions.api.integrations` | Requester-scoped availability and shared grants, exact manifest reads and external API-key resolution for trusted code |
+| `agentflow_core.extensions.api.llm` | Model options (`ModelSpec`), provider capabilities, schema validation, local token estimation, tenant/task model policy resolution and model dispatch |
+| `agentflow_core.extensions.api.attachments` | Current-tenant attachment metadata, file resolution, byte parsing and byte storage; `FileType` |
+| `agentflow_core.extensions.api.diagnostics` | Enhanced logger (`get_logger`), redaction (`redact_text`, `redact_value`), read-only execution correlation, safe metrics and spans |
+| `agentflow_core.extensions.api.validation` | Email address schema and exact string, integer-range and timezone-aware timestamp validators |
+| `agentflow_core.extensions.api.host` | Read-only host environment, concurrency limit and integration-gating configuration |
+| `agentflow_core.extensions.api.evals` | Evaluation environment name and business-egress guard |
+| `agentflow_core.extensions.api.slack` | Code-owned [message button handlers](/guides/extensions/routes-and-auth#slack-message-buttons) on the signed Slack transport |
+| `agentflow_core.extensions.api.testing` | [Check an extension without a database](/guides/extensions/testing) and inspect its declarations |
+| `agentflow_core.app.extension_api` | FastAPI principal dependencies (`get_current_principal`, `get_current_user`, `require_tenant_admin_principal`, `AuthenticatedPrincipal`), machine-scope checks, signed request context, authorized attachment reads, root agent lookup, and API errors (`ApiError`, `ErrorCode`, `define_error_code`) |
+| `agentflow_core.app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release and outcome handling |
+
+## Request context, artifacts and sessions
+
+Code-defined installation tools and providers read the current principal, tenant, user, agent and conversation
+through `agentflow_core.extensions.api.tools`. Its `get_bearer_token` is for trusted installation code forwarding the
+current request, and does not expose saved integration credentials or make bearer-authenticated calls eligible for
+background execution. Saved custom tools use host-managed authenticated requests. Trusted code-defined integration
+adapters may resolve external API keys through `agentflow_core.extensions.api.integrations`; this does not grant saved
+sandbox code raw credential access. `ensure_request_cache` shares data only within the current request.
+
+Artifact `get_artifact(id_or_name, ...)` and `list_artifacts(...)` acquire their tenant database internally and
+preserve catalog, agent and invocation authority. You do not acquire a database merely to pass it back into these
+catalog reads.
+
+Use `async with get_async_session() as session, session.begin():` for a transaction. The session uses the active
+tenant and the caller owns the transaction boundary.
+
+## Check a package's imports
+
+Core ships a default-deny checker. Run it in your extension's CI:
+
+```bash
+python -m agentflow_core.extensions.check_imports my_extension --exceptions core-import-boundary.json
+```
+
+The `--exceptions` file records any reviewed private host dependency an advanced host extension must keep. Stale
+entries fail the check, so an entry for `agentflow_core.plugins` becomes stale once a package imports those names
+from `agentflow_core.extensions`.
+
+## Versioning
+
+Version 2 includes the registration groups and the capability modules above. Set a literal `api_version=2` on a
+descriptor to declare the version it was written for; the descriptor defaults to version 2.
+
+Additive exports ship within `api_version=2`. Public renames and removals require a new API version and a documented
+consumer migration. Core records every public symbol's kind and parameter shape in an API snapshot and fails its own
+CI on any drift, so a breaking change cannot ship without a version bump. Pin a Core release that includes the
+additive symbols your extension uses, and optionally declare `requires_core` (a PEP 440 range such as `">=0.17"`) on
+your descriptor.

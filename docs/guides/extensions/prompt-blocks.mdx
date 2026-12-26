@@ -1,0 +1,82 @@
+---
+title: "Prompt blocks"
+description: "Ship static PROMPT.md and dynamic PROMPT.py prompt blocks from an extension's content root, control their order and caching, and inspect what an agent receives."
+sidebarTitle: "Prompt blocks"
+keywords: ["prompt block", "PROMPT.md", "PROMPT.py", "@prompt_block", "PromptContext", "content_root"]
+---
+
+Prompt blocks live under `prompts/` in your extension's `content_root`, one folder per block. The folder name is the
+block's canonical name. Core's own blocks use the same layout under `agentflow_core/bundled/prompts/`. For the decorator
+arguments, empty states and cache control, see the [decorator reference](/guides/decorators).
+
+## Adding a static prompt block
+
+Drop a folder in `prompts/static/` with a `PROMPT.md` inside:
+
+```text
+my_extension/content/prompts/static/fiscal_year/PROMPT.md
+```
+
+```markdown
+---
+agents: [MainAgent]          # optional — omit for "all agents"
+category: context            # core | capabilities | context
+description: Fiscal calendar reference for MainAgent
+---
+Our fiscal year starts February 1.
+Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
+```
+
+At startup, discovery registers the block. To pin render order (when it matters, for example identity blocks go
+before instructions), give the folder a numeric prefix, such as `15-fiscal_year`. The number is stripped from the name
+but sets the `order` field.
+
+Tenant admins manage the prompt block library through `/api/v1/prompt-blocks/{prompt_block_id}` (CRUD plus `impact`,
+`revert`, `preview`, `invalidate-cache`). An agent's ordered composition is `GET /api/v1/agents/{agent_id}/prompt-blocks`
+and `PUT /api/v1/agents/{agent_id}/prompt-blocks`, previewed with `POST /api/v1/agents/{agent_id}/prompt-blocks/preview`.
+
+## Adding a dynamic prompt block
+
+When the block needs code, for example to fetch live data or vary by agent, use a `PROMPT.py`:
+
+```text
+my_extension/content/prompts/dynamic/active_deals/PROMPT.py
+```
+
+```python
+from agentflow_core.extensions.api.prompts import PromptContext, prompt_block
+
+
+@prompt_block(name="active_deals", agents=["MainAgent"], scope="conversation", ttl=300)
+async def render(ctx: PromptContext) -> str:
+    user_id = ctx.user_id
+    if not user_id:
+        return ""
+    deals = await _fetch_top_deals(user_id)
+    return f"<active_deals>{deals}</active_deals>"
+
+
+async def _fetch_top_deals(user_id: str) -> str: ...
+```
+
+By convention the decorated function is named `render`, and `name=` matches the folder name. Naming the block
+explicitly means the decorator still works when the module is imported directly (for example in a test); there is no
+filesystem-discovery magic to rely on. `scope="conversation"` with `ttl=` caches the builder result per tenant, user,
+agent and block; the assembled conversation system prompt is frozen separately on its first request.
+
+Use `ctx.agent_name` for per-agent variation. The initial prompt and later frozen-prompt refreshes supply the same
+context contract. Core also accepts builders that take only an agent name or no arguments.
+
+## Targeting and default assignment
+
+Targeting and default assignment are different contracts. Static prompt `agents` and `roles` choose eligible render
+targets. On configurable dynamic blocks, `agents` also names code-agent defaults; user-created agents may choose the
+block, and the persisted ordered prompt composition owns the actual selection. See
+[Resource assignment and access policy](/guides/extensions/settings-and-policies#resource-assignment-and-access-policy)
+for skills and artifacts.
+
+## Inspect the result
+
+In a Core checkout, `uv run python agentflow_core/scripts/inspect_agent.py MainAgent` prints a table of everything
+MainAgent sees, including your block, without a database. Add `--json` for the same data in the shape of
+`GET /api/v1/agents/{agent_id}/manifest`. See [Verifying changes](/guides/extensions/testing#verifying-changes).

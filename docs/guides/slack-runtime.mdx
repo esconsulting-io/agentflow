@@ -294,8 +294,10 @@ def setup(af: AgentFlowAPI) -> None:
 ```
 
 - Action IDs must be lowercase strings up to 255 characters (use a namespace like `support.approve_ticket`). `slack_regenerate` is reserved by AgentFlow Core.
-- Handlers run on the durable Slack job path (for both HTTP interactivity webhooks and Socket Mode) only after AgentFlow verifies the Slack installation, requester access, bot-owned thread, and message author.
-- Keep handlers idempotent: Slack retries reuse the same message identity and may arrive out of order.
+- Handlers run on the durable Slack job path (for both HTTP interactivity webhooks and Socket Mode) only after AgentFlow verifies the Slack installation, requester access, bot-owned thread, and message author. The Socket Mode entrypoint loads configured extensions before opening listeners.
+- `ctx.action` retains the original click timestamp and the opaque button value. Validate the value against your persisted record before applying domain changes.
+- Return `None` after handling the action, or return a prompt to continue the bound agent conversation.
+- Keep handlers idempotent and preserve the original click ordering: Slack retries reuse the same runtime message identity and may arrive out of order. Remote Slack delivery is not an exactly-once transaction with your domain storage.
 
 ---
 

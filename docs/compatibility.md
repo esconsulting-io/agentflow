@@ -31,7 +31,7 @@ for stable, the promotion record.
 
 ### Scope level declarations
 
-The extension API supports optional [typed levels](extending.md#scope-directory-levels). Existing providers need no
+The extension API supports optional [typed levels](guides/extensions/scopes.mdx#scope-directory-levels). Existing providers need no
 changes. Text, dictionary and plain object levels keep their existing fields. Even if they contain similarly named
 properties, their `can_enter`, `can_grant` and `can_create` values are unstated. Clients reading
 `GET /api/v1/admin/scopes/providers` should treat missing fields on older servers and JSON `null` alike.
@@ -55,7 +55,7 @@ Keep explicit `false` distinct. These fields never authorize a request.
 - `EXTENSION_API_VERSION` (`agentflow_core/content_sources/descriptors.py`) increases on any breaking change to that contract, and
   the release notes say what changed.
 - Import `AgentFlowExtension` and `AgentFlowAPI` from `agentflow_core.extensions`.
-  See the [public import paths](extension-reference.md#supported-python-imports) for capability modules and HTTP adapters.
+  See the [public import paths](guides/extensions/public-api.mdx) for capability modules and HTTP adapters.
   `agentflow` stays the import name of the Python SDK, and Core is still installed as `agentflow-backend`.
 - 1.0 requires a declared extension surface and the `agentflow_core` import name; until then there is no 1.x
   promise.

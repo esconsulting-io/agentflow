@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
-    guide = (ROOT / "docs/extending.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs/guides/extensions/first-extension.mdx").read_text(encoding="utf-8")
     blocks = []
     for token in MarkdownIt().parse(guide):
         if token.type not in {"fence", "code_block"}:

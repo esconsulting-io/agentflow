@@ -103,7 +103,10 @@ RULES = [
         detector=Visitor(check_untyped_param),
         fixtures="sec_5_principal_any",
         waiver_cases={
-            "extension-api": "a field of the public extension API (docs/extending.md), retyped only with an API change",
+            "extension-api": (
+                "a field of the public extension API (docs/guides/extensions/public-api.mdx), "
+                "retyped only with an API change"
+            ),
         },
         scope=PRODUCTION,
         fix=_FIX,

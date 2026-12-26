@@ -98,21 +98,22 @@ def test_hello_example_is_the_scaffold_plus_marked_additions(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("relative", "language", "section"),
+    ("relative", "language", "section", "page"),
     [
-        ("hello_extension/extension.py", "python", None),
-        ("hello_extension/agents.py", "python", None),
+        ("hello_extension/extension.py", "python", None, "docs/guides/extensions/hello-example.mdx"),
+        ("hello_extension/agents.py", "python", None, "docs/guides/extensions/hello-example.mdx"),
         # The rest of pyproject.toml holds the Core version, which each Release PR moves on.
-        ("pyproject.toml", "toml", "[tool.uv.build-backend]"),
-        ("tests/test_extension.py", "python", None),
+        ("pyproject.toml", "toml", "[tool.uv.build-backend]", "docs/guides/extensions/artifacts.mdx"),
+        # result.names is in no release yet, so the generated test stays on the unpublished page.
+        ("tests/test_extension.py", "python", None, "docs/extension-reference.md"),
     ],
 )
-def test_extension_reference_quotes_the_hello_example(relative, language, section):
+def test_extension_reference_quotes_the_hello_example(relative, language, section, page):
     text = (EXAMPLE / relative).read_text()
     if section is not None:
         text = text[text.index(section) :].split("\n\n", 1)[0] + "\n"
-    quoted = f"```{language}\n{text}```" in (REPO_ROOT / "docs/extension-reference.md").read_text()
-    assert quoted, f"Quote examples/hello_extension/{relative} exactly in docs/extension-reference.md"
+    quoted = f"```{language}\n{text}```" in (REPO_ROOT / page).read_text()
+    assert quoted, f"Quote examples/hello_extension/{relative} exactly in {page}"
 
 
 def test_generated_extension_installs_and_passes_its_checks(tmp_path, monkeypatch, capsys):

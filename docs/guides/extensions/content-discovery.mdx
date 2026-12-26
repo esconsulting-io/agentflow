@@ -1,0 +1,107 @@
+---
+title: "Content discovery"
+description: "The content_root folder layout, the order in which Core loads base, built-in, bundled-pack and extension content, how collisions resolve, and how to run a descriptor-only host."
+sidebarTitle: "Content discovery"
+keywords: ["content_root", "AGENTFLOW_BASE_CONTENT_PATHS", "AGENTFLOW_DEFAULT_CONTENT_ENABLED", "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", "content packs", "entity_resolvers"]
+---
+
+An extension's `content_root` uses the same directory convention as Core's built-ins. Folder names are canonical
+identifiers.
+
+```text
+my_extension/content/
+  prompts/
+    static/
+      15-fiscal_year/PROMPT.md         # numeric prefix sets order; stripped from name
+    dynamic/
+      active_orders/PROMPT.py          # @prompt_block async def render(ctx: PromptContext)
+  artifacts/
+    welcome_card/
+      ARTIFACT.py                      # @artifact summarizer and runtime contract
+      VIEW.a2mdx                       # optional A2MDX view (basic catalog)
+      EXAMPLE.json                     # required partner sample data when VIEW.a2mdx is present
+  skills/
+    onboarding-playbook/SKILL.md       # on-demand playbook loaded via load_skill
+  knowledge_bases/
+    public_docs/KB.yaml                # code-managed KB template or tenant seed recipe
+  mentions/
+    MENTIONS.py                        # mention definitions and search providers
+  entity_resolvers/
+    my_system.py                       # @entity_resolver("my_system") async resolver
+  eval_question_sets/
+    smoke_questions.json               # read-only extension-shipped eval questions
+```
+
+Each kind has its own page: [prompt blocks](/guides/extensions/prompt-blocks),
+[artifact types](/guides/extensions/artifacts), [skills and KB templates](/guides/extensions/skills-and-kb-templates),
+[mention types](/guides/extensions/mentions) and [evaluation question sets](/guides/extensions/evaluations).
+
+In a Core checkout, the template folders under `agentflow_core/bundled/` (`prompts/static/_template/`,
+`prompts/dynamic/_template/`, `artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) are starting
+points to copy, and `scripts/new_content.py` scaffolds artifacts, prompts, skills, and KB templates from them.
+
+<Note>
+Entity resolvers must live in `entity_resolvers/`, never `context/resolvers/`. A content root containing
+`context/resolvers/` fails startup; rename the folder.
+</Note>
+
+## Loading order
+
+Core discovers content in a deterministic order:
+
+1. **Base content** (`AGENTFLOW_BASE_CONTENT_PATHS`) loads first and can replace built-in named prompts, artifacts,
+   skills, and KB templates by using the same folder name.
+2. **Core built-ins**: engine contracts (`agentflow_core/prompts/builtins`) always load; optional shipped content can be
+   turned off with `AGENTFLOW_DEFAULT_CONTENT_ENABLED=false`.
+3. **Bundled content packs** (`agentflow_core/bundled/content_packs/<pack>/`): any directory placed there with the same
+   layout loads generically unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`. A checkout with no packs loads
+   nothing. Customer-owned content belongs in an extension, not in a content pack.
+4. **Descriptor `content_root` directories** load after the effective base.
+
+Only the installation baseline has a separate path setting:
+
+```bash
+export AGENTFLOW_BASE_CONTENT_PATHS=/abs/path/to/defaults/content
+```
+
+## Collisions
+
+Descriptor-owned extension content adds to what loaded before it. A collision with base, framework or pack content
+warns and keeps the earlier definition. Distinct filesystem extension sources declaring the same prompt, artifact,
+skill, KB-template or mention name fail discovery instead of silently losing one declaration. Re-importing the same
+source is idempotent; duplicate canonical skill names inside one root also fail. Source provenance is private registry
+metadata and does not add client or persisted catalog fields.
+
+An unsuccessful mention-module import restores its definitions and providers and clears its module entry, so
+correcting the declaration permits a clean retry. Entity resolver modules are imported for `@entity_resolver(...)`
+side effects from `entity_resolvers/`; duplicate resolver systems remain invalid.
+
+## Validation at startup
+
+Any `agents=[...]`, `default_agents`, sub-agent `parents=`, or extension default or relationship target that doesn't
+match a registered agent fails startup and tenant bootstrap; prompt, skill, artifact and KB-template targets include a
+did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured
+`AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+
+Startup emits a one-line summary log:
+
+```text
+[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6.
+```
+
+## Default content
+
+`AGENTFLOW_DEFAULT_CONTENT_ENABLED=false` disables optional shipped filesystem content and default first-party content
+roots. It preserves the required execution and resource-catalog prompt contracts under `agentflow_core/prompts/builtins`,
+including invocation instructions. Base roots still load before engine contracts, and descriptor content still loads
+after them. `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` controls separate content packs.
+
+## Descriptor-only hosts
+
+A descriptor-only host sets both package lists empty (`AGENTFLOW_AGENT_PACKAGES=` and `AGENTFLOW_TOOL_PACKAGES=`),
+disables optional default content and packs, and explicitly configures its extension modules. Its agents retain the
+same required kernel-tool authority and prompt validation. The API can boot in `AGENTFLOW_ALLOW_NO_DATABASE` mode with
+health returning 200 and readiness returning 503; its lifecycle still requires budget Redis. A migrated tenant can
+bootstrap and load such an agent without importing top-level bundled packages. See
+[agent package discovery](/guides/extensions/agents#agent-package-discovery) and
+[tool package discovery](/guides/extensions/tools#tool-package-discovery).

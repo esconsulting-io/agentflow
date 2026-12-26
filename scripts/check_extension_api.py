@@ -334,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 "fix: keep the symbol (deprecate it) or bump EXTENSION_API_VERSION in "
                 "agentflow_core/content_sources/descriptors.py "
-                "and document the consumer migration in docs/extending.md."
+                "and document the consumer migration in docs/extension-api.md."
             )
             return 1
         write_snapshot(surface, version)

@@ -528,7 +528,7 @@ the skill does not repeat the name, website, or overview.
 
 **Introspection**: `GET /api/v1/agents/<name>/manifest` (HTTP) or `python agentflow_core/scripts/inspect_agent.py <name>` (CLI) surfaces the full catalog of prompts, artifacts, and skills targeting that agent.
 
-**Complete extension guide**: see `docs/extending.md`.
+**Complete extension guide**: see `docs/guides/extending-agentflow.mdx` and the reference pages in `docs/guides/extensions/`.
 
 ## Skills System
 Prompt-based playbooks in `skills/` directory:

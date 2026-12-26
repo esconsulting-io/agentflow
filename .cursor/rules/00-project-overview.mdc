@@ -10,7 +10,7 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 ## Companion Repo Context
 - This repository is AgentFlow Core. All work branches from and targets `main`. Releases are cut only by the
   Release cut workflow and experiments use Preview build; see "Releases" in `AGENTS.md`.
-  Product and customer content lives in `AgentFlowExtension` packages (`docs/extending.md`, `examples/hello_extension/`), not in Core.
+  Product and customer content lives in `AgentFlowExtension` packages (`docs/guides/extensions/`, `examples/hello_extension/`), not in Core.
 - Other client applications, such as the application API, live in their own repositories.
 - Agent chat mention changes usually span UI trigger/search/render/drawers, application data providers, and AgentFlow `context_refs` hydration/enrichment.
 

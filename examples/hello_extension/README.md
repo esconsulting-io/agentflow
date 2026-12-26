@@ -23,7 +23,7 @@ A line added to a generated file ends with an `example addition` comment. Longer
 - `tests/test_example_additions.py` checks the additions.
 
 From the Core checkout, `uv run --locked python -m pytest examples/hello_extension/tests` checks the extension
-offline. The [Hello walkthrough](../../docs/extension-reference.md#walkthrough-the-hello-extension) explains each
+offline. The [Hello walkthrough](../../docs/guides/extensions/hello-example.mdx) explains each
 file and shows how to chat with HelloAgent. The [integration test](../../tests/integration/test_hello_extension_example.py)
 checks the catalog in a fresh tenant database. Open **Configuration → Artifacts → Language greeting card** to
 preview the French sample.

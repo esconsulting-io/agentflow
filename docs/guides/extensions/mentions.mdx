@@ -1,0 +1,70 @@
+---
+title: "Mention types"
+description: "Add an @mention type from an extension: a definition in the content root plus a provider that searches, hydrates and optionally previews its entities."
+sidebarTitle: "Mention types"
+keywords: ["mentions", "MentionSearchProvider", "hydrate", "MENTIONS.py", "entity resolver", "MentionHydrationResult"]
+---
+
+Mention definitions live in `mentions/MENTIONS.py` in your extension's `content_root`, and runtime entity resolvers in
+`entity_resolvers/`. Register providers with `af.mentions.provider(...)` (or `af.mentions.definitions(...)` and
+`af.mentions.placeholder_provider(...)`) in `setup(af)`. See [Mentions](/concepts/mentions) for how mentions reach an
+agent, and the [decorator reference](/guides/decorators) for `@entity_resolver`.
+
+## Adding a mention type
+
+A mention type pairs a definition (under `mentions/`) with a provider that knows
+how to search and resolve its entities:
+
+```python
+from agentflow_core.extensions.api.mentions import MentionSearchProvider
+
+
+class SupportTicketMentionProvider(MentionSearchProvider):
+    key = "support_ticket"
+
+    async def search(self, definition, *, query, limit=10, context=None): ...  # options for the picker
+
+    async def hydrate(
+        self, definition, *, ref_id, ref=None
+    ): ...  # MentionHydrationResult(id=..., name=...) or None if it is gone
+
+    async def hover(self, definition, *, ref_id): ...  # optional MentionOptionHover, fetched only when someone hovers
+```
+
+`search` alone is not enough. Badges render from `POST /api/v1/mentions/resolve`, which
+calls `hydrate` — a provider without one resolves to `unavailable`, so every
+badge of that type renders greyed and unclickable no matter how well search
+works. The base implementation raises rather than echoing the caller's label,
+because a provider that silently returned the id would reintroduce exactly the
+stale-name bug this contract exists to prevent.
+
+Three rules the contract enforces:
+
+- **`name` is an output.** `hydrate` resolves it from the source; it never
+  returns a name it was handed. An entity that no longer exists returns `None`,
+  not a stub carrying the ref's label.
+- **Identity and content are separate tiers.** `hydrate` is called for every
+  badge in a transcript, so keep it to identity. `hover` is called for one badge
+  when someone points at it, and is where record content belongs. Folding hover
+  data into `hydrate` makes rendering a transcript fetch content nobody asked
+  for.
+- **Appearance and click behaviour belong to the definition**, not the persisted
+  tag, so a tenant recolouring a badge or retargeting its drawer applies to
+  transcripts already written.
+
+Core's own tests assert that every bundled definition has a provider that can
+hydrate. Those tests do not cover extension providers, but the same rule applies
+to them.
+
+Provider keys have one concrete adapter. Re-registering that same instance is
+idempotent; a different concrete adapter or a placeholder cannot overwrite it.
+A concrete adapter may complete an existing placeholder. Repeating an identical
+placeholder declaration is safe, but conflicting placeholder metadata is an error.
+Placeholders explicitly report generic search/hydration/configuration unavailable;
+they do not provide a working implementation merely by satisfying registration.
+
+Definitions, picker/hydration providers and runtime entity resolvers serve distinct
+phases. Presentation uses the validated `MentionDisplayConfig` wire, including
+optional single-token CSS classes. Those fields are consumed by existing clients
+and extension content; changing their ownership requires a coordinated client and
+persisted-definition migration, not dropping them from Core responses.

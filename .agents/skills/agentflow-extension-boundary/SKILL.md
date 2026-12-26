@@ -21,7 +21,7 @@ Keep AgentFlow core generic without losing supported integrations or creating ga
 
 ### 1. Refresh the Evidence
 
-1. Read `AGENTS.md`, the relevant `.cursor/rules/*.mdc`, the customer-extension section of `docs/extending.md`, and the current public exports in `agentflow_core/extensions/__init__.py`.
+1. Read `AGENTS.md`, the relevant `.cursor/rules/*.mdc`, the extension reference under `docs/guides/extensions/` (start with `descriptor.mdx`), and the current public exports in `agentflow_core/extensions/__init__.py`.
 2. Record the canonical core `HEAD`, `origin/main`, branch, and worktree status. Preserve unrelated and untracked work.
 3. Inspect current merged and open PRs for the affected capability. Treat PRs as leads; confirm every conclusion in the current trees.
 4. Inspect the paired extension descriptor, package structure, tests, exact `agentflow-source.lock`, fork state, and delivery workflow when those repositories are in scope.

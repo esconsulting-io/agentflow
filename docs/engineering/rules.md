@@ -3513,7 +3513,7 @@ def render(rows: list["Event"]) -> str:
 - Scope: agentflow_core/extensions/**, agentflow_core/app/extension_api.py, agentflow_core/app/extension_artifacts.py
 - Waiver: none
 - Why: Extensions pin a Core version and call its public roots. An unreviewed change to that surface breaks installed extensions on upgrade; the snapshot makes every change a reviewed diff (CODEOWNERS).
-- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extending.md.
+- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extension-api.md.
 - Good example in the tree: `verification/extension_api_v1.json`
 
 <a id="layer_3_public_imports"></a>
@@ -5560,7 +5560,7 @@ def role_of(executable: object) -> object:
 - Mode: block
 - Detector: visitor in `rules/sec_5_principal_typing.py`
 - Scope: agentflow_core/**; excluding agentflow_core/scripts/**, agentflow_core/bundled/prompts/**, agentflow_core/migrations/**, **/__pycache__/**, **/.venv/**, **/node_modules/**, **/tests/**
-- Waiver: `# allow[SEC-5/principal-any:<case>]: <reason>` on the line or the comment line above; allowed cases: `extension-api`: a field of the public extension API (docs/extending.md), retyped only with an API change. A waiver without an allowed case is debt (a violation).
+- Waiver: `# allow[SEC-5/principal-any:<case>]: <reason>` on the line or the comment line above; allowed cases: `extension-api`: a field of the public extension API (docs/guides/extensions/public-api.mdx), retyped only with an API change. A waiver without an allowed case is debt (a violation).
 - Why: Principal fields decide authorization. Read through getattr or an Any parameter, a renamed or mistyped field silently becomes None and the check fails open or closed without a type error.
 - Fix: Type it as agentflow_core.identity.principal.AuthenticatedPrincipal (or `| None`) and read fields as attributes; compare token_use through its predicates (is_runtime_session, is_internal_proxy, is_machine).
 - Good example in the tree: `agentflow_core/execution/scoped_runtime.py:69`

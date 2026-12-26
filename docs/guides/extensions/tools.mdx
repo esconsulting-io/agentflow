@@ -1,0 +1,157 @@
+---
+title: "Tools"
+description: "Declare Python tools in an extension, understand which tools Core attaches automatically, restrict or hide tools for an installation, and own shared clients."
+sidebarTitle: "Tools"
+keywords: ["@tool", "auth", "supports_async", "required tools", "disabled_tools", "catalog exposure", "register_client", "AGENTFLOW_TOOL_PACKAGES"]
+---
+
+Extension tools are Python functions decorated with `@tool` in modules that `setup(af)` imports. Tenant administrators
+can also add JavaScript tools and [toolkits](/concepts/toolkits) at runtime; those run in the
+[SugarBun sandbox](/concepts/sandbox-execution) and are not part of an extension. For every decorator argument, see the
+[decorator reference](/guides/decorators).
+
+## Adding a tool
+
+```python
+from agentflow_core.extensions.api.tools import tool
+
+
+@tool(auth="service", supports_async=True)
+async def enrich_account(account_id: str) -> dict: ...
+```
+
+`auth` is the developer-facing execution contract: `user` requires the active request bearer token, `service` uses
+service, client or provider credentials, and `internal` uses tenant and user context plus the installation's internal
+proxy authentication. One extension can declare `AgentFlowExtension.internal_proxy_available`, a synchronous check
+returning a boolean. The extension owns its transport credentials and supplies the authenticated client. The
+dispatcher and worker each check availability, including for jobs queued before credential rotation. Omit `auth` when
+a tool has no declared auth policy. Set `supports_async=True` only for tools that can safely run through the
+background worker; only those tools expose the framework-owned `blocking` control to the LLM.
+
+Assign the tool to your agent with `af.agents.add(..., tools=[...])` or `af.agents.tool_defaults(...)`. Tool
+declarations do not name consuming agents: agent registrations own those defaults, while active persisted assignments
+own runtime availability.
+
+## Tool source and assignment requirements
+
+Clients label code-supplied tools **Standard**. The persisted source contract remains
+`system`, `custom`, `mcp_server`, or `toolkit`; source describes who provides a tool,
+not whether an agent needs it. New-agent recommendations are optional selections.
+`save_as_file` is recommended for user-created agents and included in the shared
+bundled-agent defaults; restricted authoring agents retain their explicit manifests.
+
+Core reconciles required assignments:
+the conversation tools (`get_cached_result`, `search_current_conversation`,
+`search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
+`search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
+parent controls for active children, `message_agent` for active parent/child relationships, MCP resource
+listing/reading when MCP tools are assigned, and `update_artifact` when optional `planning` is assigned. Parent
+messaging is offered only during noninteractive delegated runs. Catalog responses expose
+possible requirement labels through `required_for`; assignment responses expose actual
+reasons through `required_by` and distinguish managed grants with `automatically_attached`.
+
+Tool companions use `required_tools`; conditional run additions use `available_during`.
+The memory switch controls automatic recall and saved memory. Explicit conversation
+search/read remains available with user, conversation, agent, and signed runtime access checks.
+
+Resource and relationship writers reconcile within their transaction and agent locks.
+Companion requirements expand transitively from current resource and explicit tool roots;
+managed grants never become independent roots that keep a removed dependency alive.
+Removing the last requirement deletes only managed grants, retains independently selected
+tools, and restores a legacy opt-out that was overridden while a capability required it.
+An individual or tenant-wide disable returns HTTP 409 while a requirement remains;
+missing or disabled prerequisites reject new configuration atomically. Existing KB management
+markers are adopted during reconciliation without a schema migration.
+
+Run-only requirements are resolved before chat prompt construction. `Agent.with_runtime_tool_catalog()`
+clones the registry/policy maps without mutating the source agent or writing assignments. Active goals
+receive lifecycle tools; run-scoped KBs, skills, and artifacts receive their readers/loaders. Candidates
+are active Standard definitions only, with tenant approval/timeout policy and execution fingerprints.
+The executor revalidates the agent and catalog policy under the normal execution-start locks, including
+after approval waits. A disabled or changed tool fails closed. Explicit `selected_tools` and signed
+resource restrictions remain enforced; a run requiring an excluded automatic tool is rejected clearly.
+An explicit selection also bounds a worker's inherited callable names. Coordination retains the executing worker's
+own assignments, policies and child relationships; its background-only grants keep their existing runtime visibility.
+Independently configured specialists retain their own catalogs.
+MCP resource readers also recheck the live source tool assignment immediately before the protocol request,
+so retaining a reader or a stale resolved tool set cannot retain access to an unassigned server.
+
+Run preparation adds one bounded catalog read (up to the run-requirement tool set), with no external
+I/O or database writes. Run-grant revalidation adds two set-based reads for any batch size. Persistent
+convergence retains constant query count across agent/tool counts. Single-tool assignment only invokes
+companion convergence for MCP source tools or declared companion owners, avoiding extra reconciliation
+for every tool in a toolkit import. Catalog GET/count surfaces continue reporting persisted assignments.
+
+## Complete bundled-tool disposition
+
+Every bundled `@tool` under `tools/` has one of these attachment policies. Standard is origin; these are
+independent attachment policies. New source tools need an explicit disposition before adding a requirement.
+
+| Family | Tools | Attachment policy |
+| --- | --- | --- |
+| Conversation recovery | `get_cached_result`, `search_current_conversation`, `search_past_conversations`, `read_conversation` | Required baseline; explicit history search/read works with automatic memory off. |
+| Attachments | `search_attachments`, `search_attachment_text`, `read_attachment` | Required baseline; authorization remains per file/user/conversation. |
+| Mentions | `get_mention_context` | Required baseline; available mention types and resolver access remain enforced. |
+| KBs | `retrieval`, `read_kb_document`, `view_file` | Assigned KB or authorized run KB scope adds these tools; neither is preselected on new agents. Independent retrieval also requires the source reader. An empty run KB scope hides `retrieval` and `read_kb_document`.  |
+| Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
+| Authored artifacts | `read_artifact`, `update_artifact`, `interact_artifact` | Optional; `read_artifact` and `update_artifact` are preselected for new agents. Artifacts are authored with their inline content tag. |
+| Artifact creation | Assigned XML tag | Saved automatically. Pass XML directly to save_as_file or wait_for_artifact_response for new files or reviews. |
+| Delegation | `message_agent`, `get_agent_progress`, `stop_agent`, `wait_for_event` | Active relationship requirements, with existing invocation visibility. |
+| MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
+| Planning | `planning`, `update_artifact` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
+| Goal entry/reopen | `start_goal`, `reopen_goal` | Optional explicit assignments; excluded from new-agent and bundled defaults. The app starts/reopens goals through the conversation API. |
+| Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `search_workflow_events`, `delay`, `wait_until`, `wait_for_any`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
+| Export/workspace | `save_as_file`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |
+| Saved memory | `save_memory`, `forget_memory`, `recall_memory` | Optional, respecting saved-memory settings and ownership. |
+| Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
+| Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
+| Creation/models | `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
+| Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the SugarBun sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
+| General utilities | `calculator`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
+
+Tenant-created tools, imported MCP tools, toolkits, and extension tools keep their own catalogs and are never
+labelled Standard. Run one version of the catalog writers across API and worker instances.
+
+## Installation-wide tool restrictions
+
+Call `af.tools.runtime_policy("installation-tools", disabled_tools={"tool_name"})` in `setup(af)` to prevent exact tool
+names from being offered to models or executed throughout that installation. Policies are additive; an assignment or
+request-scoped allow cannot override a disabled tool. Other installations are unaffected. Names may refer to tools
+introduced by a future Core release.
+
+The restriction is checked when preparing each model request, before chat dispatch, and at `Tool.run`, including
+queued execution. Cached agents and existing assignments remain subject to it. Rejected execution raises a
+non-retryable `ToolExecutionError` with `error_type="TOOL_DISABLED_BY_POLICY"` before tool side effects. No assignment
+migration is needed. This policy does not change catalog visibility, artifact history, or sub-agent availability.
+
+## Hide tools and artifacts from client catalogs
+
+Catalog exposure policy is process-wide and additive across configured extensions.
+`af.policies.catalog_exposure(policy_id=..., hidden_tools=..., hidden_artifacts=...)` removes exact names from client
+configuration and discovery views without disabling their runtime registrations. Existing active assignments remain
+executable and are automatically carried through replacement updates that contain only the visible selections. A
+hidden name cannot be newly assigned through tool or artifact configuration endpoints; direct catalog reads and
+mutations treat it as absent. Runtime registries, execution schemas, and artifact parsing remain inclusive.
+`GET /api/v1/artifact-types?include_unavailable=true` returns unavailable types to every caller, and
+`include_archived=true` adds deleted types (`archived: true`, one per name) so saved artifacts still render;
+catalog-hidden types are not returned.
+
+Policy ids use stable lowercase dot or dash identifiers. Re-registering the exact same id and sets is idempotent;
+reusing an id with different sets fails startup. Different policy ids combine by set union, so overlap is harmless.
+Exact resource names are validated but need not exist in the current process: unknown names are inert by design,
+allowing an extension and Core to roll forward or back in either order. A policy must hide at least one resource, and
+duplicate names within one registration are rejected.
+
+## Shared client singletons
+
+Extensions that own a client used by `@depends_on_client(...)` contribute its `BaseClientSingleton` through
+`af.tools.client(...)`. AgentFlow records that ownership during extension registration and applies it only after all
+built-in tool modules have loaded, so a later import cannot silently reclaim the client name. Re-registering the same
+object is idempotent; two extension owners for one client name fail startup deterministically.
+
+## Tool package discovery
+
+`AGENTFLOW_TOOL_PACKAGES` selects optional installation tool modules or packages (comma-separated, default `tools`).
+The eight required conversation, cached-result, attachment and mention tools are engine-owned and always load through
+the existing tool discovery pipeline. An explicitly empty value selects descriptor-contributed tools plus those
+required primitives. Missing configured modules fail startup.

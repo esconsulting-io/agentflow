@@ -1,0 +1,161 @@
+---
+title: "Artifact types"
+description: "Declare a code-owned artifact type in an extension with @artifact, ship a packaged A2MDX view and example, and include both files in your package."
+sidebarTitle: "Artifact types"
+keywords: ["@artifact", "ARTIFACT.py", "VIEW.a2mdx", "EXAMPLE.json", "artifact view", "package data", "uv_build"]
+---
+
+Artifact types live under `artifacts/` in your extension's `content_root`, one folder per type with an `ARTIFACT.py`
+inside. The folder name is the type's canonical name. For how artifacts behave at runtime and in clients, see
+[Artifacts](/concepts/artifacts).
+
+## Adding an artifact type
+
+```text
+my_extension/content/artifacts/schedule_followup/ARTIFACT.py
+```
+
+```python
+from agentflow_core.extensions.api.artifacts import ArtifactBackendActionRoute, ProgressPhrase, StateAction, artifact
+
+
+def normalize_cached_result(result):
+    return {"items": result["items"]}
+
+
+@artifact(
+    name="schedule_followup",  # must match the folder name
+    label="Follow-up",
+    description="A reminder to follow up with a recipient.",
+    icon="clock",
+    agent=["MainAgent"],
+    actions={"scheduled": StateAction(timestamp_key="scheduled_at")},
+    backend_actions=("send",),
+    backend_action_routes={
+        "send": ArtifactBackendActionRoute(
+            method="POST",
+            path="/artifacts/{artifact_id}/schedule-followup/send",
+        ),
+    },
+    server_managed_state_keys=("delivery_id",),
+    cache_ref_sources=("get_followup_candidates",),
+    cache_ref_normalizer=normalize_cached_result,
+    auto_open="on_complete",
+    stream_progress=True,
+    progress_updates=(
+        ProgressPhrase(phase="drafting", status="Drafting the follow-up..."),
+        ProgressPhrase(phase="polishing", status="Polishing the final details..."),
+    ),
+)
+def summarize(content):
+    """**Follow-up:** `<schedule_followup><when>ISO</when><who>email</who></schedule_followup>`
+    To revise: add `id="art_xxx"` attribute.
+    """
+    return {"when": content.get("when"), "who": content.get("who")}
+```
+
+One declaration covers several facets:
+
+- **Decorator kwargs**: type metadata (label, icon, actions, status labels, display mode).
+- **Streaming hints**: `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and
+  `stream_result` controls partial result persistence.
+- **Runtime policy**: backend action route metadata, server-managed fields, declared `content_attributes`, LLM
+  authorship and export formats live beside the artifact they govern. Only declared XML attributes become artifact
+  content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
+- **Cached-result sources**: `cache_ref_sources` names the cached tools whose results
+  `<artifact_type ref="cr_..." />` may expand; a cache id from any other tool is fed back to the agent.
+- **Cached-result shape**: `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output
+  to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
+- **Declared content behavior**, implemented once by the framework:
+  - `accepts_attachments=True` makes `attachments` a list of message attachments: entries are validated,
+    `{"art_id": "art_..."}` entries are materialized into files, and conversation uploads named by an entry supply its
+    `file_id`, size and type.
+  - `stream_preview_requires=[("subject", "body")]` lists field groups; a streamed draft is previewable once every
+    field of any one group is a non-blank string. Until then it shows no payload, and a draft whose closing tag never
+    arrives is saved (missing optional fields take their schema defaults) only when previewable.
+  - `parse_error_message` replaces the generic author feedback when the tag body does not parse.
+  - Optional fields with a schema default (for example a recipient that may be blank while composing) belong in
+    `content_schema`, not in code.
+- **Type hooks**, only for logic unique to one type:
+  - `authored_content_preparer(content, previous, author)` (async) prepares model-authored content (streamed tags,
+    `update_artifact`) before persistence validation. `previous` is the saved content a revision replaces; `author` is
+    the per-response `AuthoredArtifactContent` (its `conversation_id`, and `resolve_dataset_refs` /
+    `resolve_dataset_ref` for conversation datasets). Raise `AuthoredArtifactValidationError` with author feedback.
+    `content_preparer(content)` stays the persistence-time derivation applied to every write of an owned type.
+  - `editable_content_view=EditableContentView(project, restore)` is the projection of saved content the agent reads
+    and edits (`read_artifact`, `update_artifact`) and its restore onto saved content, for content that read-only keys
+    cannot express.
+  - `view_definition(content)` (sync) returns an `ArtifactViewDefinition` naming the view-controllable maps and visuals
+    of a saved artifact, or `None`.
+- **Teaching prompt**: declare exactly one source, either `spec=`, a sibling `PROMPT.md`, or the summarizer docstring.
+  Multiple sources fail registration, so remove an ignored docstring when the type also has Markdown. The
+  `available_artifacts` catalog exposes the description. `load_artifact_spec` returns the selected type's complete
+  teaching body.
+- **Function body**: the summarizer. The streaming middleware and context writer call it to produce compact dict
+  previews: a non-empty `title` (the chip), facts about the content, and a `preview` key holding a short verbatim
+  excerpt when the artifact has previewable content. On replay the model sees `{"summary": {...}, "preview": ...}`;
+  above 8 KiB the whole dict is replaced by a title-only stub, so keep the excerpt small.
+
+The framework wires the rest: the streaming middleware parses the new XML tag, `GET /api/v1/artifact-types` reflects
+the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent.py MainAgent` lists the
+artifact.
+
+Presentation is agent-owned. `display_mode` selects inline versus panel rendering only after an agent emits an
+artifact reference, while `auto_open` controls when that presented surface may open. Neither setting presents tool
+output. A tool that creates or updates durable artifacts returns ordinary JSON with every exact ID it wants the
+receiving agent to consider, for example `{"artifact_ids": ["art_xxx"]}`; the agent may inspect those artifacts and
+chooses which references to include in its response.
+
+What stays manual, by design, because it is domain business logic:
+
+- The HTTP handler for user-initiated actions remains code-owned; `backend_action_routes` only publishes the route
+  metadata clients use.
+- Export formats may be declared only when the core attachment tool already has a materializer for that artifact
+  shape; the declaration is policy, not an arbitrary file-conversion hook.
+- Custom frontend components for designs outside the A2MDX catalog.
+
+## Ship an artifact view
+
+A discovered `ARTIFACT.py` can ship two UTF-8 files beside it. The Hello example's `hello_card` and `greeting_card`
+folders show both.
+
+- `VIEW.a2mdx` contains a raw [A2MDX document](/concepts/artifacts#custom-artifacts-with-a2mdx) using the basic catalog.
+- `EXAMPLE.json` contains one representative JSON object. Use fictional values safe to show in the catalog. Match the
+  keys and JSON types produced by the artifact, including any fields added by content preparation.
+
+**Either filename opts in.** Rename unrelated files with those names before upgrading. With neither file, the existing
+presentation and streaming settings apply. With both files, Core validates the document and sample together during
+discovery. A missing partner or invalid definition stops startup. The view uses complete payloads
+(`supports_streaming=false`), and the A2MDX data contract applies to writes alongside code-owned validation. Keep the
+teaching prompt in the artifact and have the model emit data only.
+
+Catalog sync writes the view and sample to the system type's `mdx_source` and `example_data`. The catalog previews the
+sample. Chat renders the instance's own data with the current type definition. Deploy the new package, restart and
+run normal tenant catalog sync, then reload the client. Saved instances keep their data and use the new view on the
+next type fetch. Keep old payloads compatible or use a new type name for a breaking change. Missing fields can prevent
+old previews from rendering. Removing both files clears the packaged design on sync. Administrators can change
+availability, which sync preserves. They cannot edit a system type's definition.
+
+## Include content files in your package
+
+Include every content file as package data. A `uv_build` wheel includes everything in the package directory. List the
+content files in `source-include` so source distributions keep them too, as the Hello example's `pyproject.toml`
+does:
+
+```toml
+[tool.uv.build-backend]
+module-root = ""
+# The wheel includes the entire package. Keep its content in source distributions too.
+source-include = [
+    "hello_extension/content/prompts/static/*/PROMPT.md",
+    "hello_extension/content/skills/*/SKILL.md",
+    "hello_extension/content/artifacts/*/ARTIFACT.py",
+    "hello_extension/content/artifacts/*/VIEW.a2mdx",
+    "hello_extension/content/artifacts/*/EXAMPLE.json",
+    "hello_extension/content/knowledge_bases/*/KB.yaml",
+]
+```
+
+With setuptools, add the files to `[tool.setuptools.package-data]` instead. Build the wheel, install it outside your
+source tree and run `python -m agentflow_core.bootstrap.check_extensions` against the installed package before
+deployment, so a missing content file fails there rather than at startup.

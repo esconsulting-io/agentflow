@@ -40,7 +40,7 @@ DYNAMIC = (
     _.RETAINED_EVIDENCE_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.RETIRED_TABLES,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
     _.register_scoped_config_section,  # extension contribution API, documented in docs/scope-references.md
-    _.scoped_cache_coverage,  # extension setup(af) calls af.budgets.scoped_cache_coverage (docs/extension-reference.md)
+    _.scoped_cache_coverage,  # setup(af) calls af.budgets.scoped_cache_coverage (docs/guides/extensions/scopes.mdx)
     _.result_preview,  # ToolDraftPreviewReceipt.model_dump_json() persists this field for the draft preview endpoint
     _.rollback_revision,  # source_change_receipt reads AgentLabSourceChange fields by name after the rollback flush
     _.rolled_back_by_user_id,  # SQLAlchemy flushes the actor required by the agent_lab_source_changes rollback check

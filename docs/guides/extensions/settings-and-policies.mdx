@@ -1,0 +1,159 @@
+---
+title: "Settings and policies"
+description: "Declare administrator settings and secrets, opt into shared chat preferences, set resource assignment and admin-only policies, and replace platform model IDs from an extension."
+sidebarTitle: "Settings and policies"
+keywords: ["SettingsSection", "SettingsField", "read_settings", "tenant_chat_settings", "register_resource_policy", "admin_only", "platform_model", "ModelSpec"]
+---
+
+## Declaring administrator settings
+
+Keep the declaration in your package and pass the same object to both public functions.
+
+```python
+from agentflow_core.extensions import AgentFlowAPI, SettingsField, SettingsSection, read_settings
+
+sync = SettingsSection(
+    "ledger_sync",
+    "Ledger sync",
+    (
+        SettingsField("frequency", "How often", "choice", options=("hourly", "daily"), default="daily"),
+        SettingsField("key", "API key", "secret"),
+    ),
+    allow_scopes=True,
+)
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.settings.section(sync)
+
+
+async def frequency() -> str:
+    values = await read_settings(sync)
+    return values["frequency"]
+```
+
+Use unique lowercase snake-case names. Core reserves `budget`. Field kinds are `text`, `long_text`,
+`number`, `boolean`, `choice`, `multiple` and `secret`. Supply a tuple of distinct strings for choices
+and a tuple for a multiple-choice default. Secret defaults are forbidden. Missing fields without a default
+are absent. Treat the returned dictionary as sensitive. Never log it or return it from an endpoint.
+
+Reads require a tenant already bound to the request or task. For scoped settings, pass the trusted resolved
+root-to-leaf tuple of `ScopeRef` objects as `path=`. Never forward a client-supplied path. Core merges defaults,
+tenant settings and then each scope in order using the usual scoped configuration merge. Later values replace
+earlier ones, including lists. Sections without `allow_scopes=True` always read tenant values. Work already
+holding a dictionary retains that snapshot. Each fresh read sees committed settings and rejects invalid data.
+
+Tenant administrators use **Agent Configuration → Extension settings**. Select the tenant or an allowed
+scope using the workspace switcher. Reset removes that level's value. A blank password keeps the saved
+secret. Clearing it explicitly removes the local credential on save. Concurrent edits require a reload.
+Saving at a scope uses the configuration store. It revokes existing runtime sessions whose path contains
+that scope, including sessions below it. People using those sessions must re-enter. A runtime session with
+configuration permission can manage its own scope and descendants only.
+
+A changed declaration can leave invalid saved values. Correct or reset the indicated fields before saving.
+Core ignores fields the extension no longer declares on reads and keeps their stored data during other
+edits. Administrators can explicitly remove them. Clearing a scope's entire configuration also deletes
+its credential bundles for registered sections in the same transaction.
+Removing the extension hides the form and retains the override and encrypted workspace credential. Reinstall
+with the same extension ID, section and field names to use them again. Clear credentials before uninstalling
+if they should be deleted.
+
+[Scopes and access control](/guides/scopes-and-access) shows how scoped settings fit with scoped configuration and
+budgets.
+
+## Shared chat preferences
+
+An extension can opt its installation into shared chat preferences with
+`AgentFlowExtension(..., tenant_chat_settings=True)`. Without it, each user owns their chat preferences. If any loaded
+extension opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`; PATCH and reset
+require tenant-admin authority, and responses have `user_id: null`. HQ/account overrides overlay this baseline.
+Shared preferences start from application defaults; existing personal settings are neither copied nor deleted, and
+turning the flag off restores them. The `edit_settings` tool's user scope rejects writes in shared mode; tenant admins
+use the settings API. The flag covers the complete chat-preferences document, including personalization, appearance,
+memory, and default chat agent. Agent display names remain independently tenant-owned.
+
+## Resource assignment and access policy
+
+Targeting and default assignment are different contracts. Static prompt `agents`
+and `roles` choose eligible render targets. On configurable dynamic blocks,
+`agents` also names code-agent defaults; user-created agents may choose the block,
+and the persisted ordered prompt composition owns the actual selection. Skill
+frontmatter `agents` and artifact decorator `agent` contribute default resource
+grants; `af.policies.resource` (`register_resource_policy`) replaces their declared default targets, while
+`af.agents.artifact_defaults` adds grants. Tenant convergence grants accepted
+resources only where the assignment is absent and applies explicit exclusions.
+Tool declarations do not name consuming agents: agent manifests/contributions own
+those defaults, while active persisted assignments own runtime availability.
+
+Core's MainAgent can author skills, tools, and custom artifact definitions directly.
+An installation can choose a dedicated agent through `af.policies.resource`:
+
+```python
+from agentflow_core.extensions import AgentFlowAPI
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.policies.resource(
+        "skill",
+        "skill-authoring",
+        default_agents=("CustomerAuthorAgent",),
+        excluded_agents=("MainAgent",),
+        admin_only=True,
+    )
+```
+
+The resource type is exactly `skill` or `artifact_type`. Defaults replace the bundled
+agent targets for that resource; exclusions deactivate existing assignments only on
+system agents during tenant convergence. Resource definitions and user-created agents
+remain intact. `admin_only` also filters runtime catalogs and direct skill/spec loads,
+including customer runtime sessions carrying administrative scope strings. Registration
+is idempotent for identical policy; conflicting ownership and unknown targets fail startup.
+Without a registered policy, ordinary assignment and runtime-scope rules apply.
+
+Migration `0268_restore_main_authoring` restores the six MainAgent authoring assignments
+disabled by the former bundled policy once. That policy did not record why an assignment
+was disabled, so the migration cannot distinguish a previous user choice from a forced
+disablement. Later user changes remain authoritative. Configured installation exclusions
+are applied during tenant bootstrap. Removing an extension policy
+does not reactivate its previously excluded assignments; they can be reassigned normally.
+
+## Platform model policy
+
+An installation whose platform credentials require provider-specific routing IDs
+can contribute those exact specs and replace only the platform catalog/default
+selection. The replaced core IDs remain registered, so tenants using their own
+provider credentials can still select them explicitly:
+
+```python
+from agentflow_core.extensions import AgentFlowAPI
+from agentflow_core.extensions.api.llm import ModelSpec
+
+PROFILE_ID = "bedrock/us.vendor.model-profile"
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.policies.platform_model(
+        "customer-bedrock",
+        model_specs={
+            PROFILE_ID: ModelSpec(
+                name="Vendor model profile",
+                context_window=200_000,
+                provider="bedrock",
+                supports_tools=True,
+                released_at="2026-01-01",
+            )
+        },
+        platform_model_replacements={
+            "bedrock/vendor.direct-model-id": PROFILE_ID,
+        },
+    )
+```
+
+Both sides of every replacement must be registered code-owned model IDs. Model
+IDs and replacement sources have one extension owner; duplicate ownership fails
+startup. Use this seam only for installation-level platform credentials. Do not
+remove direct IDs from the generic registry or use it to constrain tenant BYO
+credentials.
+
+Tool restrictions and catalog visibility policies are on the [Tools](/guides/extensions/tools) page, and public-fetch
+host policies on [Routes and authentication](/guides/extensions/routes-and-auth#public-fetch-host-policy).

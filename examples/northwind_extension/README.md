@@ -39,4 +39,4 @@ issuer and subject values, and use stable IDs independent of labels. Set
 `AGENTFLOW_SCOPE_DIRECTORY_PROVIDER`, `AGENTFLOW_SCOPE_RESOLVER_PROVIDER` and
 `AGENTFLOW_TENANT_MAPPING_PROVIDER` to `northwind` and enable `RUNTIME_SCOPE_PARTITIONING_ENABLED`
 for separate memory. This example covers scoped requests. Your host still controls who may
-receive tenant-wide sessions or admin permissions. See [scope access policy](../../docs/extending.md#scope-access-policy).
+receive tenant-wide sessions or admin permissions. See [scope access policy](../../docs/guides/extensions/scopes.mdx#scope-access-policy).

@@ -292,8 +292,8 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
     return tuple(
         PendingRevision(
             revision=step.revision.revision,
-            # Extension lineages always need strict maintenance (docs/extending.md): their revisions declare nothing
-            # and are never treated as safe to run under the previous release's traffic.
+            # Extension lineages always need strict maintenance (docs/guides/extensions/migrations.mdx): their
+            # revisions declare nothing and are never treated as safe to run under the previous release's traffic.
             backward_compatible=target.is_core and _backward_compatible_from(script, step.revision, pending),
         )
         for step in steps

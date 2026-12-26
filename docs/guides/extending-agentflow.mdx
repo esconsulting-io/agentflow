@@ -29,290 +29,66 @@ flowchart LR
 | **Extension package** | Product / installation engineers | Custom `@agent` and `@sub_agent` classes, Python `@tool` functions, dynamic `@prompt_block` builders, `@artifact` definitions and A2MDX views, skills, KB templates, mention providers, custom FastAPI routes, auth/scope/tenant providers, scheduled jobs, isolated extension migrations |
 | **Tenant runtime** | Tenant admins and SDK/API clients | Per-agent tool/skill/artifact/KB assignments, custom SugarBun JavaScript/TypeScript tools and toolkits, Prompt Builder composition, MCP servers, guardrail policies, tenant settings overrides |
 
-<Note>
-A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}` lets tenant administrators override editable configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`, `max_turns`, `memory_policy`, `prompt_chips`, `style`, `verbosity`, `voice`) and editable metadata (`label`, `require_approval`, `icon_color`, `animation_type`). Overrides are tracked in `system_agent_overridden_fields` and preserved across deploys. Editing `name` or other system-owned fields returns HTTP `409` (`AGENT_SYSTEM_READONLY`).
-</Note>
+## How an extension loads
 
-## The `AgentFlowExtension` descriptor
-
-There is no automatic package scanning or entry-point discovery. An installed package does nothing until you list its descriptor module in `AGENTFLOW_EXTENSION_MODULES` (comma-separated dotted module paths, without `.py`).
-
-Each configured module exports a single `extension` object of type `AgentFlowExtension` with:
-
-- `id`: stable lowercase kebab-case identifier (duplicate IDs fail startup)
-- `version`: semantic version string
-- `api_version`: literal `2` declaring the Extension API v2 contract (omitted defaults to `2`; unsupported versions fail before registration)
-- `requires_core`: optional version constraint (for example `">=0.17"`)
-- `setup`: a synchronous callback that receives an `AgentFlowAPI` at startup. Content-only extensions can omit it.
-- `content_root`: optional `Path` to packaged prompts, artifacts, skills, knowledge bases, mentions, entity resolvers, and evaluation question sets
-- `migrations`: optional `ExtensionMigrationSet(versions_root=...)` pointing to isolated Alembic revisions
-- `tenant_chat_settings`: optional boolean (default `False`) opting the installation into tenant-shared chat preferences
+An extension is a Python package with one descriptor module. The module exports an `AgentFlowExtension` object whose
+`setup(af)` callback registers code through the `AgentFlowAPI` registration groups, and whose `content_root` holds
+packaged prompts, artifacts, skills and knowledge base templates. Core loads only the modules you list in
+`AGENTFLOW_EXTENSION_MODULES`; there is no package scanning.
 
 ```python
 from pathlib import Path
 
-from agentflow_core.extensions import (
-    AgentFlowAPI,
-    AgentFlowExtension,
-    ScopeLevel,
-    SettingsField,
-    SettingsSection,
-)
-
-
-class PlacesDirectory:
-    scope_levels = (
-        ScopeLevel("area", "Area", can_enter=False),
-        ScopeLevel("site", "Site", parent="area", can_enter=True),
-    )
-
-    async def list_scope_options(self, *, principal, parent=None):
-        return []
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension
 
 
 def setup(af: AgentFlowAPI) -> None:
     from welcome.greeter import Greeter
 
     af.agents.add("Greeter", Greeter, tools=["welcome_visitor"])
-    af.scopes.directory("places", PlacesDirectory())
-    af.settings.section(
-        SettingsSection(
-            "welcome",
-            "Welcome",
-            (SettingsField("word", "Greeting", "text", default="Hello"),),
-        )
-    )
 
 
 extension = AgentFlowExtension(
     id="welcome",
     version="0.1.0",
-    api_version=2,
     setup=setup,
     content_root=Path(__file__).resolve().parent / "content",
 )
 ```
 
-<Warning>
-Keep the descriptor module thin and side-effect-free. Migration discovery imports descriptor modules without calling `setup(af)`. Perform fallible configuration checks inside `setup(af)` before mutating registries: if a registration callback raises, startup stops immediately and the process must restart after fixing the issue.
-</Warning>
-
-## Registration namespaces on `AgentFlowAPI`
-
-Inside `setup(af: AgentFlowAPI) -> None`, use the 14 registration groups below. Their methods take the same arguments as the public registration functions. With `af.agents.add`, you can also pass `tools=[...]` to assign default tools when you register the agent.
-
-| Namespace | Methods | Purpose |
-| --- | --- | --- |
-| `af.agents` | `add`, `tool_defaults`, `artifact_defaults`, `relationship_defaults` | Register agent/sub-agent classes, default tool and artifact grants, and parent-child delegation topology (including exclusions) |
-| `af.tools` | `client`, `cached`, `runtime_policy` | Register `@depends_on_client` singletons, cached tool result summarizers, and installation-wide `disabled_tools` runtime policies |
-| `af.routes` | `add` | Mount FastAPI `APIRouter` instances under `ExtensionApiRouterMount.API_V1` or `FIXED_PATH` |
-| `af.auth` | `admin_provider`, `machine_provider`, `runtime_provider`, `request_user_profile` | Plug in custom admin authentication, runtime session exchange, and request user-profile enrichment |
-| `af.scopes` | `directory`, `resolver`, `tenant_mapping` | Provide hierarchical scope trees, access enforcement, and root-to-tenant mapping |
-| `af.settings` | `section` | Declare typed tenant- and scope-level administrator settings and encrypted secrets |
-| `af.mentions` | `definitions`, `provider`, `placeholder_provider` | Contribute `@mention` definitions, search/hydration providers, and placeholders |
-| `af.integrations` | `manifest`, `manifest_bindings`, `probe`, `native_provisioner`, `shared_provider`, `shared_requirement`, `availability_resolver` | Add integration catalog entries, credential health probes, native key-pair provisioners, and requester-scoped grant resolvers |
-| `af.policies` | `catalog_exposure`, `resource`, `platform_model`, `public_fetch` | Hide tools/artifacts from client catalogs, set default/excluded agents or `admin_only` on skills and artifacts, remap platform model IDs, and set SSRF-safe public-fetch host policies |
-| `af.budgets` | `guardrail_identity_contributor`, `policy_template_default`, `scoped_cache_coverage`, `primary_context_provider`, `reporting_entitlement_provider`, `reporting_subject_label_provider`, `scoped_definition_validator`, `scoped_funding_resolver` | Customize budget attribution, reporting lineage, scoped cache report coverage, and funding rules |
-| `af.lifecycle` | `readiness_check`, `scheduled_job`, `shutdown_hook` | Add synchronous startup readiness checks, cron-scheduled worker jobs, and async shutdown cleanup |
-| `af.events` | `workflow_provider`, `streaming_tags` | Register external workflow event wait providers and buffered/unbuffered custom UI streaming tags |
-| `af.evals` | `environment` | Package deterministic evaluation environments and local dataset aliases |
-| `af.slack` | `action` | Register async handlers for signed Slack message button interactions (`action_id`) |
-
-### Authenticating extension HTTP routes
-
-AgentFlow does not install a global auth middleware; every route declares its own dependency. When `af.routes.add(...)` mounts a router at lifespan startup, Core rejects any route that does not depend on `get_current_principal` or `get_current_user` from `agentflow_core.app.extension_api`, unless you explicitly declare it in `public_routes` with a documented reason.
-
-```python
-from fastapi import APIRouter, Depends
-
-from agentflow_core.app.extension_api import AuthenticatedPrincipal, get_current_principal
-from agentflow_core.extensions import AgentFlowAPI, ExtensionApiRouterMount
-
-router = APIRouter(
-    prefix="/welcome",
-    tags=["welcome"],
-    dependencies=[Depends(get_current_principal)],
-)
-
-
-@router.get("/whoami")
-async def whoami(
-    principal: AuthenticatedPrincipal = Depends(get_current_principal),
-) -> dict[str, str]:
-    return {"subject": principal.identity.subject, "tenant": principal.tenant_name}
-
-
-def setup(af: AgentFlowAPI) -> None:
-    af.routes.add("welcome.api", router, mount=ExtensionApiRouterMount.API_V1)
+```bash
+export AGENTFLOW_EXTENSION_MODULES=welcome.extension
+python -m agentflow_core.bootstrap.check_extensions
 ```
 
-For genuinely public endpoints (such as a JWKS document or partner webhook), declare them explicitly with a `FIXED_PATH` or `API_V1` mount. `/internal/*` is reserved for Core, and extension routers may only register FastAPI HTTP routes (no WebSocket routes or mounted sub-apps).
-
-## Content root layout and bundled content packs
-
-An extension's `content_root` uses the exact same directory convention as Core. Folder names are canonical identifiers.
-
-```text
-my_extension/content/
-  prompts/
-    static/
-      15-fiscal_year/PROMPT.md         # numeric prefix sets order; stripped from name
-    dynamic/
-      active_orders/PROMPT.py          # @prompt_block async def render(ctx: PromptContext)
-  artifacts/
-    welcome_card/
-      ARTIFACT.py                      # @artifact summarizer and runtime contract
-      VIEW.a2mdx                       # optional A2MDX view (basic catalog)
-      EXAMPLE.json                     # required partner sample data when VIEW.a2mdx is present
-  skills/
-    onboarding-playbook/SKILL.md       # on-demand playbook loaded via load_skill
-  knowledge_bases/
-    public_docs/KB.yaml                # code-managed KB template or tenant seed recipe
-  mentions/
-    MENTIONS.py                        # mention definitions and search providers
-  entity_resolvers/
-    my_system.py                       # @entity_resolver("my_system") async resolver
-  eval_question_sets/
-    smoke_questions.json               # read-only extension-shipped eval questions
-```
-
-<Tip>
-When shipping packaged artifact views (`VIEW.a2mdx` plus `EXAMPLE.json`), both files must exist together and be listed in `[tool.setuptools.package-data]` in your `pyproject.toml`. Core validates the view against the example payload at discovery time, and catalog sync writes them to the system artifact type's `mdx_source` and `example_data`.
-</Tip>
-
-### Content loading precedence and bundled content packs
-
-Core discovers content in a deterministic order:
-
-1. **Base content** (`AGENTFLOW_BASE_CONTENT_PATHS`): loads first and can replace built-in named prompts, artifacts, skills, and KB templates by using the same folder name.
-2. **Core built-ins**: engine contracts (`agentflow_core/prompts/builtins`) always load; optional shipped content can be turned off with `AGENTFLOW_DEFAULT_CONTENT_ENABLED=false`.
-3. **Bundled content packs** (`agentflow_core/bundled/content_packs/<pack>/`): any directory placed under `agentflow_core/bundled/content_packs/` with the same layout loads generically unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`. A checkout with no packs loads nothing. Customer-owned content belongs in an `AgentFlowExtension`, not `agentflow_core/bundled/content_packs/`.
-4. **Descriptor `content_root` directories**: load after the effective base. Collisions with earlier base/framework definitions warn and keep the earlier definition; collisions between two separate extension roots fail startup.
-
-<Note>
-Entity resolvers must live in `entity_resolvers/`, never `context/resolvers/`. A content root containing `context/resolvers/` fails startup.
-</Note>
-
-## Isolated per-extension database migrations
-
-An extension can own tenant database tables by packaging an Alembic `versions/` directory and declaring `migrations=ExtensionMigrationSet(versions_root=...)` on its descriptor. AgentFlow owns the Alembic environment, connection envelope, ordering, version tables, and runners; extensions cannot supply an `env.py`.
-
-Key invariants enforced by Core:
-
-- **Single-head lineage and revision prefix:** Revision IDs must start with the descriptor ID in snake case (for example `welcome_0001` for `id="welcome"`).
-- **Private PostgreSQL schema:** Core derives an isolated schema and version table for each extension (inspectable in code via `extension_migration_schema(extension_id)` from `agentflow_core.extensions.api.persistence`) and sets `search_path` to `<extension_schema>, public`.
-- **Execution order:** Core migrations run first, followed by configured extensions sorted by descriptor ID. Both deployment migrations and new-tenant provisioning execute this exact same plan.
-- **Public DDL guard (`PublicSchemaChangedError`):** Before running an extension lineage, Core snapshots `pg_catalog` for the `public` schema (relations, columns, indexes, constraints). After each extension revision, inside the same transaction, Core re-checks `public`. Any DDL modification to `public` raises `PublicSchemaChangedError` and rolls the revision back. Data updates (`INSERT`/`UPDATE`) on extension-owned rows and foreign keys from extension tables to `public` tables remain allowed.
-- **Strict maintenance mode:** Extension revisions are never treated as rolling-compatible; schedule maintenance mode when deploying an extension schema upgrade. Removing an extension stops advancing its lineage while preserving its schema and data for later reinstallation.
-
-## Runnable walkthroughs in the repository
-
-AgentFlow ships two complete, tested reference extensions you can inspect and run immediately:
+## Start building
 
 <CardGroup cols={2}>
-  <Card title="examples/hello_extension/" icon="hand-wave">
-    Minimal end-to-end extension registering a `HelloAgent` sub-agent, `pick_greeting` tool, authenticated FastAPI route, `greeting_card` artifact with `VIEW.a2mdx` + `EXAMPLE.json`, static prompt block, skill, and KB template.
+  <Card title="Write an extension by hand" icon="hammer" href="/guides/extensions/first-extension">
+    Build a welcome desk with an agent, a tool, an artifact view, a setting and a scope hierarchy, then check it offline.
   </Card>
-  <Card title="examples/northwind_extension/" icon="sitemap">
-    Hierarchical multi-level scoping example (Region -> Plant) with `ScopeDirectoryProvider`, `ScopeResolver`, `TenantMappingProvider`, `ConversationScopePolicy`, and `PersonalScopePolicy`.
+  <Card title="Hello and Northwind examples" icon="hand-wave" href="/guides/extensions/hello-example">
+    Run the Hello example against the local stack and chat with its agent.
   </Card>
 </CardGroup>
 
-Run the Hello extension from the repository root with PostgreSQL and Redis available to the host:
+## Reference
 
-```bash
-export PYTHONPATH="$PWD/examples/hello_extension"
-export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
-
-# 1. Verify import boundaries and offline composition
-uv run python -m agentflow_core.extensions.check_imports examples/hello_extension/hello_extension
-uv run python -m agentflow_core.bootstrap.check_extensions
-
-# 2. Migrate and sync the tenant catalog, then start the API
-make db-migrate
-uv run python -m uvicorn agentflow_core.main:app --port 8000 --log-config agentflow_core/config/uvicorn_logging.json
-```
-
-<Note>
-When running via `make local`, put `PYTHONPATH=examples/hello_extension` and `AGENTFLOW_EXTENSION_MODULES=hello_extension.extension` in `.env.local`; `make local` ignores `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from the outer shell.
-</Note>
-
-## Offline verification and testing without a database
-
-You do not need PostgreSQL, Redis, or LLM API keys to test an extension's imports, declarations, scope hierarchy, settings schema, or artifact views.
-
-<Steps>
-  <Step title="Enforce public import boundaries">
-    Run the default-deny import checker in CI so your extension never accidentally binds to private Core internals:
-
-    ```bash
-    python -m agentflow_core.extensions.check_imports my_extension
-    ```
-
-    If an advanced host extension must retain a reviewed private import, record it in an exceptions file (`--exceptions core-import-boundary.json`); stale entries fail the check.
-  </Step>
-  <Step title="Validate startup composition offline">
-    Run the bootstrap verifier with the same `AGENTFLOW_EXTENSION_MODULES` and provider environment variables you deploy to production:
-
-    ```bash
-    export AGENTFLOW_EXTENSION_MODULES=welcome.extension
-    export AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=places
-    python -m agentflow_core.bootstrap.check_extensions
-    ```
-
-    Exit code `0` confirms clean loading; exit code `1` flags unused declarations; exit code `2` indicates a load or validation error.
-  </Step>
-  <Step title="Write fast Python assertions with check_extension">
-    Use `check_extension` from `agentflow_core.extensions.api.testing` in `pytest`. It runs your extension in a fresh subprocess with no `DATABASE_URL` required and returns a typed inspection result.
-
-```python
-from agentflow_core.extensions.api.testing import check_extension
-
-result = check_extension(
-    "welcome.extension",
-    providers={"scope_directory": "places"},
-)
-assert not result.warnings, result.warnings
-assert [(lvl.id, lvl.parent, lvl.can_enter) for lvl in result.scope_levels("places")] == [
-    ("area", None, False),
-    ("site", "area", True),
-]
-assert result.settings_section("welcome").fields[0].default == "Hello"
-assert result.artifact_view("welcome_card").example_data["message"] == "Hello, Sam!"
-```
-
-    Pass `pass_env=("MY_VAR",)` when a readiness check needs specific environment variables, and `timeout=180` in slower CI runners (default `90` seconds).
-  </Step>
-</Steps>
-
-## Public Extension API v2 compatibility guarantees
-
-All extension Python code should import exclusively from the public roots below. Core checks exported symbols and signatures against `verification/extension_api_v1.json` in CI. The snapshot’s `api_version` field is `2`. The filename predates this version.
-
-| Public import root | Capabilities exposed |
+| Topic | Page |
 | --- | --- |
-| `agentflow_core.extensions` | `AgentFlowExtension`, `AgentFlowAPI`, `ExtensionMigrationSet`, `ExtensionApiRouterMount`, `SettingsSection`, `SettingsField`, `read_settings`, `ScopeLevel`, `ScopeRef`, `ScopePath`, `ScopeOption`, `ScopeManagement`, `ConversationScopePolicy`, `PersonalScopePolicy`, `AuthProvider`, `AuthPrincipal`, `TenantMapping`, `TenantAccess`, `TenantDirectoryProvider`, `MachineRuntimeSessionRequest`, `issue_machine_runtime_session`, `IntegrationManifest`, and installation registration helpers |
-| `agentflow_core.extensions.api.agents` | `Agent`, `SubAgent`, `@agent`, `@sub_agent`, `AgentFactory`, `MAIN_AGENT_NAME`, `RuntimeContext`, `AgentInvocationMode`, `TurnSteps`, `EventType`, `get_agent` |
-| `agentflow_core.extensions.api.tools` | `@tool`, `ToolRuntimeContext`, `RequiredApproval`, `ToolProgress`, `AppliesWhen`, `BaseClientSingleton`, `@depends_on_client`, `get_client`, `register_cached_tool`, `summarize_record_list`, `get_tenant_id`, `get_user_id`, `get_auth_principal`, `get_bearer_token`, `ensure_request_cache` |
-| `agentflow_core.extensions.api.artifacts` | `@artifact`, `StateAction`, `EventAction`, `ToolAction`, `ProgressPhrase`, `ArtifactBackendActionRoute`, `get_artifact`, `list_artifacts` |
-| `agentflow_core.extensions.api.prompts` | `@prompt_block`, `PromptContext`, `PromptBlockEmpty`, `SkipPromptBlockCache`, `static_block`, `wrap_prompt_block`, `xml_attr` |
-| `agentflow_core.extensions.api.mentions` | `@entity_resolver`, `MentionDefinition`, `MentionSearchProvider`, `MentionOption`, `MentionHydrationResult`, `register_mention_definitions`, `register_mention_provider` |
-| `agentflow_core.extensions.api.persistence` | `get_async_session`, `bound_tenant_session`, `extension_migration_schema` |
-| `agentflow_core.extensions.api.integrations` | Requester-scoped integration availability, shared integration grants, manifest reads, and trusted API-key resolution |
-| `agentflow_core.extensions.api.llm` | `ModelSpec`, provider capabilities, local token estimation, tenant/task model resolution, and model dispatch |
-| `agentflow_core.extensions.api.attachments` | Current-tenant attachment metadata, byte parsing, and storage (`FileType`) |
-| `agentflow_core.extensions.api.diagnostics` | `get_logger`, `redact_text`, `redact_value`, execution correlation, safe metrics and spans |
-| `agentflow_core.extensions.api.validation` | `require_tenant_name`, email schema, exact string/int/timestamp validators |
-| `agentflow_core.extensions.api.host` | Read-only host configuration (`host_config()`) |
-| `agentflow_core.extensions.api.evals` | Active eval environment lookup and business-egress guard |
-| `agentflow_core.extensions.api.slack` | `register_slack_action` for signed Slack interactive buttons |
-| `agentflow_core.extensions.api.testing` | `check_extension`, `ExtensionCheckError` |
-| `agentflow_core.app.extension_api` | `AuthenticatedPrincipal`, `get_current_principal`, `get_current_user`, `require_tenant_admin_principal`, `ApiError`, `ErrorCode`, `define_error_code` |
-| `agentflow_core.app.extension_artifacts` | Artifact HTTP responses, reviewed action execution, claim release, and outcome handling |
-
-<Info>
-Additive exports ship within `api_version=2`. Breaking renames or removals require a new major API version and a documented migration path. Always pin a Core release that includes the additive symbols your extension uses, and optionally declare `requires_core=">=0.17"` on your descriptor.
-</Info>
+| Descriptor fields, `setup(af)` and every registration group | [Descriptor and setup](/guides/extensions/descriptor) |
+| Import roots and API versioning | [Public Python API](/guides/extensions/public-api) |
+| Agents, sub-agents and relationships | [Agents](/guides/extensions/agents) |
+| Python tools, restrictions and catalog visibility | [Tools](/guides/extensions/tools) |
+| Prompt blocks, artifacts, skills, KB templates and mentions | [Prompt blocks](/guides/extensions/prompt-blocks), [Artifact types](/guides/extensions/artifacts), [Skills and KB templates](/guides/extensions/skills-and-kb-templates), [Mention types](/guides/extensions/mentions) |
+| Content layout and loading order | [Content discovery](/guides/extensions/content-discovery) |
+| Routes, auth providers and machine sessions | [Routes and authentication](/guides/extensions/routes-and-auth) |
+| Scope directories, resolvers and management | [Scope providers](/guides/extensions/scopes) |
+| Administrator settings and installation policies | [Settings and policies](/guides/extensions/settings-and-policies) |
+| Integrations, workflow events, jobs and tenant discovery | [Integrations, events and jobs](/guides/extensions/integrations-and-jobs) |
+| Evaluation environments and question sets | [Evaluations](/guides/extensions/evaluations) |
+| Extension-owned tables | [Database migrations](/guides/extensions/migrations) |
+| Offline checks | [Test an extension](/guides/extensions/testing) |
 
 ## Next steps
 
