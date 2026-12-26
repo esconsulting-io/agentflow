@@ -10,16 +10,20 @@ the user and funder counters; there is no run spend ledger. It is tenant-wide,
 not per month, so a run that crosses a month boundary keeps one counter.
 """
 
+import asyncio
 from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
 import json
+import time
 import uuid
 
 from agentflow_core.budget.funder_authority import ReservationDenied
 from agentflow_core.budget.identity import TenantShardIdentity
 from agentflow_core.budget.user_redis import MemberRedisCounter
 from agentflow_core.plugins.budget_context import RunBudget
+
+_RESERVATION_WAIT_SECONDS = 20
 
 
 class RunReservationDenied(ReservationDenied):
@@ -51,4 +55,19 @@ class RunRedisCounter(MemberRedisCounter):
         self, counter: RunCounter, attempt_id: uuid.UUID, digest: str, budget: RunBudget, ceiling: Decimal
     ) -> str:
         """Reserve the captured ceiling before dispatch."""
-        return await self.reserve(counter, attempt_id, digest, ceiling, budget.cap_usd, enforce=True)
+        # Sibling calls release unused headroom at settlement. Only retry admission,
+        # never a provider call, and bound the wait for unresolved charges.
+        deadline = time.monotonic() + _RESERVATION_WAIT_SECONDS
+        delay = 0.25
+        while True:
+            try:
+                return await self.reserve(counter, attempt_id, digest, ceiling, budget.cap_usd)
+            except RunReservationDenied:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                _, settled, _ = await self.read(counter)
+                if settled >= budget.cap_usd or settled + ceiling > budget.cap_usd:
+                    raise
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 2, 2.0)

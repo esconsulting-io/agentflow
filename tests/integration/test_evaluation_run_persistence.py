@@ -557,7 +557,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(processin
                 ),
             )
         completed_run = await EvaluationRunService.get_run(run_id=run_id)
-        assert completed_run is not None and completed_run.status == "completed"
+        assert completed_run is not None and completed_run.status == "failed"
         assert completed_run.questions[0].candidate_attempts[1].judge_attempts[0].status == "not_run"
         await save_results(
             ownership,
@@ -670,7 +670,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(processin
         assert await mark_completed(judge_rerun_ownership)
 
         final = await EvaluationRunService.get_run(run_id=run_id)
-        assert final is not None and final.status == "completed"
+        assert final is not None and final.status == "failed"
         assert len(final.questions[0].candidate_attempts) == 3
         assert len(final.questions[0].candidate_attempts[0].judge_attempts) == 2
 
@@ -1455,7 +1455,7 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
         provider_chat.assert_not_awaited()
 
         persisted = await EvaluationRunService.get_run(run_id=run_id)
-        assert persisted is not None and persisted.status == "completed"
+        assert persisted is not None and persisted.status == "failed"
         recovered_candidate = persisted.questions[0].candidate_attempts[0]
         assert recovered_candidate.status == "completed"
         assert recovered_candidate.candidate_answer == "42"
@@ -1738,7 +1738,7 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
 
         run = await run_queued_job(run)
 
-        assert run["status"] == "completed"
+        assert run["status"] == "failed"
         first_pass = slots(run)
         assert {slot: outcome(attempt) for slot, attempt in first_pass.items()} == {
             (0, 0, 1): ("completed", None, True, [("completed", None)]),
@@ -2633,7 +2633,7 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
         assert completed_attempt["status"] == "completed"
         judge = completed_attempt["judge_attempts"][0]
         assert (judge["status"], judge["error_category"]) == ("completed", None)
-        assert (run["status"], Decimal(run["max_cost_usd"])) == ("completed", Decimal("1.00025"))
+        assert (run["status"], Decimal(run["max_cost_usd"])) == ("failed", Decimal("1.00025"))
         assert (await runs.read(run_counter))[1:] == (Decimal("0.50"), Decimal("0.25025"))
 
         # The interrupted call's exact receipt arrives late and is counted once.
@@ -2709,8 +2709,8 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
 
 @pytest.mark.parametrize(
     ("concurrent", "call_cost", "cap", "completed"),
-    [(6, Decimal("0.01"), "2.00", 6), (2, Decimal("0.12"), "0.50050", 2)],
-    ids=["spend_below_cap", "insufficient_for_judging"],
+    [(6, Decimal("0.01"), "2.00", 6), (2, Decimal("0.01"), "0.55", 6), (2, Decimal("0.12"), "0.50050", 2)],
+    ids=["spend_below_cap", "reuse_released_holds", "insufficient_for_judging"],
 )
 async def test_capped_run_checks_candidate_and_judge_reservations(
     funded_processing_tenant, monkeypatch, concurrent, call_cost, cap, completed
@@ -2854,7 +2854,9 @@ async def test_capped_run_checks_candidate_and_judge_reservations(
                 tenant_id=tenant,
                 user_id=owner_user_id,
             )
-        questions = (await client.get(f"/evals/runs/{run_id}")).json()["questions"]
+        detail = (await client.get(f"/evals/runs/{run_id}")).json()
+        assert detail["status"] == ("completed" if completed == 6 else "failed")
+        questions = detail["questions"]
     attempts = [attempt for question in questions for attempt in question["candidate_attempts"]]
 
     assert all_in_flight.is_set()

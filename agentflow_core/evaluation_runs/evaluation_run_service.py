@@ -387,23 +387,32 @@ class EvaluationRunService:
     async def _refresh_run_status(session: Any, run: EvaluationRun) -> None:
         if run.status in {"cancelled", "failed"}:
             return
-        active_candidate = await session.scalar(
-            select(EvaluationCandidateAttempt.id)
-            .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
-            .where(EvaluationQuestion.run_id == run.id, EvaluationCandidateAttempt.status.in_(("pending", "running")))
-            .limit(1)
+        candidate, judge = EvaluationCandidateAttempt, EvaluationJudgeAttempt
+        scored = (
+            (candidate.status == "completed")
+            & (judge.status == "completed")
+            & judge.verdict["verdict"].astext.in_(("pass", "fail"))
         )
-        active_judge = await session.scalar(
-            select(EvaluationJudgeAttempt.id)
-            .join(
-                EvaluationCandidateAttempt, EvaluationCandidateAttempt.id == EvaluationJudgeAttempt.candidate_attempt_id
+        attempts = (
+            select(scored.is_(True).label("scored"))
+            .select_from(candidate)
+            .join(EvaluationQuestion, EvaluationQuestion.id == candidate.question_id)
+            .outerjoin(judge, judge.candidate_attempt_id == candidate.id)
+            .where(EvaluationQuestion.run_id == run.id)
+        )
+        active = ("pending", "running")
+        pending = attempts.where(or_(candidate.status.in_(active), judge.status.in_(active)))
+        if await session.scalar(select(pending.exists())):
+            run.status = "running"
+        else:
+            # A rerun supersedes earlier failures only in its own question and candidate slot.
+            slot = (candidate.question_id, candidate.candidate_position)
+            latest = (
+                attempts.distinct(*slot)
+                .order_by(*slot, candidate.attempt_number.desc(), judge.attempt_number.desc())
+                .subquery()
             )
-            .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
-            .where(EvaluationQuestion.run_id == run.id, EvaluationJudgeAttempt.status.in_(("pending", "running")))
-            .limit(1)
-        )
-        run.status = "running" if active_candidate is not None or active_judge is not None else "completed"
-        if run.status == "completed":
+            run.status = "completed" if await session.scalar(select(func.bool_and(latest.c.scored))) else "failed"
             run.active_job_id = None
         run.updated_at = utc_now_aware()
 

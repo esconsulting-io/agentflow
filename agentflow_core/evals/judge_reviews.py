@@ -270,6 +270,7 @@ async def reviewed_judge_inputs(run_id: str) -> list[ReviewedJudgeInput]:
                      WHERE turns->0 ? 'reviewed_turn_count' AND turns->0->>'review_split' IS DISTINCT FROM 'holdout'
                    ) AS used
               FROM evaluation_questions q
+              JOIN evaluation_runs r ON r.id=q.run_id AND r.status='completed'
               JOIN evaluation_candidate_attempts c ON c.question_id=q.id
               JOIN evaluation_judge_attempts j ON j.candidate_attempt_id=c.id
               JOIN evaluation_judge_reviews review ON review.judge_attempt_id=j.id
