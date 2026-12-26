@@ -3344,7 +3344,7 @@ def emit(metric) -> None:
 
 - Mode: block
 - Detector: visitor in `rules/layer_1_legacy_imports.py`
-- Scope: **; excluding examples/**, rules/fixtures/**, agentflow_core/_legacy_names.py, main.py, framework/__init__.py, app/__init__.py, config/__init__.py, agents/__init__.py, connection_providers/__init__.py, tools/__init__.py, prompts/__init__.py, artifacts/__init__.py, content_packs/__init__.py
+- Scope: **; excluding examples/**, rules/fixtures/**, agentflow_core/_legacy_names.py
 - Waiver: none
 - Fix: Use agentflow_core names. Run uv run python scripts/move_to_agentflow_core.py and review the changes.
 - Good example in the tree: `agentflow_core/core_paths.py`
@@ -3514,7 +3514,7 @@ def render(rows: list["Event"]) -> str:
 - Waiver: none
 - Why: Extensions pin a Core version and call its public roots. An unreviewed change to that surface breaks installed extensions on upgrade; the snapshot makes every change a reviewed diff (CODEOWNERS).
 - Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extending.md.
-- Good example in the tree: `verification/extension_api_v1.json`
+- Good example in the tree: `verification/extension_api_v2.json`
 
 <a id="layer_3_public_imports"></a>
 
