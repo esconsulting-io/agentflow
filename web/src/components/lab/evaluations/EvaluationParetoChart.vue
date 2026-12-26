@@ -179,6 +179,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
 }
 .evaluation-pareto-panels { inline-size: 100%; }
 .evaluation-pareto-measures {
+  margin: var(--acorn-space-xs) var(--acorn-space-sm);
   padding-block-end: 0;
 }
 .evaluation-slider { inline-size: 10rem; }

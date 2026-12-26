@@ -805,9 +805,15 @@ test("Model performance keeps the measures inline and opens chart settings on de
   await expect(measures.getByRole("tab")).toHaveText(["Cost", "Latency", "Tokens"]);
   const labelBounds = (await chart.getByText("Judged accuracy against", { exact: true }).boundingBox())!;
   const tabsBounds = (await measures.boundingBox())!;
-  expect(tabsBounds.x).toBeGreaterThan(labelBounds.x);
-  expect(tabsBounds.y + tabsBounds.height / 2).toBeCloseTo(labelBounds.y + labelBounds.height / 2, 0);
+  const targetButton = chart.getByRole("button", { name: "Edit accuracy target 100%", exact: true });
   const cost = measures.getByRole("tab", { name: "Cost", exact: true });
+  const tokens = measures.getByRole("tab", { name: "Tokens", exact: true });
+  await cost.hover();
+  expect((await cost.boundingBox())!.x - (labelBounds.x + labelBounds.width)).toBeGreaterThanOrEqual(4);
+  await tokens.hover();
+  const last = (await tokens.boundingBox())!;
+  expect((await targetButton.boundingBox())!.x - (last.x + last.width)).toBeGreaterThanOrEqual(4);
+  expect(tabsBounds.y + tabsBounds.height / 2).toBeCloseTo(labelBounds.y + labelBounds.height / 2, 0);
   const latency = measures.getByRole("tab", { name: "Latency", exact: true });
   await cost.press("ArrowRight");
   await expect(latency).toBeFocused();
@@ -837,7 +843,10 @@ test("Model performance keeps the measures inline and opens chart settings on de
   await expect(optionsButton).toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const targetButton = chart.getByRole("button", { name: "Edit accuracy target 100%", exact: true });
+  const wrappedTabs = (await measures.boundingBox())!;
+  const wrappedLabel = (await chart.getByText("Judged accuracy against", { exact: true }).boundingBox())!;
+  expect(wrappedTabs.y - (wrappedLabel.y + wrappedLabel.height)).toBeGreaterThanOrEqual(4);
+  expect((await targetButton.boundingBox())!.y - (wrappedTabs.y + wrappedTabs.height)).toBeGreaterThanOrEqual(4);
   const targetEditor = chart.getByRole("dialog", { name: "Accuracy target", exact: true });
   const slider = targetEditor.getByRole("slider", { name: /^Accuracy target/ });
   await expect(chart.getByRole("slider")).toHaveCount(0);
