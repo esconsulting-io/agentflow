@@ -9,7 +9,7 @@ from pathlib import Path
 
 import uvicorn
 
-UVICORN_LOG_CONFIG = Path(__file__).parents[3] / "config" / "uvicorn_logging.json"
+UVICORN_LOG_CONFIG = Path(__file__).parents[3] / "agentflow_core" / "config" / "uvicorn_logging.json"
 
 
 def test_uvicorn_errors_are_emitted_as_single_structured_error_events() -> None:

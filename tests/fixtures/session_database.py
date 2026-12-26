@@ -969,7 +969,7 @@ def _sync_session_catalog(session: str, *owned: str) -> None:
     """Apply the system catalog sync to ``session``; drop it and the ``owned`` databases if the sync fails."""
     try:
         subprocess.run(
-            [sys.executable, "scripts/sync_system_catalog.py"],
+            [sys.executable, "-m", "agentflow_core.scripts.sync_system_catalog"],
             cwd=_REPO_ROOT,
             env={**os.environ, **_sync_environment(session)},
             check=True,

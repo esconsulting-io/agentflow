@@ -1,6 +1,6 @@
 """The runnable example extension under ``examples/hello_extension`` converges into a real tenant database.
 
-The catalog sync runs as a subprocess through ``scripts/sync_system_catalog.py`` with the example named in
+The catalog sync runs as a subprocess through ``agentflow_core.scripts.sync_system_catalog`` with the example named in
 ``AGENTFLOW_EXTENSION_MODULES``, exactly as ``docs/extending.md`` tells a reader to configure it.
 """
 
@@ -56,7 +56,7 @@ def _sync_catalog_with_example(tenant: str, example_root: Path = _EXAMPLE_ROOT) 
         "AGENTFLOW_EXTENSION_MODULES": "hello_extension.extension",
     }
     completed = subprocess.run(
-        [sys.executable, "scripts/sync_system_catalog.py"],
+        [sys.executable, "-m", "agentflow_core.scripts.sync_system_catalog"],
         cwd=_REPO_ROOT,
         env=env,
         capture_output=True,

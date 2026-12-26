@@ -49,11 +49,12 @@ def resolved(value: str) -> str:
     if "." not in name or destination(name) == name or not all(part.isidentifier() for part in name.split(".")):
         return value
     try:
-        # Migration aliases only exist inside Alembic. Resolve against the moved package instead.
-        pkgutil.resolve_name(destination(value) if value.startswith("migrations.") else value)
+        # Resolve against the layout of the checkout being rewritten, including pre-move branches.
+        target = destination(module) + separator + attribute
+        pkgutil.resolve_name(target if (ROOT / "agentflow_core").is_dir() else value)
     except (ImportError, AttributeError, ValueError):
         return value
-    return destination(module) + separator + attribute
+    return target
 
 
 def rewrite(source: str) -> str:

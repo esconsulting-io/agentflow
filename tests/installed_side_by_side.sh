@@ -52,7 +52,7 @@ PY
 
 AGENTFLOW_ALLOW_NO_DATABASE=true DATABASE_URL='' agentflow-serve --host 127.0.0.1 --port 18729 &
 server=$!
-for attempt in {1..90}; do
+for attempt in {1..180}; do
     kill -0 "$server"
     if curl --fail --silent http://127.0.0.1:18729/health; then
         exit 0

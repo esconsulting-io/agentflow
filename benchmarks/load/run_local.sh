@@ -145,11 +145,11 @@ tail -1 "$LOG_DIR/seed.log"
 
 # Reporting reads require published closed-hour coverage. Initialize it before sampling,
 # then keep the reporting-only worker running when a profile crosses a UTC hour boundary.
-uv run python scripts/backfill_usage_summary.py --tenant "$TENANT_NAME" >"$LOG_DIR/reporting-backfill.log" 2>&1 ||
+uv run python -m agentflow_core.scripts.backfill_usage_summary --tenant "$TENANT_NAME" >"$LOG_DIR/reporting-backfill.log" 2>&1 ||
   { tail -40 "$LOG_DIR/reporting-backfill.log"; exit 1; }
 # Only the API emits the per-request checkout metrics sampled by run.py.
 env -u DD_API_KEY -u DD_APP_KEY DD_TRACE_ENABLED=false \
-  uv run python scripts/run_reporting_worker.py --tenant "$TENANT_NAME" \
+  uv run python -m agentflow_core.scripts.run_reporting_worker --tenant "$TENANT_NAME" \
   >"$LOG_DIR/reporting-worker.log" 2>&1 &
 REPORTING_PID=$!
 
