@@ -273,3 +273,33 @@ test('qa/knowledge-base.creation no-ID acceptance and legacy uncertainty preserv
 });
 
 test('SDK 3 invalid creation receipt without a knowledge base ID stays uncertain and cannot replay',async({context,page})=>{const api=await start(context,page,a=>{a.creation.result='no-id';});await draft(page);await submit(page);await expect(panel(page).getByRole('alert')).toBeVisible();await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeDisabled();await panel(page).getByRole('button',{name:'Check creation status',exact:true}).click();await expect(panel(page).getByRole('alert')).toContainText('cannot be safely repeated');expect(posts(api)).toHaveLength(1);});
+
+for (const kind of ['files','website']) {
+ test('local/knowledge-base.create.suggest-'+kind,async({context,page})=>{
+  await start(context,page);
+  const drawer=panel(page);
+  const requests:string[]=[];
+  await page.route('**/knowledge-bases/*preview*',async route=>{
+   requests.push(route.request().postData()??'');
+   await route.fulfill({json:{suggestions:{settings:{
+    name:'Port Cedar dispatch',description:'Inbound manifest procedures',group:'Shipping',tags:['port','dispatch'],
+    icon:'article',icon_color:'green',chunking_strategy:'recursive',chunk_size:800,overlap_percent:10,
+   }}}});
+  });
+  if(kind==='files')await draft(page,'Dispatch handbook');
+  else{
+   await drawer.getByRole('radio',{name:'Website URL',exact:true}).press('Space');
+   await drawer.getByRole('textbox',{name:'Website URL',exact:true}).fill('example.com/dispatch');
+  }
+  expect(requests).toHaveLength(0);
+  await drawer.getByRole('button',{name:'Suggest settings with AI'}).click();
+  await expect(drawer.locator('textarea[name="description"]')).toHaveValue('Inbound manifest procedures');
+  await expect(drawer.locator('input[name="name"]')).toHaveValue(kind==='files'?'Dispatch handbook':'Port Cedar dispatch');
+  await expect(drawer.locator('select[name="visibility"]')).toHaveValue('private');
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatch(/suggest_settings(?:"\s+|=)true/);
+  await openSettingsSection(drawer,'Ingestion and indexing settings');
+  await openSettingsSection(drawer,'Ingestion');
+  await expect(drawer.locator('[name="chunkOverlap"]')).toHaveValue('80');
+ });
+}

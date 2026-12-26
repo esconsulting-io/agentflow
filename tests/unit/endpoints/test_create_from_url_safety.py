@@ -421,3 +421,89 @@ def test_website_preview_rejects_invalid_raw_crawl_controls(
 
     assert response.status_code == 400
     assert "crawl_delay must be between 0 and 10 seconds" in response.text
+
+
+@pytest.mark.parametrize("kind", ["files", "website"])
+def test_opt_in_settings_meter_one_request_for_excerpts_only(client, monkeypatch, kind):
+    import json
+    from types import SimpleNamespace
+
+    from agentflow_core.app.endpoints.knowledge_bases import settings_suggestions as drafting
+
+    settings = {
+        "name": "Solar guide",
+        "description": "Solar panel installation",
+        "group": "Energy",
+        "tags": ["solar"],
+        "icon": "book",
+        "icon_color": "green",
+        "chunking_strategy": "recursive",
+        "chunk_size": 1200,
+        "overlap_percent": 15,
+    }
+    completion = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=json.dumps(settings)))]
+        )
+    )
+    monkeypatch.setattr(
+        drafting, "resolve_tenant_model", AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o-mini"))
+    )
+    monkeypatch.setattr(
+        drafting, "ServiceRegistry", SimpleNamespace(get=lambda *_: SimpleNamespace(create_chat_completion=completion))
+    )
+
+    class Source:
+        crawl_errors = []
+
+        def __init__(self, **kwargs):
+            pass
+
+        async def load(self):
+            yield Document(
+                id="doc",
+                content="Solar installation",
+                metadata={"url": "https://private.example.test"},
+                chunk_index=0,
+            )
+
+    if kind == "files":
+        monkeypatch.setattr(preview_module, "FileKnowledgeSource", Source)
+
+        def request(enabled):
+            return client.post(
+                "/api/v1/knowledge-bases/preview",
+                files={"files": ("private.md", b"Solar installation")},
+                data={"suggest_settings": "true"} if enabled else {},
+            )
+    else:
+        monkeypatch.setattr(
+            preview_module, "assert_url_fetch_allowed", AsyncMock(return_value="https://private.example.test")
+        )
+
+        monkeypatch.setattr(preview_module, "WebsiteKnowledgeSource", Source)
+
+        def request(enabled):
+            return client.post(
+                "/api/v1/knowledge-bases/website-preview",
+                data={
+                    "website_url": "https://private.example.test",
+                    **({"suggest_settings": "true"} if enabled else {}),
+                },
+            )
+
+    normal = request(False)
+    assert normal.status_code == 200, normal.text
+    completion.assert_not_awaited()
+    response = request(True)
+    assert response.status_code == 200, response.text
+    assert response.json()["suggestions"]["settings"] == settings
+    completion.assert_awaited_once()
+    call = completion.await_args.kwargs
+    assert call["tenant_id"] == "test"
+    assert call["usage_event_key"].startswith(f"kb_settings:{kind}:")
+    assert "Solar installation" in call["messages"][1]["content"]
+    assert "private" not in call["messages"][1]["content"]
+    settings["visibility"] = "public"
+    completion.return_value.choices[0].message.content = json.dumps(settings)
+    assert request(True).status_code == 502

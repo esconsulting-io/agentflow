@@ -6,7 +6,7 @@ import contextlib
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, File, Form, UploadFile
 
@@ -27,6 +27,7 @@ from agentflow_core.app.endpoints.knowledge_bases.response_models import (
     KnowledgeBasePreviewResponse,
     KnowledgeBaseWebsitePreviewResponse,
 )
+from agentflow_core.app.endpoints.knowledge_bases.settings_suggestions import suggest_kb_settings
 from agentflow_core.app.middleware.auth import get_current_user
 from agentflow_core.app.sse_admission import acquire_sse_slot_or_503
 from agentflow_core.error_codes import ErrorCode
@@ -155,6 +156,15 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
         raise
 
 
+def _settings_excerpts(results: list[dict[str, Any]]) -> list[str]:
+    return [
+        text
+        for result in results[:3]
+        for chunk in result["chunks"][:3]
+        if (text := chunk["content_preview"][:400].strip())
+    ]
+
+
 def _base_preview_suggestions(
     metadata_keys: set[str],
     *,
@@ -205,6 +215,7 @@ async def preview_knowledge_base(
     # Optional streaming support: when true, progressively emit preview via SSE
     stream: bool = Form(False),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    suggest_settings: Annotated[bool, Form()] = False,
 ):
     """
     Preview chunking/enrichment on a small subset of uploaded files without persisting a KB.
@@ -212,6 +223,10 @@ async def preview_knowledge_base(
     `stream=true` to receive header, file, suggestions, and done events as the preview progresses.
     A terminal error event reports a failure after the stream opens.
     """
+    if suggest_settings and stream:
+        raise ApiError(
+            400, ErrorCode.KNOWLEDGE_BASE_CREATE_INVALID, "Settings suggestions require a non-streaming preview."
+        )
     temp_files: list[str] = []
     temp_dirs: list[str] = []
     cleanup_deferred = False
@@ -334,6 +349,8 @@ async def preview_knowledge_base(
             enable_llm_enrichment=enable_llm_enrichment,
         )
 
+        if suggest_settings:
+            suggestions["settings"] = await suggest_kb_settings(_settings_excerpts(results), "files", current_user)
         return {
             "preview": {
                 "files": results,
@@ -485,6 +502,7 @@ async def preview_website_knowledge_base(
     include_patterns: str | None = Form(None),
     max_chunks_per_page: int = Form(5),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    suggest_settings: Annotated[bool, Form()] = False,
 ):
     """
     Preview website crawling and chunking without persisting a KB.
@@ -557,6 +575,9 @@ async def preview_website_knowledge_base(
     page_map, metadata_keys = await _collect_preview_pages(source, website_url, max_chunks_per_page)
 
     pages = list(page_map.values())
+    suggestions = _base_preview_suggestions(metadata_keys, enable_llm_enrichment=enable_llm_enrichment)
+    if suggest_settings:
+        suggestions["settings"] = await suggest_kb_settings(_settings_excerpts(pages), "website", current_user)
     warnings: list[str] = []
     if crawl_delay > preview_crawl_delay:
         warnings.append("Preview crawl delay capped at 1 second per request.")
@@ -588,10 +609,7 @@ async def preview_website_knowledge_base(
                 for error in source.crawl_errors[:10]
             ],
         },
-        "suggestions": _base_preview_suggestions(
-            metadata_keys,
-            enable_llm_enrichment=enable_llm_enrichment,
-        ),
+        "suggestions": suggestions,
     }
 
 

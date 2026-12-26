@@ -1544,6 +1544,7 @@ class BodyPreviewKnowledgeBaseApiV1KnowledgeBasesPreviewPost(BaseModel):
     max_files: int | None = Field(3, title='Max Files')
     overlap_percentage: float | None = Field(0.15, title='Overlap Percentage')
     stream: bool | None = Field(False, title='Stream')
+    suggest_settings: bool | None = Field(False, title='Suggest Settings')
 
 
 class BodyPreviewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPost(BaseModel):
@@ -1559,6 +1560,7 @@ class BodyPreviewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPost(BaseM
     max_crawl_depth: int | None = Field(1, title='Max Crawl Depth')
     max_crawl_pages: int | None = Field(3, title='Max Crawl Pages')
     overlap_percentage: float | None = Field(0.125, title='Overlap Percentage')
+    suggest_settings: bool | None = Field(False, title='Suggest Settings')
     website_url: str = Field(..., title='Website Url')
 
 
@@ -4951,16 +4953,6 @@ class KnowledgeBasePreviewFileMetrics(BaseModel):
 class KnowledgeBasePreviewMetrics(BaseModel):
     total_files_sampled: int = Field(..., title='Total Files Sampled')
     total_sampled_chunks: int = Field(..., title='Total Sampled Chunks')
-
-
-class KnowledgeBasePreviewSuggestions(BaseModel):
-    kb_description: str | None = Field(None, title='Kb Description')
-    kb_metadata_keys: list[str] = Field(..., title='Kb Metadata Keys')
-    llm_enrichment_recommended: bool = Field(..., title='Llm Enrichment Recommended')
-    metadata_suggestions: list[JsonValue | None] | None = Field(
-        None, title='Metadata Suggestions'
-    )
-    multi_vector_fields: list[str] = Field(..., title='Multi Vector Fields')
 
 
 class KnowledgeBaseProcessingStats(BaseModel):
@@ -9035,6 +9027,50 @@ class ToolChoice2(StrEnum):
 
 class SuccessResponse(BaseModel):
     success: bool = Field(..., title='Success')
+
+
+class ChunkingStrategy(StrEnum):
+    recursive = 'recursive'
+    markdown = 'markdown'
+    html = 'html'
+    code = 'code'
+    json = 'json'
+
+
+class Icon(StrEnum):
+    book = 'book'
+    article = 'article'
+    beaker = 'beaker'
+    calculator = 'calculator'
+    calendar = 'calendar'
+    business_center = 'business_center'
+
+
+class IconColor(StrEnum):
+    blue = 'blue'
+    green = 'green'
+    purple = 'purple'
+    orange = 'orange'
+    gray = 'gray'
+
+
+class Tag(RootModel[constr(pattern=r'^[^,]+$', min_length=1, max_length=40)]):
+    root: constr(pattern=r'^[^,]+$', min_length=1, max_length=40)
+
+
+class SuggestedSettings(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    chunk_size: conint(ge=200, le=4000) = Field(..., title='Chunk Size')
+    chunking_strategy: ChunkingStrategy = Field(..., title='Chunking Strategy')
+    description: constr(min_length=1, max_length=500) = Field(..., title='Description')
+    group: constr(min_length=1, max_length=50) = Field(..., title='Group')
+    icon: Icon = Field(..., title='Icon')
+    icon_color: IconColor = Field(..., title='Icon Color')
+    name: constr(min_length=1, max_length=80) = Field(..., title='Name')
+    overlap_percent: conint(ge=0, le=25) = Field(..., title='Overlap Percent')
+    tags: list[Tag] = Field(..., max_length=5, min_length=1, title='Tags')
 
 
 class TokenCountMethod(StrEnum):
@@ -21158,6 +21194,17 @@ class KnowledgeBasePreviewFile(BaseModel):
     metrics: KnowledgeBasePreviewFileMetrics
     original_name: str = Field(..., title='Original Name')
     source_type: str | None = Field(..., title='Source Type')
+
+
+class KnowledgeBasePreviewSuggestions(BaseModel):
+    kb_description: str | None = Field(None, title='Kb Description')
+    kb_metadata_keys: list[str] = Field(..., title='Kb Metadata Keys')
+    llm_enrichment_recommended: bool = Field(..., title='Llm Enrichment Recommended')
+    metadata_suggestions: list[JsonValue | None] | None = Field(
+        None, title='Metadata Suggestions'
+    )
+    multi_vector_fields: list[str] = Field(..., title='Multi Vector Fields')
+    settings: SuggestedSettings | None = None
 
 
 class KnowledgeBaseRefreshCompletedResponse(BaseModel):

@@ -13935,6 +13935,7 @@ OPERATION_377: Final[
                         PartPlan('max_files', codec=model_bindings.codec_2726),
                         PartPlan('overlap_percentage', codec=model_bindings.codec_2727),
                         PartPlan('stream', codec=model_bindings.codec_2728),
+                        PartPlan('suggest_settings', codec=model_bindings.codec_2729),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -14035,6 +14036,7 @@ OPERATION_380: Final[
                     FieldPlan('max_crawl_depth', 'integer'),
                     FieldPlan('max_crawl_pages', 'integer'),
                     FieldPlan('overlap_percentage', 'number'),
+                    FieldPlan('suggest_settings', 'boolean'),
                     FieldPlan('website_url', 'string'),
                 ),
             ),
@@ -14309,7 +14311,7 @@ OPERATION_387: Final[
                 form=MultipartForm(
                     parts=(
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('replacement', codec=model_bindings.codec_2729),
+                        PartPlan('replacement', codec=model_bindings.codec_2730),
                     ),
                     additional=PartPlan('', 'json'),
                 ),

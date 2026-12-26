@@ -15,10 +15,10 @@ for(const [invalid,open] of [[ingestionInvalid,ingestionOpen],[enrichmentInvalid
  watch([invalid,()=>props.validationAttempt],([invalid])=>{if(invalid)open.value=true;},{immediate:true});
 }
 const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft]}>();
-const ingestion=shallowRef<ConfigurationFormConfiguration>({fields:[
+const ingestion=computed<ConfigurationFormConfiguration>(()=>({fields:[
  {key:'chunkStrategy',kind:'select',label:'Chunking strategy',options:[{value:'default',label:'Server default'},...['Recursive','Markdown','HTML','Code','JSON'].map(label=>({value:label.toLowerCase(),label}))]},
  {key:'vectorDatabase',kind:'select',label:'Vector database',options:[{value:'pgvector',label:'pgvector'}]},
-],values:{chunkStrategy:props.draft.chunkStrategy||'default',vectorDatabase:props.draft.vectorDatabase},defaults:{chunkStrategy:'default',vectorDatabase:'pgvector'}});
+],values:{chunkStrategy:props.draft.chunkStrategy||'default',vectorDatabase:props.draft.vectorDatabase},defaults:{chunkStrategy:'default',vectorDatabase:'pgvector'}}));
 const enrichment=shallowRef<ConfigurationFormConfiguration>({fields:[{key:'autoLabels',kind:'boolean',label:'Auto labels'},
  {key:'enrichmentSchema',kind:'multiline',label:'Enrichment schema JSON'},
  {key:'metadata',kind:'multiline',label:'Knowledge base metadata JSON'},
