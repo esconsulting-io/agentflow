@@ -406,6 +406,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
             metadata["file_name"] = original.original_filename
             if original.original_filename is not None:
                 metadata["original_filename"] = original.original_filename
+                if document_type == "pdf":
+                    # Search displays title. The embedded PDF title is retained as document_title.
+                    metadata["title"] = original.original_filename
             if original.size_bytes is not None:
                 metadata["metadata_file_size"] = original.size_bytes
             if original.media_type is not None:

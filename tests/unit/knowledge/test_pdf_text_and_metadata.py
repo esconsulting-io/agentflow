@@ -8,7 +8,10 @@ from pypdf import PdfWriter
 import pytest
 from reportlab.pdfgen import canvas
 
+from agentflow_core.knowledge.chunking import ChunkingOverrides
 from agentflow_core.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date, extract_document_metadata
+from agentflow_core.knowledge.source_files import SourceFileInput
+from agentflow_core.knowledge.sources.file import FileKnowledgeSource
 from agentflow_core.knowledge.sources.pdf import read_pdf
 
 pytestmark = [pytest.mark.asyncio]
@@ -38,6 +41,32 @@ def _report(path: Path, *, encrypt: bool = False) -> None:
     writer.encrypt("reader-password")
     with path.open("wb") as encrypted:
         writer.write(encrypted)
+
+
+@pytest.mark.parametrize("embedded_title", ["untitled", "Quarterly Supplier Review"])
+async def test_uploaded_pdf_chunks_use_original_filename_and_keep_embedded_title(tmp_path, embedded_title):
+    path = tmp_path / "staged.pdf"
+    document = canvas.Canvas(str(path))
+    document.setTitle(embedded_title)
+    document.drawString(72, 720, "Supplier overview")
+    document.save()
+    original = SourceFileInput(
+        document_id="review",
+        object_key="knowledge_bases/example/abcd1234_review.pdf",
+        source_file="abcd1234_review.pdf",
+        original_filename="Supplier Review.pdf",
+    )
+    source = FileKnowledgeSource(
+        paths=[str(path)],
+        file_sources={str(path): original},
+        chunking_overrides=ChunkingOverrides(chunk_size=1200, overlap=0.15),
+    )
+
+    [chunk] = [item async for item in source.load()]
+
+    assert chunk.metadata["title"] == "Supplier Review.pdf"
+    assert chunk.metadata["document_title"] == embedded_title
+    assert chunk.content.startswith("[Document: Supplier Review.pdf]")
 
 
 async def test_pdf_text_keeps_page_and_line_order_and_reports_document_metadata(tmp_path):
