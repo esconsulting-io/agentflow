@@ -57,9 +57,9 @@ async def directory_world(processing_tenant, monkeypatch):
     CONNECTION_PROVIDERS.clear()
     provider_tool_names = []
     for name in ("google_drive", "notion"):
-        manifest = importlib.import_module(f"connection_providers.{name}.provider").PROVIDER
+        manifest = importlib.import_module(f"agentflow_core.bundled.connection_providers.{name}.provider").PROVIDER
         CONNECTION_PROVIDERS[name] = manifest
-        module = importlib.import_module(f"connection_providers.{name}.tools")
+        module = importlib.import_module(f"agentflow_core.bundled.connection_providers.{name}.tools")
         for binding in manifest.tool_bindings:
             provider_tool_names.append(binding.tool_name)
             tool_registry.register_tool(getattr(module, binding.tool_name).get())
@@ -114,9 +114,7 @@ async def directory_world(processing_tenant, monkeypatch):
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update({tool.id: tool for tool in tool_registry._tools_by_name.values()})
         for name in set(sys.modules) - modules:
-            if name.startswith(
-                ("connection_providers.", "agentflow_core.bundled.connection_providers.")
-            ) and name.endswith(".tools"):
+            if name.startswith("agentflow_core.bundled.connection_providers.") and name.endswith(".tools"):
                 sys.modules.pop(name)
 
 

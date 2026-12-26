@@ -65,9 +65,7 @@ def isolated_registries():
     saved_content_schemas = dict(_CONTENT_SCHEMAS)
     saved_state_schemas = dict(_STATE_SCHEMAS)
     saved_discovered_modules = {
-        name: mod
-        for name, mod in sys.modules.items()
-        if name.startswith(("framework.artifacts._discovered.", "agentflow_core.artifacts._discovered."))
+        name: mod for name, mod in sys.modules.items() if name.startswith("agentflow_core.artifacts._discovered.")
     }
 
     yield
@@ -90,10 +88,7 @@ def isolated_registries():
     _STATE_SCHEMAS.clear()
     _STATE_SCHEMAS.update(saved_state_schemas)
     for name in list(sys.modules):
-        if (
-            name.startswith(("framework.artifacts._discovered.", "agentflow_core.artifacts._discovered."))
-            and name not in saved_discovered_modules
-        ):
+        if name.startswith("agentflow_core.artifacts._discovered.") and name not in saved_discovered_modules:
             del sys.modules[name]
 
 

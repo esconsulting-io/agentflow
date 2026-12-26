@@ -33,7 +33,6 @@ import uuid
 
 from pydantic import ValidationError
 
-from agentflow_core._legacy_names import old_name
 from agentflow_core.artifacts.a2mdx_contract import A2MdxLocation
 from agentflow_core.artifacts.custom_renderer import CustomArtifactDefinition
 from agentflow_core.content_layout import is_bytecode_only_directory
@@ -291,17 +290,13 @@ def _import_artifact_module(name: str, path: Path) -> None:
     re-fire the decorator.
     """
     module_name = _artifact_module_name(name)
-    legacy = old_name(module_name)
-    # Older extensions evict the legacy cache entry when resetting a registration.
-    if module_name in sys.modules and legacy in sys.modules:
+    if module_name in sys.modules:
         return
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not build module spec for {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    # Synthetic modules are read directly from sys.modules by older extensions.
-    sys.modules[legacy] = module
     token = discovering_artifact_name.set(name)
     try:
         spec.loader.exec_module(module)
@@ -311,7 +306,6 @@ def _import_artifact_module(name: str, path: Path) -> None:
         # Roll back the sys.modules entry so a later retry can surface the
         # import error cleanly instead of silently short-circuiting.
         sys.modules.pop(module_name, None)
-        sys.modules.pop(legacy, None)
         raise
     finally:
         discovering_artifact_name.reset(token)

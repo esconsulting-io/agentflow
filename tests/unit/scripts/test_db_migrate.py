@@ -11,7 +11,7 @@ from agentflow_core.scripts import db_migrate
 
 def test_db_migrate_imports_in_a_fresh_interpreter() -> None:
     result = subprocess.run(
-        [sys.executable, "-c", "from scripts import db_migrate"],
+        [sys.executable, "-c", "from agentflow_core.scripts import db_migrate"],
         check=False,
         capture_output=True,
         text=True,

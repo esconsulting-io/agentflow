@@ -1042,7 +1042,9 @@ async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_acce
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
     authorize = AsyncMock()
     for module_name in ("browse", "chunk_details", "files", "search", "source_inventory"):
-        monkeypatch.setattr(f"app.endpoints.knowledge_bases.{module_name}.get_authorized_kb_from_database", authorize)
+        monkeypatch.setattr(
+            f"agentflow_core.app.endpoints.knowledge_bases.{module_name}.get_authorized_kb_from_database", authorize
+        )
     monkeypatch.setattr(authorization, "get_authorized_kb_from_database", authorize)
 
     _set_dependency_override(app_dependency_overrides, get_current_user, auth_user)
