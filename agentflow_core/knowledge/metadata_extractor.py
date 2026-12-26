@@ -212,6 +212,9 @@ class MetadataExtractor:
 
         if MetadataType.STRUCTURAL in extraction_types:
             structural_metadata = self._extract_structural_metadata(content, file_ext)
+            if file_ext == ".pdf":
+                # Generated page markers look like headings but are not PDF titles.
+                structural_metadata.pop("title", None)
             metadata = self._merge_metadata(metadata, structural_metadata)
 
         return metadata
