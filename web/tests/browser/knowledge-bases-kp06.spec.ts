@@ -52,15 +52,18 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  await expect(detail(page).getByRole('heading', { name: 'Created guide', exact: true })).toBeVisible();
  expect(posts(api)).toHaveLength(1);
 });
-for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['retry','native-only'],['back off','native-only'],['override','openai/other'],['unavailable','native-only']] as const){
+for(const [mode,expected] of [['off','native-only'],['on','openrouter/google/gemma-3-27b-it'],['retry','native-only'],['back off','native-only'],['override','openai/other'],['unavailable','native-only']] as const){
  test('PDF creation submits vision '+mode,async({context,page})=>{
   const models=modelAccessApi();
   await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({json:{
-   model:mode==='unavailable'?'openai/removed':'openai/chat-a',automatic:null,choices:[{id:'openai/chat-a',name:'Alpha chat',provider:'openai'},{id:'openai/other',name:'Other',provider:'openai'}],
+   model:mode==='unavailable'?'openai/removed':'openrouter/google/gemma-3-27b-it',automatic:null,choices:[{id:'openrouter/google/gemma-3-27b-it',name:'Google Gemma 3 27B',provider:'openrouter'},{id:'openai/other',name:'Other',provider:'openai'}],
   }}));
   models.catalog.agentflow_catalog_models[1]!.supports_vision=true;
   models.catalog.agentflow_catalog_models[1]!.provider_accessible=false;
-  models.config.available_chat_models=["openai/chat-a"];
+  models.config.available_chat_models=['openrouter/google/gemma-3-27b-it'];
+  const embedding='openrouter/openai/text-embedding-3-small';
+  models.config.enabled_embedding_models=[embedding];
+  models.catalog.agentflow_catalog_models.push(modelOption(embedding,'openrouter','embedding','Text Embedding 3 Small'));
   await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
   await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
   const api=await start(context,page);
@@ -76,6 +79,7 @@ for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['ret
    await expect(panel(page).getByRole('button',{name:/Remove scan.PDF/i})).toBeVisible();
    await expect(toggle).toBeEnabled();
   }
+  await expect(panel(page).getByRole('combobox',{name:'Embedding model',exact:true})).toHaveText('Text Embedding 3 Small (OpenRouter) · Default');
   await expect(toggle).not.toBeChecked();
   await expect(picker).toHaveCount(0);
   if(mode!=='off'&&mode!=='retry'){
@@ -84,11 +88,11 @@ for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['ret
     await expect(picker).toHaveAttribute('data-placeholder-shown','');
     await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeDisabled();
     await toggle.click();
-   }else await expect(picker).toContainText('Alpha chat (openai) · Default');
+   }else await expect(picker).toContainText('Google Gemma 3 27B (OpenRouter) · Default');
    if(mode==='back off')await toggle.click();
    if(mode==='override'){
     await picker.click();
-    await page.getByRole('option',{name:'Other (openai)',exact:true}).click();
+    await page.getByRole('option',{name:'Other (OpenAI)',exact:true}).click();
    }
   }
   await submit(page);
@@ -98,12 +102,13 @@ for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['ret
 test('local/knowledge-base.create.files', async ({ context, page }) => {
  const models = modelAccessApi();
  const id = 'openrouter/openai/text-embedding-3-small';
- models.catalog.agentflow_catalog_models = [modelOption(id,'openrouter','embedding','Text Embedding 3 Small')];
+ models.catalog.agentflow_catalog_models = [modelOption(id,'openrouter','embedding','Text Embedding 3 Small (OpenRouter)')];
  await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
  await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
  const api = await start(context, page);
  await draft(page);
  await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeEnabled();
+ await expect(panel(page).getByRole('combobox',{name:'Embedding model',exact:true})).toHaveText('Text Embedding 3 Small (OpenRouter)');
  await panel(page).getByRole('textbox', { name: 'Description', exact: true }).fill('Saved source description');
  await panel(page).getByRole('textbox', { name: 'Group', exact: true }).fill('Guides');
  await panel(page).getByRole('textbox', { name: 'Tags', exact: true }).fill(' first, second ,, ');

@@ -1,3 +1,5 @@
+import { modelOptionLabel } from './model-display.ts';
+
 export interface PdfVision {
   model: string;
   automatic: string | null;
@@ -10,7 +12,7 @@ export function preferredVisionModel(settings: PdfVision) {
 }
 
 export function visionOptions(settings: PdfVision) {
-  const choices = settings.choices.map(({id,name,provider}) => ({value:id,label:name+' ('+provider+')'}));
+  const choices = settings.choices.map(choice => ({value:choice.id,label:modelOptionLabel(choice)}));
   const automatic = choices.find(choice => choice.value === settings.automatic);
   const options = [
     {value:'auto',label:'Automatic — '+(automatic?.label ?? 'No eligible model')},

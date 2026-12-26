@@ -11402,7 +11402,9 @@
       "facts": {
         "actionSurface": "task",
         "task": "create-knowledge-base",
-        "submit": "drawer-footer"
+        "submit": "drawer-footer",
+        "metadataLayout": "stacked",
+        "modelLabels": "provider-once"
       },
       "modes": [
         {

@@ -27,7 +27,7 @@
       "released_at": "2024-05-30"
     },
     "openrouter/openai/text-embedding-3-small": {
-      "name": "Text Embedding 3 Small (OpenRouter)",
+      "name": "Text Embedding 3 Small",
       "context_window": 8191,
       "description": "OpenAI text embedding model routed through OpenRouter",
       "released_at": "2024-01-25"
