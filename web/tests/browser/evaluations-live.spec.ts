@@ -1,3 +1,6 @@
+import { savedChatId, sdkChatApi } from "../fixtures/sdk-chat-api";
+import { connectLiveChat } from "./chat-live-fixture";
+import { evalImproverId, reviewNextStep } from "../../src/lib/evaluations/contracts";
 import { evaluationPage } from "../fixtures/core-pages";
 import { addFirstManualQuestion, chooseSetAction, setActionTrigger, expectSetActionDisabled } from './evaluation-set-actions';
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
@@ -1105,6 +1108,46 @@ test("long evaluation questions leave every results column in view on desktop", 
       await expect(heading).toBeInViewport({ ratio: 1 });
     }
   }
+});
+
+test("an improvement review presents the matched report and keeps generated figures in agent notes", async ({ page, context }) => {
+  const wire = sdkChatApi();
+  wire.conversations.get(savedChatId)!.agent_id = evalImproverId;
+  const id = "eval_123456789012345678901234";
+  const type = "evaluation_results";
+  wire.artifactTypes.set(type, "inline");
+  wire.artifacts.set("comparison", { id: "comparison", conversation_id: savedChatId, artifact_type: type, content: { run_id: id }, state: {} });
+  wire.messages.set(savedChatId, [
+    { id: "request", role: "user", content: "Review evaluation " + id + ". " + reviewNextStep },
+    { id: "reply", role: "assistant", content: 'Baseline passed 4/6.\n<artifact-marker type="evaluation_results" id="comparison" title="Evaluation results" stream_status="completed" />' },
+    { id: "followup", role: "user", content: "What next?" },
+    { id: "answer", role: "assistant", content: "Check the missing judgments." },
+  ]);
+  const fetch = wire.fetcher;
+  wire.fetcher = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/runs/" + id)) return Response.json({ ...summary, id, questions: [{
+      ...creator.questions[0], id: "question-one", position: 0, candidate_attempts: [{
+        candidate_position: 0, id: "answer-one", question_id: "question-one", model_id: "openai/gpt-5.4",
+        agent_id: "support-agent", reasoning: { mode: "default" }, attempt_number: 1, conversation_id: null,
+        candidate_answer: "In the help center.", status: "completed", judge_attempts: [] }],
+    }] });
+    if (path.endsWith("/runs/" + id + "/report")) return Response.json({ run_id: id, status: "failed", questions: [{ question_id: "question-one" }],
+      candidates: [{ candidate_position: 0, planned_attempts: 6, scored_attempts: 6, matched: { passed: 2, scored: 4, excluded: 2 },
+        conditional_accuracy: metric, planned_task_success: metric, scoring_coverage: metric, cost: metric, latency: metric, tokens: metric }],
+      total_cost: { ...metric, status: "partial", value: 0.13, covered_attempts: 33, total_attempts: 36 }, total_execution_time: metric });
+    return fetch(input, init);
+  };
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await expect(page.getByText("Check the missing judgments.")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Evaluation results" })).toContainText("2/4");
+    await expect(page.getByText(/33 of 36 settled/)).toBeVisible();
+    const prose = page.getByText("Baseline passed 4/6.");
+    await expect(prose).toBeHidden();
+    await page.getByText("Unverified agent notes").click();
+    await expect(prose).toBeVisible();
+  } finally { await close(); }
 });
 
 test("partial cost shows how many attempts settled instead of reporting final spend", async ({ page, context }) => {
