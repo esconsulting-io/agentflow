@@ -5,7 +5,7 @@ import { grantScope, grantAccessToken } from "./auth0-fixture";
 import { connect } from "./sdk-workspace-fixture";
 import { productId } from "../fixtures/sdk-agents-api";
 import { modelInfo } from "../fixtures/sdk/create";
-import type { Attempt, CandidateReport, CaseInput, Environment, Measures, QuestionSet, Run, RunInput } from "../../src/lib/evaluations/contracts";
+import type { Attempt, CandidateReport, CaseInput, Environment, Measures, Metric, QuestionSet, Run, RunInput } from "../../src/lib/evaluations/contracts";
 import { clickSettledClose } from './drawer-actions';
 
 const path = "/lab/evals", endpoint = "/api/v1/evals";
@@ -50,6 +50,7 @@ function fixture() {
     runAttempts: [] as Attempt[],
     runQuestion: creator.questions[0]!,
     reportUnavailable: false,
+    runCost: metric as Metric,
     reportCandidates: [] as CandidateReport[],
     setPageSize: 50,
     requests: [] as { path: string; method: string; headers: Headers; body: Record<string, unknown> }[],
@@ -83,7 +84,7 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
       }
       if (route === endpoint + "/runs/run-one/report") {
         if (wire.reportUnavailable) return Response.json({ detail: "Report unavailable" }, { status: 503 });
-        return Response.json({ run_id: "run-one", status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: metric, total_execution_time: metric });
+        return Response.json({ run_id: "run-one", status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: wire.runCost, total_execution_time: metric });
       }
       if (route === endpoint + "/environments") return Response.json({ environments: wire.environments });
       if (route === endpoint + "/question-sets") {
@@ -1104,6 +1105,13 @@ test("long evaluation questions leave every results column in view on desktop", 
       await expect(heading).toBeInViewport({ ratio: 1 });
     }
   }
+});
+
+test("partial cost shows how many attempts settled instead of reporting final spend", async ({ page, context }) => {
+  const wire = fixture();
+  wire.runCost = { unit: "usd_total", status: "partial", value: 0.259834695, covered_attempts: 34, total_attempts: 36 };
+  await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&run=run-one&runTab=settings" });
+  await expect(page.getByText("$0.26 · 34 of 36 settled", { exact: true })).toBeVisible();
 });
 
 test("an uncertain judge charge leaves the saved answer available for judge-only recovery", async ({ page, context }) => {

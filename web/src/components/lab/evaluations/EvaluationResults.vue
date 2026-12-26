@@ -25,7 +25,7 @@ import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/eva
 import type { EvaluationsRepository, QuestionSet, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
 import { answerStoreKey, createAnswerStore, inlineAnswers } from "../../../lib/evaluations/answer-store";
 import { choiceFilter } from "../../../lib/collection-filters";
-import { questionLabel, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
+import { questionLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
 import { routedViews } from "../../../lib/routed-views";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; report: Report | null; reportError: string;
@@ -308,6 +308,8 @@ const progress = computed(() => runProgress(props.run));
 const spending = computed(() => {
   const spent = props.report?.total_cost.value ?? null;
   const cap = props.run.max_cost_usd === null ? null : Number(props.run.max_cost_usd);
+  const partial = props.report && partialCost(props.report.total_cost);
+  if (partial) return cap === null ? partial : `${partial} · ${formatBudgetUsd(cap)} budget`;
   if (spent === null) return cap === null ? null : `${formatBudgetUsd(cap)} budget`;
   return cap === null ? `${formatBudgetUsd(spent)} spent` : `${formatBudgetUsd(spent)} of ${formatBudgetUsd(cap)} budget`;
 });

@@ -2,7 +2,7 @@
 import { h, ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
 import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
-import { evalImproverId as defaultAgentId } from "../../lib/evaluations/contracts";
+import { evalImproverId as defaultAgentId, reviewNextStep } from "../../lib/evaluations/contracts";
 import ChatEvaluationResults from "./ChatEvaluationResults.vue";
 import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
 import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
@@ -41,13 +41,13 @@ const evaluation = params.get('evalRun');
 const attempt = params.get('evalAttempt');
 const welcome = review && /^eval_[a-f0-9]{24}$/.test(review) ? {
   heading: 'Review results',
-  promptChips: [{ label: 'Review results', prompt: `Review validation run ${review} using aggregate results only. Leave the configuration unchanged. Give only your recommended next action in one short sentence. Leave the figures and comparisons to the table. Treat small differences as tentative.` }],
+  promptChips: [{ label: 'Review results', prompt: `Review validation run ${review} using aggregate results only. Leave the configuration unchanged. Treat small differences as tentative. ${reviewNextStep}` }],
 } : run && /^eval_[a-f0-9]{24}$/.test(run) ? {
   heading: 'Improve judge',
-  promptChips: [{ label: 'Compare judge configurations', prompt: `Improve the judge for run ${run}. Build a question set from my reviews. Investigate disagreements and test changes that reduce them. Use the workspace budget. Show agreement, cost and the run link here. Leave the judge unchanged.` }],
+  promptChips: [{ label: 'Compare judge configurations', prompt: `Improve the judge for run ${run}. Build a question set from my reviews. Investigate disagreements and test changes that reduce them. Use the workspace budget. Wait for results. Leave the judge unchanged. ${reviewNextStep}` }],
 } : evaluation && /^eval_[a-f0-9]{24}$/.test(evaluation) && (!attempt || /^attempt_[a-f0-9]{24}$/.test(attempt)) ? {
   heading: 'Improve in chat',
-  promptChips: [{ label: 'Review results', prompt: `Improve the agent in evaluation ${evaluation}.${attempt ? ' Start with attempt ' + attempt + '.' : ''} Review the results and choose what to test if there is room to improve. Use the workspace budget and launch a new development comparison using this run as the source. Wait for results and show them here. Leave the saved agent unchanged.` }],
+  promptChips: [{ label: 'Review results', prompt: `Improve the agent in evaluation ${evaluation}.${attempt ? ' Start with attempt ' + attempt + '.' : ''} Review the results and choose what to test if there is room to improve. Use the workspace budget and launch a new development comparison using this run as the source. Wait for results. Leave the saved agent unchanged. ${reviewNextStep}` }],
 } : null;
 const evaluationChat = welcome ? { defaultAgentId, welcome } : {};
 let replacement: string | undefined;
