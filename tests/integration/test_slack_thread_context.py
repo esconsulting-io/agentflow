@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from agentflow_core.bundled.tools.conversations.read_slack_channel import read_slack_channel
 from agentflow_core.context.entity_resolvers import (
     UnavailableContextRef,
     entity_resolvers_for_testing,
@@ -22,11 +23,15 @@ from agentflow_core.context.entity_resolvers import (
 from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal, set_conversation_id
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_async_session, get_database
-from agentflow_core.database.migration_models import Agent, Conversation
+from agentflow_core.database.migration_models import Agent, Conversation, SlackUserLink
+from agentflow_core.exceptions import ToolError
+from agentflow_core.execution.runtime_context import RuntimeContext
 from agentflow_core.slack import thread_context
 from agentflow_core.slack.events import SLACK_THREAD_GRANT_SOURCE, SLACK_THREAD_REF_SYSTEM, normalize_slack_event
 from agentflow_core.slack.identity import slack_member_identity
 from agentflow_core.slack.slack_integration_service import SlackIntegrationService
+from agentflow_core.tools.content_trust import UNTRUSTED_EXTERNAL
+from agentflow_core.tools.runtime_context import build_tool_runtime_context
 from agentflow_core.utils.encryption import get_encryption_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -48,6 +53,23 @@ class _Slack:
     def __init__(self) -> None:
         self.tokens: list[str] = []
         self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def conversations_history(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("conversations.history", kwargs))
+        return {"ok": True, "messages": [{"ts": THREAD_TS, "user": "UOWNER", "text": "channel context"}]}
+
+    async def conversations_info(self, *, channel: str) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "channel": {
+                "is_member": channel != "CUNJOINED",
+                "is_private": channel == "CPRIVATE",
+                "is_ext_shared": channel == "CSHARED",
+            },
+        }
+
+    async def conversations_members(self, *, channel: str, limit: int) -> dict[str, Any]:
+        return {"ok": True, "members": [] if channel == "COTHER" else ["UPARTICIPANT"]}
 
     async def conversations_replies(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("conversations.replies", kwargs))
@@ -250,3 +272,55 @@ async def test_thread_is_not_read_outside_its_conversation_or_for_non_participan
     ]
     assert bound_thread["slack"].tokens == []
     assert bound_thread["slack"].calls == []
+
+
+def _history_runtime(bound_thread, user):
+    return build_tool_runtime_context(
+        call_id="history",
+        tenant_id=bound_thread["tenant"],
+        user_id=user,
+        conversation_id=bound_thread["conversation_id"],
+        request_context=RuntimeContext(memory_enabled=False, origin_type="slack_thread"),
+    )
+
+
+async def test_linked_requester_needs_a_link_in_the_bound_workspace(bound_thread):
+    runtime = _history_runtime(bound_thread, OWNER)
+    async with get_async_session() as session:
+        session.add(SlackUserLink(slack_team_id="TOTHER", slack_user_id="UPARTICIPANT", principal_id=OWNER))
+        await session.commit()
+        with pytest.raises(ToolError, match="unavailable"):
+            await read_slack_channel("CPUBLIC", runtime=runtime)
+        assert not bound_thread["slack"].calls
+        session.add(SlackUserLink(slack_team_id=TEAM_ID, slack_user_id="UPARTICIPANT", principal_id=OWNER))
+        await session.commit()
+    result = await read_slack_channel("CPUBLIC", runtime=runtime)
+    assert result["messages"][0]["text"] == "channel context"
+
+
+@pytest.mark.parametrize("channel", [None, "CPUBLIC"])
+async def test_channel_history_uses_bound_bot_only(bound_thread, channel):
+    runtime = _history_runtime(bound_thread, PARTICIPANT.user_id)
+    result = await read_slack_channel(channel, runtime=runtime)
+    assert bound_thread["slack"].tokens == [BOT_TOKEN]
+    assert bound_thread["slack"].calls[0][1]["channel"] == (channel or CHANNEL_ID)
+    assert result["messages"][0]["text"] == "channel context"
+    assert result["content_trust"] == UNTRUSTED_EXTERNAL
+
+
+@pytest.mark.parametrize(
+    ("channel", "user"),
+    [
+        ("COTHER", PARTICIPANT.user_id),
+        ("CUNJOINED", PARTICIPANT.user_id),
+        ("CPRIVATE", PARTICIPANT.user_id),
+        ("CSHARED", PARTICIPANT.user_id),
+        (None, OUTSIDER),
+        ("CPUBLIC", OWNER),
+    ],
+)
+async def test_channel_access_denied_before_reading_history(bound_thread, channel, user):
+    runtime = _history_runtime(bound_thread, user)
+    with pytest.raises(ToolError, match="unavailable"):
+        await read_slack_channel(channel, runtime=runtime)
+    assert not bound_thread["slack"].calls

@@ -21,15 +21,13 @@ it inside its ``resolved_mention`` block and marks it as externally supplied dat
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 import json
 from typing import Any
-import uuid
 
 from slack_sdk.web.async_client import AsyncWebClient
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.context.entity_resolvers import EntityResolverResult, UnresolvedContextRef, build_unresolved_ref
 from agentflow_core.context.tool_context import get_conversation_id, get_user_id
@@ -57,14 +55,16 @@ THREAD_REPLIES_MAX_PAGES = 5
 AUTHOR_LOOKUP_CONCURRENCY = 5
 
 
-async def _authorized_bot_ids(
-    threads: Sequence[SlackThreadRef], *, session: AsyncSession | None = None
-) -> dict[SlackThreadRef, uuid.UUID]:
-    """Return the bot bound to each thread the requester may read in the current run, in one query."""
-    conversation_id = get_conversation_id()
-    user_id = get_user_id()
-    if conversation_id is None or user_id is None or not threads:
-        return {}
+async def authorized_thread_client(
+    tenant_id: str,
+    conversation_id: str | None,
+    user_id: str | None,
+    *,
+    refs: Collection[SlackThreadRef] | None = None,
+) -> tuple[SlackThreadRef, AsyncWebClient] | None:
+    """One active binding per conversation. Never select a workspace or token from model input."""
+    if not conversation_id or not user_id or tenant_id != get_current_tenant():
+        return None
     participant_grant = (
         sa.select(ConversationGrant.id)
         .where(
@@ -87,22 +87,28 @@ async def _authorized_bot_ids(
         .where(
             SlackThreadBinding.conversation_id == conversation_id,
             SlackThreadBinding.archived_at.is_(None),
-            sa.tuple_(
-                SlackThreadBinding.slack_team_id,
-                SlackThreadBinding.slack_channel_id,
-                SlackThreadBinding.slack_thread_ts,
-            ).in_([(thread.team_id, thread.channel_id, thread.thread_ts) for thread in threads]),
             sa.or_(Conversation.owner_user_id == user_id, participant_grant),
         )
     )
-    async with tenant_session_scope(session) as scoped:
-        rows = (await scoped.execute(query)).all()
-    return {
-        SlackThreadRef(team_id=row.slack_team_id, channel_id=row.slack_channel_id, thread_ts=row.slack_thread_ts): (
-            row.bot_id
+    async with tenant_session_scope(None) as session:
+        row = (await session.execute(query)).one_or_none()
+    if row is None:
+        return None
+    thread = SlackThreadRef(team_id=row.slack_team_id, channel_id=row.slack_channel_id, thread_ts=row.slack_thread_ts)
+    if refs is not None and thread not in refs:
+        return None
+    try:
+        tokens = await get_slack_integration_service(row.bot_id).get_enabled_installation_tokens_by_team(
+            tenant_id=tenant_id, slack_team_ids=[thread.team_id]
         )
-        for row in rows
-    }
+    except SlackIntegrationError as exc:
+        logger.info(
+            f"Slack thread context skipped: {redact_text(str(exc))}",
+            event="slack_thread_context.installation_unavailable",
+            data={"bot_id": str(row.bot_id)},
+        )
+        return None
+    return thread, AsyncWebClient(token=tokens[thread.team_id].bot_token, retry_handlers=[])
 
 
 async def _read_thread_messages(
@@ -159,7 +165,7 @@ async def _author_names(client: Any, user_ids: list[str]) -> dict[str, str]:
     return {user_id: name for user_id, name in results if name is not None}
 
 
-def _message_context(message: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+def message_context(message: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
     ts = message["ts"]
     context: dict[str, Any] = {"ts": ts, "time": datetime.fromtimestamp(float(ts), UTC).isoformat()}
     if message.get("bot_id"):
@@ -177,8 +183,7 @@ def _message_context(message: Mapping[str, Any], names: Mapping[str, str]) -> di
     return context
 
 
-async def _thread_entity(ref: dict[str, Any], thread: SlackThreadRef, bot_token: str) -> dict[str, Any]:
-    client = AsyncWebClient(token=bot_token, retry_handlers=[])
+async def _thread_entity(ref: dict[str, Any], thread: SlackThreadRef, client: AsyncWebClient) -> dict[str, Any]:
     metadata = ref.get("metadata")
     trigger_ts = metadata.get("message_ts") if isinstance(metadata, dict) else None
     messages, omitted, paging_stopped = await _read_thread_messages(client, thread, exclude_ts=trigger_ts)
@@ -189,7 +194,7 @@ async def _thread_entity(ref: dict[str, Any], thread: SlackThreadRef, bot_token:
     document: dict[str, Any] = {
         "content_trust": UNTRUSTED_EXTERNAL,
         "slack_thread": {"team_id": thread.team_id, "channel_id": thread.channel_id, "thread_ts": thread.thread_ts},
-        "messages": [_message_context(message, names) for message in messages],
+        "messages": [message_context(message, names) for message in messages],
     }
     if omitted:
         document["omitted_earlier_replies"] = omitted
@@ -221,37 +226,17 @@ async def resolve_slack_thread_entities(refs: list[dict[str, Any]]) -> EntityRes
         except ValueError:
             resolved.append(build_unresolved_ref(ref, reason="unavailable"))
 
-    bot_ids = await _authorized_bot_ids(list(dict.fromkeys(parsed.values())))
-    teams_by_bot: dict[uuid.UUID, set[str]] = {}
-    for thread, bot_id in bot_ids.items():
-        teams_by_bot.setdefault(bot_id, set()).add(thread.team_id)
-    tokens: dict[tuple[uuid.UUID, str], str] = {}
-    for bot_id, team_ids in teams_by_bot.items():
-        try:
-            bot_tokens = await get_slack_integration_service(bot_id).get_enabled_installation_tokens_by_team(
-                tenant_id=tenant_id, slack_team_ids=team_ids
-            )
-        except SlackIntegrationError as exc:
-            logger.info(
-                f"Slack thread context skipped: {redact_text(str(exc))}",
-                event="slack_thread_context.installation_unavailable",
-                data={"bot_id": str(bot_id)},
-            )
-            continue
-        tokens.update({(bot_id, team_id): team_tokens.bot_token for team_id, team_tokens in bot_tokens.items()})
-
-    readable: list[tuple[dict[str, Any], SlackThreadRef, str]] = []
+    if not parsed:
+        return resolved
+    binding = await authorized_thread_client(tenant_id, get_conversation_id(), get_user_id(), refs=parsed.values())
+    readable: list[tuple[dict[str, Any], SlackThreadRef, AsyncWebClient]] = []
     for index, thread in parsed.items():
-        bot_id = bot_ids.get(thread)
-        token = tokens.get((bot_id, thread.team_id)) if bot_id is not None else None
-        if token is None:
+        if binding is None or binding[0] != thread:
             resolved.append(build_unresolved_ref(refs[index], reason="unavailable"))
         else:
-            readable.append((refs[index], thread, token))
+            readable.append((refs[index], thread, binding[1]))
 
-    results = await bounded_gather(
-        *(_thread_entity(ref, thread, token) for ref, thread, token in readable), return_exceptions=True
-    )
+    results = await bounded_gather(*(_thread_entity(*item) for item in readable), return_exceptions=True)
     for (ref, thread, _), result in zip(readable, results, strict=True):
         if isinstance(result, BaseException):
             if not isinstance(result, Exception):
