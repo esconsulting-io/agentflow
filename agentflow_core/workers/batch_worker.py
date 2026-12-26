@@ -332,15 +332,21 @@ class BatchJobWorker:
         self._async_job_tasks[job_id] = task
         return True
 
-    async def shutdown_background_tasks(self, timeout_seconds: float = 5.0) -> None:
-        """Cancel in-flight async jobs owned by this worker during process shutdown."""
+    async def shutdown_background_tasks(self, timeout_seconds: float = 5.0, *, drain_seconds: float = 0.0) -> None:
+        """Allow a process drain before cancellation. Removed tenants stop immediately."""
         self._background_capacity.finish_tenant_poll(tenant=self.tenant, keep_waiting=False)
         self._reap_finished_tasks()
         active_tasks = [task for task in self._async_job_tasks.values() if not task.done()]
         if not active_tasks:
             return
-        for task in active_tasks:
-            task.cancel()
+        # A completed model turn may still be sending its reply. Keep leases alive until delivery finishes.
+        try:
+            if drain_seconds:
+                await asyncio.wait(active_tasks, timeout=drain_seconds)
+        finally:
+            for task in active_tasks:
+                if not task.done():
+                    task.cancel()
         _done, pending = await asyncio.wait(active_tasks, timeout=timeout_seconds)
         if pending:
             logger.warning(
