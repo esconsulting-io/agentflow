@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG AGENTFLOW_IMAGE=agentflow:0.26.0
+ARG AGENTFLOW_IMAGE=agentflow:0.27.0
 
 # Core runs from /app. Build its wheel for resolution only, outside the final image.
 FROM ${AGENTFLOW_IMAGE} AS core-wheel
