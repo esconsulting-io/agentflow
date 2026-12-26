@@ -4585,6 +4585,18 @@ def list_evaluation_environments_api_v1_evals_environments_get(
 ) -> ListEvaluationEnvironmentsApiV1EvalsEnvironmentsGetResponse: ...
 ```
 
+### `client.evaluations.evaluation_monthly_budget_api_v1_evals_monthly_budget_get`
+
+`GET /api/v1/evals/monthly-budget`, operation reference `/paths/~1api~1v1~1evals~1monthly-budget/get`
+
+```python
+def evaluation_monthly_budget_api_v1_evals_monthly_budget_get(
+    *,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponse: ...
+```
+
 ### `client.evaluations.list_evaluation_question_sets_api_v1_evals_question_sets_get`
 
 `GET /api/v1/evals/question-sets`, operation reference `/paths/~1api~1v1~1evals~1question-sets/get`
@@ -4917,6 +4929,19 @@ def show_judge_calibration_api_v1_evals_runs__run_id__judge_calibration_get(
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ShowJudgeCalibrationApiV1EvalsRunsRunIdJudgeCalibrationGetResponse: ...
+```
+
+### `client.evaluations.save_judge_holdout_api_v1_evals_runs__run_id__judge_holdout_post`
+
+`POST /api/v1/evals/runs/{run_id}/judge-holdout`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1judge-holdout/post`
+
+```python
+def save_judge_holdout_api_v1_evals_runs__run_id__judge_holdout_post(
+    *,
+    run_id: str,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> SaveJudgeHoldoutApiV1EvalsRunsRunIdJudgeHoldoutPostResponse: ...
 ```
 
 ### `client.evaluations.list_judge_reviews_api_v1_evals_runs__run_id__judge_reviews_get`
@@ -12957,6 +12982,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "auth_challenge_less_401": false
   },
   {
+    "operation": "evaluations.evaluation_monthly_budget_api_v1_evals_monthly_budget_get",
+    "method": "GET",
+    "path": "/api/v1/evals/monthly-budget",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
     "operation": "evaluations.list_evaluation_question_sets_api_v1_evals_question_sets_get",
     "method": "GET",
     "path": "/api/v1/evals/question-sets",
@@ -13290,6 +13330,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "evaluations.show_judge_calibration_api_v1_evals_runs__run_id__judge_calibration_get",
     "method": "GET",
     "path": "/api/v1/evals/runs/{run_id}/judge-calibration",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "evaluations.save_judge_holdout_api_v1_evals_runs__run_id__judge_holdout_post",
+    "method": "POST",
+    "path": "/api/v1/evals/runs/{run_id}/judge-holdout",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

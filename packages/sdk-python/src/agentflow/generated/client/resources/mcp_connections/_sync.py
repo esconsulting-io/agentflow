@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_419
+from ..._operations import OPERATION_421
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
 from ...responses import RawResponse, Response
@@ -50,7 +50,7 @@ class McpConnectionsResource:
         Call GET /api/v1/mcp-connections.
         """
         return self._core.execute(
-            OPERATION_419,
+            OPERATION_421,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -76,7 +76,7 @@ class McpConnectionsWithResponse:
         Call GET /api/v1/mcp-connections.
         """
         return self._core.execute(
-            OPERATION_419,
+            OPERATION_421,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -102,7 +102,7 @@ class McpConnectionsWithRawResponse:
         Call GET /api/v1/mcp-connections.
         """
         return self._core.execute_raw(
-            OPERATION_419,
+            OPERATION_421,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -128,7 +128,7 @@ class McpConnectionsWithStreamingResponse:
         Call GET /api/v1/mcp-connections.
         """
         return self._core.stream(
-            OPERATION_419,
+            OPERATION_421,
             (limit,),
             options=options,
             response_media_type=response_media_type,
