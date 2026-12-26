@@ -183,7 +183,7 @@ promotion before doing it.
 
 Pause or resume the daily rc with the repository variable `DAILY_RC_ENABLED`, and automatic promotion with
 `AUTO_PROMOTE_ENABLED` (`true` runs it; anything else pauses). Auto promote reads the reference deployment's rollouts
-with the secret `REFERENCE_DEPLOYMENT_READ_TOKEN` (Actions and Contents read on `REFERENCE_ROLLOUT_REPOSITORY`, Actions
+with the secret `REFERENCE_DEV_NEXT_READ_TOKEN` (Actions and Contents read on `REFERENCE_ROLLOUT_REPOSITORY`, Actions
 read on `REFERENCE_SUITE_REPOSITORY`). Dispatch it with `dry_run: true` (the default) to see what it would promote.
 
 Admin prerequisites: the release App and its `RELEASE_APP_CLIENT_ID` / `RELEASE_APP_PRIVATE_KEY` in the `release`

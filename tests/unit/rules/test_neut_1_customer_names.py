@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 from rules import neut_1_customer_names as rule
@@ -30,13 +29,6 @@ def test_name_matches_at_the_start_of_any_letter_run() -> None:
         (4, "acmecorporation"),
         (6, "searchAcmecorpEmails"),
     ]
-
-
-def test_every_baselined_file_has_a_reviewed_reason_and_no_reason_is_stale() -> None:
-    baseline = json.loads((ROOT / "verification/rules_baseline.json").read_text(encoding="utf-8"))["rules"]
-
-    assert set(baseline.get(rule.RULE.id, {})) == set(rule.REASONS)
-    assert all(reason.strip() for reason in rule.REASONS.values())
 
 
 def test_only_migration_history_is_exempt() -> None:

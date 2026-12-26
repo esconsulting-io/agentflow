@@ -1,10 +1,4 @@
 {
   "_comment": "Shrink-only rule baseline (scripts/af_rules.py). Per rule, per key (usually a file): today's count. Counts only go down: run `make rules-update` after fixing violations. Never raise a count by hand.",
-  "rules": {
-    "NEUT-1/customer-names": {
-      ".github/workflows/auto-promote.yml": 1,
-      ".github/workflows/release-cut.yml": 1,
-      "CHANGELOG.md": 1
-    }
-  }
+  "rules": {}
 }

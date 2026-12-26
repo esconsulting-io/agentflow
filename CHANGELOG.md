@@ -1771,7 +1771,7 @@ The first public release. It contains:
 
 ### What's Changed
 #### Other changes
-* docs(release): automatic Syncly pin PRs by @Ghvstcode in https://github.com/esconsulting-io/agentflow-legacy/pull/2709
+* docs(release): automatic reference-deployment pin PRs by @Ghvstcode in https://github.com/esconsulting-io/agentflow-legacy/pull/2709
 * release: rc and stable channels, promotion, Release PRs and manifest v2 (stage 3) by @Ghvstcode in https://github.com/esconsulting-io/agentflow-legacy/pull/2710
 * fix(worker): admit completion batches that carry no operation by @Ghvstcode in https://github.com/esconsulting-io/agentflow-legacy/pull/2712
 * fix(kb): insert the KB row before uploading its originals on create-from-files by @Ghvstcode in https://github.com/esconsulting-io/agentflow-legacy/pull/2713
