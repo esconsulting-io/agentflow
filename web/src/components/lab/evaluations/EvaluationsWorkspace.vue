@@ -292,7 +292,7 @@ const runTable = computed<DataTableValue<RunSummary>>(() => ({
     { id: "run", label: "Evaluation", value: row => row.name ?? row.first_question ?? row.id, identity: true, responsivePriority: "primary", minWidth: "13rem" },
     { id: "created", label: "Created", value: row => new Date(row.created_at).toLocaleDateString(), responsivePriority: "secondary" },
     { id: "owner", label: "Launched by", value: row => owner(row.owner_user_id), responsivePriority: "secondary" },
-    { id: "progress", label: "Progress", value: row => `${row.completed_candidate_attempt_count} / ${row.candidate_attempt_count}`, alignment: "end", responsivePriority: "secondary" },
+    { id: "progress", label: "Attempts completed", value: row => `${row.completed_candidate_attempt_count} / ${row.candidate_attempt_count}`, alignment: "end", responsivePriority: "secondary" },
     { id: "cost", label: "Cost", value: row => metricLabel(row.total_cost), alignment: "end", responsivePriority: "secondary" },
     { id: "elapsed", label: "Execution time", value: row => metricLabel(row.total_execution_time), alignment: "end", responsivePriority: "secondary" },
     { id: "status", label: "Status", value: row => readable(row.status), responsivePriority: "primary", width: "1%" },
@@ -587,7 +587,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
                           data-acorn-table-row-highlight :href="link(href(openingRun(row.id)))" @activate="followRun($event, row.id)">
                           <template v-if="narrow" #label><AcornText><span class="record-name">{{ value }}</span></AcornText></template>
                         </TableRecordIdentity>
-                        <AcornBadge v-else-if="columnId === 'status'" size="sm" data-table-badge-typography="intrinsic" :tone="row.status === 'completed' ? 'success' : 'neutral'">{{ value }}</AcornBadge>
+                        <AcornBadge v-else-if="columnId === 'status'" size="sm" data-table-badge-typography="intrinsic" tone="neutral">{{ value }}</AcornBadge>
                         <AcornText v-else><span :data-acorn-table-numeric="column.alignment === 'end' ? '' : undefined">{{ value }}</span></AcornText>
                       </template>
                       <template #state="{ kind, message }"><CollectionLoadingState v-if="kind === 'loading'" :message="message" /></template>

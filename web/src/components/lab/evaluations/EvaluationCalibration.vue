@@ -6,7 +6,7 @@ import { AcornButton, AcornText, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { formatModelName } from "../../../lib/model-display";
 import type { ReviewApi, Run } from "../../../lib/evaluations/contracts";
 import { formatRatio } from "./evaluation-format";
-const props = defineProps<{ api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
+const props = defineProps<{ link: (path: string) => string; api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
 const emit = defineEmits<{ blind: []; reserved: [] }>();
 const confirming = ref(false);
 const source = ref<HTMLElement | null>(null);
@@ -63,7 +63,7 @@ void load();
       <template v-if="!saved && !run.is_holdout && canImprove && result && index === result.groups.length - 1">
         <AcornStack direction="inline" gap="--acorn-space-sm">
           <AcornButton variant="secondary" size="sm">
-            <a :href="`/chat/conversations?layout=focused&judgeRun=${run.id}`">Improve judge in chat</a>
+            <a :href="link(`/chat/conversations?layout=focused&judgeRun=${run.id}`)">Improve judge in chat</a>
           </AcornButton>
           <AcornButton v-if="owner && api.reserve && result?.can_reserve" variant="secondary" size="sm" :loading="reserving">
             <button type="button" :disabled="reserving || busy" @click="requestHoldout">Save reviews as holdout</button>

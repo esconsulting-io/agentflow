@@ -22,7 +22,7 @@ import ChatSurface from "../../chat/ChatSurface.vue";
 import EvaluationConversationInfo from "./EvaluationConversationInfo.vue";
 import EvaluationQuestion from "./EvaluationQuestion.vue";
 
-const props = defineProps<{ run: Run; question: RunQuestion; attempt: Attempt; repository: EvaluationsRepository; label: string;
+const props = defineProps<{ link: (path: string) => string; run: Run; question: RunQuestion; attempt: Attempt; repository: EvaluationsRepository; label: string;
   admin: boolean; busy: boolean; outsideFilters: boolean; copyLinkNotice: string;
   layout?: AnswerLayout; headerTargets?: EvaluationAnswerHeaderTargets }>();
 const emit = defineEmits<{ retry: [kind: RetryKind, id: string]; "copy-link": [] }>();
@@ -310,7 +310,7 @@ async function openArtifact(reference: ChatArtifactRef) {
           </dl>
         </AcornInformationList>
         <AcornButton v-if="admin && !run.is_holdout && attempt.status === 'completed' && run.questions.every(q => !q.turns[0]?.reviewed_turn_count || q.turns[0]?.review_split === 'development')" variant="secondary" size="sm">
-          <a :href="`/chat/conversations?layout=focused&evalRun=${run.id}&evalAttempt=${attempt.id}`">{{ matchingVerdicts ? 'Improve judge in chat' : 'Improve agent in chat' }}</a>
+          <a :href="link(`/chat/conversations?layout=focused&evalRun=${run.id}&evalAttempt=${attempt.id}`)">{{ matchingVerdicts ? 'Improve judge in chat' : 'Improve agent in chat' }}</a>
         </AcornButton>
       </AcornStack>
     </AcornBox>

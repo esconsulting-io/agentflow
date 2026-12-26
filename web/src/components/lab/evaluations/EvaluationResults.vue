@@ -403,7 +403,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
+      <EvaluationRunActions :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
         :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
@@ -462,7 +462,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                     <span v-if="reasoningDisplay(reasoningChoice(run.judge.reasoning))">{{ reasoningDisplay(reasoningChoice(run.judge.reasoning)) }}</span>
                   </span></dd>
                 </div>
-                <EvaluationCalibration v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
+                <EvaluationCalibration :link="link" v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
                   :key="run.updated_at" :busy="busy" @blind="reviewBlind" @reserved="emit('changed', { ...run, is_holdout: true })"
                   :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
                 <div v-if="!matchesReviews && report?.scoring_judges?.some(j => j.model_id !== run.judge.model_id || reasoningChoice(j.reasoning) !== reasoningChoice(run.judge.reasoning))">
@@ -560,7 +560,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
       </AcornBox>
       <div v-else-if="answerReview" class="answer-review-body">
         <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
-        <EvaluationAnswer v-bind="answerReview" :layout="answerLayout"
+        <EvaluationAnswer :link="link" v-bind="answerReview" :layout="answerLayout"
           @retry="retry" @copy-link="copyLink(answerReview.attempt.id)">
           <template v-if="matrixFailure" #context>
             <AcornButton variant="secondary" size="sm">
@@ -573,7 +573,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
         <Teleport :to="reviewAnswerTarget ?? 'body'" :disabled="!candidateConversation || !reviewAnswerTarget">
           <div v-if="candidateAnswer" class="answer-review-body">
             <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
-            <EvaluationAnswer v-bind="candidateAnswer" :header-targets="candidateConversation ? undefined : headerTargets"
+            <EvaluationAnswer :link="link" v-bind="candidateAnswer" :header-targets="candidateConversation ? undefined : headerTargets"
               @retry="retry" @copy-link="copyLink(candidateAnswer.attempt.id)" />
           </div>
         </Teleport>

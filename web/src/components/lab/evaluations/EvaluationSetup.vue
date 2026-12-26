@@ -100,7 +100,12 @@ const candidateWarning = computed(() => {
   return undefined;
 });
 const judgeNotice = computed(() => {
-  if (!judgeModel.value) return undefined;
+  if (!judgeModel.value) {
+    if (!reviewRun.value && accepted.value && !candidate.value.some(option => option.value === accepted.value?.judge.model_id && option.judge)) {
+      return "Configured judge unavailable. Choose an available judge model.";
+    }
+    return undefined;
+  }
   if (!savedQuestions.value && !candidate.value.some(option => option.value === judgeModel.value && option.judge)) {
     return "Choose an available judge model.";
   }
@@ -307,7 +312,7 @@ watch([fingerprint, retry], ([key], _previous, cleanup) => {
 });
 const effects = computed(() => accepted.value?.tool_effects_to_acknowledge ?? []);
 watch(accepted, () => { acknowledged.value = false; });
-const ready = computed(() => !capNeedsAmount.value && (!effects.value.length || acknowledged.value) && accepted.value?.budget_status === "available" && !checking.value && !busy.value && !candidateEdit.value);
+const ready = computed(() => !judgeNotice.value && !capNeedsAmount.value && (!effects.value.length || acknowledged.value) && accepted.value?.budget_status === "available" && !checking.value && !busy.value && !candidateEdit.value);
 const launchLabel = computed(() => {
   if (checking.value) return "Checking limits…";
   return retryLaunch.value ? "Retry launch" : "Run evaluation";
