@@ -123,6 +123,7 @@
               {
                 "group": "Extension reference",
                 "pages": [
+                  "guides/extensions/extension-new",
                   "guides/extensions/descriptor",
                   "guides/extensions/public-api",
                   "guides/extensions/agents",
