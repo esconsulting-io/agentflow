@@ -2146,6 +2146,14 @@ test("answer review on a phone returns to the opening matrix cell", async ({ pag
   const grid = page.getByRole("grid", { name: "Every attempt", exact: true });
   const passed = grid.getByRole("button", { name: /^GPT-5\.4 · Low, question 1: passed$/ });
   const split = page.locator("acorn-split-layout.evaluation-run-workspace");
+  const scroll = page.locator(".evaluation-matrix-scroll");
+  await expect(scroll).toHaveCSS("scrollbar-width", "thin");
+  const clearance = await scroll.evaluate(element => {
+    element.scrollLeft = element.scrollWidth;
+    const chart = element.querySelector('[role="grid"]')!;
+    return element.getBoundingClientRect().bottom - chart.getBoundingClientRect().bottom;
+  });
+  expect(clearance).toBeGreaterThanOrEqual(12);
   await passed.click();
   await expect(split).toHaveAttribute("view", "companion");
   await expect(grid).toBeHidden();

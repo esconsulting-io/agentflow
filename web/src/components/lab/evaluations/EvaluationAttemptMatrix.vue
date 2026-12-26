@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { AcornCard, AcornModelChip, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
-import AppIcon from "../../AppIcon.vue";
 import type { CandidateStats, QuestionDifficulty } from "../../../lib/evaluations/analysis";
 import { worstOutcome } from "../../../lib/evaluations/analysis";
 import type { Attempt, Run } from "../../../lib/evaluations/contracts";
@@ -61,22 +60,6 @@ function cellLabel(row: number, column: number) {
   return `${props.label(candidate.position)}, question ${question.number}: ${outcomeLabels[cell.outcome].toLowerCase()}${count}`;
 }
 
-const scroller = ref<HTMLElement | null>(null);
-const overflowing = ref(false), scrolled = ref(false);
-function measure() {
-  const element = scroller.value;
-  overflowing.value = !!element && element.scrollWidth > element.clientWidth + 1;
-}
-function scrolledAway() { if ((scroller.value?.scrollLeft ?? 0) > 0) scrolled.value = true; }
-let resize: ResizeObserver | null = null;
-onMounted(() => {
-  measure();
-  resize = new ResizeObserver(measure);
-  if (scroller.value) resize.observe(scroller.value);
-  if (grid.value) resize.observe(grid.value);
-});
-onBeforeUnmount(() => resize?.disconnect());
-watch(() => columns.value.length, () => void nextTick(measure));
 const focus = ref({ row: 0, column: 0 });
 const grid = ref<HTMLElement | null>(null);
 function cellButton(row: number, column: number) {
@@ -120,8 +103,7 @@ function isSelected(row: number, column: number) {
           </span>
         </AcornText>
       </div>
-      <div class="evaluation-matrix-frame">
-      <div ref="scroller" class="evaluation-matrix-scroll" @scroll.passive="scrolledAway">
+      <div class="evaluation-matrix-scroll">
         <div ref="grid" role="grid" aria-labelledby="evaluation-matrix-heading" :aria-rowcount="rows.length + 1" :aria-colcount="columns.length + 2"
           class="evaluation-matrix-grid" :style="{ '--matrix-columns': columns.length }">
           <div v-for="(candidate, row) in rows" :key="candidate.id" role="row" class="evaluation-matrix-row" :aria-rowindex="row + 1">
@@ -159,16 +141,16 @@ function isSelected(row: number, column: number) {
           </div>
         </div>
       </div>
-      <div v-if="overflowing && !scrolled" class="evaluation-matrix-scroll-cue" aria-hidden="true">
-        <AcornText size="sm" tone="secondary"><span>More questions</span></AcornText><AppIcon name="navigation.expand" />
-      </div>
-      </div>
     </AcornStack>
   </AcornCard>
 </template>
 <style scoped>
-.evaluation-matrix-frame { position: relative; }
-.evaluation-matrix-scroll { overflow-x: auto; max-inline-size: 100%; padding-block: var(--acorn-space-xs); }
+.evaluation-matrix-scroll {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  scrollbar-width: thin;
+  padding-block: var(--acorn-space-xs) var(--acorn-space-md);
+}
 .evaluation-matrix-grid {
   display: grid;
   grid-template-columns: minmax(9rem, 14rem) repeat(var(--matrix-columns), minmax(0.875rem, 1.25rem)) max-content;
