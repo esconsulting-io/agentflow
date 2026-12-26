@@ -11,7 +11,7 @@ function action(event:CustomEvent<FileUploadActionDetail>){if(event.detail.actio
 <template>
   <section aria-label="Upload files source">
     <AcornFileUpload :items="items" variant="area" presentation="list" label="Choose files"
-      description="Drop files here. Accepts PDF, TXT, MD, DOCX, HTML, JSON, CSV and ZIP."
+      description="Accepts PDF, TXT, MD, DOCX, HTML, JSON, CSV and ZIP."
       @file-upload-select-request="choose" @file-upload-action-request="action">
       <input id="kb-source-files" name="files" type="file" aria-label="Source files" data-acorn-file-upload-input multiple
         :accept="knowledgeBaseFileAccept" :disabled="busy" :aria-invalid="error ? 'true' : undefined"

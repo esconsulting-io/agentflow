@@ -49,13 +49,14 @@ const detailsVisible=computed(()=>props.draft.source!=='files'||props.items.leng
 const showVision=computed(()=>props.draft.source==='files'&&props.items.some(item=>mayContainPdf(item.file)));
 const vision=shallowRef<PdfVision|null>(null);
 const visionFailed=ref(false);
+const visionRetry=ref(0);
 const readImages=computed({
  get:()=>props.draft.imageTextModel!=='native-only',
  set:(on:boolean)=>emit('draft',{...props.draft,imageTextModel:on&&vision.value?preferredVisionModel(vision.value):'native-only'}),
 });
 watch(showVision,visible=>{if(!visible&&readImages.value)readImages.value=false;});
 const missingVision=computed(()=>showVision.value&&readImages.value&&!vision.value?.choices.some(choice=>choice.id===props.draft.imageTextModel));
-watch(()=>[props.open && showVision.value,props.modelAccess] as const,async ([active,repository],_,cleanup)=>{
+watch(()=>[props.open && showVision.value,props.modelAccess,visionRetry.value] as const,async ([active,repository],_,cleanup)=>{
  vision.value=null;
  visionFailed.value=false;
  if(!active||!repository?.readVision)return;
@@ -148,7 +149,7 @@ watch(()=>props.validationAttempt,async()=>{
  <CreateDrawer :open="open" title="Create Knowledge Base" heading-id="kb-create-heading" form-id="kb-create-form"
    submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="submitDisabled"
    close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="requestClose">
-  <AcornStack><AcornForm layout="vertical"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
+  <AcornStack><AcornForm layout="vertical" control-size="md"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
   <CreateFormSections>
    <AcornContentSection>
     <AcornHeading slot="heading" size="lg"><h3>Source</h3></AcornHeading>
@@ -207,7 +208,7 @@ watch(()=>props.validationAttempt,async()=>{
          <span id="kb-read-help" data-switch-description>{{ vision?.choices.length ? 'Make text in images and scans searchable. Model usage may incur charges.' : 'Enable a vision model in Model Access to read images.' }}</span>
         </label>
        </AcornSwitch>
-       <AcornFormField v-if="readImages && vision?.choices.length" label="PDF vision model" help-text="Changing this model affects only this knowledge base.">
+       <AcornFormField v-if="readImages && vision?.choices.length" label="PDF vision model" :error-message="missingVision ? 'Choose an available model or turn off image reading.' : ''" help-text="Changing this model affects only this knowledge base.">
         <AcornSelect :value="missingVision ? null : draft.imageTextModel">
          <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
           <option v-if="missingVision" disabled selected value="">Choose an available model</option>
@@ -217,7 +218,12 @@ watch(()=>props.validationAttempt,async()=>{
        </AcornFormField>
       </template>
       <AcornInlineAlert v-else-if="visionFailed" tone="warning" announcement="polite">
-       <div data-acorn-inline-alert-message>Unable to load PDF vision choices. Only document text will be indexed.</div>
+       <div data-acorn-inline-alert-message>Could not load PDF vision models. Only document text will be indexed.</div>
+       <div data-acorn-inline-alert-actions>
+        <AcornButton variant="secondary" size="sm">
+         <button type="button" @click="visionRetry++">Retry loading vision models</button>
+        </AcornButton>
+       </div>
       </AcornInlineAlert>
       <div class="kb-create-metadata">
        <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
