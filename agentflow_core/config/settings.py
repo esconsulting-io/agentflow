@@ -986,8 +986,8 @@ class Settings(AuthSettings):
         default=10,
         gt=0,
         description=(
-            "Default concurrency bound for bounded_gather fan-out (framework.utils.async_tasks) when the caller passes "
-            "no explicit limit."
+            "Default concurrency bound for bounded_gather fan-out (agentflow_core.utils.async_tasks) when the caller "
+            "passes no explicit limit."
         ),
     )
     AGENTFLOW_TOOL_EVENT_MAX_CHARS: int = Field(
@@ -1392,7 +1392,7 @@ class Settings(AuthSettings):
         description=(
             "Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at "
             "startup when set and required in production-like environments. Code reads it through "
-            "config.master_key.master_key_bytes()."
+            "agentflow_core.config.master_key.master_key_bytes()."
         ),
     )
     AGENTFLOW_RUNTIME_SESSION_SECRET: SecretStr | None = Field(

@@ -1443,7 +1443,7 @@ implied by local PostgreSQL/HTTP/benchmark fixtures.
 
 ### Tenant registry configuration validation
 
-`config.tenant_database.TenantDatabaseRegistrySettings` owns the frozen validated
+`agentflow_core.config.tenant_database.TenantDatabaseRegistrySettings` owns the frozen validated
 installation group for registry admission, cache capacity, eviction and shutdown.
 The previous `agentflow_core.database.tenant_registry` import remains available.
 `from_env()` preserves existing boolean spellings and integer parsing; constructing

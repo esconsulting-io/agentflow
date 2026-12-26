@@ -138,7 +138,7 @@ Custom JavaScript/TypeScript tools and toolkits run in SugarBun (`sandbox_mode="
 | `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) | Custom S3 endpoint for local development (LocalStack, MinIO, S3rver). |
 | `AWS_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | AWS S3 credentials (or IAM task role in ECS/EKS). |
 
-Imported custom toolkits, attachments, knowledge-base source files, and generated media use per-tenant S3 buckets provisioned by `python -m framework.database.tenant_provisioning <tenant>` (or `make s3-create-bucket` locally).
+Imported custom toolkits, attachments, knowledge-base source files, and generated media use per-tenant S3 buckets provisioned by `python -m agentflow_core.database.tenant_provisioning <tenant>` (or `make s3-create-bucket` locally).
 
 ## Observability and workers
 

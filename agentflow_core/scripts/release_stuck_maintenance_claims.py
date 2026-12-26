@@ -14,7 +14,7 @@ which can repeat one paid review call. The release is token-fenced and applies t
 (failure streak and backoff) with ``last_outcome = 'released_stuck_claim'``.
 
 Read-only by default: every query runs in a read-only transaction that is rolled back. Tenants resolve like
-``scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` / ``TENANT_DATABASES``, then database
+``agentflow_core/scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` / ``TENANT_DATABASES``, then database
 discovery).
 
 Usage:

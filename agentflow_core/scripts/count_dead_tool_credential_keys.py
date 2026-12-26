@@ -2,7 +2,7 @@
 """Count, per tenant, the stored rows that still carry tool credential keys no code reads.
 
 Read-only: every query runs in a read-only transaction that is rolled back. Tenants resolve like
-``scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` / ``TENANT_DATABASES``, then database
+``agentflow_core/scripts/migrate_tenants.py`` (``TENANT``, then ``TENANT_NAMES`` / ``TENANT_DATABASES``, then database
 discovery). Migration ``0353_strip_dead_tool_credential_keys`` removes every key counted here.
 
 Usage: ``uv run python scripts/count_dead_tool_credential_keys.py``

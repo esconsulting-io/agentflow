@@ -183,11 +183,11 @@ When an agent edits an existing artifact (such as updating a `report`, revising 
 
 ### Authoring a code-defined artifact type in an extension
 
-In an `AgentFlowExtension`, import `@artifact` and action types exclusively from `framework.extensions.api.artifacts` (and `register_cached_tool` from `framework.extensions.api.tools`):
+In an `AgentFlowExtension`, import `@artifact` and action types exclusively from `agentflow_core.extensions.api.artifacts` (and `register_cached_tool` from `agentflow_core.extensions.api.tools`):
 
 ```python
-from framework.extensions.api.artifacts import StateAction, artifact
-from framework.extensions.api.tools import register_cached_tool
+from agentflow_core.extensions.api.artifacts import StateAction, artifact
+from agentflow_core.extensions.api.tools import register_cached_tool
 
 
 @artifact(
@@ -200,10 +200,11 @@ from framework.extensions.api.tools import register_cached_tool
         "viewed": StateAction(timestamp_key="viewed_at"),
         "approved": StateAction(timestamp_key="approved_at"),
     },
-    export_formats=("markdown", "html"),
-    default_export_format="markdown",
+    export_formats=("pdf", "html"),
+    default_export_format="pdf",
 )
 def summarize(content: dict) -> dict:
+    """Emit <review_report>{"title":"…","sections":[],"citations":[]}</review_report> for a cited review."""
     return {
         "title": content.get("title", "Review Report"),
         "section_count": len(content.get("sections", [])),

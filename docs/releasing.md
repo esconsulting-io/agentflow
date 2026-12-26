@@ -76,7 +76,7 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
 
 - **HTTP API:** additive changes in a minor; removals only after one minor of deprecation (the API-contract workflows
   detect breaking changes on PRs).
-- **Extension contract:** while Core is `0.x`, only `framework.extensions` is supported, and a minor may break the
+- **Extension contract:** while Core is `0.x`, only `agentflow_core.extensions` is supported, and a minor may break the
   rest. `EXTENSION_API_VERSION` bumps on any breaking change to it.
 - **Migrations:** supported upgrades are from the previous two minors and every version a known consumer pins.
   Downgrades are refused. The runtime's readiness check accepts a newer schema so that rollback stays possible;

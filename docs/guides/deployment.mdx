@@ -10,7 +10,7 @@ keywords: ["deployment", "WORKER_MODE", "connection budget", "supervised workers
 Use this guide to stand up a local AgentFlow environment or operate a multi-replica production deployment. It covers local startup shortcuts, explicit `WORKER_MODE` process roles, PostgreSQL connection budgeting, fail-closed Redis, S3/LocalStack, supervised workers and transactional outbox recovery, storage retention sizing, readiness probes, and release compatibility channels.
 
 <Warning>
-There is no `agentflow db upgrade` CLI in the backend repository. Use the Make targets (`make db-migrate`, `make db-migrate-docker`) and Python migration runners (`scripts/db_migrate.py`, `scripts/migrate_tenants.py`) documented below.
+There is no `agentflow db upgrade` CLI in the backend repository. Use the Make targets (`make db-migrate`, `make db-migrate-docker`) and Python migration runners (`agentflow_core/scripts/db_migrate.py`, `agentflow_core/scripts/migrate_tenants.py`) documented below.
 </Warning>
 
 ## Local development modes
@@ -23,7 +23,7 @@ Choose the local workflow that matches what you are working on:
 | `make local` | API without the web app | Reads `.env.local` (note: ignores shell `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED`) |
 | `make dev-db` | Docker Compose stack (PostgreSQL, Redis, hot-reload API on `:8001`) | Sets `LOCAL_DEVELOPMENT=true`; run `make db-migrate-docker` before starting |
 | `make start` | Production Docker Compose profile (`127.0.0.1:8000`) | Safe by default (`LOCAL_DEVELOPMENT=false`, refuses `DEV_AUTH_BYPASS=true` unless explicitly opted in) |
-| `AGENTFLOW_ALLOW_NO_DATABASE=true uvicorn main:app` | Health/docs-only mode | `/health` returns `200`, `/ready` returns `503` (`database not configured`); not an agent runtime |
+| `AGENTFLOW_ALLOW_NO_DATABASE=true uvicorn agentflow_core.main:app` | Health/docs-only mode | `/health` returns `200`, `/ready` returns `503` (`database not configured`); not an agent runtime |
 
 Quick local Docker Compose bootstrap:
 
@@ -89,7 +89,7 @@ Attachments, knowledge-base source documents, generated podcast audio, and impor
 
 ## Supervised workers and transactional outbox
 
-Every background loop in a `worker` or `both` process runs under `framework/workers/supervision.py` (covering tenant discovery, batch jobs, approvals, expired caches, scheduled jobs, persistence outbox, conversation run reaper, MCP token refresh, tenant provisioning, funder recovery, and financial projections):
+Every background loop in a `worker` or `both` process runs under `agentflow_core/workers/supervision.py` (covering tenant discovery, batch jobs, approvals, expired caches, scheduled jobs, persistence outbox, conversation run reaper, MCP token refresh, tenant provisioning, funder recovery, and financial projections):
 
 - **Bounded per-tenant polling:** Per-tenant pollers enforce per-tenant `asyncio.timeout` ceilings and exponential failure backoff (30 seconds up to 15 minutes) so one degraded tenant cannot stall others.
 - **Heartbeats and restarts:** Crashed loops restart with exponential backoff (1s to 60s), and `workers.heartbeat_monitor` publishes `worker.heartbeat_age_seconds` while alerting via `worker.supervised.heartbeat_stale` if a loop stalls.
@@ -123,7 +123,7 @@ Follow this release rollout sequence:
 3. **Run tenant-aware migrations** from the new image:
 
    ```bash
-   uv run python scripts/migrate_tenants.py
+   uv run python agentflow_core/scripts/migrate_tenants.py
    ```
 
    Migrations commit one revision per transaction under `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` (default `5`s) and `AGENTFLOW_MIGRATION_STATEMENT_TIMEOUT_SECONDS` (default `1800`s). A lock timeout rolls back only that revision; never stamp past a failure.

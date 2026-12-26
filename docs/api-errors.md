@@ -24,7 +24,7 @@ Every AgentFlow HTTP error response has one JSON shape, `ApiErrorBody`, built in
 | `detail` | **Deprecated.** A generated mirror for clients written against FastAPI's `detail`: the `message`; or, when `details` is set, an object with `code`, `error_code`, `message` and the `details` keys; or, for 422, the field-error list. It will be removed no earlier than 2027-03-31, in a release whose notes say so. Read `code`, `message` and `details` instead. |
 
 A few older handlers (budget and rate limits, platform outages) also send `error`, `error_source`, `error_category` and
-handler-specific keys at the top level. They are deprecated in the same way; `app.api_errors.LEGACY_TOP_LEVEL_FIELDS`
+handler-specific keys at the top level. They are deprecated in the same way; `agentflow_core.app.api_errors.LEGACY_TOP_LEVEL_FIELDS`
 is the closed list.
 
 ## Error codes
@@ -55,7 +55,7 @@ The `ERR-3/http-error-below-app` ratchet counts `ApiError` and `HTTPException` b
 Core code raises `ApiError`:
 
 ```python
-from app.api_errors import ApiError
+from agentflow_core.app.api_errors import ApiError
 from agentflow_core.error_codes import ErrorCode
 
 raise ApiError(409, ErrorCode.TOOL_PERMISSION_REVIEW_REQUIRED, "Review the tool permissions before saving.")

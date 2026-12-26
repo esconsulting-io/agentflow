@@ -72,7 +72,7 @@ All interactive clients (the Vue 3 web app, CLI, Python/TypeScript SDKs, Slack, 
 
 1. **Middleware stack**: `TracingMiddleware`, `SelectiveGZipMiddleware`, and domain-matched CORS run first.
 2. **Principal verification**: `app/middleware/auth/` verifies bearer JWTs against configured OIDC/JWKS trusted issuers (`AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS`, `AGENTFLOW_AUTH_M2M_TRUSTED_ISSUERS`), static signing keys (`AGENTFLOW_AUTH_STATIC_*`), or an extension-registered admin/runtime auth provider. Service-delegated user tokens are strictly confined to their signed runtime scopes. `DEV_AUTH_BYPASS=true` is restricted to local development and rejected in production environments.
-3. **Tenant binding**: The middleware extracts the verified tenant claim (or validates `x-agentflow-tenant` for authorized machine/switching flows), runs `validate_tenant_name()`, and binds `_current_tenant` in a Python `ContextVar` (`framework/database/connection.py`).
+3. **Tenant binding**: The middleware extracts the verified tenant claim (or validates `x-agentflow-tenant` for authorized machine/switching flows), runs `validate_tenant_name()`, and binds `_current_tenant` in a Python `ContextVar` (`agentflow_core/database/connection.py`).
 4. **Runtime scope snapshots**: When hierarchical scopes are active, `POST /api/v1/auth/runtime/exchange` mints a runtime session bound to an immutable server-owned policy snapshot (`RuntimePolicySnapshot`). Middleware reloads that snapshot and enforces it as the maximum authority for catalogs, execution, and data access.
 
 ---
@@ -186,13 +186,13 @@ Live SSE connections observe execution state rather than owning it:
 
 ### Multi-provider LLM gateway and code-owned pricing
 
-AgentFlow catalogs **84 chat models across 6 providers** (`anthropic`, `bedrock`, `gemini`, `openai`, `openrouter`, `xai`) plus **5 embedding models** in `framework/llm/catalog/models.json`. Pricing is code-owned and reviewed in JSON (`models.json`, `operations.json`, and extension `ModelSpec` entries), with no silent fallback to unreviewed third-party rate tables. Missing prices fail closed.
+AgentFlow catalogs **84 chat models across 6 providers** (`anthropic`, `bedrock`, `gemini`, `openai`, `openrouter`, `xai`) plus **5 embedding models** in `agentflow_core/llm/catalog/models.json`. Pricing is code-owned and reviewed in JSON (`models.json`, `operations.json`, and extension `ModelSpec` entries), with no silent fallback to unreviewed third-party rate tables. Missing prices fail closed.
 
 ### Sandboxed code execution (SugarBun and Pyodide)
 
 Untrusted or tenant-authored code never runs in the FastAPI process:
 
-- **Custom JS/TS tools and toolkits**: Execute in **SugarBun** (`sandbox_mode="sugarbun"`). AgentFlow parses JSDoc metadata in `framework/tools/jsdoc_tool_parser.py` and manages worker pooling (`framework/tools/sandbox/worker_pool.py`).
+- **Custom JS/TS tools and toolkits**: Execute in **SugarBun** (`sandbox_mode="sugarbun"`). AgentFlow parses JSDoc metadata in `agentflow_core/tools/jsdoc_tool_parser.py` and manages worker pooling (`agentflow_core/tools/sandbox/worker_pool.py`).
 - **Python data analysis (`python_analysis`, `python_stats`)**: Executes model-written Python inside **Pyodide** on single-use stateful SugarBun workers with read-only access to vendored Pyodide assets and no network, environment, subprocess, or filesystem write access. Cached conversation datasets (`cr_*`) stream in as CSV up to 500,000 rows or 16 MiB and produce a persisted `python_execution_result` artifact.
 
 ### A2MDX artifacts and cache-ref resolution
@@ -272,7 +272,7 @@ In non-local environments, omitting `WORKER_MODE` fails startup so scaled API re
 Custom agents, tools, prompt blocks, skills, artifacts, mention resolvers, HTTP routers, scheduled jobs, scope providers, and database migrations live in external Python packages declared via `AGENTFLOW_EXTENSION_MODULES`. Extension code imports exclusively from the public Extension API:
 
 ```python
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions.api.tools import tool
 
 @tool(
     name="lookup_order_status",

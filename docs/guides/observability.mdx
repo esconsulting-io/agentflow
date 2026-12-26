@@ -11,15 +11,15 @@ Use this guide when wiring AgentFlow metrics, distributed traces, log-trace corr
 
 ## Vendor-neutral observability architecture
 
-All telemetry in AgentFlow Core flows through `framework/observability` to a single configured backend. No other Core module imports vendor SDKs directly, so installations can run with zero telemetry dependencies, opt into the bundled Datadog backend, or register a custom host-level backend via `framework.observability.backend.register_observability_backend(...)` (an internal Core host hook, not part of the public `AgentFlowAPI` v1 extension surface).
+All telemetry in AgentFlow Core flows through `agentflow_core/observability` to a single configured backend. No other Core module imports vendor SDKs directly, so installations can run with zero telemetry dependencies, opt into the bundled Datadog backend, or register a custom host-level backend via `agentflow_core.observability.backend.register_observability_backend(...)` (an internal Core host hook, not part of the public extension API v2).
 
 ```mermaid
 flowchart LR
   App["AgentFlow Core & Extensions<br/>safe_increment, start_span, EnhancedLogger, llmobs"]
-  Facade["framework/observability<br/>Signal switches + cardinality guard"]
+  Facade["agentflow_core/observability<br/>Signal switches + cardinality guard"]
   None["none<br/>Zero-overhead no-op"]
   DD["datadog ([datadog] extra)<br/>DogStatsD + ddtrace + LLMObs"]
-  Custom["Custom host backend<br/>framework.observability.backend"]
+  Custom["Custom host backend<br/>agentflow_core.observability.backend"]
 
   App --> Facade
   Facade --> None
@@ -80,7 +80,7 @@ Alembic revision `0148_database_query_telemetry` installs `pg_stat_statements` i
 Generate a read-only, privacy-safe statement fingerprint report for explicitly named tenants:
 
 ```bash
-uv run python scripts/report_database_query_telemetry.py \
+uv run python agentflow_core/scripts/report_database_query_telemetry.py \
   --tenant tenant_a \
   --tenant tenant_b \
   --limit 20 \
@@ -95,14 +95,14 @@ Important safety and interpretation rules:
 
 ## Structured logging (`EnhancedLogger`)
 
-Extension code should import `get_logger`, `redact_text`, and `redact_value` from `framework.extensions.api.diagnostics`. `get_logger()` returns AgentFlow's `EnhancedLogger` (not stdlib `logging.Logger`):
+Extension code should import `get_logger`, `redact_text`, and `redact_value` from `agentflow_core.extensions.api.diagnostics`. `get_logger()` returns AgentFlow's `EnhancedLogger` (not stdlib `logging.Logger`):
 
 - Format messages inline with f-strings (never `%`-style positional args).
 - Pass structured context exclusively via keyword-only `event="..."` and `data={...}` (never stdlib `extra=`, which raises `TypeError`).
 - Redact untrusted errors or payloads with `redact_text` / `redact_value` before logging or returning diagnostics.
 
 ```python
-from framework.extensions.api.diagnostics import get_logger, redact_text
+from agentflow_core.extensions.api.diagnostics import get_logger, redact_text
 
 logger = get_logger()
 

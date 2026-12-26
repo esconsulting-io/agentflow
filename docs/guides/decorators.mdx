@@ -7,7 +7,7 @@ keywords: ["decorators", "agent", "sub_agent", "tool", "artifact", "prompt_block
 
 ## When you need this
 
-Use this reference when authoring Python code inside an `AgentFlowExtension` package. Every snippet imports exclusively from the public Extension API (`framework.extensions` and `framework.extensions.api.*`).
+Use this reference when authoring Python code inside an `AgentFlowExtension` package. Every snippet imports exclusively from the public Extension API (`agentflow_core.extensions` and `agentflow_core.extensions.api.*`).
 
 <Info>
 Decorators define backend extension capabilities that ship with your deployment and sync into tenant catalogs at startup or migration time. SDK and HTTP clients manage tenant runtime assignments and SugarBun JavaScript/TypeScript custom tools via REST, not by importing backend decorators.
@@ -23,10 +23,10 @@ Decorators attach metadata to classes and functions when Python imports their mo
 
 ## `@agent` (Root Agents)
 
-Import `@agent` and `Agent` from `framework.extensions.api.agents`.
+Import `@agent` and `Agent` from `agentflow_core.extensions.api.agents`.
 
 ```python
-from framework.extensions.api.agents import Agent, agent
+from agentflow_core.extensions.api.agents import Agent, agent
 
 
 @agent(
@@ -63,13 +63,13 @@ class RevenueAgent(Agent):
 
 ## `@sub_agent` (Delegated Workers)
 
-Import `@sub_agent`, `SubAgent`, and `MAIN_AGENT_NAME` from `framework.extensions.api.agents`. Sub-agents can be delegated to by their `parents` and can also be invoked as chat roots.
+Import `@sub_agent`, `SubAgent`, and `MAIN_AGENT_NAME` from `agentflow_core.extensions.api.agents`. Sub-agents can be delegated to by their `parents` and can also be invoked as chat roots.
 
 ```python
 from pydantic import BaseModel
 
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
-from framework.extensions.api.artifacts import ProgressPhrase
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.artifacts import ProgressPhrase
 
 
 class ReviewInput(BaseModel):
@@ -85,7 +85,7 @@ class ReviewInput(BaseModel):
     parents=[MAIN_AGENT_NAME, "RevenueAgent"],
     input_model=ReviewInput,
     llm_config={"model": "openai/gpt-5.4-mini"},
-    icon="document-text",
+    icon="document_text",
     tenant_configurable_llm=True,
     exclude_prompt_block_ids=("answer_format", "mentions"),
     require_approval=True,
@@ -113,27 +113,32 @@ Key `@sub_agent`-specific parameters:
 
 ## `@tool` (In-Process Python Tools)
 
-Import `@tool`, `ToolRuntimeContext`, `RequiredApproval`, `ProgressPhrase`, `BaseClientSingleton`, and `@depends_on_client` from `framework.extensions.api.tools` (and `ProgressPhrase` from `framework.extensions.api.artifacts`).
+Import `@tool`, `ToolRuntimeContext`, `RequiredApproval`, `BaseClientSingleton`, and `@depends_on_client` from `agentflow_core.extensions.api.tools` (and `ProgressPhrase` from `agentflow_core.extensions.api.artifacts`).
 
 ```python
 from typing import Any
 
-from framework.extensions.api.artifacts import ProgressPhrase
-from framework.extensions.api.tools import (
+from agentflow_core.extensions.api.artifacts import ProgressPhrase
+from agentflow_core.extensions.api.tools import (
     BaseClientSingleton,
     RequiredApproval,
     ToolRuntimeContext,
     depends_on_client,
     get_client,
-    register_cached_tool,
     summarize_record_list,
     tool,
 )
 
 
-class BillingClient(BaseClientSingleton):
+class BillingClient:
     async def fetch_invoice(self, invoice_id: str) -> dict[str, Any]:
         return {"invoice_id": invoice_id, "status": "open", "amount_cents": 4900}
+
+
+class BillingSingleton(BaseClientSingleton[BillingClient]):
+    async def _initialize(self) -> None:
+        self._instance = BillingClient()
+        self._is_initialized = True
 
 
 async def check_refund_approval(
@@ -144,7 +149,7 @@ async def check_refund_approval(
         return None
     return RequiredApproval(
         preview={"invoice_id": args["invoice_id"], "amount_cents": args["amount_cents"]},
-        server_evidence={"requested_by": runtime.user_id},
+        server_evidence={"requested_by": runtime.identity.user_id},
     )
 
 
@@ -152,12 +157,13 @@ async def check_refund_approval(
     name="issue_invoice_refund",
     label="Issue invoice refund",
     description="Issue a full or partial refund for a billing invoice.",
-    icon="credit-card",
+    icon="currency_dollar",
     auth="user",
     supports_async=False,
     concurrency="bounded",
     side_effects="once",
     operation="write",
+    targets=("invoice_id",),
     cache="never",
     timeout=30.0,
     pre_approval_check=check_refund_approval,
@@ -173,27 +179,29 @@ async def issue_invoice_refund(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    client: BillingClient = get_client("billing")
+    client = await get_client("billing")
+    if client is None:
+        raise RuntimeError("Billing client is unavailable")
     invoice = await client.fetch_invoice(invoice_id)
     return {
         "invoice_id": invoice["invoice_id"],
         "refunded_cents": amount_cents,
-        "tenant_id": runtime.tenant_id,
+        "tenant_id": runtime.identity.tenant_id,
     }
 ```
 
 Register shared clients and cached tool summarizers in `setup(af)`:
 
 ```python
-from framework.extensions import AgentFlowAPI
-from framework.extensions.api.tools import TTL_REALTIME
+from agentflow_core.extensions import AgentFlowAPI
+from agentflow_core.extensions.api.tools import TTL_REALTIME
 
 
 def setup(af: AgentFlowAPI) -> None:
-    af.tools.client("billing", BillingClient())
+    af.tools.client("billing", BillingSingleton(BillingClient))
     af.tools.cached(
-        "list_recent_invoices",
-        summarize_record_list,
+        tool_name="list_recent_invoices",
+        summarizer=summarize_record_list,
         ttl_seconds=TTL_REALTIME,
     )
 ```
@@ -221,12 +229,12 @@ Code-defined tools cannot use `**kwargs`, and they do not declare which agents c
 
 ## `@artifact` (Structured Outputs and Actions)
 
-Place each artifact type in `<content_root>/artifacts/<name>/ARTIFACT.py`. Import `@artifact`, `StateAction`, `EventAction`, `ToolAction`, `ProgressPhrase`, and `ArtifactBackendActionRoute` from `framework.extensions.api.artifacts`.
+Place each artifact type in `<content_root>/artifacts/<name>/ARTIFACT.py`. Import `@artifact`, `StateAction`, `EventAction`, `ToolAction`, `ProgressPhrase`, and `ArtifactBackendActionRoute` from `agentflow_core.extensions.api.artifacts`.
 
 ```python
 from pydantic import BaseModel
 
-from framework.extensions.api.artifacts import (
+from agentflow_core.extensions.api.artifacts import (
     ArtifactBackendActionRoute,
     EventAction,
     ProgressPhrase,
@@ -255,11 +263,17 @@ class FeedbackSummary(BaseModel):
     agent=["MainAgent"],
     content_schema=FollowUpContent,
     actions={
+        "synced": StateAction(timestamp_key="synced_at"),
+        "discarded": StateAction(timestamp_key="discarded_at"),
         "scheduled": StateAction(timestamp_key="scheduled_at"),
         "reviewed": EventAction(summary_schema=FeedbackSummary, triggers_follow_up=True),
     },
-    backend_actions=("send",),
+    backend_actions=("send", "sync_calendar"),
     backend_action_routes={
+        "sync_calendar": ArtifactBackendActionRoute(
+            method="POST",
+            path="/artifacts/{artifact_id}/schedule-followup/sync-calendar",
+        ),
         "send": ArtifactBackendActionRoute(
             method="POST",
             path="/artifacts/{artifact_id}/schedule-followup/send",
@@ -307,10 +321,10 @@ Keep the dict returned by your summarizer compact (a non-empty `title`, key fact
 
 ## `@prompt_block` (Dynamic Prompt Blocks)
 
-Place dynamic blocks in `<content_root>/prompts/dynamic/<name>/PROMPT.py`, with a function named `render` and `name=` matching the folder name. Import `@prompt_block`, `PromptContext`, `PromptBlockEmpty`, and `SkipPromptBlockCache` from `framework.extensions.api.prompts`.
+Place dynamic blocks in `<content_root>/prompts/dynamic/<name>/PROMPT.py`, with a function named `render` and `name=` matching the folder name. Import `@prompt_block`, `PromptContext`, `PromptBlockEmpty`, and `SkipPromptBlockCache` from `agentflow_core.extensions.api.prompts`.
 
 ```python
-from framework.extensions.api.prompts import (
+from agentflow_core.extensions.api.prompts import (
     PromptBlockEmpty,
     PromptContext,
     SkipPromptBlockCache,
@@ -357,12 +371,12 @@ async def fetch_open_orders(tenant_id: str | None, user_id: str) -> list[dict[st
 
 ## `@entity_resolver` (Mention Hydration)
 
-Place entity resolvers in `<content_root>/entity_resolvers/<system>.py` and import `@entity_resolver` from `framework.extensions.api.mentions`. Each resolver owns one `ref_system` and hydrates up to 25 context references per turn within an 8-second timeout.
+Place entity resolvers in `<content_root>/entity_resolvers/<system>.py` and import `@entity_resolver` from `agentflow_core.extensions.api.mentions`. Each resolver owns one `ref_system` and hydrates up to 25 context references per turn within an 8-second timeout.
 
 ```python
 from typing import Any
 
-from framework.extensions.api.mentions import entity_resolver
+from agentflow_core.extensions.api.mentions import entity_resolver
 
 
 @entity_resolver("erp")

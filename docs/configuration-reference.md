@@ -2,7 +2,7 @@
 
 # Configuration reference
 
-Every environment variable AgentFlow Core reads, generated from `config/`. Boolean flags also show their kind and, for rollout flags, the release by which they are removed (`agentflow_core/config/flag_registry.py`, rulebook CFG-4).
+Every environment variable AgentFlow Core reads, generated from `agentflow_core/config/`. Boolean flags also show their kind and, for rollout flags, the release by which they are removed (`agentflow_core/config/flag_registry.py`, rulebook CFG-4).
 
 Flag kinds: **rollout** (temporary cutover position, removed by the listed release), **operational** (per-process toggle), **capability** (deployment opts in or out), **development** (local or test only; refused or ignored in production-like environments), **vendor** (read by a third-party SDK).
 
@@ -126,7 +126,7 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `DOCUMENT_PARSER_CPU_SECONDS` | int | `60` |  | CPU-time limit in seconds for each native document parser child process. |
 | `DOCUMENT_PARSER_MEMORY_MB` | int | `1024` |  | Address-space limit in MB for each native document parser child process (enforced on Linux only). |
 | `DOCUMENT_PARSER_WALL_SECONDS` | int | `120` |  | Wall-clock limit in seconds for each native document parser run; a smaller per-call limit takes precedence. |
-| `ENCRYPTION_KEY` | SecretStr \| None | `None` |  | Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at startup when set and required in production-like environments. Code reads it through config.master_key.master_key_bytes(). |
+| `ENCRYPTION_KEY` | SecretStr \| None | `None` |  | Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at startup when set and required in production-like environments. Code reads it through agentflow_core.config.master_key.master_key_bytes(). |
 | `ENVIRONMENT` | str | `'dev'` |  | Deployment environment name (e.g. dev, prod); used in S3 bucket, secret and Redis key names and to select environment-specific policy. |
 | `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | int | `3` |  | Maximum attempts for a goal background job. |
 | `GOAL_MAX_BACKGROUND_TURNS_PER_DAY` | int | `20` |  | Maximum unattended goal turns per day. |
@@ -169,7 +169,7 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS` | str | `''` |  | Comma-separated non-loopback endpoint hosts accepted by S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT; loopback hosts are always accepted. |
 | `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED` | bool | `True` | rollout, remove by 0.30.0 | Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail in favour of integration.client. |
 | `SECRETS_CACHE_TTL_SEC` | int | `3600` |  | Seconds a fetched platform LLM API key stays cached; 0 disables reuse of completed lookups. |
-| `SEMAPHORE_LIMIT` | int | `10` |  | Default concurrency bound for bounded_gather fan-out (framework.utils.async_tasks) when the caller passes no explicit limit. |
+| `SEMAPHORE_LIMIT` | int | `10` |  | Default concurrency bound for bounded_gather fan-out (agentflow_core.utils.async_tasks) when the caller passes no explicit limit. |
 | `SLACK_BOT_SCOPES` | str | `'app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email'` |  | Comma-separated bot scopes requested for Slack app installs when the tenant's Slack app settings name none. |
 | `SLACK_BROAD_MENTION_POLICY` | str | `'block'` |  | Outbound Slack broad mentions such as @here and @channel: allow sends them as-is; any other value renders them as literal text. |
 | `SLACK_EVENT_MAX_AGE_SECONDS` | int | `300` |  | Maximum age in seconds of a signed Slack request timestamp before the request is rejected. |
@@ -196,7 +196,7 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 
 ## Module-level settings
 
-Read once when `agentflow_core.config.settings` (or `config.tenant_database`) is imported, and validated then.
+Read once when `agentflow_core.config.settings` (or `agentflow_core.config.tenant_database`) is imported, and validated then.
 
 | Variable | Type | Default | Flag | Description |
 |---|---|---|---|---|

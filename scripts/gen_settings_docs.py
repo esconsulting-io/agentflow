@@ -190,7 +190,7 @@ def render() -> str:
         ),
         (
             "Module-level settings",
-            "Read once when `agentflow_core.config.settings` (or `config.tenant_database`) is "
+            "Read once when `agentflow_core.config.settings` (or `agentflow_core.config.tenant_database`) is "
             "imported, and validated then.",
             module_env_reads(),
         ),
@@ -205,8 +205,8 @@ def render() -> str:
         "",
         "# Configuration reference",
         "",
-        "Every environment variable AgentFlow Core reads, generated from `config/`. Boolean flags also show their kind "
-        "and, for rollout flags, the release by which they are removed "
+        "Every environment variable AgentFlow Core reads, generated from `agentflow_core/config/`. "
+        "Boolean flags also show their kind and, for rollout flags, the release by which they are removed "
         "(`agentflow_core/config/flag_registry.py`, rulebook CFG-4).",
         "",
         "Flag kinds: **rollout** (temporary cutover position, removed by the listed release), **operational** "

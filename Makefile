@@ -415,13 +415,11 @@ backup-volumes: ## Backup Docker volumes
 	@echo -e "$(GREEN)✅ Backups created in ./backups/$(NC)"
 
 # Environment setup
-setup: ## Initial setup - create environment file
-	@echo -e "$(BLUE)Setting up AgentFlow environment...$(NC)"
-	@$(SCRIPT_DIR)/docker-start.sh help
-	@echo -e "$(YELLOW)Next steps:$(NC)"
-	@echo -e "1. Run '$(GREEN)make start$(NC)' to begin setup"
-	@echo -e "2. Add your OpenAI API key to .env file"
-	@echo -e "3. Run '$(GREEN)make start$(NC)' again to start the application"
+setup: ## Show the Docker Compose development setup steps
+	@echo "1. Run 'uv sync --locked' and copy .env.sample to .env if you have no .env yet."
+	@echo "2. Uncomment the Minimal local setup block in .env and set a provider API key."
+	@echo "3. Run 'make db-migrate-docker' to start PostgreSQL, migrate and sync the catalog."
+	@echo "4. Run 'make dev-db' to start the development API and Redis."
 
 # Quick development workflow
 quick-dev: ## Quick development setup (build + start dev)

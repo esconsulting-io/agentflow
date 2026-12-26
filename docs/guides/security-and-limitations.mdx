@@ -22,7 +22,7 @@ Use this reference when reviewing AgentFlow for a security assessment, designing
 ## Encryption at rest and diagnostic redaction
 
 - **Tenant secret encryption (`ENCRYPTION_KEY`):** All tenant secrets (BYO LLM API keys, external integration keys, MCP OAuth client secrets/tokens/flows, Slack credentials, toolkit secrets, and callback signing secrets) are encrypted with AES-GCM using a 64-hex-character `ENCRYPTION_KEY`. Since revision `0506_bind_mcp_llm_secrets`, MCP and LLM ciphertexts are bound with associated data incorporating the domain, canonical tenant name, and natural owner row identity, preventing cross-tenant or cross-row ciphertext replay.
-- **Diagnostic redaction:** Tool errors, startup readiness failures, and externally visible diagnostics pass through `redact_text` and `redact_value` (`framework.extensions.api.diagnostics`), stripping bearer tokens, API keys, and nested secret fields while preserving LLM token telemetry keys.
+- **Diagnostic redaction:** Tool errors, startup readiness failures, and externally visible diagnostics pass through `redact_text` and `redact_value` (`agentflow_core.extensions.api.diagnostics`), stripping bearer tokens, API keys, and nested secret fields while preserving LLM token telemetry keys.
 
 ## SugarBun JavaScript/TypeScript and Pyodide sandboxes
 
@@ -35,7 +35,7 @@ Custom tenant tools and toolkits execute exclusively in **SugarBun** (`sandbox_m
 | **Native document/PDF/image parsers** | Fresh child processes inheriting no provider credentials or dotenv settings. Caps: `DOCUMENT_PARSER_CPU_SECONDS=60`, `DOCUMENT_PARSER_WALL_SECONDS=120`, `DOCUMENT_PARSER_MEMORY_MB=1024`, `DOCUMENT_PARSER_CONCURRENCY=2`, 64 MiB JSON / 128 MiB binary transfer caps, ZIP archive limits (1,000 members, 100 MiB/member, 500 MiB uncompressed). | No direct network access; fetched web pages pass through the host's SSRF-safe fetcher before parsing. |
 
 <Note>
-Without a delegated Linux cgroup (`SUGARBUN_CGROUP`), such as on ECS Fargate, SugarBun enforces memory limits via a supervisor watchdog (reported by `/ready` as `memory_limit: "watchdog"` vs. `"cgroup"`). Verify any release image with `uv run python scripts/check_sandbox.py`.
+Without a delegated Linux cgroup (`SUGARBUN_CGROUP`), such as on ECS Fargate, SugarBun enforces memory limits via a supervisor watchdog (reported by `/ready` as `memory_limit: "watchdog"` vs. `"cgroup"`). Verify any release image with `uv run python agentflow_core/scripts/check_sandbox.py`.
 </Note>
 
 ## SSRF protection and public-fetch policies

@@ -22,7 +22,7 @@ cp .env.sample .env
 Uncomment the minimal block at the top of `.env`:
 
 ```bash
-OPENAI_API_KEY=sk-...                 # docker/docker-start.sh requires this key
+OPENAI_API_KEY=sk-...                 # or another provider key
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
 DEV_AUTH_BYPASS=true                  # local only; refused outside development environments
 DEV_TENANT_NAME=agentflow
@@ -32,11 +32,11 @@ PREWARM_TENANTS=agentflow
 ENCRYPTION_KEY=...                    # openssl rand -hex 32; needed to save tenant secrets
 ```
 
-Then start the stack and apply migrations:
+Migrate the database before starting the development API:
 
 ```bash
+make db-migrate-docker     # start PostgreSQL, run Alembic migrations and sync the system catalog
 make dev-db                # API on http://localhost:8001, PostgreSQL and Redis in Docker
-make db-migrate-docker     # Alembic migrations plus the system catalog sync
 make health
 ```
 

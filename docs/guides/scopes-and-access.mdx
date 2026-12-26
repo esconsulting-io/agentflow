@@ -40,7 +40,7 @@ See `examples/northwind_extension/` in the repository for a complete, runnable `
 Attach a tuple of `ScopeLevel` declarations to your directory provider so Core and clients know the exact parent-child chain and which operations each level supports:
 
 ```python
-from framework.extensions import (
+from agentflow_core.extensions import (
     AgentFlowAPI,
     AuthPrincipal,
     ScopeLevel,
@@ -88,10 +88,10 @@ Level rules describe structural capability and **never grant access to a person*
 
 ## Conversation and personal memory isolation
 
-Enable `RUNTIME_SCOPE_PARTITIONING_ENABLED=true` to partition conversations, personal memory, and wiki reads by verified scope path. Your registered scope resolver opts into custom isolation rules by inheriting `ConversationScopePolicy` and/or `PersonalScopePolicy` from `framework.extensions` (matching method names without inheriting the base class has no effect):
+Enable `RUNTIME_SCOPE_PARTITIONING_ENABLED=true` to partition conversations, personal memory, and wiki reads by verified scope path. Your registered scope resolver opts into custom isolation rules by inheriting `ConversationScopePolicy` and/or `PersonalScopePolicy` from `agentflow_core.extensions` (matching method names without inheriting the base class has no effect):
 
 ```python
-from framework.extensions import (
+from agentflow_core.extensions import (
     AuthPrincipal,
     ConversationScopePolicy,
     PersonalScopePolicy,
@@ -162,10 +162,10 @@ To protect against archiving scopes that still own Core records (overrides, reso
 
 ## Scoped extension settings and encrypted secrets
 
-Extensions can declare typed administrator settings and encrypted secrets using `SettingsSection` and `SettingsField` from `framework.extensions`. Core renders these automatically in **Agent Configuration -> Extension settings** (backed by the internal `/api/v1/admin/scopes/extension-settings` route) and merges defaults -> tenant values -> each scope in path order.
+Extensions can declare typed administrator settings and encrypted secrets using `SettingsSection` and `SettingsField` from `agentflow_core.extensions`. Core renders these automatically in **Agent Configuration -> Extension settings** (backed by the internal `/api/v1/admin/scopes/extension-settings` route) and merges defaults -> tenant values -> each scope in path order.
 
 ```python
-from framework.extensions import (
+from agentflow_core.extensions import (
     AgentFlowAPI,
     ScopeRef,
     SettingsField,
@@ -204,7 +204,7 @@ Supported field kinds are `text`, `long_text`, `number`, `boolean`, `choice`, `m
 
 ## Optional scope management and two-phase audit durability
 
-If your directory provider exposes a `scope_management = ScopeManagement(...)` attribute (from `framework.extensions`), administrators can create scopes, rename scopes with optimistic `revision` checks, and list/grant/revoke access through Core:
+If your directory provider exposes a `scope_management = ScopeManagement(...)` attribute (from `agentflow_core.extensions`), administrators can create scopes, rename scopes with optimistic `revision` checks, and list/grant/revoke access through Core:
 
 | Endpoint | Callback | Required level rule |
 | --- | --- | --- |

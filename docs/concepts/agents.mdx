@@ -188,21 +188,21 @@ Before testing, debugging, or tuning an agent, inspect what the model will actua
 | `POST /api/v1/agents/{agent_id}/prewarm` | Optional latency optimization that warms the worker-local cache for eligible `scope="conversation"`, `mode="cached"` dynamic prompt blocks before the first message arrives. |
 
 <Tip>
-You can also inspect an agent's local manifest from the command line during development with `uv run python scripts/inspect_agent.py MainAgent`.
+You can also inspect an agent's local manifest from the command line during development with `uv run python agentflow_core/scripts/inspect_agent.py MainAgent`.
 </Tip>
 
 ## Authoring code-defined agents in an extension
 
-If you are packaging a reusable agent in an `AgentFlowExtension`, import the base class and decorator exclusively from the public Extension API (`framework.extensions.api.agents`):
+If you are packaging a reusable agent in an `AgentFlowExtension`, import the base class and decorator exclusively from the public Extension API (`agentflow_core.extensions.api.agents`):
 
 ```python
-from framework.extensions.api.agents import Agent, agent
+from agentflow_core.extensions.api.agents import Agent, agent
 
 
 @agent(
     agent_id="8f4a21c0-3b1d-4e92-9f44-1c2b3a4d5e6f",
     description="Coordinates operational incident triage and runbook lookup.",
-    icon="shield",
+    icon="crew-protect",
     label="Incident Coordinator",
 )
 class IncidentCoordinatorAgent(Agent):
@@ -230,7 +230,7 @@ Authored agents keep immutable definition snapshots on every configuration edit 
   <Card title="Versioning & Portability" icon="clock-rotate-left" href="/concepts/versioning-and-portability">
     Compare revisions, restore settings, and migrate agents across tenants.
   </Card>
-  <Card title="Guardrails" icon="shield" href="/concepts/guardrails">
+  <Card title="Guardrails" icon="crew-protect" href="/concepts/guardrails">
     Enforce policy checks before and during agent execution.
   </Card>
   <Card title="Streaming" icon="signal-stream" href="/concepts/streaming">
