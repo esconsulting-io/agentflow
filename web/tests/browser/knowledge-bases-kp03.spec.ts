@@ -96,6 +96,13 @@ test('local/knowledge-base.create.visibility',async({page})=>{
  await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());
  const visibility=panel(page).getByRole('combobox',{name:'Visibility',exact:true});
  await expect(visibility).toHaveText('Private');
+ const group=panel(page).getByRole('textbox',{name:'Group',exact:true});
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});
+  const [inputBox,pickerBox]=await Promise.all([group.boundingBox(),visibility.boundingBox()]);
+  expect(pickerBox!.x).toBeCloseTo(inputBox!.x,0);
+  expect(pickerBox!.y).toBeGreaterThanOrEqual(inputBox!.y+inputBox!.height);
+ }
  await visibility.click();
  await expect(page.getByRole('option')).toHaveText(['Private','Public']);
  await page.getByRole('option',{name:'Public',exact:true}).click();

@@ -17,6 +17,7 @@ import type { ModelAccessRepository } from '../../lib/model-access-repository';
 import { deepEqual } from '../../lib/agents/draft';
 import { defaultKnowledgeBaseDraft, mayContainPdf } from '../../lib/knowledge-base-create';
 import { preferredVisionModel, type PdfVision } from '../../lib/pdf-vision';
+import { modelOptionLabel } from '../../lib/model-display';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
 const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
@@ -193,7 +194,7 @@ watch(()=>props.validationAttempt,async()=>{
        <AcornSelect :value="draft.embeddingModel||embedding.saved">
         <select name="embeddingModel" data-acorn-select-control @change="common('embeddingModel',$event)">
          <option v-if="modelError" disabled :value="draft.embeddingModel||embedding.saved">Choose an available model</option>
-         <option v-for="model in embedding.choices" :key="model.id" :value="model.id">{{ model.name }} ({{ model.provider }}){{ model.id===embedding.saved?' · Default':'' }}</option>
+         <option v-for="model in embedding.choices" :key="model.id" :value="model.id">{{ modelOptionLabel(model) }}{{ model.id===embedding.saved?' · Default':'' }}</option>
         </select>
        </AcornSelect>
       </AcornFormField>
@@ -212,7 +213,7 @@ watch(()=>props.validationAttempt,async()=>{
         <AcornSelect :value="missingVision ? null : draft.imageTextModel">
          <select name="imageTextModel" data-acorn-select-control @change="common('imageTextModel',$event)">
           <option v-if="missingVision" disabled selected value="">Choose an available model</option>
-          <option v-for="choice in vision.choices" :key="choice.id" :value="choice.id">{{ choice.name }} ({{ choice.provider }}){{ choice.id===preferredVisionModel(vision)?' · Default':'' }}</option>
+          <option v-for="choice in vision.choices" :key="choice.id" :value="choice.id">{{ modelOptionLabel(choice) }}{{ choice.id===preferredVisionModel(vision)?' · Default':'' }}</option>
          </select>
         </AcornSelect>
        </AcornFormField>
@@ -225,18 +226,16 @@ watch(()=>props.validationAttempt,async()=>{
         </AcornButton>
        </div>
       </AcornInlineAlert>
-      <div class="kb-create-metadata">
-       <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
-        <input name="group" :value="draft.group" @input="common('group',$event)">
-       </AcornFormField></AcornInput>
-       <AcornFormField label="Visibility" :error-message="errors.visibility??''"
-         help-text="Private limits access to you and tenant admins. Public allows everyone with access to this workspace scope.">
-        <AcornSelect :value="draft.visibility"><select name="visibility" data-acorn-select-control @change="common('visibility',$event)">
-         <option value="private">Private</option>
-         <option value="public">Public</option>
-        </select></AcornSelect>
-       </AcornFormField>
-      </div>
+      <AcornInput><AcornFormField label="Group" :error-message="errors.group??''">
+       <input name="group" :value="draft.group" @input="common('group',$event)">
+      </AcornFormField></AcornInput>
+      <AcornFormField label="Visibility" :error-message="errors.visibility??''"
+        help-text="Private limits access to you and tenant admins. Public allows everyone in this workspace scope.">
+       <AcornSelect :value="draft.visibility"><select name="visibility" data-acorn-select-control @change="common('visibility',$event)">
+        <option value="private">Private</option>
+        <option value="public">Public</option>
+       </select></AcornSelect>
+      </AcornFormField>
       <AcornInput><AcornFormField label="Tags" help-text="Separate tags with commas." :error-message="errors.tags??''">
        <input name="tags" :value="draft.tags" @input="common('tags',$event)">
       </AcornFormField></AcornInput>
@@ -274,10 +273,4 @@ watch(()=>props.validationAttempt,async()=>{
 <style scoped>
 .kb-create-controls{display:contents}
 .kb-create-details{display:contents}
-.kb-create-metadata {
- display: grid;
- grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
- align-items: start;
- gap: var(--acorn-space-md);
-}
 </style>

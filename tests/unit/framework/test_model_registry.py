@@ -352,6 +352,10 @@ def test_supported_embedding_models_have_specs_without_polluting_chat_model_ids(
 
     small = get_model_spec("openai/text-embedding-3-small")
     assert small is not None
+    routed = get_model_spec("openrouter/openai/text-embedding-3-small")
+    assert routed is not None
+    assert routed.name == small.name
+    assert routed.provider == "openrouter"
     assert small.provider == "openai"
     assert small.cost_per_1k_tokens == _rates(input="0.00002", output="0", cached=None, cache_write=None)
 
