@@ -43,6 +43,7 @@ from agentflow_core.slack.events import (
     SlackRoute,
     SlackTurn,
     regenerate_message_id,
+    slack_file_ids,
     slack_origin_id,
 )
 from agentflow_core.slack.file_delivery import SlackOutputPart, SlackResponseDelivery, queue_response_delivery
@@ -844,14 +845,38 @@ class SlackAgentTurnHandler:
         conversation_id: str | None,
         agent_id: str | None = None,
     ) -> list[str] | None:
-        if not turn.file_ids:
+        file_ids = turn.file_ids
+        if turn.route in {"app_mention", "message.im"} and turn.thread_ts and turn.thread_ts != turn.message_ts:
+            # Only an addressed reply can import files from its parent. Never use a neighbouring message.
+            try:
+                history = _ensure_ok(
+                    await _call_slack_api(
+                        slack_client,
+                        "conversations.history",
+                        channel=turn.channel_id,
+                        latest=turn.thread_ts,
+                        inclusive=True,
+                        limit=1,
+                    )
+                )
+            except SlackStreamError as exc:
+                logger.info(
+                    f"Slack parent lookup unavailable: {redact_text(str(exc))}",
+                    event="slack_parent_lookup_unavailable",
+                )
+            else:
+                for parent in history["messages"]:
+                    if parent["ts"] == turn.thread_ts:
+                        file_ids = tuple(dict.fromkeys((*file_ids, *slack_file_ids(parent))))
+                        break
+        if not file_ids:
             return None
-        if len(turn.file_ids) > MAX_ATTACHMENT_FILE_COUNT:
+        if len(file_ids) > MAX_ATTACHMENT_FILE_COUNT:
             raise SlackFileIngestError(f"Slack turns support at most {MAX_ATTACHMENT_FILE_COUNT} attachments")
         resolved_agent_id = agent_id or await self._resolve_runtime_agent_id()
         attachment_ids: list[str] = []
         async with create_http_client(timeout=30) as session:
-            for file_id in turn.file_ids:
+            for file_id in file_ids:
                 try:
                     result = await ingest_slack_file(
                         file_id,
