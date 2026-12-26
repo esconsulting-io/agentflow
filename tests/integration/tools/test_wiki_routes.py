@@ -418,7 +418,10 @@ async def test_team_scope_needs_no_selected_scope_and_records_each_author(
     )
     assert versions.status_code == 200, versions.text
     [version] = versions.json()["entries"]
-    assert (version["op"], version["author"]) == ("replaced", {"kind": "user", "id": tenant.user_id, "run_id": None})
+    assert (version["op"], version["author"]) == (
+        "replaced",
+        {"kind": "user", "id": tenant.user_id, "run_id": None, "display_name": None, "conversation_id": None},
+    )
 
     found = await wiki_routes_client.get(
         "/api/v1/wiki/search", params={**team, "query": "v2 OR v1", "mode": "fulltext"}
@@ -472,3 +475,125 @@ async def test_only_people_change_team_pages_over_the_api(
     ]
     read = await wiki_routes_client.get("/api/v1/wiki/page", params={**team, "path": "runs/today.md"})
     assert (read.status_code, read.json()["content"]) == (200, "Run log")
+
+
+async def test_version_authors_carry_names_and_run_conversations_in_a_constant_number_of_statements(
+    tenant: Tenant, wiki_routes_client: AsyncClient
+) -> None:
+    """Fails when a team version's user author lacks its recorded display name, a run author lacks its
+    conversation, either detail leaks onto the other author kind or invents a value for an unknown author, or when
+    resolving them costs statements per listed version instead of a constant batch per page."""
+    import sqlalchemy as sa
+
+    from agentflow_core.database.connection import get_database
+
+    team = {"scope": "team"}
+    path = "decisions/authors.md"
+    conversation_id = await tenant.create_conversation()
+    await tenant.sql(
+        "INSERT INTO conversation_runs (id, conversation_id, root_call_id, status) "
+        "VALUES (:id, :conversation_id, :root_call_id, 'completed')",
+        {"id": f"run-{uuid.uuid4()}", "conversation_id": conversation_id, "root_call_id": "wiki-author-root"},
+    )
+    await tenant.sql(
+        "INSERT INTO principal_display_profiles (principal_id, scope_partition_key, display_name, source, observed_at) "
+        "VALUES (:principal_id, :partition, 'Ada Lovelace', 'verified_auth', now()) "
+        "ON CONFLICT (principal_id, scope_partition_key) DO UPDATE SET display_name = EXCLUDED.display_name",
+        {"principal_id": tenant.user_id, "partition": "scope:v1:sha256:" + "0" * 64},
+    )
+
+    async def write_versions(count: int) -> None:
+        live = await wiki_routes_client.get("/api/v1/wiki/page", params={**team, "path": path})
+        token = live.json()["updated_at"] if live.status_code == 200 else None
+        for _ in range(count):
+            body: dict[str, Any] = {"path": path, "content": f"v{uuid.uuid4()}"}
+            if token is not None:
+                body["expected_updated_at"] = token
+            saved = await wiki_routes_client.put("/api/v1/wiki/page", params=team, json=body)
+            assert saved.status_code == 200, saved.text
+            token = saved.json()["updated_at"]
+
+    async def mark_run_authors(run_ids: list[str | None]) -> None:
+        """Rewrite the oldest user-authored versions as service writes by ``run_ids`` (None: outside a run)."""
+        for run_id in run_ids:
+            await tenant.sql(
+                "UPDATE wiki_page_versions SET author_kind = 'service', author_id = 'curator-service', "
+                "author_run_id = :run_id WHERE id = (SELECT id FROM wiki_page_versions WHERE owner_kind = 'tenant' "
+                "AND path = :path AND author_kind = 'user' ORDER BY recorded_at, id LIMIT 1)",
+                {"run_id": run_id, "path": path},
+            )
+
+    async with tenant_context(tenant.name):
+        engine = (await get_database()).engine.sync_engine
+    statements: list[str] = []
+
+    def count(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    async def list_versions() -> list[dict[str, Any]]:
+        statements.clear()
+        sa.event.listen(engine, "before_cursor_execute", count)
+        try:
+            response = await wiki_routes_client.get("/api/v1/wiki/page/versions", params={**team, "path": path})
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", count)
+        assert response.status_code == 200, response.text
+        return [entry["author"] for entry in response.json()["entries"]]
+
+    await write_versions(3)
+    await mark_run_authors(["wiki-author-root"])
+    small = await list_versions()
+    small_statements = len(statements)
+    assert small == [
+        {"kind": "user", "id": tenant.user_id, "run_id": None, "display_name": "Ada Lovelace", "conversation_id": None},
+        {
+            "kind": "service",
+            "id": "curator-service",
+            "run_id": "wiki-author-root",
+            "display_name": None,
+            "conversation_id": conversation_id,
+        },
+    ]
+
+    await write_versions(8)
+    await mark_run_authors(["wiki-author-root", "wiki-author-gone", None])
+    large = await list_versions()
+    assert len(statements) == small_statements
+    assert len(large) == 10
+    assert (
+        large[:6]
+        == [
+            {
+                "kind": "user",
+                "id": tenant.user_id,
+                "run_id": None,
+                "display_name": "Ada Lovelace",
+                "conversation_id": None,
+            }
+        ]
+        * 6
+    )
+    assert large[6:] == [
+        {"kind": "service", "id": "curator-service", "run_id": None, "display_name": None, "conversation_id": None},
+        {
+            "kind": "service",
+            "id": "curator-service",
+            "run_id": "wiki-author-gone",
+            "display_name": None,
+            "conversation_id": None,
+        },
+        {
+            "kind": "service",
+            "id": "curator-service",
+            "run_id": "wiki-author-root",
+            "display_name": None,
+            "conversation_id": conversation_id,
+        },
+        {
+            "kind": "service",
+            "id": "curator-service",
+            "run_id": "wiki-author-root",
+            "display_name": None,
+            "conversation_id": conversation_id,
+        },
+    ]

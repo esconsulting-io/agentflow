@@ -33,7 +33,7 @@ from agentflow_core.database.base import (
     WikiPageWriteStatus,
     WikiTreeEntryData,
 )
-from agentflow_core.database.migration_models import WikiPage, WikiPageVersion
+from agentflow_core.database.migration_models import ConversationRun, WikiPage, WikiPageVersion
 from agentflow_core.database.session_host import SessionHost
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import redact_text
@@ -893,6 +893,25 @@ class WikiStore:
         async with session_scope(self.db, session) as scoped:
             result = await scoped.execute(stmt)
             return [_wiki_page_version_summary(row) for row in result.all()]
+
+    async def get_run_conversation_ids(
+        self, run_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, str]:
+        """Map the root call ids of recorded wiki author runs to their conversations, in one statement.
+
+        ``conversation_runs.root_call_id`` is unique (``uq_conversation_runs_root_call_id``), so each id maps to at
+        most one conversation; an id with no run (expired, or not a conversation turn) is simply absent.
+        """
+        unique_ids = list(dict.fromkeys(run_ids))
+        if not unique_ids:
+            return {}
+        async with session_scope(self.db, session) as scoped:
+            result = await scoped.execute(
+                select(ConversationRun.root_call_id, ConversationRun.conversation_id).where(
+                    ConversationRun.root_call_id.in_(unique_ids)
+                )
+            )
+            return {row.root_call_id: row.conversation_id for row in result.all()}
 
     async def get_wiki_citation_content(
         self,

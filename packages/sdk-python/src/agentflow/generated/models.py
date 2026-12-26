@@ -10771,6 +10771,8 @@ class WikiAuthorResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
+    conversation_id: str | None = Field(None, title='Conversation Id')
+    display_name: str | None = Field(None, title='Display Name')
     id: str = Field(..., title='Id')
     kind: Kind25 = Field(..., title='Kind')
     run_id: str | None = Field(..., title='Run Id')
