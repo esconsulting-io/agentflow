@@ -61039,8 +61039,30 @@
       },
       "WikiAuthorResponse": {
         "additionalProperties": false,
-        "description": "Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.",
+        "description": "Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.\n\n``display_name`` is the person's last verified display name, for ``user`` authors only. ``conversation_id`` is the\nconversation of the run, for ``service`` authors with a ``run_id`` only. Each is null when it does not apply or is\nnot known (no recorded profile visible in the caller's scope, or the run is gone).",
         "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"

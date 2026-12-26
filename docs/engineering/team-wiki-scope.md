@@ -58,8 +58,12 @@ exactly as before. With `scope=team`:
 
 - No selected runtime scope is needed.
 - Cursors are bound to their scope, so a personal cursor is rejected by a team listing, and the other way round.
-- Version and trash entries carry `author: {kind: "user"|"service", id, run_id|null} | null`. Personal entries carry it
-  too; it is `null` for rows written before 0518.
+- Version and trash entries carry `author: {kind: "user"|"service", id, run_id|null, display_name|null,
+  conversation_id|null} | null`. Personal entries carry it too; it is `null` for rows written before 0518.
+  `display_name` (user authors only) is the person's last recorded profile name visible in the caller's runtime scope;
+  `conversation_id` (run authors only) is the conversation whose run has that root call id. Each is null when unknown.
+  A response resolves them in one batch: one `principal_display_profiles` read and one `conversation_runs` read,
+  whatever the page size.
 - `GET /wiki/search` takes `mode=substring|fulltext`. `substring` is the default and is unchanged. `fulltext` uses
   `websearch_to_tsquery` syntax (`renewal pricing -draft`, `"exact phrase"`, `a OR b`). It returns matches best page
   first: a page's path row (`line_number` 0, `match_type: "path"`) when the path holds a query word or no single line

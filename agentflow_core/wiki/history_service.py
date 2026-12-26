@@ -8,7 +8,8 @@ restore is a user action in the SPA.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 import uuid
@@ -23,7 +24,9 @@ from agentflow_core.database.base import (
 from agentflow_core.database.connection import get_database
 from agentflow_core.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.identity.display import load_principal_displays
 from agentflow_core.utils.datetime_utils import as_utc_aware
+from agentflow_core.utils.db_session import session_scope
 from agentflow_core.utils.text_digest import source_text_sha256
 from agentflow_core.utils.wiki_paths import validate_wiki_page_path
 from agentflow_core.wiki.cursors import decode_wiki_cursor, encode_wiki_cursor
@@ -40,6 +43,7 @@ from agentflow_core.wiki_summaries import validate_wiki_list_limit
 
 __all__ = [
     "WIKI_PAGE_VERSION_RETENTION_DAYS",
+    "WikiAuthorDetails",
     "WikiPageVersionNotFound",
     "WikiPageVersionPage",
     "get_wiki_page_version",
@@ -47,6 +51,7 @@ __all__ = [
     "wiki_citation_space",
     "list_wiki_page_history_page",
     "list_wiki_trash_page",
+    "load_wiki_author_details",
     "restore_wiki_page_version",
 ]
 
@@ -67,6 +72,61 @@ class WikiPageVersionPage:
 
     def __post_init__(self) -> None:
         validate_wiki_pagination(self.next_cursor, self.has_more)
+
+
+@dataclass(frozen=True, slots=True)
+class WikiAuthorDetails:
+    """Display details of the recorded authors of one response: names of user authors, conversations of runs.
+
+    Both maps hold only what is known; a missing key means the detail is unknown, never an error.
+    """
+
+    display_names: Mapping[str, str] = field(default_factory=dict)
+    conversation_ids: Mapping[str, str] = field(default_factory=dict)
+
+
+async def load_wiki_author_details(
+    authors: Iterable[WikiAuthorData | None],
+    *,
+    tenant_name: str,
+    partition_keys: tuple[str, ...] | None,
+) -> WikiAuthorDetails:
+    """Resolve the display name of every user author and the conversation of every run author, batched.
+
+    Costs at most two set-based statements on one session, whatever the number of authors: one
+    ``principal_display_profiles`` read (limited to ``partition_keys``, ``None`` meaning every partition, exactly as
+    ``load_principal_displays``) and one ``conversation_runs`` read by root call id. Only call it with authors an
+    authorized read already returned.
+    """
+    user_ids: list[str] = []
+    run_ids: list[str] = []
+    for author in authors:
+        if author is None:
+            continue
+        if author.kind == "user":
+            user_ids.append(author.id)
+        elif author.run_id is not None:
+            run_ids.append(author.run_id)
+    if not user_ids and not run_ids:
+        return WikiAuthorDetails()
+    db = await get_database()
+    async with session_scope(db, None) as session:
+        displays = (
+            await load_principal_displays(
+                session, tenant_name=tenant_name, principal_ids=user_ids, partition_keys=partition_keys
+            )
+            if user_ids
+            else {}
+        )
+        conversation_ids = await WikiStore(db).get_run_conversation_ids(run_ids, session=session)
+    return WikiAuthorDetails(
+        display_names={
+            principal_id: display.display_name
+            for principal_id, display in displays.items()
+            if display.display_name is not None
+        },
+        conversation_ids=conversation_ids,
+    )
 
 
 def _validate_version_id(version_id: object) -> str:

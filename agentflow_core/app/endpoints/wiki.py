@@ -39,7 +39,7 @@ from agentflow_core.database.base import (
     WikiTreeEntryData,
 )
 from agentflow_core.error_codes import ErrorCode
-from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.execution.runtime_partition import PersonalScopePartition, current_runtime_scope_partition
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.wiki import (
     WikiCursor,
@@ -64,11 +64,13 @@ from agentflow_core.wiki import (
     upsert_wiki_page,
 )
 from agentflow_core.wiki.history_service import (
+    WikiAuthorDetails,
     WikiPageVersionNotFound,
     WikiPageVersionPage,
     get_wiki_page_version,
     list_wiki_page_history_page,
     list_wiki_trash_page,
+    load_wiki_author_details,
     read_wiki_citation,
     restore_wiki_page_version,
 )
@@ -126,11 +128,18 @@ class WikiSearchMatchResponse(StrictWikiApiModel):
 
 
 class WikiAuthorResponse(StrictWikiApiModel):
-    """Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it."""
+    """Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.
+
+    ``display_name`` is the person's last verified display name, for ``user`` authors only. ``conversation_id`` is the
+    conversation of the run, for ``service`` authors with a ``run_id`` only. Each is null when it does not apply or is
+    not known (no recorded profile visible in the caller's scope, or the run is gone).
+    """
 
     kind: Literal["user", "service"]
     id: str
     run_id: str | None
+    display_name: str | None = None
+    conversation_id: str | None = None
 
 
 class WikiPageVersionSummaryResponse(StrictWikiApiModel):
@@ -265,13 +274,33 @@ def _search_match_response(match: WikiSearchMatch) -> WikiSearchMatchResponse:
     )
 
 
-def _author_response(author: WikiAuthorData | None) -> WikiAuthorResponse | None:
+def _author_response(author: WikiAuthorData | None, details: WikiAuthorDetails) -> WikiAuthorResponse | None:
     if author is None:
         return None
-    return WikiAuthorResponse(kind=author.kind, id=author.id, run_id=author.run_id)
+    return WikiAuthorResponse(
+        kind=author.kind,
+        id=author.id,
+        run_id=author.run_id,
+        display_name=details.display_names.get(author.id) if author.kind == "user" else None,
+        conversation_id=details.conversation_ids.get(author.run_id) if author.run_id is not None else None,
+    )
 
 
-def _version_summary_response(version: WikiPageVersionSummaryData) -> WikiPageVersionSummaryResponse:
+async def _author_details(
+    principal: AuthenticatedPrincipal, versions: list[WikiPageVersionSummaryData]
+) -> WikiAuthorDetails:
+    """Resolve every author on one response in one batch, with names visible in the caller's runtime scope."""
+    partition = current_runtime_scope_partition()
+    return await load_wiki_author_details(
+        (version.author for version in versions),
+        tenant_name=principal.tenant_name,
+        partition_keys=None if partition is None else (partition,),
+    )
+
+
+def _version_summary_response(
+    version: WikiPageVersionSummaryData, details: WikiAuthorDetails
+) -> WikiPageVersionSummaryResponse:
     return WikiPageVersionSummaryResponse(
         id=version.id,
         path=version.path,
@@ -281,13 +310,16 @@ def _version_summary_response(version: WikiPageVersionSummaryData) -> WikiPageVe
         updated_at=version.updated_at,
         recorded_at=version.recorded_at,
         agent_id=version.agent_id,
-        author=_author_response(version.author),
+        author=_author_response(version.author, details),
     )
 
 
-def _version_list_response(page: WikiPageVersionPage) -> WikiPageVersionListResponse:
+async def _version_list_response(
+    principal: AuthenticatedPrincipal, page: WikiPageVersionPage
+) -> WikiPageVersionListResponse:
+    details = await _author_details(principal, page.entries)
     return WikiPageVersionListResponse(
-        entries=[_version_summary_response(entry) for entry in page.entries],
+        entries=[_version_summary_response(entry, details) for entry in page.entries],
         next_cursor=page.next_cursor,
         has_more=page.has_more,
     )
@@ -568,7 +600,7 @@ async def list_wiki_trash_endpoint(
         )
     except ValueError as e:
         raise _invalid_request(e) from e
-    return _version_list_response(page)
+    return await _version_list_response(context.principal, page)
 
 
 @router.get("/page/versions", response_model=WikiPageVersionListResponse, responses=api_error_responses(403, 422))
@@ -589,7 +621,7 @@ async def list_wiki_page_versions_endpoint(
         )
     except ValueError as e:
         raise _invalid_request(e) from e
-    return _version_list_response(page)
+    return await _version_list_response(context.principal, page)
 
 
 @router.get(
@@ -610,7 +642,8 @@ async def get_wiki_page_version_endpoint(
         )
     except WikiPageVersionNotFound as e:
         raise _version_not_found(str(version_id)) from e
-    return WikiPageVersionResponse(**_version_summary_response(version).model_dump(), content=version.content)
+    details = await _author_details(context.principal, [version])
+    return WikiPageVersionResponse(**_version_summary_response(version, details).model_dump(), content=version.content)
 
 
 @router.post(

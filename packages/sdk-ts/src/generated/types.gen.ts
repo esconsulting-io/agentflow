@@ -32193,8 +32193,20 @@ export type ViewTarget = {
  * WikiAuthorResponse
  *
  * Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.
+ *
+ * ``display_name`` is the person's last verified display name, for ``user`` authors only. ``conversation_id`` is the
+ * conversation of the run, for ``service`` authors with a ``run_id`` only. Each is null when it does not apply or is
+ * not known (no recorded profile visible in the caller's scope, or the run is gone).
  */
 export type WikiAuthorResponse = {
+    /**
+     * Conversation Id
+     */
+    conversation_id?: string | null;
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
     /**
      * Id
      */
