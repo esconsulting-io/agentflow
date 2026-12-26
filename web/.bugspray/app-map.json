@@ -11634,9 +11634,25 @@
         "src/components/knowledge-bases/KnowledgeBaseRecoveryPanel.vue"
       ],
       "facts": {
-        "task": "inspect-and-recover-creation",
+        "task": "inspect-creation-jobs",
         "layout": "single-region"
       },
+      "modes": [
+        {
+          "id": "files",
+          "name": "File creations",
+          "facts": {
+            "source": "file-upload"
+          }
+        },
+        {
+          "id": "websites",
+          "name": "Website creations",
+          "facts": {
+            "source": "website-crawl"
+          }
+        }
+      ],
       "declaredIn": "src/lib/routed-views.ts"
     },
     {

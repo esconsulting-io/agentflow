@@ -5739,7 +5739,11 @@ export const routedViews = {
         'knowledge-base-creation-activity': {
     name: 'Knowledge Base creation activity', kind: 'drawer',
     files: ['src/components/knowledge-bases/KnowledgeBaseRecoveryPanel.vue'],
-    facts: { task: 'inspect-and-recover-creation', layout: 'single-region' },
+    facts: { task: 'inspect-creation-jobs', layout: 'single-region' },
+    modes: {
+      files: { name: 'File creations', facts: { source: 'file-upload' } },
+      websites: { name: 'Website creations', facts: { source: 'website-crawl' } },
+    },
 },
       },
     },

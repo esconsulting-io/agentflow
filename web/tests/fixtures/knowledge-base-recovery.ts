@@ -1,5 +1,31 @@
-// Fictitious Core 85c78deb serialize_operation / response_model_exclude_none shape.
-export const kbRecoveryId='11111111-1111-4111-8111-111111111111';
-export const kbRecoveryProductScope={provider:'standalone',scope_type:'product',scope_id:'22222222-2222-4222-8222-222222222222'};
-export function kbRecoveryProductPath(){return{provider_id:'standalone',resolved:true,scope:kbRecoveryProductScope,path:[kbRecoveryProductScope]};}
-export function kbRecoveryWire(){return{id:kbRecoveryId,name:'Fictitious handbook',source_type:'files',owner_protocol_version:1,owner_intent:'product_global',owner_scope:{...kbRecoveryProductScope},status:'failed_clean',terminal_intent:'failed' as string|null,retention_expires_at:'2030-11-19T15:00:00.123456Z' as string|null,attempt:{id:'33333333-3333-4333-8333-333333333333',number:1,stage:'failed_clean',progress_percent:25},allowed_actions:['retry','dismiss'],safe_error:{category:'user_projection_missing',message:'Workspace identity needs review.'},version:1,created_at:'2026-11-19T15:00:00.123456Z',updated_at:'2026-11-19T15:01:00.123457Z'};}
+export const kbRecoveryProductScope = {
+  provider: "standalone",
+  scope_type: "product",
+  scope_id: "22222222-2222-4222-8222-222222222222",
+};
+export function kbRecoveryProductPath() {
+  return {
+    provider_id: "standalone",
+    resolved: true,
+    scope: kbRecoveryProductScope,
+    path: [kbRecoveryProductScope],
+    segments: [],
+  };
+}
+export function creationJob(id = kbRecoveryProductScope.scope_id) {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    created_by_user_id: "sdk-user",
+    status: "completed",
+    created_at: "2026-11-19T15:00:00.123456Z",
+    progress: { processed: 1, total: 1, percent: 100 },
+    metadata: {
+      operation: "kb_reindex",
+      config: { kb_id: "90000000-0000-4000-8000-000000000101", creation: true },
+      runtime_scope_snapshot: {
+        runtime_provider: "standalone",
+        runtime_scope_path: [{ provider: "standalone", scopeType: "product", scopeId: id }],
+      },
+    },
+  };
+}
