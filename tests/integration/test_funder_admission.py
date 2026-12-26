@@ -291,7 +291,6 @@ async def test_concurrent_run_calls_reserve_only_the_available_capacity(monkeypa
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        monkeypatch.setattr("agentflow_core.budget.run_budget._RESERVATION_WAIT_SECONDS", 0.1)
         budget = _run_budget("0.50")
         calls = [await prepared(context, ceiling=Decimal("0.25"), run_budget=budget) for _ in range(6)]
         results = await asyncio.gather(
