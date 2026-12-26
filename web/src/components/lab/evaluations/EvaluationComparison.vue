@@ -71,11 +71,11 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
   emit("configuration", position, qualityWarning);
 }, { immediate: true });
 const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
-const showChart = computed(() => !agreement.value && new Set(props.stats.map(s => s.accuracy)).size > 1);
+const showChart = computed(() => !agreement.value && props.stats.length > 1);
 </script>
 <template>
   <AcornStack v-if="stats.length" class="candidate-comparison">
-    <AcornCard v-if="showChart && (!run.repetition_summary || stats.some(s => s.costPerAttempt !== null || s.latencyMean !== null || s.tokensPerAttempt !== null))" body-inset="flush">
+    <AcornCard v-if="showChart" body-inset="flush">
       <AcornSplitLayout class="evaluation-overview-split" :view="quickVisible ? 'split' : 'primary'" :resizable="false"
         :bounds="{ primaryMin: 512, companionMin: 256, companionMax: 320 }"
         primary-label="Model performance chart" companion-label="Candidate quick view">
