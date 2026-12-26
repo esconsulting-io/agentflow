@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
 import contextlib
 from functools import lru_cache
@@ -17,7 +18,7 @@ from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.outbox_service import enqueue_outbox, register_outbox_handler
 from agentflow_core.security.redaction import redact_value
 from agentflow_core.slack import turn_job
-from agentflow_core.slack.actions import SlackMessageAction, normalize_registered_action
+from agentflow_core.slack.actions import SlackMessageAction, normalize_registered_action, normalize_view_action
 from agentflow_core.slack.commands import SlackCommand
 from agentflow_core.slack.events import SlackTurn, normalize_slack_event
 from agentflow_core.slack.http_events import (
@@ -33,6 +34,7 @@ from agentflow_core.slack.slack_integration_service import (
 )
 from agentflow_core.slack.tenant_config import configured_slack_tenants
 from agentflow_core.slack.turn_job import SlackTurnJob
+from agentflow_core.slack.views import SLACK_INLINE_RESPONSE_SECONDS, normalize_view_submission
 from agentflow_core.utils.startup_slot import StartupSlot
 
 logger = get_logger()
@@ -128,6 +130,49 @@ class SlackHttpDispatcher:
                 await handler.handle_action(action)
         else:
             await self.dispatch_regenerate_action(tenant_id=resolved_tenant_id, action=action)
+
+    async def respond_interactivity(
+        self, payload: dict[str, Any], tenant_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Answer a view button or modal submission inline; ``None`` means the payload belongs on the durable queue.
+
+        Slack's ``trigger_id`` and ``view_submission`` response both close after 3 seconds, so these never wait on a
+        queued job. The returned mapping is Slack's acknowledgement body (empty for a plain acknowledgement).
+        """
+        opened = normalize_view_action(payload)
+        submitted = None if opened is not None else normalize_view_submission(payload)
+        if opened is not None:
+            action, trigger_id, submission = opened[0], opened[1], None
+        elif submitted is not None:
+            submission, action = submitted
+            trigger_id = ""
+        else:
+            return None
+        slack_team_id = interactivity_team_id(payload)
+        if slack_team_id is None or action.team_id != slack_team_id:
+            logger.warning(
+                "Ignoring inline Slack interaction with mismatched team identity",
+                event="slack_http_inline_team_mismatch",
+                data={"payload_team_id": slack_team_id, "action_team_id": action.team_id},
+            )
+            return {}
+        async with asyncio.timeout(SLACK_INLINE_RESPONSE_SECONDS):
+            resolved_tenant_id = await self._resolve_tenant_id(
+                slack_team_id, tenant_id=tenant_id, api_app_id=_api_app_id(payload)
+            )
+            if resolved_tenant_id is None:
+                logger.warning(
+                    "Ignoring inline Slack interaction for uninstalled workspace",
+                    event="slack_http_inline_installation_not_found",
+                    data={"slack_team_id": slack_team_id, "tenant_id": tenant_id},
+                )
+                return {}
+            async with tenant_context(resolved_tenant_id):
+                handler = _build_turn_handler(resolved_tenant_id, self._integration_service)
+                if submission is not None:
+                    return await handler.handle_view_submission(submission, action)
+                await handler.open_action_view(action, trigger_id=trigger_id)
+                return {}
 
     async def _validated_event_callback(
         self,

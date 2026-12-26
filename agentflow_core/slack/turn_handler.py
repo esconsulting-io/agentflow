@@ -21,7 +21,12 @@ from agentflow_core.conversation_management.conversation_service import Conversa
 from agentflow_core.database.migration_models import SlackThreadBinding
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import redact_text
-from agentflow_core.slack.actions import SlackActionContext, SlackMessageAction, get_slack_action_handler
+from agentflow_core.slack.actions import (
+    SlackActionContext,
+    SlackMessageAction,
+    get_slack_action_handler,
+    get_slack_view_opener,
+)
 from agentflow_core.slack.agent_bridge import (
     SLACK_CONVERSATION_ORIGIN_TYPE,
     SlackAgentBridge,
@@ -75,6 +80,13 @@ from agentflow_core.slack.stream_sink import (
     post_slack_blocks_message,
     post_slack_message,
     update_slack_blocks_message,
+)
+from agentflow_core.slack.views import (
+    SlackViewSubmission,
+    SlackViewSubmissionContext,
+    bind_view,
+    get_slack_view_submission_handler,
+    view_acknowledgement,
 )
 from agentflow_core.slack.workspace_access import SlackWorkspaceAccessService
 from agentflow_core.utils.conversation_links import conversation_url
@@ -545,8 +557,10 @@ class SlackAgentTurnHandler:
         )
         await self._handle_thread_turn(threaded_turn, context, binding=None)
 
-    async def handle_action(self, action: SlackMessageAction) -> None:
-        """Invoke registered buttons only for an authorized user in this bot's existing thread."""
+    async def _authorize_action(
+        self, action: SlackMessageAction
+    ) -> tuple[_ResolvedTurnContext, str, SlackThreadBinding] | None:
+        """Admit a click only for an authorized user on this bot's own message in its existing thread."""
         context = await self._resolve_turn_context(slack_team_id=action.team_id, slack_user_id=action.user_id)
         if not context.is_mapped:
             await context.slack_client.chat_postEphemeral(
@@ -554,7 +568,7 @@ class SlackAgentTurnHandler:
                 user=action.user_id,
                 text=context.access_error or UNMAPPED_SLACK_USER_MESSAGE,
             )
-            return
+            return None
         binding = await self._integration_service.get_thread_binding(
             tenant_id=self._tenant_id,
             slack_team_id=action.team_id,
@@ -568,7 +582,14 @@ class SlackAgentTurnHandler:
         )
         if installation is None or action.message_author_id != installation.bot_user_id:
             raise ValueError("Slack button message was not posted by this bot.")
-        principal_id = _require_mapped(context.principal_user_id)
+        return context, _require_mapped(context.principal_user_id), binding
+
+    async def handle_action(self, action: SlackMessageAction) -> None:
+        """Invoke registered buttons only for an authorized user in this bot's existing thread."""
+        authorized = await self._authorize_action(action)
+        if authorized is None:
+            return
+        context, principal_id, binding = authorized
         conversation_id = str(binding.conversation_id)
         await self._grant_thread_editor(conversation_id=conversation_id, principal_id=principal_id)
         follow_up = await get_slack_action_handler(action.action_id)(
@@ -583,6 +604,48 @@ class SlackAgentTurnHandler:
         )
         if follow_up is not None:
             await self._handle_thread_turn(action.to_turn(follow_up), context, binding=binding)
+
+    async def open_action_view(self, action: SlackMessageAction, *, trigger_id: str) -> None:
+        """Open a registered view button's modal inline, before its ``trigger_id`` expires."""
+        authorized = await self._authorize_action(action)
+        if authorized is None:
+            return
+        context, principal_id, binding = authorized
+        view = await get_slack_view_opener(action.action_id)(
+            SlackActionContext(
+                tenant_id=self._tenant_id,
+                bot_id=self._integration_service.bot_id,
+                principal_id=principal_id,
+                conversation_id=str(binding.conversation_id),
+                action=action,
+                slack_client=context.slack_client,
+            )
+        )
+        if view is not None:
+            await context.slack_client.views_open(trigger_id=trigger_id, view=bind_view(view, action))
+
+    async def handle_view_submission(
+        self, submission: SlackViewSubmission, action: SlackMessageAction
+    ) -> dict[str, Any]:
+        """Run a modal's submission handler as the linked user and return Slack's acknowledgement body."""
+        authorized = await self._authorize_action(action)
+        if authorized is None:
+            return {"response_action": "clear"}
+        context, principal_id, binding = authorized
+        conversation_id = str(binding.conversation_id)
+        await self._grant_thread_editor(conversation_id=conversation_id, principal_id=principal_id)
+        response = await get_slack_view_submission_handler(submission.callback_id)(
+            SlackViewSubmissionContext(
+                tenant_id=self._tenant_id,
+                bot_id=self._integration_service.bot_id,
+                principal_id=principal_id,
+                conversation_id=conversation_id,
+                action=action,
+                submission=submission,
+                slack_client=context.slack_client,
+            )
+        )
+        return view_acknowledgement(response, action)
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.

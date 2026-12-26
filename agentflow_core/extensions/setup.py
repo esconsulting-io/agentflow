@@ -273,6 +273,18 @@ class _Slack:
 
         return slack.register_slack_action
 
+    @property
+    def view_action(self):
+        from agentflow_core.extensions.api import slack  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+
+        return slack.register_slack_view_action
+
+    @property
+    def view_submission(self):
+        from agentflow_core.extensions.api import slack  # noqa: PLC0415  # LAYER-1[public-export]: defer runtime
+
+        return slack.register_slack_view_submission
+
 
 class AgentFlowAPI:
     """Registration groups supplied to an extension's synchronous setup callback."""

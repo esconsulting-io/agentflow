@@ -127,6 +127,9 @@ async def _run_tenant_socket_worker(
     async def handle_regenerate(payload: dict[str, Any]) -> None:
         await dispatcher.enqueue_interactivity(payload, tenant_id)
 
+    async def handle_inline(payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await dispatcher.respond_interactivity(payload, tenant_id)
+
     async def handle_command(payload: dict[str, Any]) -> None:
         command = parse_slack_command(urlencode(payload).encode())
         bot = await integration_service.require_bot(tenant_id=tenant_id)
@@ -167,6 +170,7 @@ async def _run_tenant_socket_worker(
                 regenerate_handler=handle_regenerate,
                 commands=bot.commands,
                 command_handler=handle_command,
+                inline_handler=handle_inline,
             )
         except asyncio.CancelledError:
             raise

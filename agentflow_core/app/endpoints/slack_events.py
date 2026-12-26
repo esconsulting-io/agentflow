@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
+from typing import Any, Literal
 import uuid
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from agentflow_core.app.api_errors import ApiError
@@ -15,7 +16,7 @@ from agentflow_core.database.connection import validate_tenant_name
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.slack.commands import parse_slack_command
-from agentflow_core.slack.http_dispatcher import get_slack_http_dispatcher
+from agentflow_core.slack.http_dispatcher import SlackHttpDispatcher, get_slack_http_dispatcher
 from agentflow_core.slack.http_events import (
     SlackHttpRequestError,
     parse_slack_interactivity_body,
@@ -97,12 +98,11 @@ async def receive_slack_event(request: Request) -> SlackChallengeResponse | Slac
     return SlackEventAcknowledgement(ok=True)
 
 
-@router.post("/interactivity")
-async def receive_slack_interactivity(request: Request) -> dict[str, bool]:
+@router.post("/interactivity", response_model=dict[str, bool])
+async def receive_slack_interactivity(request: Request) -> Response:
     body = await _verified_slack_body(request, signing_secret=_signing_secret())
     payload = parse_slack_interactivity_body(body)
-    await get_slack_http_dispatcher().enqueue_interactivity(payload)
-    return {"ok": True}
+    return await _accept_interactivity(get_slack_http_dispatcher(), payload, tenant_id=None)
 
 
 @router.post(
@@ -133,18 +133,34 @@ async def receive_tenant_slack_event(
     return SlackEventAcknowledgement(ok=True)
 
 
-@router.post("/tenants/{tenant_id}/interactivity", name="receive_tenant_slack_interactivity")
+@router.post(
+    "/tenants/{tenant_id}/interactivity", name="receive_tenant_slack_interactivity", response_model=dict[str, bool]
+)
 async def receive_tenant_slack_interactivity(
     tenant_id: str,
     request: Request,
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
-) -> dict[str, bool]:
+) -> Response:
     tenant = _validated_tenant_path(tenant_id)
     signing_secret = await get_slack_integration_service(bot_id).get_app_signing_secret(tenant_id=tenant)
     body = await _verified_slack_body(request, signing_secret=signing_secret, tenant_id=tenant)
     payload = parse_slack_interactivity_body(body)
-    await get_slack_http_dispatcher(bot_id).enqueue_interactivity(payload, tenant)
-    return {"ok": True}
+    return await _accept_interactivity(get_slack_http_dispatcher(bot_id), payload, tenant_id=tenant)
+
+
+async def _accept_interactivity(
+    dispatcher: SlackHttpDispatcher, payload: dict[str, Any], *, tenant_id: str | None
+) -> Response:
+    """Answer a modal interaction inline in Slack's 3-second window; queue every other interaction durably."""
+    try:
+        inline = await dispatcher.respond_interactivity(payload, tenant_id)
+    except TimeoutError as exc:
+        raise ApiError(503, ErrorCode.SLACK_ACCEPT_TIMEOUT, "The Slack request could not be answered in time.") from exc
+    if inline is None:
+        await dispatcher.enqueue_interactivity(payload, tenant_id)
+        return JSONResponse({"ok": True})
+    # Slack closes a submitted modal on an empty 200; any body must be a response_action.
+    return JSONResponse(inline) if inline else Response(status_code=200)
 
 
 def _signing_secret() -> str | None:

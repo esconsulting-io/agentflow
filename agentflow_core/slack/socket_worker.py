@@ -5,11 +5,18 @@ from collections.abc import Awaitable, Callable, Mapping
 import inspect
 from typing import Any, Protocol, cast
 
-from agentflow_core.slack.actions import normalize_registered_action, registered_slack_action_ids
+from agentflow_core.slack.actions import (
+    normalize_registered_action,
+    registered_slack_action_ids,
+    registered_slack_view_action_ids,
+)
 from agentflow_core.slack.events import SlackTurn, normalize_slack_event
 from agentflow_core.slack.interactive import REGENERATE_ACTION_ID, normalize_regenerate_action
+from agentflow_core.slack.views import registered_slack_view_callback_ids
 
 RegenerateActionCallable = Callable[[Mapping[str, Any]], Awaitable[None] | None]
+# Answers a view button or modal submission inline; returns Slack's acknowledgement body, or None for a plain ack.
+InlineInteractionCallable = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 
 class SlackTurnHandler(Protocol):
@@ -93,6 +100,7 @@ async def run_bolt_socket_mode_worker(
     regenerate_handler: RegenerateActionCallable | None = None,
     commands: list[str] | None = None,
     command_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    inline_handler: InlineInteractionCallable | None = None,
 ) -> None:
     """Run a Slack Bolt Socket Mode app and dispatch supported events.
 
@@ -144,6 +152,17 @@ async def run_bolt_socket_mode_worker(
         for action_id in (REGENERATE_ACTION_ID, *registered_slack_action_ids()):
             app.action(action_id)(_handle_regenerate)
 
+    if inline_handler is not None:
+
+        async def _handle_inline(body: dict[str, Any], ack: AckCallable) -> None:
+            # Answer before acknowledging: a modal opens or submits only within Slack's 3-second window.
+            await acknowledge_socket_mode_envelope(ack, await inline_handler(body))
+
+        for action_id in registered_slack_view_action_ids():
+            app.action(action_id)(_handle_inline)
+        for callback_id in registered_slack_view_callback_ids():
+            app.view(callback_id)(_handle_inline)
+
     if command_handler is not None:
 
         async def _handle_command(body: dict[str, Any], ack: AckCallable) -> None:
@@ -160,9 +179,14 @@ async def run_bolt_socket_mode_worker(
         await handler.close_async()
 
 
-async def acknowledge_socket_mode_envelope(ack: AckCallable | None) -> None:
-    """Acknowledge a Socket Mode envelope before doing any normalization or runtime work."""
+async def acknowledge_socket_mode_envelope(ack: AckCallable | None, response: Mapping[str, Any] | None = None) -> None:
+    """Acknowledge a Socket Mode envelope, with Slack's response body when the interaction returns one."""
     if ack is None:
+        return
+    if response:
+        result = ack(**response)
+        if inspect.isawaitable(result):
+            await result
         return
     try:
         result = ack()
