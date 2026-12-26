@@ -13,6 +13,8 @@ from datetime import datetime
 import importlib
 from typing import Any
 
+from alembic import command
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
@@ -396,14 +398,15 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
     assert await _in_tenant(tenant, handle_wiki_page_version_reaper(tenant.name, {})) == {
         "deleted_versions": 3,
         "retention_days": 30,
+        "team_retention_days": 365,
     }
     assert [row["content"] for row in await _versions(tenant)] == ["rev 4", "rev 5", "rev 6"]
 
 
 async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant: Tenant) -> None:
-    """Fails when the tenant migration does not create wiki_page_versions with its op check and indexes, or cannot be
-    downgraded and re-applied. The revision's own steps run on the head schema: the chain cannot be walked back past
-    the irreversible 0300_agent_lab_candidate_response_contract."""
+    """Fails when the 0280 tenant migration does not create wiki_page_versions with its op check and indexes, or cannot
+    be downgraded and re-applied. The revision's own steps run on the head schema: the chain cannot be walked back past
+    the irreversible 0300_agent_lab_candidate_response_contract, after 0518 (whose own test proves the head schema)."""
     provisioner = TenantProvisioner()
     url = provisioner._build_connection_url(tenant.name, drivername="postgresql+psycopg").render_as_string(
         hide_password=False
@@ -431,6 +434,16 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
         )
         return columns, indexes, checks
 
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = url
+    await asyncio.to_thread(command.downgrade, config, "0517_pdf_vision_default")
+    await asyncio.to_thread(run_step, migration.downgrade)
+    assert await schema() == ([], [], [])
+    await asyncio.to_thread(run_step, migration.upgrade)
+    # 0280 creates naive timestamps; 0464 converts them to timestamptz.
+    await asyncio.to_thread(
+        run_step, importlib.import_module("agentflow_core.migrations.versions.0464_catalog_timestamptz").upgrade
+    )
     columns, indexes, checks = await schema()
     assert [(row["column_name"], row["is_nullable"]) for row in columns] == [
         ("id", "NO"),
@@ -444,6 +457,7 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
         ("recorded_at", "NO"),
         ("agent_id", "YES"),
     ]
+    assert {row["data_type"] for row in columns if row["column_name"].endswith("_at")} == {"timestamp with time zone"}
     assert [row["indexname"] for row in indexes] == [
         "idx_wiki_page_versions_owner_partition_path_recorded",
         "idx_wiki_page_versions_owner_partition_recorded",
@@ -456,12 +470,3 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
             "INSERT INTO wiki_page_versions (id, owner_user_id, scope_partition_key, path, content, created_at, "
             "updated_at, op) VALUES (gen_random_uuid(), 'u', 'p', 'a.md', 'x', now(), now(), 'moved')"
         )
-
-    await asyncio.to_thread(run_step, migration.downgrade)
-    assert await schema() == ([], [], [])
-    await asyncio.to_thread(run_step, migration.upgrade)
-    # 0280 creates naive timestamps; 0464 converts them to timestamptz on the way back to head.
-    await asyncio.to_thread(
-        run_step, importlib.import_module("agentflow_core.migrations.versions.0464_catalog_timestamptz").upgrade
-    )
-    assert await schema() == (columns, indexes, checks)

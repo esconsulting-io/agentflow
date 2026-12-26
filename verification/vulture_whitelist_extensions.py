@@ -34,6 +34,7 @@ EXTENSION_CONSUMED = (
     _.shared_provider,
     _.shared_requirement,
     _.shutdown_hook,
+    _.team_wiki,
     _.tenant_mapping,
     _.tool_defaults,
     _.type_name,

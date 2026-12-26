@@ -1289,7 +1289,8 @@
       "arguments": {
         "path": "notes/q3-planning.md",
         "content": "# Q3 Planning\n\nDate: July 15, 2026",
-        "expected_updated_at": null
+        "expected_updated_at": null,
+        "scope": "personal"
       },
       "result": {
         "path": "notes/q3-planning.md",
@@ -1313,7 +1314,8 @@
         "old_text": "- Publish customer announcement",
         "new_text": "- Publish customer announcement\n- Send stakeholder update",
         "expected_updated_at": "2026-07-10T09:00:00+00:00",
-        "replace_all": false
+        "replace_all": false,
+        "scope": "personal"
       },
       "result": {
         "path": "projects/launch.md",

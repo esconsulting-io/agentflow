@@ -337,7 +337,7 @@ async def test_wiki_save_advances_cas_when_application_clock_moves_backward() ->
         async with database.async_session_factory() as session:
             persisted = await session.get(
                 WikiPage,
-                (owner_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, path),
+                ("user", owner_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, path),
             )
         assert persisted is not None
         assert persisted.content == "# Updated"
@@ -460,7 +460,7 @@ async def test_wiki_move_preserves_page_and_distinguishes_cas_collision_and_owne
             )
             other_destination = await session.get(
                 WikiPage,
-                (other_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, destination_path),
+                ("user", other_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, destination_path),
             )
 
         owner_paths = {row.path for row in owner_rows}
@@ -527,7 +527,7 @@ async def test_concurrent_wiki_moves_to_same_destination_have_one_winner_and_pre
         async with database.async_session_factory() as session:
             destination = await session.get(
                 WikiPage,
-                (owner_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, destination_path),
+                ("user", owner_user_id, UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY, destination_path),
             )
             remaining_sources = (
                 (

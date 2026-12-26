@@ -51,6 +51,7 @@ from agentflow_core.scoped_config_sections import scoped_config_sections
 from agentflow_core.security.redaction import redact_text
 from agentflow_core.tool_catalog import EXCLUDABLE_BASELINE_TOOL_NAMES, baseline_tool_exclusions_view
 from agentflow_core.utils.validation import KEBAB_OR_SNAKE_NAME_RE, is_exact_str
+from agentflow_core.utils.wiki_paths import _validate_virtual_path, validate_wiki_page_path
 
 ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
@@ -156,6 +157,27 @@ class ToolRuntimePolicyContribution:
     disabled_tools: frozenset[str]
 
 
+DEFAULT_TEAM_WIKI_INDEX_PATH = "index.md"
+
+
+@dataclass(frozen=True, slots=True)
+class TeamWikiAgentContribution:
+    """One agent's use of the tenant's team wiki.
+
+    ``service_write_prefixes`` are the directories (each ending in ``/``) under which the tenant service principal may
+    create, replace, edit and move team pages when it runs this agent; empty means it may only read. People, and runs
+    delegated by a person, are not limited by them. ``index_path`` is the team page whose entries the
+    ``available_team_wiki`` prompt block lists for this agent.
+    """
+
+    agent_name: str
+    service_write_prefixes: tuple[str, ...]
+    index_path: str
+
+    def service_may_write(self, path: str) -> bool:
+        return any(path.startswith(prefix) for prefix in self.service_write_prefixes)
+
+
 @dataclass(slots=True)
 class ExtensionContributionState:
     """Every contribution map the registry holds."""
@@ -176,6 +198,7 @@ class ExtensionContributionState:
     catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = field(default_factory=dict)
     tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = field(default_factory=dict)
     scoped_config_sections: dict[str, ScopedConfigSectionHandler] = field(default_factory=dict)
+    team_wiki_agents: dict[str, TeamWikiAgentContribution] = field(default_factory=dict)
 
     def copy(self) -> ExtensionContributionState:
         return ExtensionContributionState(**{item.name: dict(getattr(self, item.name)) for item in fields(self)})
@@ -537,6 +560,49 @@ class ExtensionContributionRegistry:
                     self._state.agent_baseline_tool_exclusions.get(agent_name, frozenset()) | exclusions
                 )
                 self._refresh_read_views()
+
+    def register_agent_team_wiki(
+        self,
+        agent_name: str,
+        *,
+        service_write_prefixes: Iterable[str] = (),
+        index_path: str = DEFAULT_TEAM_WIKI_INDEX_PATH,
+    ) -> None:
+        """Let ``agent_name`` use the team wiki (``scope="team"`` on the wiki tools and the team prompt block)."""
+        if not is_exact_str(agent_name):
+            raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
+        if isinstance(service_write_prefixes, str) or not isinstance(service_write_prefixes, Iterable):
+            raise ExtensionContributionError("service_write_prefixes must be an iterable of directory prefixes")
+        prefixes: list[str] = []
+        for prefix in service_write_prefixes:
+            if not isinstance(prefix, str) or not prefix.endswith("/") or prefix.endswith(".md/"):
+                raise ExtensionContributionError(
+                    f"service_write_prefixes entries must be wiki directories ending in '/', got {prefix!r}"
+                )
+            try:
+                _validate_virtual_path(prefix.removesuffix("/"), require_markdown=False)
+            except ValueError as exc:
+                raise ExtensionContributionError(f"invalid service_write_prefixes entry {prefix!r}: {exc}") from exc
+            if prefix in prefixes:
+                raise ExtensionContributionError(f"service_write_prefixes repeats {prefix!r}")
+            prefixes.append(prefix)
+        try:
+            validate_wiki_page_path(index_path)
+        except ValueError as exc:
+            raise ExtensionContributionError(f"invalid index_path {index_path!r}: {exc}") from exc
+        contribution = TeamWikiAgentContribution(agent_name, tuple(sorted(prefixes)), index_path)
+        with self._lock:
+            existing = self._state.team_wiki_agents.get(agent_name)
+            if existing == contribution:
+                return
+            if existing is not None:
+                raise ExtensionContributionError(f"team wiki access for agent {agent_name!r} is already registered")
+            self._state.team_wiki_agents[agent_name] = contribution
+
+    def team_wiki_agent(self, agent_name: str) -> TeamWikiAgentContribution | None:
+        """The agent's team wiki access, or ``None`` when no extension enabled the team wiki for it."""
+        with self._lock:
+            return self._state.team_wiki_agents.get(agent_name)
 
     def register_agent_relationship_defaults(
         self,

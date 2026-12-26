@@ -8,7 +8,8 @@ present key must be a positive integer unless stated otherwise:
 
 - ``llm_request_snapshot_reaper``: ``retention_days`` (``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS``).
 - ``agent_lab_trace_phase_reaper``: ``retention_days`` (``AGENT_LAB_TRACE_PHASE_RETENTION_DAYS``).
-- ``wiki_page_version_reaper``: ``retention_days`` (``WIKI_PAGE_VERSION_RETENTION_DAYS``).
+- ``wiki_page_version_reaper``: ``retention_days`` (``WIKI_PAGE_VERSION_RETENTION_DAYS``) for personal pages; team
+  pages always use the ``WIKI_TEAM_VERSION_RETENTION_DAYS`` setting.
 - ``scheduled_job_execution_reaper``: ``retention_days`` (``SCHEDULED_JOB_EXECUTION_RETENTION_DAYS``).
 - ``slack_event_receipt_reaper``: ``retention_days`` (``SLACK_EVENT_RECEIPT_RETENTION_DAYS``).
 - ``client_request_fence_reaper``: ``retention_days`` (``CLIENT_REQUEST_FENCE_RETENTION_DAYS``).
@@ -38,6 +39,7 @@ from agentflow_core.config.settings import (
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
     SCHEDULED_JOB_EXECUTION_RETENTION_DAYS,
     SLACK_EVENT_RECEIPT_RETENTION_DAYS,
+    WIKI_TEAM_VERSION_RETENTION_DAYS,
     settings as config_settings,
 )
 from agentflow_core.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
@@ -273,16 +275,28 @@ async def handle_conversation_wake_budget_reaper(_tenant_id: str, _config: dict[
 
 
 async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
-    """Purge personal wiki history and trash entries past the retention window."""
+    """Purge wiki history and trash entries past their window: personal ``retention_days``, team
+    ``WIKI_TEAM_VERSION_RETENTION_DAYS`` (a setting, so team reads and the purge always agree)."""
     retention_days = _positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
     db = await get_database()
-    deleted = await WikiStore(db).purge_expired_wiki_page_versions(retention_days=retention_days)
+    deleted = await WikiStore(db).purge_expired_wiki_page_versions(
+        retention_days=retention_days, team_retention_days=WIKI_TEAM_VERSION_RETENTION_DAYS
+    )
     logger.info(
         f"wiki_page_version_reaper deleted {deleted} version(s) for tenant {tenant_id}",
         event="wiki_page_version_reaper.completed",
-        data={"tenant_id": tenant_id, "retention_days": retention_days, "deleted_versions": deleted},
+        data={
+            "tenant_id": tenant_id,
+            "retention_days": retention_days,
+            "team_retention_days": WIKI_TEAM_VERSION_RETENTION_DAYS,
+            "deleted_versions": deleted,
+        },
     )
-    return {"deleted_versions": deleted, "retention_days": retention_days}
+    return {
+        "deleted_versions": deleted,
+        "retention_days": retention_days,
+        "team_retention_days": WIKI_TEAM_VERSION_RETENTION_DAYS,
+    }
 
 
 # Operational journals (CQ-030, CQ-031). These deletes take any expired row rather than the oldest first: the tables

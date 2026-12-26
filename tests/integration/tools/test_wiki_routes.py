@@ -1,8 +1,9 @@
 """Integration contract for the ``/wiki`` routes on a disposable tenant database.
 
-Requests go through the production ``ApiError`` handler, wiki router and service; only the personal-scope dependency
-is replaced, by the unpartitioned context it resolves to when runtime scope partitioning is off. Every expected failure
-must be the standard ``{"code", "message", "details", "request_id"}`` body, and every invalid input a 422.
+Requests go through the production ``ApiError`` handler, wiki router, scope resolution and service; only the
+authenticated caller is replaced (``wiki_caller``), and runtime scope partitioning is off unless a test turns it on.
+Every expected failure must be the standard ``{"code", "message", "details", "request_id"}`` body, and every invalid
+input a 422.
 """
 
 from __future__ import annotations
@@ -17,9 +18,10 @@ import pytest
 import pytest_asyncio
 
 from agentflow_core.app.api_errors import ApiError, api_error_handler
-from agentflow_core.app.endpoints import wiki
-from agentflow_core.app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from agentflow_core.app.endpoints import personal_scope, wiki
+from agentflow_core.app.middleware.auth import get_current_user
 from agentflow_core.database.connection import tenant_context
+from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration.tools.memory_wiki_harness import Tenant
 
@@ -30,15 +32,21 @@ pytestmark = [
 ]
 
 
+@pytest.fixture
+def wiki_caller(tenant: Tenant, monkeypatch: pytest.MonkeyPatch) -> dict[str, AuthenticatedPrincipal]:
+    """The authenticated caller of every request; a test may replace ``wiki_caller["principal"]``."""
+    monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    return {"principal": authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)}
+
+
 @pytest_asyncio.fixture(loop_scope="module")
-async def wiki_routes_client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
+async def wiki_routes_client(
+    tenant: Tenant, wiki_caller: dict[str, AuthenticatedPrincipal]
+) -> AsyncIterator[AsyncClient]:
     app = FastAPI()
     app.include_router(wiki.router, prefix="/api/v1")
     app.add_exception_handler(ApiError, api_error_handler)
-    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
-    app.dependency_overrides[get_personal_resource_context] = lambda: PersonalResourceContext(
-        principal=principal, scope_partition_key=None
-    )
+    app.dependency_overrides[get_current_user] = lambda: wiki_caller["principal"]
     async with (
         tenant_context(tenant.name),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
@@ -367,3 +375,100 @@ async def test_wiki_read_citation_preserves_revision_and_personal_scope(
     assert expired.status_code == 404 and expired.json()["code"] == "wiki_citation_unavailable"
     invalid = await wiki_routes_client.get("/api/v1/wiki/citation", params={"source": "wiki://invalid"})
     assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_wiki_request"
+
+
+async def _team_rows(tenant: Tenant) -> list[dict[str, Any]]:
+    return await tenant.sql(
+        "SELECT path, content, author_kind, author_id FROM wiki_pages WHERE owner_kind = 'tenant' ORDER BY path"
+    )
+
+
+async def test_team_scope_needs_no_selected_scope_and_records_each_author(
+    tenant: Tenant,
+    wiki_routes_client: AsyncClient,
+    wiki_caller: dict[str, AuthenticatedPrincipal],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when ``scope=team`` requires a selected personal scope, writes into the caller's personal wiki, is not
+    readable by another member, or a version does not report the author of the content it keeps."""
+    monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    monkeypatch.setattr(personal_scope, "get_scoped_personal_principal", lambda _request, current: _resolved(current))
+    personal = await wiki_routes_client.get("/api/v1/wiki/tree")
+    assert _api_error(personal, 403, "personal_scope_required") is None
+
+    team = {"scope": "team"}
+    created = await wiki_routes_client.put(
+        "/api/v1/wiki/page", params=team, json={"path": "decisions/pricing.md", "content": "v1"}
+    )
+    assert created.status_code == 200, created.text
+    assert await tenant.page("decisions/pricing.md") is None
+    wiki_caller["principal"] = authenticated_principal_fixture(user_id=tenant.other_user_id, tenant_name=tenant.name)
+    replaced = await wiki_routes_client.put(
+        "/api/v1/wiki/page",
+        params=team,
+        json={"path": "decisions/pricing.md", "content": "v2", "expected_updated_at": created.json()["updated_at"]},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert await _team_rows(tenant) == [
+        {"path": "decisions/pricing.md", "content": "v2", "author_kind": "user", "author_id": tenant.other_user_id}
+    ]
+
+    versions = await wiki_routes_client.get(
+        "/api/v1/wiki/page/versions", params={**team, "path": "decisions/pricing.md"}
+    )
+    assert versions.status_code == 200, versions.text
+    [version] = versions.json()["entries"]
+    assert (version["op"], version["author"]) == ("replaced", {"kind": "user", "id": tenant.user_id, "run_id": None})
+
+    found = await wiki_routes_client.get(
+        "/api/v1/wiki/search", params={**team, "query": "v2 OR v1", "mode": "fulltext"}
+    )
+    assert found.status_code == 200, found.text
+    assert [(m["path"], m["line_number"], m["snippet"]) for m in found.json()["matches"]] == [
+        ("decisions/pricing.md", 1, "v2")
+    ]
+
+
+async def _resolved(principal: AuthenticatedPrincipal) -> AuthenticatedPrincipal:
+    return principal
+
+
+async def test_only_people_change_team_pages_over_the_api(
+    tenant: Tenant, wiki_routes_client: AsyncClient, wiki_caller: dict[str, AuthenticatedPrincipal]
+) -> None:
+    """Fails when a non-human principal can save, move, delete or restore a team page over REST, or cannot read one."""
+    team = {"scope": "team"}
+    created = await wiki_routes_client.put(
+        "/api/v1/wiki/page", params=team, json={"path": "runs/today.md", "content": "Run log"}
+    )
+    assert created.status_code == 200, created.text
+    token = created.json()["updated_at"]
+    wiki_caller["principal"] = authenticated_principal_fixture(
+        user_id="team-wiki-service", principal_type="machine", tenant_name=tenant.name
+    )
+
+    attempts = [
+        wiki_routes_client.put(
+            "/api/v1/wiki/page",
+            params=team,
+            json={"path": "runs/today.md", "content": "Overwritten", "expected_updated_at": token},
+        ),
+        wiki_routes_client.post(
+            "/api/v1/wiki/page/move",
+            params=team,
+            json={"source_path": "runs/today.md", "destination_path": "runs/moved.md", "expected_updated_at": token},
+        ),
+        wiki_routes_client.delete(
+            "/api/v1/wiki/page", params={**team, "path": "runs/today.md", "expected_updated_at": token}
+        ),
+        wiki_routes_client.post(
+            f"/api/v1/wiki/versions/{uuid.uuid4()}/restore", params=team, json={"expected_updated_at": None}
+        ),
+    ]
+    for attempt in attempts:
+        assert _api_error(await attempt, 403, "wiki_team_change_forbidden") is None
+    assert await _team_rows(tenant) == [
+        {"path": "runs/today.md", "content": "Run log", "author_kind": "user", "author_id": tenant.user_id}
+    ]
+    read = await wiki_routes_client.get("/api/v1/wiki/page", params={**team, "path": "runs/today.md"})
+    assert (read.status_code, read.json()["content"]) == (200, "Run log")

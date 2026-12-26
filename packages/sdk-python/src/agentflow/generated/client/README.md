@@ -7932,6 +7932,7 @@ def delete_wiki_page_endpoint_api_v1_wiki_page_delete(
     *,
     path: str,
     expected_updated_at: AwareDatetime,
+    scope: models.ApiV1WikiPageDeleteQueryScopeParameter | UNSET = UNSET,
     options: RequestOptions | None = None,
 ) -> DeleteWikiPageEndpointApiV1WikiPageDeleteResponse: ...
 ```
@@ -7944,6 +7945,7 @@ def delete_wiki_page_endpoint_api_v1_wiki_page_delete(
 def get_wiki_page_endpoint_api_v1_wiki_page_get(
     *,
     path: str,
+    scope: models.ApiV1WikiPageGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> GetWikiPageEndpointApiV1WikiPageGetResponse: ...
@@ -7956,6 +7958,7 @@ def get_wiki_page_endpoint_api_v1_wiki_page_get(
 ```python
 def save_wiki_page_endpoint_api_v1_wiki_page_put(
     *,
+    scope: models.ApiV1WikiPagePutQueryScopeParameter | UNSET = UNSET,
     body: models.WikiPageSaveRequest,
     media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
@@ -7970,6 +7973,7 @@ def save_wiki_page_endpoint_api_v1_wiki_page_put(
 ```python
 def move_wiki_page_endpoint_api_v1_wiki_page_move_post(
     *,
+    scope: models.ApiV1WikiPageMovePostQueryScopeParameter | UNSET = UNSET,
     body: models.WikiPageMoveRequest,
     media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
@@ -7987,6 +7991,7 @@ def list_wiki_page_versions_endpoint_api_v1_wiki_page_versions_get(
     path: str,
     cursor: str | None | UNSET = UNSET,
     limit: int = 100,
+    scope: models.ApiV1WikiPageVersionsGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ListWikiPageVersionsEndpointApiV1WikiPageVersionsGetResponse: ...
@@ -8003,6 +8008,8 @@ def search_wiki_endpoint_api_v1_wiki_search_get(
     directory: str | None | UNSET = UNSET,
     cursor: str | None | UNSET = UNSET,
     limit: int = 20,
+    mode: models.ApiV1WikiSearchGetQueryModeParameter | UNSET = UNSET,
+    scope: models.ApiV1WikiSearchGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> SearchWikiEndpointApiV1WikiSearchGetResponse: ...
@@ -8017,6 +8024,7 @@ def list_wiki_trash_endpoint_api_v1_wiki_trash_get(
     *,
     cursor: str | None | UNSET = UNSET,
     limit: int = 100,
+    scope: models.ApiV1WikiTrashGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ListWikiTrashEndpointApiV1WikiTrashGetResponse: ...
@@ -8032,6 +8040,7 @@ def list_wiki_tree_endpoint_api_v1_wiki_tree_get(
     directory: str | None | UNSET = UNSET,
     cursor: str | None | UNSET = UNSET,
     limit: int = 100,
+    scope: models.ApiV1WikiTreeGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> ListWikiTreeEndpointApiV1WikiTreeGetResponse: ...
@@ -8045,6 +8054,7 @@ def list_wiki_tree_endpoint_api_v1_wiki_tree_get(
 def get_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__get(
     *,
     version_id: UUID,
+    scope: models.ApiV1WikiVersionsVersionIdGetQueryScopeParameter | UNSET = UNSET,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponse: ...
@@ -8058,6 +8068,7 @@ def get_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__get(
 def restore_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__restore_post(
     *,
     version_id: UUID,
+    scope: models.ApiV1WikiVersionsVersionIdRestorePostQueryScopeParameter | UNSET = UNSET,
     body: models.WikiPageRestoreRequest,
     media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,

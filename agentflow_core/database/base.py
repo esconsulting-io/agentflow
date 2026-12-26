@@ -1010,15 +1010,49 @@ class MemoryBatchResult(BaseModel):
     rejected: list[RejectedMemoryOperation]
 
 
-class WikiPageData(BaseModel):
-    """Full user-owned wiki page content."""
+WikiOwnerKind = Literal["user", "tenant"]
+WikiAuthorKind = Literal["user", "service"]
+# Which wiki a call addresses: the caller's personal wiki, or the tenant's shared team wiki.
+WikiScope = Literal["personal", "team"]
 
+
+class WikiAuthorData(BaseModel):
+    """Who wrote a wiki page's content: a user, or a service principal with the run that wrote it.
+
+    ``run_id`` is the root call id of the agent turn that wrote it; a user author never carries one, and a service
+    principal writing outside an agent run carries none.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: WikiAuthorKind
+    id: str
+    run_id: str | None = None
+
+    @model_validator(mode="after")
+    def _exact_author(self) -> Self:
+        if not self.id or self.id != self.id.strip() or len(self.id) > 255:
+            raise ValueError("wiki author id must be an exact non-empty string of at most 255 characters")
+        if self.run_id is not None and (
+            not self.run_id or self.run_id != self.run_id.strip() or len(self.run_id) > 255
+        ):
+            raise ValueError("wiki author run_id must be an exact non-empty string of at most 255 characters")
+        if self.kind == "user" and self.run_id is not None:
+            raise ValueError("a user wiki author carries no run_id")
+        return self
+
+
+class WikiPageData(BaseModel):
+    """Full wiki page content, owned by one user (``owner_kind='user'``) or the tenant's team wiki."""
+
+    owner_kind: WikiOwnerKind = "user"
     owner_user_id: str
     scope_partition_key: str | None = None
     path: str
     content: str
     created_at: datetime
     updated_at: datetime
+    author: WikiAuthorData | None = None
 
 
 WikiPageMoveStatus = Literal["moved", "not_found", "conflict", "collision"]
@@ -1040,6 +1074,7 @@ class WikiPageVersionSummaryData(BaseModel):
     updated_at: datetime
     recorded_at: datetime
     agent_id: str | None
+    author: WikiAuthorData | None = None
 
 
 class WikiPageVersionData(WikiPageVersionSummaryData):
@@ -1051,6 +1086,7 @@ class WikiPageVersionData(WikiPageVersionSummaryData):
 class WikiPageSummaryData(BaseModel):
     """Lightweight wiki page metadata used for prompt maps and listings."""
 
+    owner_kind: WikiOwnerKind = "user"
     owner_user_id: str
     scope_partition_key: str | None = None
     path: str

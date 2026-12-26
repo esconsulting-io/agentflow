@@ -60923,6 +60923,42 @@
         "title": "ViewTarget",
         "type": "object"
       },
+      "WikiAuthorResponse": {
+        "additionalProperties": false,
+        "description": "Who wrote a version's content: a person (``user``), or a service principal and the run that wrote it.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "user",
+              "service"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "run_id"
+        ],
+        "title": "WikiAuthorResponse",
+        "type": "object"
+      },
       "WikiCitationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -61166,6 +61202,16 @@
             ],
             "title": "Agent Id"
           },
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WikiAuthorResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "content": {
             "title": "Content",
             "type": "string"
@@ -61216,6 +61262,7 @@
           "updated_at",
           "recorded_at",
           "agent_id",
+          "author",
           "content"
         ],
         "title": "WikiPageVersionResponse",
@@ -61234,6 +61281,16 @@
               }
             ],
             "title": "Agent Id"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WikiAuthorResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "format": "date-time",
@@ -61280,7 +61337,8 @@
           "created_at",
           "updated_at",
           "recorded_at",
-          "agent_id"
+          "agent_id",
+          "author"
         ],
         "title": "WikiPageVersionSummaryResponse",
         "type": "object"
@@ -100228,6 +100286,7 @@
     },
     "/api/v1/wiki/citation": {
       "get": {
+        "description": "Read a cited revision; the locator names its wiki (``wiki://`` personal, ``wiki-team://`` team).",
         "operationId": "read_wiki_citation_endpoint_api_v1_wiki_citation_get",
         "parameters": [
           {
@@ -100297,6 +100356,7 @@
     },
     "/api/v1/wiki/page": {
       "delete": {
+        "description": "Delete a page of the addressed wiki (``scope``) into its trash. Only people delete team pages.",
         "operationId": "delete_wiki_page_endpoint_api_v1_wiki_page_delete",
         "parameters": [
           {
@@ -100315,6 +100375,22 @@
             "schema": {
               "format": "date-time",
               "title": "Expected Updated At",
+              "type": "string"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
               "type": "string"
             }
           }
@@ -100375,6 +100451,7 @@
         ]
       },
       "get": {
+        "description": "Read one page of the addressed wiki (``scope``).",
         "operationId": "get_wiki_page_endpoint_api_v1_wiki_page_get",
         "parameters": [
           {
@@ -100383,6 +100460,22 @@
             "required": true,
             "schema": {
               "title": "Path",
+              "type": "string"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
               "type": "string"
             }
           }
@@ -100440,7 +100533,26 @@
         ]
       },
       "put": {
+        "description": "Create or replace a page of the addressed wiki (``scope``). Only people save team pages.",
         "operationId": "save_wiki_page_endpoint_api_v1_wiki_page_put",
+        "parameters": [
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -100516,7 +100628,26 @@
     },
     "/api/v1/wiki/page/move": {
       "post": {
+        "description": "Move a page to a free path in the addressed wiki (``scope``). Only people move team pages.",
         "operationId": "move_wiki_page_endpoint_api_v1_wiki_page_move_post",
+        "parameters": [
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -100630,6 +100761,22 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -100677,6 +100824,7 @@
     },
     "/api/v1/wiki/search": {
       "get": {
+        "description": "Search the addressed wiki (``scope``): ``substring`` (default) matches exact text in path order; ``fulltext``\nranks pages by words (``websearch_to_tsquery`` syntax) and returns their best lines first.",
         "operationId": "search_wiki_endpoint_api_v1_wiki_search_get",
         "parameters": [
           {
@@ -100731,6 +100879,38 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "description": "substring (default): exact case-insensitive text in path order; fulltext: ranked words.",
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "default": "substring",
+              "description": "substring (default): exact case-insensitive text in path order; fulltext: ranked words.",
+              "enum": [
+                "substring",
+                "fulltext"
+              ],
+              "title": "Mode",
+              "type": "string"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -100778,7 +100958,7 @@
     },
     "/api/v1/wiki/trash": {
       "get": {
-        "description": "List the caller's deleted pages in this scope partition, newest first.",
+        "description": "List the deleted pages of the addressed wiki, newest first.",
         "operationId": "list_wiki_trash_endpoint_api_v1_wiki_trash_get",
         "parameters": [
           {
@@ -100806,6 +100986,22 @@
               "le": 200,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
             }
           }
         ],
@@ -100854,6 +101050,7 @@
     },
     "/api/v1/wiki/tree": {
       "get": {
+        "description": "List one directory level of the addressed wiki (``scope``): subdirectories with page counts, then pages.",
         "operationId": "list_wiki_tree_endpoint_api_v1_wiki_tree_get",
         "parameters": [
           {
@@ -100899,6 +101096,22 @@
               "le": 200,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
+              "type": "string"
             }
           }
         ],
@@ -100947,6 +101160,7 @@
     },
     "/api/v1/wiki/versions/{version_id}": {
       "get": {
+        "description": "Read one history or trash version of the addressed wiki (``scope``), with its content and author.",
         "operationId": "get_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__get",
         "parameters": [
           {
@@ -100956,6 +101170,22 @@
             "schema": {
               "format": "uuid",
               "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
               "type": "string"
             }
           }
@@ -101025,6 +101255,22 @@
             "schema": {
               "format": "uuid",
               "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "personal",
+              "description": "personal (default): the caller's own wiki in the selected scope; team: the tenant's team wiki.",
+              "enum": [
+                "personal",
+                "team"
+              ],
+              "title": "Scope",
               "type": "string"
             }
           }
@@ -107305,6 +107551,12 @@
     {
       "code": "wiki_page_version_not_found",
       "description": "Example message: Wiki page version not found; it may have been restored or expired.",
+      "owner": "wiki",
+      "transitional": false
+    },
+    {
+      "code": "wiki_team_change_forbidden",
+      "description": "Only people change or delete team wiki pages over the API.",
       "owner": "wiki",
       "transitional": false
     }

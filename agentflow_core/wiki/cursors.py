@@ -1,4 +1,4 @@
-"""The one opaque cursor format of every personal Wiki listing.
+"""The one opaque cursor format of every Wiki listing, personal or team.
 
 A cursor carries the position of the last returned entry and a binding: a digest of the owner, the storage partition,
 the listing name and the listing's filters. A cursor is accepted only by the listing that issued it, for the same
@@ -12,24 +12,24 @@ import hashlib
 import json
 from typing import Literal
 
-from agentflow_core.execution.runtime_partition import PersonalScopePartition
+from agentflow_core.wiki_spaces import WikiSpace, wiki_space_binding_key
 
 MAX_WIKI_CURSOR_CHARS = 4096
 _CURSOR_VERSION = 1
 
-WikiListing = Literal["tree", "search", "history", "trash"]
+WikiListing = Literal["tree", "search", "fulltext_search", "history", "trash"]
 CursorPosition = dict[str, str | int]
 
 
 def _binding(
     *,
     user_id: str,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     listing: WikiListing,
     filters: tuple[str | None, ...],
 ) -> str:
     payload = json.dumps(
-        [user_id, partition.scope_partition_key, listing, list(filters)],
+        [user_id, wiki_space_binding_key(partition), listing, list(filters)],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -50,7 +50,7 @@ def encode_wiki_cursor(
     position: CursorPosition,
     *,
     user_id: str,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     listing: WikiListing,
     filters: tuple[str | None, ...],
 ) -> str:
@@ -65,7 +65,7 @@ def decode_wiki_cursor(
     cursor: str,
     *,
     user_id: str,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     listing: WikiListing,
     filters: tuple[str | None, ...],
 ) -> CursorPosition:

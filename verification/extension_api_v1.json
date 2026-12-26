@@ -1045,6 +1045,14 @@
     "excluded_child_agent_names:keyword_only?"
    ]
   },
+  "framework.extensions.register_agent_team_wiki": {
+   "kind": "callable",
+   "params": [
+    "agent_name:positional_or_keyword",
+    "service_write_prefixes:keyword_only?",
+    "index_path:keyword_only?"
+   ]
+  },
   "framework.extensions.register_agent_tool_defaults": {
    "kind": "callable",
    "params": [
@@ -3092,6 +3100,14 @@
     "parent_agent_name:positional_or_keyword",
     "child_agent_names:positional_or_keyword",
     "excluded_child_agent_names:keyword_only?"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.agents.team_wiki": {
+   "kind": "callable",
+   "params": [
+    "agent_name:positional_or_keyword",
+    "service_write_prefixes:keyword_only?",
+    "index_path:keyword_only?"
    ]
   },
   "framework.extensions.AgentFlowAPI.agents.tool_defaults": {

@@ -173,5 +173,5 @@ Totals: bounded 45, cascade 62, kept 32, retention 15, unbounded 6.
 | `usage_summary_state` | bounded | one row per tenant |
 | `user_budget_config` | bounded | one row per user |
 | `user_settings` | bounded | one row per user |
-| `wiki_page_versions` | retention | The `wiki_page_version_reaper` job deletes rows by `recorded_at` after WIKI_PAGE_VERSION_RETENTION_DAYS (30 days). |
-| `wiki_pages` | kept | Personal wiki pages; user content deleted explicitly by the owner. |
+| `wiki_page_versions` | retention | The `wiki_page_version_reaper` job deletes rows by `recorded_at` after WIKI_PAGE_VERSION_RETENTION_DAYS (30 days, personal); WIKI_TEAM_VERSION_RETENTION_DAYS (365 days, team). |
+| `wiki_pages` | kept | Personal and team wiki pages; content is deleted explicitly by a person. |

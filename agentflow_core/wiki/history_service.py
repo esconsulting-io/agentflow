@@ -1,8 +1,9 @@
-"""Personal wiki page history and trash, restored by the user.
+"""Wiki page history and trash, restored by a person.
 
-Every delete, replace and edit of a personal wiki page records the page's prior content in ``wiki_page_versions`` in
-the same transaction (see ``WikiStore``). This module lists those versions for the owning user in one scope
-partition and restores them. There is deliberately no agent tool over it: restore is a user action in the SPA.
+Every delete, replace and edit of a wiki page records the page's prior content (and its author) in
+``wiki_page_versions`` in the same transaction (see ``WikiStore``). This module lists those versions for the owning
+user in one scope partition, or for the team wiki, and restores them. There is deliberately no agent tool over it:
+restore is a user action in the SPA.
 """
 
 from __future__ import annotations
@@ -12,8 +13,13 @@ from datetime import datetime
 from typing import Literal
 import uuid
 
-from agentflow_core.citations.wiki import parse_wiki_citation_locator
-from agentflow_core.database.base import WikiPageData, WikiPageVersionData, WikiPageVersionSummaryData
+from agentflow_core.citations.wiki import parse_wiki_citation_source
+from agentflow_core.database.base import (
+    WikiAuthorData,
+    WikiPageData,
+    WikiPageVersionData,
+    WikiPageVersionSummaryData,
+)
 from agentflow_core.database.connection import get_database
 from agentflow_core.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
 from agentflow_core.execution.runtime_partition import PersonalScopePartition
@@ -29,6 +35,7 @@ from agentflow_core.wiki.wiki_service import (
     validate_wiki_cursor,
     validate_wiki_pagination,
 )
+from agentflow_core.wiki_spaces import TEAM_WIKI, WikiSpace, wiki_space_scope, wiki_storage_owner
 from agentflow_core.wiki_summaries import validate_wiki_list_limit
 
 __all__ = [
@@ -37,6 +44,7 @@ __all__ = [
     "WikiPageVersionPage",
     "get_wiki_page_version",
     "read_wiki_citation",
+    "wiki_citation_space",
     "list_wiki_page_history_page",
     "list_wiki_trash_page",
     "restore_wiki_page_version",
@@ -77,7 +85,7 @@ def _cursor_position(
     cursor: str,
     *,
     user_id: str,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
     listing: Literal["trash", "history"],
     path: str | None,
 ) -> tuple[datetime, str]:
@@ -100,7 +108,7 @@ async def _list_versions(
     path: str | None,
     cursor: str | None,
     limit: int,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiPageVersionPage:
     validate_wiki_list_limit(limit)
     before = (
@@ -109,9 +117,11 @@ async def _list_versions(
         else None
     )
     db = await get_database()
+    owner = wiki_storage_owner(user_id, partition)
     rows = await WikiStore(db).list_wiki_page_versions(
-        user_id,
-        scope_partition_key=partition.scope_partition_key,
+        owner.owner_user_id,
+        scope_partition_key=owner.scope_partition_key,
+        owner_kind=owner.owner_kind,
         path=path,
         deleted_only=listing == "trash",
         before=before,
@@ -138,7 +148,7 @@ async def list_wiki_trash_page(
     *,
     cursor: str | None = None,
     limit: int,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiPageVersionPage:
     """List the user's deleted pages in this partition, newest first."""
     return await _list_versions(user_id, listing="trash", path=None, cursor=cursor, limit=limit, partition=partition)
@@ -150,7 +160,7 @@ async def list_wiki_page_history_page(
     *,
     cursor: str | None = None,
     limit: int,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiPageVersionPage:
     """List every recorded version (deleted, replaced or edited) of one page path, newest first."""
     validated_path = validate_wiki_page_path(path)
@@ -163,13 +173,14 @@ async def get_wiki_page_version(
     user_id: str,
     version_id: str,
     *,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
 ) -> WikiPageVersionData:
     """Read one recorded version owned by the user in this partition."""
     validated_id = _validate_version_id(version_id)
     db = await get_database()
+    owner = wiki_storage_owner(user_id, partition)
     version = await WikiStore(db).get_wiki_page_version(
-        user_id, validated_id, scope_partition_key=partition.scope_partition_key
+        owner.owner_user_id, validated_id, scope_partition_key=owner.scope_partition_key, owner_kind=owner.owner_kind
     )
     if version is None:
         raise WikiPageVersionNotFound(validated_id)
@@ -181,20 +192,25 @@ async def restore_wiki_page_version(
     version_id: str,
     *,
     expected_updated_at: datetime | None,
-    partition: PersonalScopePartition,
+    partition: WikiSpace,
+    author: WikiAuthorData | None = None,
 ) -> WikiPageData:
     """Restore a version to its path; never silently overwrites a live page.
 
     Omit ``expected_updated_at`` to restore into an empty path (``WikiPageExists`` when it is occupied). Pass the live
     page's ``updated_at`` to restore over it; the live content is recorded as a ``replaced`` version first.
+    ``author`` (the person restoring) is recorded as the writer of the restored content.
     """
     version = await get_wiki_page_version(user_id, version_id, partition=partition)
     db = await get_database()
+    owner = wiki_storage_owner(user_id, partition)
     status, page = await WikiStore(db).restore_wiki_page_version(
-        user_id,
+        owner.owner_user_id,
         version.id,
-        scope_partition_key=partition.scope_partition_key,
+        scope_partition_key=owner.scope_partition_key,
+        owner_kind=owner.owner_kind,
         expected_updated_at=expected_updated_at,
+        author=author,
     )
     if status == "version_not_found":
         raise WikiPageVersionNotFound(version.id)
@@ -206,16 +222,29 @@ async def restore_wiki_page_version(
         raise await lost_write_race_error(user_id, version.path, partition)
     if status != "restored" or page is None:
         raise RuntimeError(f"unknown wiki restore status: {status!r}")
-    invalidate_wiki_prompt_cache(user_id)
+    invalidate_wiki_prompt_cache(user_id, partition)
     return page
 
 
-async def read_wiki_citation(user_id: str, source: str, *, partition: PersonalScopePartition) -> str | None:
+def wiki_citation_space(source: str, personal: PersonalScopePartition) -> WikiSpace:
+    """The wiki a citation locator names: the team wiki, or the reader's personal partition."""
+    scope, _, _, _ = parse_wiki_citation_source(source)
+    return TEAM_WIKI if scope == "team" else personal
 
-    path, updated_at, digest = parse_wiki_citation_locator(source)
+
+async def read_wiki_citation(user_id: str, source: str, *, partition: WikiSpace) -> str | None:
+    """The exact cited revision, read from the wiki the locator names; ``partition`` must be that wiki."""
+    scope, path, updated_at, digest = parse_wiki_citation_source(source)
+    if scope != wiki_space_scope(partition):
+        raise ValueError("the wiki citation names a different wiki")
     db = await get_database()
+    owner = wiki_storage_owner(user_id, partition)
     content = await WikiStore(db).get_wiki_citation_content(
-        user_id, path, updated_at, scope_partition_key=partition.scope_partition_key
+        owner.owner_user_id,
+        path,
+        updated_at,
+        scope_partition_key=owner.scope_partition_key,
+        owner_kind=owner.owner_kind,
     )
     if content is None or source_text_sha256(content) != digest:
         return None
