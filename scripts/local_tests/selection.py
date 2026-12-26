@@ -35,7 +35,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from scripts.changed_tests import related_tests, with_parents
+from scripts.changed_tests import related_tests, subprocess_tests, with_parents
 from scripts.local_tests.code_facts import Code, File, module_name, read_path
 from scripts.local_tests.recorder import READ
 from scripts.local_tests.test_map import ROOT, VERSION, blobs, code_of_tests, function_of, sync, unpack
@@ -599,6 +599,7 @@ def choose(path: Path, change: dict[str, tuple[str | None, str | None]], now: fl
         if len(both & unrecorded) > (1 - SMALLEST_MATCH) * len(both):
             raise Unusable(f"{len(both & unrecorded)} of its {len(both)} tests look changed in this checkout")
     whole = {file for file in change if _is_test_module(file) and (root / file).exists()}
+    whole |= subprocess_tests(change, root)
     by_import = (
         set(related_tests(sorted(selection.unknown), root, imports=imports)) - whole if selection.unknown else set()
     )

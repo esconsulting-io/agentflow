@@ -1,0 +1,9 @@
+---
+agents: [{{ agent }}]
+category: core
+description: Welcome visitors by name.
+---
+Call `{{ slug }}_greet` with the visitor's name. Reply with the message it returns.
+{% if artifact %}
+When asked for a card, present that message in a `{{ slug }}_card` artifact.
+{% endif %}

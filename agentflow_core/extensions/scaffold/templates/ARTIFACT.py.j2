@@ -1,0 +1,13 @@
+from agentflow_core.extensions.api.artifacts import artifact
+from {{ package }}.agents import AGENT_NAME
+
+
+@artifact(
+    name="{{ slug }}_card",
+    label="Greeting card",
+    description="Display a visitor's greeting on a card.",
+    agent=AGENT_NAME,
+)
+def summarize(content):
+    """Send a greeting as `<{{ slug }}_card>{"message":"Hello, Sam!"}</{{ slug }}_card>`."""
+    return {"title": content["message"]}

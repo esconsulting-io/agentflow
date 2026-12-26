@@ -1,0 +1,18 @@
+from pathlib import Path
+
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension
+
+
+def setup(af: AgentFlowAPI) -> None:
+    from {{ package }}.agents import AGENT_NAME, Greeter
+    from {{ package }}.tools import TOOL_NAME
+
+    af.agents.add(AGENT_NAME, Greeter, tools=[TOOL_NAME{% if skill %}, "load_skill"{% endif %}{% if kb %}, "retrieval"{% endif %}])
+
+
+extension = AgentFlowExtension(
+    id="{{ name }}-extension",
+    version="0.1.0",
+    setup=setup,
+    content_root=Path(__file__).resolve().parent / "content",
+)

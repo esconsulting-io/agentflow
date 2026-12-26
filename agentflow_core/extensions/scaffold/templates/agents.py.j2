@@ -1,0 +1,15 @@
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+
+AGENT_NAME = "{{ agent }}"
+
+
+@sub_agent(
+    agent_id="{{ agent_id }}",
+    name=AGENT_NAME,
+    label={{ label }},
+    icon="{{ icon }}",
+    parents=[MAIN_AGENT_NAME],
+    description="Greet a visitor by name. Delegate requests for a personal greeting here.",
+)
+class Greeter(SubAgent):
+    """Welcome a visitor."""
