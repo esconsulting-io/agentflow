@@ -145,7 +145,7 @@ def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
     user_id = _first_string(event.get("user"), event.get("user_id"), _assistant_thread(event).get("user_id"))
     bot_id = _first_string(event.get("bot_id"))
     text = _normalize_text(route, event.get("text"))
-    file_ids = _file_ids(event)
+    file_ids = slack_file_ids(event)
     conversation_type = _conversation_type(event, channel_id)
     event_id = _first_string(payload.get("event_id"), envelope.get("envelope_id"))
     message_id = slack_message_id(team_id=team_id, channel_id=channel_id, message_ts=message_ts)
@@ -395,7 +395,7 @@ def _normalize_text(route: SlackRoute, raw_text: Any) -> str:
     return text.strip()
 
 
-def _file_ids(event: Mapping[str, Any]) -> tuple[str, ...]:
+def slack_file_ids(event: Mapping[str, Any]) -> tuple[str, ...]:
     ids: list[str] = []
     files = event.get("files")
     if isinstance(files, list):
@@ -406,14 +406,7 @@ def _file_ids(event: Mapping[str, Any]) -> tuple[str, ...]:
             if file_id:
                 ids.append(file_id)
 
-    seen: set[str] = set()
-    unique: list[str] = []
-    for file_id in ids:
-        if file_id in seen:
-            continue
-        seen.add(file_id)
-        unique.append(file_id)
-    return tuple(unique)
+    return tuple(dict.fromkeys(ids))
 
 
 def _conversation_type(event: Mapping[str, Any], channel_id: str) -> str:

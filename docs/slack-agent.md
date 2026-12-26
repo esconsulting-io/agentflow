@@ -14,6 +14,8 @@ Slack is a transport into the normal agent runtime. Tools, instructions, memory,
 - Human user linking is a separate Sign in with Slack/OpenID Connect flow under `/api/v1/slack/user-link/*`.
   It never adds `openid`, `profile`, or `email` to the admin bot-install OAuth request.
 - Supported inbound surfaces are DMs, app mentions, replies in bot-owned channel threads, assistant thread lifecycle events, and files attached to supported message events.
+- For a direct mention or DM reply in a thread, the bot also checks the exact parent message for files using its own history scope. Files on the reply come first. The combined set uses the ordinary attachment limits. Passive replies do not import parent files.
+- In Slack app settings, enable **Event Subscriptions → Delayed Events** and verify the callback URL. This extends Slack's best-effort retries for missed HTTP events during maintenance. It does not cover slash commands or interactions. Keep the existing durable enqueue before acknowledgment and event ID deduplication on retries.
 - Conversation origin IDs are deterministic: `slack:{team_id}:{channel_id}:{thread_ts}`.
 - Slack assistant active context is stored separately from the assistant side-panel DM thread. AgentFlow only adds
   `assistant_thread.context.channel_id` as an `active_context` ref after the installed bot can read it with

@@ -85,43 +85,86 @@ class FakeSlackClient:
         return {"ok": True, "channel": channel}
 
 
-async def test_slack_turn_rejects_too_many_files_before_download():
+@pytest.mark.parametrize("inherited", [False, True])
+async def test_slack_turn_rejects_too_many_files_before_download(inherited):
     handler = SlackAgentTurnHandler(
         runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=FakeSlackClient()
     )
-    turn = replace(_message_turn(), file_ids=tuple(f"F{index}" for index in range(MAX_ATTACHMENT_FILE_COUNT + 1)))
+    client = SimpleNamespace(
+        conversations_history=AsyncMock(
+            return_value={
+                "ok": True,
+                "messages": [{"ts": "10.000001", "files": [{"id": "FPARENT"}]}],
+            }
+        )
+    )
+    count = MAX_ATTACHMENT_FILE_COUNT if inherited else MAX_ATTACHMENT_FILE_COUNT + 1
+    turn = replace(_message_turn(), file_ids=tuple(f"F{index}" for index in range(count)))
+    if inherited:
+        turn = replace(turn, thread_ts="10.000001")
 
     with pytest.raises(SlackFileIngestError, match=f"at most {MAX_ATTACHMENT_FILE_COUNT} attachments"):
         await handler._ingest_files(
             turn,
             principal_id="auth0|alice",
             bot_token="xoxb-token",
-            slack_client=FakeSlackClient(),
+            slack_client=client,
             conversation_id="conv-1",
         )
 
 
-async def test_slack_turn_ingestion_forwards_canonical_attachment_ids(monkeypatch: pytest.MonkeyPatch) -> None:
-    attachment_id = "550e8400-e29b-41d4-a716-446655440000"
-
-    async def _ingest_slack_file(*_args, **_kwargs):
-        return {"file_id": attachment_id}
-
-    monkeypatch.setattr("agentflow_core.slack.turn_handler.ingest_slack_file", _ingest_slack_file)
-
-    handler = SlackAgentTurnHandler(
-        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=FakeSlackClient()
+@pytest.mark.parametrize(
+    "direct, history, expected",
+    [
+        ([], {"ok": True, "messages": [{"ts": "10.000001", "files": [{"id": "FROOT"}]}]}, ["FROOT"]),
+        (
+            [{"id": "FBOTH"}],
+            {"ok": True, "messages": [{"ts": "10.000001", "files": [{"id": "FROOT"}, {"id": "FBOTH"}]}]},
+            ["FBOTH", "FROOT"],
+        ),
+        ([{"id": "FBOTH"}], {"ok": True, "messages": [{"ts": "9.000001", "files": [{"id": "FUNRELATED"}]}]}, ["FBOTH"]),
+        ([{"id": "FBOTH"}], {"ok": False, "error": "missing_scope"}, ["FBOTH"]),
+    ],
+)
+async def test_mention_imports_only_exact_parent_and_keeps_direct_files(monkeypatch, direct, history, expected):
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "app_mention",
+                "channel": "C123",
+                "user": "U123",
+                "ts": "11.000001",
+                "thread_ts": "10.000001",
+                "text": "<@UPIC> edit this",
+                "files": direct,
+            },
+        }
     )
+    assert turn is not None
+    client = SimpleNamespace(conversations_history=AsyncMock(return_value=history))
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService, tenant_id="tenant-a", slack_client=client
+    )
+    ids = {key: str(uuid4()) for key in expected}
+    downloaded = []
 
+    async def ingest(file_id, **kwargs):
+        downloaded.append(file_id)
+        assert kwargs["conversation_id"] == "conv-1"
+        return {"file_id": ids[file_id]}
+
+    monkeypatch.setattr("agentflow_core.slack.turn_handler.ingest_slack_file", ingest)
     result = await handler._ingest_files(
-        replace(_message_turn(), file_ids=("F123",)),
+        turn,
         principal_id="auth0|alice",
         bot_token="xoxb-token",
-        slack_client=FakeSlackClient(),
+        slack_client=client,
         conversation_id="conv-1",
     )
-
-    assert result == [attachment_id]
+    client.conversations_history.assert_awaited_once_with(channel="C123", latest="10.000001", inclusive=True, limit=1)
+    assert downloaded == expected
+    assert result == list(ids.values())
 
 
 async def test_slack_turn_ingestion_rejects_noncanonical_ingestion_result(monkeypatch: pytest.MonkeyPatch) -> None:
