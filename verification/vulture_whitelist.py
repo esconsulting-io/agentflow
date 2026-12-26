@@ -50,6 +50,8 @@ DYNAMIC = (
     _.stop_requested_by_user_id,  # the same fence constraint checks the requester against the owner on flush
     _.tempdir,  # tempfile reads tempfile.tempdir, reset per forked suite by mutation_forkserver.py
     _.UNREFERENCED_TABLE_ALLOWLIST,  # read from source by rules/data_6_unreferenced_table.py (DATA-6), never imported
+    _.view_action,  # setup(af) calls af.slack.view_action to register a modal button (docs/extension-reference.md)
+    _.view_submission,  # setup(af) calls af.slack.view_submission for that modal's callback_id (same doc)
     _.upsert_agent,  # store API that extension repositories call; Core itself converges agents in batches
     _.YouTubeClientSingleton,  # registered by the @client decorator; resolved by name "youtube"
 )

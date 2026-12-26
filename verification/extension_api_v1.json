@@ -2686,10 +2686,54 @@
     "value:keyword_only"
    ]
   },
+  "framework.extensions.api.slack.SlackViewResponse": {
+   "kind": "class",
+   "params": [
+    "response_action:keyword_only",
+    "errors:keyword_only?",
+    "view:keyword_only?"
+   ]
+  },
+  "framework.extensions.api.slack.SlackViewSubmission": {
+   "kind": "class",
+   "params": [
+    "callback_id:keyword_only",
+    "view_id:keyword_only",
+    "team_id:keyword_only",
+    "user_id:keyword_only",
+    "values:keyword_only"
+   ]
+  },
+  "framework.extensions.api.slack.SlackViewSubmissionContext": {
+   "kind": "class",
+   "params": [
+    "tenant_id:positional_or_keyword",
+    "bot_id:positional_or_keyword",
+    "principal_id:positional_or_keyword",
+    "conversation_id:positional_or_keyword",
+    "action:positional_or_keyword",
+    "submission:positional_or_keyword",
+    "slack_client:positional_or_keyword"
+   ]
+  },
   "framework.extensions.api.slack.register_slack_action": {
    "kind": "callable",
    "params": [
     "action_id:positional_or_keyword",
+    "handler:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.api.slack.register_slack_view_action": {
+   "kind": "callable",
+   "params": [
+    "action_id:positional_or_keyword",
+    "opener:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.api.slack.register_slack_view_submission": {
+   "kind": "callable",
+   "params": [
+    "callback_id:positional_or_keyword",
     "handler:positional_or_keyword"
    ]
   },
@@ -3385,6 +3429,20 @@
    "kind": "callable",
    "params": [
     "action_id:positional_or_keyword",
+    "handler:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.slack.view_action": {
+   "kind": "callable",
+   "params": [
+    "action_id:positional_or_keyword",
+    "opener:positional_or_keyword"
+   ]
+  },
+  "framework.extensions.AgentFlowAPI.slack.view_submission": {
+   "kind": "callable",
+   "params": [
+    "callback_id:positional_or_keyword",
     "handler:positional_or_keyword"
    ]
   },

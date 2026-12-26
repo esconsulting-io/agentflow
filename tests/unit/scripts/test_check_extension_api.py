@@ -160,6 +160,8 @@ def test_setup_exposes_every_public_registration_function_with_its_signature():
         "register_streaming_tags": af.events.streaming_tags,
         "register_eval_environment": af.evals.environment,
         "register_slack_action": af.slack.action,
+        "register_slack_view_action": af.slack.view_action,
+        "register_slack_view_submission": af.slack.view_submission,
     }
     assert targets == functions
     add = inspect.signature(af.agents.add)
