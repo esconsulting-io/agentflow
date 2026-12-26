@@ -846,8 +846,8 @@ class SlackAgentTurnHandler:
         agent_id: str | None = None,
     ) -> list[str] | None:
         file_ids = turn.file_ids
-        if turn.route in {"app_mention", "message.im"} and turn.thread_ts and turn.thread_ts != turn.message_ts:
-            # Only an addressed reply can import files from its parent. Never use a neighbouring message.
+        if turn.thread_ts and turn.thread_ts != turn.message_ts:
+            # A bound follow-up can be the first turn to see the parent, including on pre-existing threads.
             try:
                 history = _ensure_ok(
                     await _call_slack_api(
