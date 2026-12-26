@@ -16,6 +16,7 @@ from agentflow_core.config.settings import settings
 from agentflow_core.context.tool_context import set_auth_principal
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.execution.runtime_partition import PersonalScopePartitionRequired
+from agentflow_core.extensions import AgentFlowAPI
 from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
 from agentflow_core.identity.scope_partition import canonical_scope_partition
 from agentflow_core.memory.prompt_memory import list_prompt_core_memories
@@ -49,7 +50,7 @@ def northwind(processing_tenant, monkeypatch):
 
     snapshot = plugin_registry.snapshot()
     try:
-        extension.register()
+        extension.setup(AgentFlowAPI())
         plugin_registry.register_provider("admin_auth", "northwind", TestIdentity())
         plugin_registry.register_provider("runtime_auth", "northwind", TestIdentity())
         yield people

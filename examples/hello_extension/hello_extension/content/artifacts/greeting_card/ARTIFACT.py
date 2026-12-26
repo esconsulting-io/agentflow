@@ -1,6 +1,6 @@
 """A greeting presented as a card in chat."""
 
-from framework.extensions.api.artifacts import artifact
+from agentflow_core.extensions.api.artifacts import artifact
 
 
 @artifact(

@@ -6,7 +6,7 @@ Every extension route depends on the host's principal check; Core rejects router
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
-from app.extension_api import get_current_principal
+from agentflow_core.app.extension_api import get_current_principal
 
 # The router-level dependency covers every route on it.
 router = APIRouter(prefix="/hello", tags=["hello"], dependencies=[Depends(get_current_principal)])

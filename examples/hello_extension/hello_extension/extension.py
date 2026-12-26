@@ -2,24 +2,20 @@
 
 from pathlib import Path
 
-from framework.extensions import AgentFlowExtension
+from agentflow_core.extensions import AgentFlowAPI, AgentFlowExtension, ExtensionApiRouterMount
 
 
-def register() -> None:
-    """Register the extension's code: the agent implementation, its default tool and one authenticated route."""
-    from framework.extensions import ExtensionApiRouterMount, register_agent_tool_defaults, register_api_router
-    from framework.extensions.api.agents import AgentFactory
-    from hello_extension import api, tools as _tools  # noqa: F401  # imports the @tool definitions
-    from hello_extension.agent import HelloAgent
+def setup(af: AgentFlowAPI) -> None:
+    from hello_extension import api, tools  # noqa: F401  # importing tools runs the @tool decorators
+    from hello_extension.agents import HelloAgent
 
-    AgentFactory.register_implementation("HelloAgent", HelloAgent)
-    register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
-    register_api_router("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
+    af.agents.add("HelloAgent", HelloAgent, tools={"pick_greeting"})
+    af.routes.add("hello.api", api.router, mount=ExtensionApiRouterMount.API_V1)
 
 
 extension = AgentFlowExtension(
     id="hello-extension",
     version="0.1.0",
-    register=register,
+    setup=setup,
     content_root=Path(__file__).resolve().parent / "content",
 )
