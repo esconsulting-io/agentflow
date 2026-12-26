@@ -5656,6 +5656,7 @@ export const routedViews = {
               facts: {
                 source: 'file-upload',
                 pdfVision: 'off-by-default-with-workspace-model',
+                pdfVisionRecovery: 'retry-in-place-preserving-draft',
                 knowledgeBaseVisibility: 'private-or-public',
               },
             },

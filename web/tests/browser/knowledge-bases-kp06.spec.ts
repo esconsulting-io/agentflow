@@ -52,7 +52,7 @@ test('local/knowledge-base.create.busy', async ({ context, page }) => {
  await expect(detail(page).getByRole('heading', { name: 'Created guide', exact: true })).toBeVisible();
  expect(posts(api)).toHaveLength(1);
 });
-for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['back off','native-only'],['override','openai/other'],['unavailable','native-only']] as const){
+for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['retry','native-only'],['back off','native-only'],['override','openai/other'],['unavailable','native-only']] as const){
  test('PDF creation submits vision '+mode,async({context,page})=>{
   const models=modelAccessApi();
   await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({json:{
@@ -64,13 +64,21 @@ for(const [mode,expected] of [['off','native-only'],['on','openai/chat-a'],['bac
   await page.route('**/api/v1/llm/config',route=>route.fulfill({json:models.config}));
   await page.route('**/api/v1/llm/config/model-options',route=>route.fulfill({json:models.catalog}));
   const api=await start(context,page);
+  if(mode==='retry')await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({status:503,json:{}}),{times:1});
   await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'scan.PDF',mimeType:'application/pdf',buffer:Buffer.from('PDF fixture')});
   await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('PDF guide');
   const toggle=panel(page).getByRole('switch',{name:'Read images in PDFs',exact:true});
   const picker=panel(page).getByRole('combobox',{name:'PDF vision model',exact:true});
+  if(mode==='retry'){
+   await expect(panel(page).getByText(/Only document text will be indexed/)).toBeVisible();
+   await panel(page).getByRole('button',{name:'Retry loading vision models'}).click();
+   await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('PDF guide');
+   await expect(panel(page).getByRole('button',{name:/Remove scan.PDF/i})).toBeVisible();
+   await expect(toggle).toBeEnabled();
+  }
   await expect(toggle).not.toBeChecked();
   await expect(picker).toHaveCount(0);
-  if(mode!=='off'){
+  if(mode!=='off'&&mode!=='retry'){
    await toggle.click();
    if(mode==='unavailable'){
     await expect(picker).toHaveAttribute('data-placeholder-shown','');
