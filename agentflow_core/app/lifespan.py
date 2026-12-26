@@ -661,7 +661,7 @@ async def _run_worker_tenant_discovery() -> NoReturn:
 
 _WORKER_CONCURRENCY = settings.WORKER_CONCURRENCY
 # One deadline for all worker loops together. The batch loop needs the longest: it gives its in-flight background jobs
-# five seconds to stop (``BatchJobWorker.shutdown_background_tasks``).
+# four seconds to finish, then five seconds for cancellation cleanup.
 _WORKER_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 _HEARTBEAT_MONITOR_INTERVAL_SECONDS = 60
 # A batch poll dispatches jobs as background tasks; the poll itself only claims and recovers rows and polls submitted
@@ -745,7 +745,7 @@ async def _run_batch_worker() -> NoReturn:
     finally:
         if workers:
             await asyncio.gather(
-                *(worker.shutdown_background_tasks() for worker in workers.values()),
+                *(worker.shutdown_background_tasks(drain_seconds=4.0) for worker in workers.values()),
                 return_exceptions=True,
             )
 

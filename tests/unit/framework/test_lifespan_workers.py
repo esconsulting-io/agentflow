@@ -329,7 +329,8 @@ async def test_batch_worker_stops_workers_for_removed_tenants(monkeypatch):
         async def poll(self) -> None:
             polled_tenants.append(self.tenant)
 
-        async def shutdown_background_tasks(self) -> None:
+        async def shutdown_background_tasks(self, *, drain_seconds: float = 0.0) -> None:
+            assert drain_seconds == 0.0, "Tenant removal must not continue running work"
             stopped_tenants.append(self.tenant)
             if len(stopped_tenants) == 2:
                 all_shutdowns_started.set()
@@ -368,3 +369,33 @@ async def test_extension_roster_failure_pauses_work_instead_of_using_stale_admis
     monkeypatch.setattr("agentflow_core.app.lifespan.get_initialized_tenants", lambda: {"old_site"})
     await lifespan_module._refresh_worker_tenant_names()
     assert lifespan_module._get_all_tenant_names() == set()
+
+
+async def test_process_shutdown_allows_inflight_reply_to_finish(monkeypatch):
+    """A deployment between saving an answer and delivering it must not leave a link-only Slack thread."""
+    ready = asyncio.Event()
+    deliver = asyncio.Event()
+    posted = []
+
+    async def reply():
+        ready.set()
+        await deliver.wait()
+        posted.append("PINE-482")
+
+    async def poll(worker):
+        assert worker._dispatch_background_job(
+            job_id="reply", operation="slack_turn", awaitable_factory=reply, claim_generation=0
+        )
+
+    async def run_one_pass(poller, _tenants):
+        await poller.poll("tenant-a")
+        await ready.wait()
+        # Wake the blocked sender on the next loop iteration as the poller shuts down.
+        asyncio.get_running_loop().call_soon(deliver.set)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(lifespan_module.BatchJobWorker, "poll", poll)
+    monkeypatch.setattr(lifespan_module, "run_per_tenant_poller", run_one_pass)
+    with pytest.raises(asyncio.CancelledError):
+        await lifespan_module._run_batch_worker()
+    assert posted == ["PINE-482"]
