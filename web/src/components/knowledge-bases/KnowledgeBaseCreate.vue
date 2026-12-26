@@ -8,18 +8,35 @@ import CreateChoiceLabel from '../CreateChoiceLabel.vue';
 import CreateDrawer from '../CreateDrawer.vue';
 import CreateFormDisclosure from '../CreateFormDisclosure.vue';
 import CreateFormSections from '../CreateFormSections.vue';
+import DiscardChangesDialog from '../DiscardChangesDialog.vue';
 import KnowledgeBaseFileSource from './KnowledgeBaseFileSource.vue';
 import KnowledgeBaseWebsiteSource from './KnowledgeBaseWebsiteSource.vue';
 import KnowledgeBaseAdvanced from './KnowledgeBaseAdvanced.vue';
 import type { KnowledgeBaseCreateDraft } from '../../lib/knowledge-base-create';
 import type { ModelAccessRepository } from '../../lib/model-access-repository';
-import { mayContainPdf } from '../../lib/knowledge-base-create';
+import { deepEqual } from '../../lib/agents/draft';
+import { defaultKnowledgeBaseDraft, mayContainPdf } from '../../lib/knowledge-base-create';
 import { preferredVisionModel, type PdfVision } from '../../lib/pdf-vision';
 import { embeddingModels, savedEmbedding } from '../../lib/model-access-embedding';
 
 const props=defineProps<{modelAccess:ModelAccessRepository|null;open:boolean;returnFocus:HTMLElement|null;draft:KnowledgeBaseCreateDraft;items:readonly FileUploadItem[];errors:Record<string,string>;error:string|null;busy:boolean;blocked:boolean;canCheck:boolean;checking:boolean;validationAttempt:number}>();
 const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft];choose:[files:readonly File[]];remove:[id:string];submit:[];close:[];check:[]}>();
 const form=ref<HTMLFormElement|null>(null);
+const initialDraft=defaultKnowledgeBaseDraft();
+const discardOpen=ref(false);
+const discardReturn=shallowRef<HTMLElement|null>(null);
+function requestClose(){
+ if(props.busy||props.blocked){emit('close');return;}
+ if(!props.items.length&&deepEqual(props.draft,{...initialDraft,source:props.draft.source})){emit('close');return;}
+ discardReturn.value=document.activeElement instanceof HTMLElement?document.activeElement:null;
+ discardOpen.value=true;
+}
+async function decideDiscard(discard:boolean){
+ discardOpen.value=false;
+ if(!discard)return;
+ await nextTick();
+ emit('close');
+}
 const sources=[
  {value:'files',label:'Upload files',description:'Use documents from your device.',icon:'action.upload'},
  {value:'website',label:'Website URL',description:'Follow links from a starting URL.',icon:'knowledge-base.source.website'},
@@ -81,6 +98,7 @@ watch(()=>[props.open,props.modelAccess] as const,async ([open,repository],_,onC
   const choices=embeddingModels(config,catalog).filter(m=>m.available);
   embedding.value={saved,choices};
   if(!props.draft.embeddingModel&&choices[0]&&!choices.some(model=>model.id===saved)){
+   initialDraft.embeddingModel=choices[0].id;
    emit('draft',{...props.draft,embeddingModel:choices[0].id});
   }
  }catch{
@@ -129,7 +147,7 @@ watch(()=>props.validationAttempt,async()=>{
 <template>
  <CreateDrawer :open="open" title="Create Knowledge Base" heading-id="kb-create-heading" form-id="kb-create-form"
    submit-label="Create knowledge base" :submit-visible="detailsVisible" :submit-disabled="submitDisabled"
-   close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="emit('close')">
+   close-aria-label="Close knowledge base creation" :initial-focus="null" :return-focus="returnFocus" @close="requestClose">
   <AcornStack><AcornForm layout="vertical"><form id="kb-create-form" ref="form" aria-labelledby="kb-create-heading" novalidate @submit.prevent="submit"><fieldset :inert="busy||blocked" :aria-disabled="busy||blocked?'true':undefined" class="kb-create-controls"><legend class="sr-only">Knowledge base creation</legend>
   <CreateFormSections>
    <AcornContentSection>
@@ -241,6 +259,11 @@ watch(()=>props.validationAttempt,async()=>{
    </div>
   </AcornInlineAlert></AcornStack>
  </CreateDrawer>
+ <Teleport to="body">
+  <DiscardChangesDialog :open="open && discardOpen" :return-focus="discardReturn"
+   title="Discard knowledge base draft?" message="Your source selection and settings won’t be saved."
+   @decide="decideDiscard" />
+ </Teleport>
 </template>
 <style scoped>
 .kb-create-controls{display:contents}

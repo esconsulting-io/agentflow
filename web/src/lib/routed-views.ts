@@ -5648,7 +5648,7 @@ export const routedViews = {
     facts: { task: 'confirm-delete', dismissal: 'header-icon' },
 },
         'knowledge-base-create': {
-          ...createRegion('Create knowledge base', 'drawer', ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue', 'src/components/knowledge-bases/KnowledgeBaseFileSource.vue']),
+          ...createRegion('Create knowledge base', 'drawer', ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/knowledge-bases/KnowledgeBaseWebsiteSource.vue', 'src/components/knowledge-bases/KnowledgeBaseFileSource.vue', 'src/components/knowledge-bases/KnowledgeBaseAdvanced.vue']),
           facts: { actionSurface: 'task', task: 'create-knowledge-base', submit: 'drawer-footer' },
           modes: {
             files: {
@@ -5666,6 +5666,13 @@ export const routedViews = {
               },
             },
           },
+        },
+        'knowledge-base-create-discard': {
+          name: 'Discard knowledge base draft',
+          kind: 'dialog',
+          parent: 'knowledge-base-create',
+          files: ['src/components/knowledge-bases/KnowledgeBaseCreate.vue', 'src/components/DiscardChangesDialog.vue'],
+          facts: { task: 'discard-draft', trigger: 'leave-dirty-setup' },
         },
         'knowledge-base-file-picker': createRegion('Add files to knowledge base', 'dialog', ['src/components/knowledge-bases/KnowledgeBaseFiles.vue', 'src/components/FileDropDialog.vue']),
         'knowledge-base-details-drawer': {

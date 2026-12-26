@@ -47,7 +47,7 @@ export const knowledgeBaseVectorFields=['title','section_title','summary','descr
 export function effectiveKnowledgeBaseOverlap(draft:KnowledgeBaseCreateDraft):{percentage:number;characters:number;changed:boolean}|null{
  if(!draft.chunkSize.trim()||!draft.chunkOverlap.trim())return null;
  const size=Number(draft.chunkSize),overlap=Number(draft.chunkOverlap);
- if(!Number.isFinite(size)||size<200||size>4000||!Number.isFinite(overlap)||overlap<0||overlap>Math.floor(size/2))return null;
+ if(!Number.isInteger(size)||size<200||size>4000||!Number.isInteger(overlap)||overlap<0||overlap>Math.floor(size/2))return null;
  const percentage=Math.round(Math.min(.25,Math.max(.05,overlap/size))*10000)/10000;
  return{percentage,characters:Math.round(size*percentage),changed:Math.abs(percentage-overlap/size)>1e-8};
 }
@@ -57,8 +57,8 @@ export function parseKnowledgeBaseJson(raw:string):Record<string,unknown>|undefi
 }
 export function validateKnowledgeBaseAdvanced(draft:KnowledgeBaseCreateDraft):Record<string,string>{
  const errors:Record<string,string>={},size=Number(draft.chunkSize),overlap=Number(draft.chunkOverlap);
- if(draft.chunkSize.trim()&&(!Number.isFinite(size)||size<200||size>4000))errors.chunkSize='Chunk size must be between 200 and 4000';
- if(draft.chunkOverlap.trim()&&(!Number.isFinite(overlap)||overlap<0||draft.chunkSize.trim()&&Number.isFinite(size)&&overlap>Math.floor(size/2)))errors.chunkOverlap='Chunk overlap must be between 0 and half the chunk size';
+ if(draft.chunkSize.trim()&&(!Number.isInteger(size)||size<200||size>4000))errors.chunkSize='Enter a whole number between 200 and 4000 for chunk size.';
+ if(draft.chunkOverlap.trim()&&(!Number.isInteger(overlap)||overlap<0||draft.chunkSize.trim()&&Number.isInteger(size)&&overlap>Math.floor(size/2)))errors.chunkOverlap='Enter a whole number between 0 and half the chunk size for overlap.';
  for(const[key,label]of[['enrichmentSchema','Enrichment schema JSON'],['metadata','Knowledge base metadata JSON']]as const){
   const raw=draft[key];if(!raw.trim())continue;let value:unknown;try{value=JSON.parse(raw);}catch{errors[key]=`${label} must be valid JSON`;continue;}
   if(!value||typeof value!=='object'||Array.isArray(value))errors[key]=`${label} must be a JSON object`;
