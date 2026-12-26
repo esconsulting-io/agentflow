@@ -18,11 +18,11 @@ pytestmark = pytest.mark.integration
 
 _EXTENSION = """from pathlib import Path
 import os
-from framework.agents.agent import Agent
-from framework.agents.agent_factory import AgentFactory
-from framework.decorators import agent
-from framework.extensions import AgentFlowExtension
-from framework.extensions.contributions import register_agent_tool_defaults
+from agentflow_core.agents.agent import Agent
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.decorators import agent
+from agentflow_core.extensions import AgentFlowExtension
+from agentflow_core.extensions.contributions import register_agent_tool_defaults
 @agent(name="CompositionAgent", description="Descriptor-owned agent", icon="artificial-intelligence")
 class CompositionAgent(Agent): pass
 def register():
@@ -49,15 +49,15 @@ if mode != 'default':
                 blocked.append(fullname)
                 raise AssertionError(f'Forbidden bundled content import: {fullname}')
     sys.meta_path.insert(0, NoBundled())
-from app.asgi import app
-from framework.llm import http_client
+from agentflow_core.app.asgi import app
+from agentflow_core.llm import http_client
 # Provider TLS warmup is external I/O, separate from local composition and request serving.
 http_client.PROVIDER_BASE_URLS.clear()
 from starlette.testclient import TestClient
-from framework.agents.agent_factory import AgentFactory
-from framework.extensions.contributions import extension_contribution_registry
-from framework.prompts.block_registry import prompt_block_registry
-from framework.tools.registry import tool_registry
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.extensions.contributions import extension_contribution_registry
+from agentflow_core.prompts.block_registry import prompt_block_registry
+from agentflow_core.tools.registry import tool_registry
 from tests.fixtures.fast_child import report_ready
 report_ready()
 with TestClient(app) as client:
@@ -75,7 +75,7 @@ with TestClient(app) as client:
         assert prompt_block_registry.get_block('evaluation_judge_role') is not None
     else:
         assert list(AgentFactory.list_implementations()) == ['CompositionAgent']
-        from framework.tool_catalog import BASELINE_TOOL_LABELS
+        from agentflow_core.tool_catalog import BASELINE_TOOL_LABELS
         expected = set(BASELINE_TOOL_LABELS) | {'composition_probe'}
         assert {tool.name for tool in tool_registry.list_all_tools()} == expected
         assert prompt_block_registry.get_block('composition_role').agents == ['CompositionAgent']
@@ -98,7 +98,7 @@ def _composition_environment(tmp_path: Path, mode: str) -> dict[str, str]:
     )
     (tmp_path / "composition_extension.py").write_text(_EXTENSION)
     (tmp_path / "composition_tools.py").write_text(
-        "from framework.decorators import tool\n"
+        "from agentflow_core.decorators import tool\n"
         "@tool(name='composition_probe', description='Read composition', cache='never')\n"
         "def composition_probe() -> dict[str, str]:\n"
         "    return {'source': 'descriptor'}\n"
@@ -185,15 +185,15 @@ async def test_asgi_lifespan_composes_owned_content_without_implicit_bundled_dep
 
 
 _TENANT_PROBE = (
-    _PROBE[: _PROBE.index("from app.asgi import app")]
+    _PROBE[: _PROBE.index("from agentflow_core.app.asgi import app")]
     + r"""
 import asyncio
-from framework.agents.agent_factory import AgentFactory
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-from framework.catalog.agent_definition_store import AgentDefinitionStore
-from framework.database.connection import close_database, get_database, tenant_context
-from framework.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
-from framework.tool_catalog import BASELINE_TOOL_LABELS
+from agentflow_core.agents.agent_factory import AgentFactory
+from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
+from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
+from agentflow_core.database.connection import close_database, get_database, tenant_context
+from agentflow_core.catalog.agent_tool_assignment_service import get_active_agent_tool_assignments
+from agentflow_core.tool_catalog import BASELINE_TOOL_LABELS
 
 async def run():
     try:

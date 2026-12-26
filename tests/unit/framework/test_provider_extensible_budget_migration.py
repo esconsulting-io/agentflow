@@ -7,6 +7,8 @@ import importlib
 
 import pytest
 
+from agentflow_core._migration_imports import migration_imports
+
 
 class _FakeOp:
     def __init__(self) -> None:
@@ -23,6 +25,7 @@ class _FakeOp:
         yield
 
 
+@migration_imports()
 def _upgrade_sql(revision: str = "0195_provider_extensible_budgets") -> tuple[object, str]:
     module = importlib.reload(importlib.import_module(f"agentflow_core.migrations.versions.{revision}"))
     fake_op = _FakeOp()

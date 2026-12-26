@@ -27,7 +27,7 @@ _STARTUP_SCRIPT = textwrap.dedent(
     """
     import asyncio
 
-    from framework.bootstrap.startup import Application
+    from agentflow_core.bootstrap.startup import Application
 
 
     async def main() -> None:

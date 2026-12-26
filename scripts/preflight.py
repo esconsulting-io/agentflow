@@ -137,6 +137,7 @@ REQUIRES = {
     "package-install": ("package-build",),
     "package-runtime": ("package-install",),
     "package-source": ("package-install",),
+    "package-side-by-side": ("package-install",),
     "schema-drift": ("migrate",),
     "diff-coverage": ("unit", "integration"),
     "shards": ("diff-coverage",),

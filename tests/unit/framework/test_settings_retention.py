@@ -13,7 +13,7 @@ def test_agent_lab_trace_phase_retention_is_independent_from_snapshot_retention(
 
     # ``importlib.reload`` re-executes the module in place, rebinding every
     # attribute — including the ``settings`` Settings instance — to NEW objects.
-    # Modules that did ``from config.settings import settings`` keep the old
+    # Modules that did ``from agentflow_core.config.settings import settings`` keep the old
     # instance, so leaving a reloaded namespace behind splits the singleton's
     # identity for the rest of the session and silently defeats later
     # ``monkeypatch.setattr(settings, ...)`` calls in unrelated tests. Snapshot

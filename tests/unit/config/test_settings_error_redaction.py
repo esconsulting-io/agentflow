@@ -98,7 +98,7 @@ def test_a_process_that_refuses_to_start_prints_the_setting_and_not_its_value(se
     auth = ("AUTH0_", "AUTH_SERVICE_", "AGENTFLOW_AUTH_")
     inherited = {name: value for name, value in os.environ.items() if not name.startswith(auth)}
     result = subprocess.run(
-        [sys.executable, "-c", "import config.settings"],
+        [sys.executable, "-c", "import agentflow_core.config.settings"],
         cwd=Path(__file__).parents[3],
         env={**inherited, "PYTHON_DOTENV_DISABLED": "1", **environment},
         capture_output=True,

@@ -87,7 +87,7 @@ def pyodide_assets() -> str:
         return require_pyodide_dir()
     except PyodideAssetError as exc:
         _missing(
-            f"Pyodide assets are not provisioned ({exc}). Run scripts/fetch_pyodide_assets.py and set "
+            f"Pyodide assets are not provisioned ({exc}). Run agentflow_core/scripts/fetch_pyodide_assets.py and set "
             "AGENTFLOW_PYODIDE_DIR to its output directory."
         )
         raise  # unreachable: pytest.fail raises

@@ -55,6 +55,14 @@ jobs:
           uv export --locked --no-dev --extra brand --no-emit-project --no-hashes --output-file "$RUNNER_TEMP/core-requirements.txt"
           uv venv "$RUNNER_TEMP/package-env"
           uv pip install --python "$RUNNER_TEMP/package-env/bin/python" -r "$RUNNER_TEMP/core-requirements.txt" dist/*.whl
+      - name: Verify Core alongside the SDK and consumer packages
+        if: steps.receipt.outputs.covered != 'true'
+        env:
+          CUSTOMER_TOOLKITS_ENABLED: "false"
+          DD_TRACE_ENABLED: "false"
+          ENVIRONMENT: development
+          LITELLM_LOCAL_MODEL_COST_MAP: "true"
+        run: bash tests/installed_side_by_side.sh
       - name: Verify package-only runtime
         if: steps.receipt.outputs.covered != 'true'
         working-directory: ${{ runner.temp }}

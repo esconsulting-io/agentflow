@@ -115,17 +115,7 @@ CONTRACTS = (
         description="Only agentflow_core.observability imports the Datadog SDKs (ddtrace, datadog).",
         fix="Call the vendor-neutral interface in agentflow_core.observability (tracing, metrics, llm_observability); "
         "add the capability there if it is missing.",
-        sources=(
-            "agentflow_core",
-            "agents",
-            "app",
-            "artifacts",
-            "config",
-            "connection_providers",
-            "framework",
-            "main",
-            "tools",
-        ),
+        sources=("agentflow_core",),
         source_excludes=("agentflow_core.observability",),
         forbidden=("ddtrace", "datadog"),
     ),

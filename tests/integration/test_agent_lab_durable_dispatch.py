@@ -797,9 +797,9 @@ async def test_accepted_council_catalog_survives_cold_worker_and_stale_redeliver
         "REDIS_URL": os.environ["PROVIDER_ACCOUNTING_TEST_REDIS_URL"],
         "AGENTFLOW_EXTENSION_MODULES": "",
         "AGENTFLOW_DEFAULT_CONTENT_ENABLED": "true",
-        "AGENTFLOW_FIRST_PARTY_MODULES": "framework.first_party.brand,framework.first_party.model_council",
-        "AGENTFLOW_AGENT_PACKAGES": "agents",
-        "AGENTFLOW_TOOL_PACKAGES": "tools",
+        "AGENTFLOW_FIRST_PARTY_MODULES": "agentflow_core.first_party.brand,agentflow_core.first_party.model_council",
+        "AGENTFLOW_AGENT_PACKAGES": "agentflow_core.bundled.agents",
+        "AGENTFLOW_TOOL_PACKAGES": "agentflow_core.bundled.tools",
     }
     for dispatches in (1, 0):
         if not dispatches:

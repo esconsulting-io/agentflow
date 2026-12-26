@@ -2,10 +2,9 @@
 
 import ast
 
-from agentflow_core._legacy_names import EXACT, MOVED, PREFIXES
+from agentflow_core._legacy_names import EXACT, MOVED
 from rules._ast import call_name
 from rules.engine.api import Rule, Scope, SourceFile, Visitor
-from rules.engine.repo import ROOT
 from scripts.check_migration_lock import LOCK_PATH, parse_lock
 from scripts.move_to_agentflow_core import destination, resolved
 
@@ -61,8 +60,6 @@ RULE = Rule(
             "examples/**",
             "rules/fixtures/**",
             "agentflow_core/_legacy_names.py",
-            "main.py",
-            *(f"{name}/__init__.py" for name in PREFIXES if (ROOT / name / "__init__.py").is_file()),
         ),
     ),
     waivers="none",

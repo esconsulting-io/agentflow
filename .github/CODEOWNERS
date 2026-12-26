@@ -5,7 +5,7 @@
 /scripts/check_migration_lock.py @esconsulting-io/engineers
 
 # LAYER-3: the public extension API surface. Removing or breaking an entry needs a major EXTENSION_API_VERSION bump.
-/verification/extension_api_v1.json @esconsulting-io/engineers
+/verification/extension_api_v*.json @esconsulting-io/engineers
 /agentflow_core/extensions/api/ @esconsulting-io/engineers
 /agentflow_core/app/extension_api.py @esconsulting-io/engineers
 /agentflow_core/app/extension_artifacts.py @esconsulting-io/engineers

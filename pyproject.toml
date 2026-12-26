@@ -183,60 +183,14 @@ constraint-dependencies = [
 
 [tool.setuptools]
 include-package-data = true
-py-modules = ["main",
-    "scripts.activate_catalog_ownership",
-    "scripts.audit_artifact_catalog_collisions",
-    "scripts.audit_kb_binding_canonicalization",
-    "scripts.audit_kb_icon_migration",
-    "scripts.audit_kb_source_objects",
-    "scripts.audit_tenant_labels",
-    "scripts.audit_tenant_migration_heads",
-    "scripts.audit_workload_readiness",
-    "scripts.backfill_kb_extractions",
-    "scripts.backfill_llm_parameters",
-    "scripts.backfill_primary_metrics",
-    "scripts.backfill_principal_display_profiles",
-    "scripts.backfill_usage_summary",
-    "scripts.check_database",
-    "scripts.create_tenant_bucket",
-    "scripts.check_sandbox",
-    "scripts.cleanup_tenant",
-    "scripts.cleanup_test_kbs",
-    "scripts.count_dead_tool_credential_keys",
-    "scripts.db_downgrade",
-    "scripts.db_migrate",
-    "scripts.doctor",
-    "scripts.fetch_pyodide_assets",
-    "scripts.inspect_agent",
-    "scripts.inspect_artifact",
-    "scripts.kb_owner_inventory",
-    "scripts.migrate_tenants",
-    "scripts.prefetch_semantic_model",
-    "scripts.quarantine_legacy_kb_uploads",
-    "scripts.reasoning_effort_inventory",
-    "scripts.reconcile_provider_costs",
-    "scripts.recover_funder_authority",
-    "scripts.recover_kb_purge",
-    "scripts.reindex_system_kbs",
-    "scripts.release_stuck_maintenance_claims",
-    "scripts.report_database_query_telemetry",
-    "scripts.run_reporting_worker",
-    "scripts.run_slack_socket_worker",
-    "scripts.sandbox_credential_inventory",
-    "scripts.sync_system_catalog",
-    "scripts.wipe_conversation_data",
-]
+py-modules = []
 
 [tool.setuptools.packages.find]
 namespaces = true
-include = [
-    "agentflow_core", "agentflow_core.*", "agents", "app", "artifacts", "config", "connection_providers",
-    "content_packs", "framework", "prompts", "tools",
-]
+include = ["agentflow_core", "agentflow_core.*"]
 
 [tool.setuptools.package-data]
 "agentflow_core.extensions.scaffold" = ["templates/*.j2"]
-config = ["uvicorn_logging.json"]
 "agentflow_core.config" = ["*.json", "*.yaml"]
 "agentflow_core.bundled.content_packs" = ["**/*.md", "**/*.yaml", "**/*.j2"]
 "agentflow_core.bundled.eval_datasets" = [

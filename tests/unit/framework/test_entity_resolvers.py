@@ -50,7 +50,7 @@ def test_extension_entity_resolver_discovery_is_idempotent(tmp_path):
     resolver_root = content_root / "entity_resolvers"
     resolver_root.mkdir(parents=True)
     (resolver_root / "custom.py").write_text(
-        "from framework.context.entity_resolvers import entity_resolver\n\n"
+        "from agentflow_core.context.entity_resolvers import entity_resolver\n\n"
         "@entity_resolver('custom')\n"
         "async def resolve(refs):\n"
         "    return refs\n",

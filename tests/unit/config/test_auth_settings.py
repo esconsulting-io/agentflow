@@ -232,7 +232,7 @@ def test_a_malformed_tenant_claim_fails_naming_the_variable(raw):
 
 def _import_settings(**environment: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", "import config.settings"],
+        [sys.executable, "-c", "import agentflow_core.config.settings"],
         cwd=Path(__file__).parents[3],
         env={**os.environ, "PYTHON_DOTENV_DISABLED": "1", **environment},
         capture_output=True,

@@ -39,22 +39,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BASELINE_PATH = ROOT / "verification" / "dead_code_baseline.json"
 WHITELIST = ROOT / "verification" / "vulture_whitelist.py"
 EXTENSION_WHITELIST = ROOT / "verification" / "vulture_whitelist_extensions.py"
-API_SNAPSHOT = ROOT / "verification" / "extension_api_v1.json"
+API_SNAPSHOT = ROOT / "verification" / "extension_api_v2.json"
 VULTURE = "vulture==2.14"
 MIN_CONFIDENCE = 60
 # scripts/ are operator entry points, so their calls count; tests are not callers.
-PATHS = (
-    "agentflow_core",
-    "agents",
-    "app",
-    "artifacts",
-    "config",
-    "connection_providers",
-    "framework",
-    "main.py",
-    "scripts",
-    "tools",
-)
+PATHS = ("agentflow_core", "scripts")
 # migration_models.py declares ORM classes to register tables in metadata (DATA-6 owns table liveness).
 EXCLUDE = (
     "*/agentflow_core/migrations/*",

@@ -148,7 +148,7 @@ def test_extension_mention_collision_rolls_back_partial_definitions_and_provider
     from agentflow_core.content_sources import ContentCollisionError
     from agentflow_core.mentions import providers
 
-    prefix = """from framework.mentions.defaults import register_mention_definitions, system_mention_definition
+    prefix = """from agentflow_core.mentions.defaults import register_mention_definitions, system_mention_definition
 def entry(key, label):
     return system_mention_definition(key=key, label=label, trigger="@", provider_key="static",
                                      system="fixture", icon="keyword-tag")
@@ -165,7 +165,7 @@ def entry(key, label):
     )
     (second / "MENTIONS.py").write_text(
         prefix
-        + """from framework.mentions.providers import register_placeholder_mention_provider
+        + """from agentflow_core.mentions.providers import register_placeholder_mention_provider
 register_placeholder_mention_provider("partial_provider", "Partial provider", "Fixture")
 register_mention_definitions([entry("partial_mention", "Partial"), entry("collision_mention", "Second")],
                              layer="fixture", source=__file__)

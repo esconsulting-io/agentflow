@@ -969,7 +969,7 @@ def _sync_session_catalog(session: str, *owned: str) -> None:
     """Apply the system catalog sync to ``session``; drop it and the ``owned`` databases if the sync fails."""
     try:
         subprocess.run(
-            [sys.executable, "scripts/sync_system_catalog.py"],
+            [sys.executable, "-m", "agentflow_core.scripts.sync_system_catalog"],
             cwd=_REPO_ROOT,
             env={**os.environ, **_sync_environment(session)},
             check=True,
@@ -990,7 +990,7 @@ def _prepare_session_main(template: str, session: str) -> None:
     asyncio.run(clone_migrated_tenant(session))
     os.environ.update(_sync_environment(session))
     try:
-        runpy.run_path(str(_REPO_ROOT / "scripts" / "sync_system_catalog.py"), run_name="__main__")
+        runpy.run_module("agentflow_core.scripts.sync_system_catalog", run_name="__main__")
     except SystemExit as exit_:
         if exit_.code:
             raise RuntimeError(f"The system catalog sync of {session} failed (exit {exit_.code})") from None

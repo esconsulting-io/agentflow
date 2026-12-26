@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine
 
+from agentflow_core._migration_imports import migration_imports
+
 
 def _migration(name: str) -> Any:
     return importlib.reload(importlib.import_module(f"agentflow_core.migrations.versions.{name}"))
@@ -253,6 +255,7 @@ class _PromptRows:
         return self.rows
 
 
+@migration_imports()
 def test_prompt_builder_migration_rejects_invalid_dynamic_bodies() -> None:
     migration = _migration("0131_prompt_builder_authoring")
     bind = _PromptRows(

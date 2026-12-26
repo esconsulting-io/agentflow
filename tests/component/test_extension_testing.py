@@ -66,7 +66,7 @@ def test_check_timeout_does_not_wait_for_extension_import(tmp_path: Path, monkey
 def test_check_reports_version_and_inactive_providers_without_counting_alternatives(tmp_path: Path, monkeypatch):
     monkeypatch.syspath_prepend(str(tmp_path))
     (tmp_path / "directories.py").write_text("""
-from framework.extensions import AgentFlowExtension, register_scope_directory_provider
+from agentflow_core.extensions import AgentFlowExtension, register_scope_directory_provider
 
 class Directory:
     async def list_scope_options(self, **kwargs):

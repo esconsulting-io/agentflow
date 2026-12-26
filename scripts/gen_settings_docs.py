@@ -41,6 +41,7 @@ _PARSERS = {
     "_optional_positive_int_env": "positive int, 0 = off",
     "_int_env": "int",
     "getenv": "string",
+    "_content_packages": "string",
     "get": "string",
 }
 

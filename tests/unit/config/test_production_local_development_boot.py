@@ -16,7 +16,8 @@ def _import_settings(**overrides: str) -> subprocess.CompletedProcess[str]:
         [
             sys.executable,
             "-c",
-            "from config.settings import local_development_features_enabled as enabled; print(enabled())",
+            "from agentflow_core.config.settings import local_development_features_enabled as enabled; "
+            "print(enabled())",
         ],
         cwd=_ROOT,
         env=environment,

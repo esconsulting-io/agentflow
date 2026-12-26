@@ -13,9 +13,7 @@ from agentflow_core.tools.result_cache import CachedResultRef
 _CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
 _EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)
 _DISCOVERY_MODULE_PREFIXES = (
-    "tools",
     "agentflow_core.bundled.tools",
-    "framework.artifacts._discovered",
     "agentflow_core.artifacts._discovered",
 )
 

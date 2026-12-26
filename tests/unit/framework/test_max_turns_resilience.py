@@ -502,7 +502,7 @@ def _close_agent_background_tasks(monkeypatch) -> None:
         return asyncio.create_task(coro)
 
     for module in ("agent", "agent_run", "model_stream", "turn_response"):
-        monkeypatch.setattr(f"framework.agents.{module}.fire_and_forget", _close)
+        monkeypatch.setattr(f"agentflow_core.agents.{module}.fire_and_forget", _close)
 
 
 @pytest.mark.asyncio
@@ -730,7 +730,7 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
     agent.memory_manager.compact_history = _unexpected_memory_management
     monkeypatch.setattr(agent, "_run_turn_loop", _unexpected_turn_loop)
     for module in ("agent", "agent_run", "model_stream", "turn_response"):
-        monkeypatch.setattr(f"framework.agents.{module}.fire_and_forget", _close_background_coro)
+        monkeypatch.setattr(f"agentflow_core.agents.{module}.fire_and_forget", _close_background_coro)
 
     events = [event async for event in agent._do("do the work", context, max_turns=0)]
 

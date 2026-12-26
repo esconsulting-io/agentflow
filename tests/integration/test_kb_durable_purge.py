@@ -149,8 +149,8 @@ async def test_process_crash_leaves_pending_receipt_until_exact_external_verific
     kb, _ = source_kb
     script = """
 import asyncio, os, sys
-from framework.database.connection import tenant_context
-from framework.storage.kb_storage_writes import begin_kb_storage_write
+from agentflow_core.database.connection import tenant_context
+from agentflow_core.storage.kb_storage_writes import begin_kb_storage_write
 async def run():
     async with tenant_context(sys.argv[1]):
         await begin_kb_storage_write(sys.argv[1], sys.argv[2])

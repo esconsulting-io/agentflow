@@ -19,16 +19,16 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
             _KEEP = []
 
             def test_dirty_runtime():
-                from framework.utils import redis_pool
-                from framework.execution import request_lock
-                from framework.batch import wake_throttle
-                from framework.agent_catalog import shared_registry
-                from framework.utils.service_registry import ServiceRegistry
-                from framework.context import tool_context
-                from framework.database import connection
-                from framework.skills.defaults import load_skill_defaults
-                from framework.artifacts.defaults import _DEFAULTS
-                from framework.streaming import artifact_parsers
+                from agentflow_core.utils import redis_pool
+                from agentflow_core.execution import request_lock
+                from agentflow_core.batch import wake_throttle
+                from agentflow_core.agent_catalog import shared_registry
+                from agentflow_core.utils.service_registry import ServiceRegistry
+                from agentflow_core.context import tool_context
+                from agentflow_core.database import connection
+                from agentflow_core.skills.defaults import load_skill_defaults
+                from agentflow_core.artifacts.defaults import _DEFAULTS
+                from agentflow_core.streaming import artifact_parsers
                 _dirty_loop = asyncio.new_event_loop()
                 _dirty_loop.run_until_complete(redis_pool.get_shared_redis())
                 _dirty_loop.run_until_complete(redis_pool.get_blocking_redis())
@@ -44,16 +44,16 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state(tmp_path: Path) -> 
                 artifact_parsers.artifact_vocabulary.defaults = {'fixture-transient': True}
 
             def test_next_request():
-                from framework.utils import redis_pool
-                from framework.execution import request_lock
-                from framework.batch import wake_throttle
-                from framework.agent_catalog import shared_registry
-                from framework.utils.service_registry import ServiceRegistry
-                from framework.context import tool_context
-                from framework.database import connection
-                from framework.skills.defaults import _discover_skill_layers
-                from framework.artifacts.defaults import _DEFAULTS
-                from framework.streaming import artifact_parsers
+                from agentflow_core.utils import redis_pool
+                from agentflow_core.execution import request_lock
+                from agentflow_core.batch import wake_throttle
+                from agentflow_core.agent_catalog import shared_registry
+                from agentflow_core.utils.service_registry import ServiceRegistry
+                from agentflow_core.context import tool_context
+                from agentflow_core.database import connection
+                from agentflow_core.skills.defaults import _discover_skill_layers
+                from agentflow_core.artifacts.defaults import _DEFAULTS
+                from agentflow_core.streaming import artifact_parsers
                 assert len(redis_pool.shared_redis) == 0 and len(redis_pool.blocking_redis) == 0
                 assert request_lock._local_acquire('fixture-same-key', 30) is not None
                 assert shared_registry.agent_registry_slot.value is None

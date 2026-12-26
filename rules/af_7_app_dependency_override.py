@@ -14,7 +14,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator
 
-from agentflow_core._legacy_names import old_name
+from rules._legacy_names import old_name
 from rules.engine.api import TESTS, Rule, SourceFile, Visitor
 
 _GLOBAL_APP_MODULES = frozenset(

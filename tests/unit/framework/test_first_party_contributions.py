@@ -23,7 +23,7 @@ def test_first_party_contributions_load_independently_without_changing_default_m
                 "AGENTFLOW_DEFAULT_CONTENT_ENABLED": "true",
                 "AGENTFLOW_FIRST_PARTY_MODULES": ""
                 if mode == "isolated"
-                else "framework.first_party.brand,framework.first_party.model_council",
+                else "agentflow_core.first_party.brand,agentflow_core.first_party.model_council",
             },
             text=True,
             capture_output=True,

@@ -28,7 +28,7 @@ def test_bundled_content_pack_discovers_arbitrary_pack(monkeypatch: pytest.Monke
     (pack / "mentions").mkdir()
     (pack / "entity_resolvers").mkdir()
     (prompt_dir / "PROMPT.py").write_text(
-        "from framework.prompts.block_registry import prompt_block\n"
+        "from agentflow_core.prompts.block_registry import prompt_block\n"
         "@prompt_block(name='example_context', agents=['MainAgent'])\n"
         "async def render():\n"
         "    return 'example'\n",
