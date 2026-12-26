@@ -1217,6 +1217,12 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
     spec = get_model_spec(MODEL)
     assert spec is not None and spec.reasoning is not None and spec.reasoning.default_effort is not None
     candidates = json.loads(finished)["report"]["candidates"]
+    for candidate in candidates:
+        assert candidate["matched"]["scored"] == candidate["scored_attempts"]
+        assert (
+            not {"passed_attempts", "failed_attempts", "conditional_accuracy", "planned_task_success"}
+            & candidate.keys()
+        )
     reasoning = ReasoningConfig.model_validate
     assert [(c["label"], reasoning(c["reasoning"]), reasoning(c["reasoning_in_use"])) for c in candidates] == [
         ("Baseline", reasoning(LOW), reasoning(LOW)),

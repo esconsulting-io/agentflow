@@ -113,10 +113,11 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
     for (const attempt of attempts) {
       if (finite(attempt.metrics?.cost?.value)) costs.push(attempt.metrics.cost.value);
       if (!current.has(attempt)) continue;
-      const outcome = attemptOutcome(attempt);
+      const judge = latestJudge(attempt);
+      const outcome = attemptOutcome(attempt, judge);
       counts[outcome]++;
       if (outcome === "error") {
-        const category = attempt.error_category ?? "uncategorized";
+        const category = attempt.error_category ?? judge?.error_category ?? "uncategorized";
         errors.set(category, (errors.get(category) ?? 0) + 1);
       }
       const metrics = attempt.metrics;

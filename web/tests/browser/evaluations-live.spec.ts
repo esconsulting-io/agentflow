@@ -1106,6 +1106,23 @@ test("long evaluation questions leave every results column in view on desktop", 
   }
 });
 
+test("an uncertain judge charge leaves the saved answer available for judge-only recovery", async ({ page, context }) => {
+  const wire = fixture();
+  wire.runAttempts = [{
+    id: "answer-one", question_id: "question-one", agent_id: "support-agent", model_id: "fixture-model",
+    reasoning: { mode: "default" }, candidate_position: 0, attempt_number: 1, conversation_id: null,
+    candidate_answer: "In the help center.", status: "completed",
+    judge_attempts: [{ ...judge, id: "judge-one", attempt_number: 1, conversation_id: null, status: "unknown",
+      verdict: null, error_category: "charge_unknown", error: "ProviderAcceptedStreamError" }],
+  }];
+  await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&run=run-one&runTab=questions&answer=answer-one" });
+  const panel = page.locator("acorn-panel").filter({ hasText: "In the help center." });
+  await expect(panel.getByText(/provider may have charged for judging/)).toBeVisible();
+  await expect(panel).not.toContainText("ProviderAcceptedStreamError");
+  await page.getByRole("button", { name: "Rerun", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Rerun judge" })).toBeEnabled();
+});
+
 test("completed runs with no scores warn only after attempts settle", async ({ page, context }) => {
   const wire = fixture();
   const attempt: Attempt = {

@@ -105,7 +105,7 @@ const matchingAttempts = computed(() => {
         matches("status", row.attempt.status) &&
         matches("verdict", row.outcome, row.outcome === "unjudged" ? "unscored" : row.outcome)
       )) &&
-      (!query || [row.attempt.candidate_answer ?? answerStore?.loadedText(row.attempt.id), row.attempt.error, row.judge?.verdict?.reason,
+      (!query || [row.attempt.candidate_answer ?? answerStore?.loadedText(row.attempt.id), row.reason,
         ...row.question.turns.flatMap(turn => [turn.question, turn.expected_answer])]
         .some(value => value?.toLowerCase().includes(query)));
   });

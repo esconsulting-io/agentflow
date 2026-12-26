@@ -255,10 +255,6 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
         raise RuntimeError(f"Evaluation {role} chat has invalid terminal run_status {run_status!r}")
 
     error = response.get("error")
-    safe_error = redact_value(error, max_string=500)
-    error_text = (
-        json.dumps(safe_error, ensure_ascii=False, sort_keys=True) if safe_error is not None else "no error detail"
-    )
     error_type = error.get("error_type") if isinstance(error, dict) else None
     status_code = error.get("status_code") if isinstance(error, dict) else None
     # A stopped run persists no error of its own; its status is the evidence.
@@ -272,6 +268,14 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
             error_message=error.get("error_message") if isinstance(error, dict) else None,
             status_code=status_code if type(status_code) is int else None,
         )["error_category"]
+    )
+    if error_category == "charge_unknown" or (
+        run_status == "failed" and isinstance(error, dict) and error.get("error_category") == "charge_unknown"
+    ):
+        raise _EvaluationChatFailure(f"The provider may have charged for this {role} request.", "charge_unknown")
+    safe_error = redact_value(error, max_string=500)
+    error_text = (
+        json.dumps(safe_error, ensure_ascii=False, sort_keys=True) if safe_error is not None else "no error detail"
     )
     message = redact_text(f"Evaluation {role} chat ended with {run_status}: {error_text}", max_chars=500)
     raise _EvaluationChatFailure(message, error_category)
@@ -729,6 +733,8 @@ async def execute_evaluation_run(
         # Failed means no provider charge is outstanding: nothing was armed for
         # dispatch, or every armed call settled or was rejected. A chat that is
         # still running can arm another call, so its outcome stays unknown.
+        if isinstance(exc, _EvaluationChatFailure) and exc.error_category == "charge_unknown":
+            return "unknown"
         if isinstance(exc, TimeoutError) or chat_running or await provider_charge_outstanding(armed):
             return "unknown"
         return "failed"

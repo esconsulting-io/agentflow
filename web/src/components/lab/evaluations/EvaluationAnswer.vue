@@ -250,7 +250,7 @@ async function openArtifact(reference: ChatArtifactRef) {
                     </div>
                   </AcornInlineAlert>
                   <AcornMarkdown v-else-if="question.turns.length === 1" :content="candidateAnswer || unrecordedAnswerLabel(attempt.status)" />
-                  <AcornText v-if="attempt.error" size="sm" role="status"><p>{{ attempt.error }}</p></AcornText>
+                  <AcornText v-if="attempt.error && attempt.error_category !== 'charge_unknown'" size="sm" role="status"><p>{{ attempt.error }}</p></AcornText>
                   <AcornText v-if="attempt.failed_turn" size="sm" tone="secondary"><p>Failed on turn {{ attempt.failed_turn }}</p></AcornText>
                   <AcornButton v-if="attempt.conversation_id" variant="link" alignment="content-start" size="sm">
                     <button type="button" :aria-expanded="conversationId === attempt.conversation_id"
@@ -272,7 +272,7 @@ async function openArtifact(reference: ChatArtifactRef) {
                   <AcornText v-if="judgmentReason" size="md"><p class="eval-review-text">{{ judgmentReason }}</p></AcornText>
                   <template v-for="(judge, index) in judges" :key="judge.id">
                     <AcornText v-if="index" size="sm" tone="secondary">
-                      <p>{{ formatModelName(judge.model_id) }} · Attempt {{ judge.attempt_number }} · {{ readable(judge.verdict?.verdict ?? judge.status) }}<span v-if="judge.verdict?.reason || judge.error"> · {{ judge.verdict?.reason || judge.error }}</span></p>
+                      <p>{{ formatModelName(judge.model_id) }} · Attempt {{ judge.attempt_number }} · {{ readable(judge.verdict?.verdict ?? judge.status) }}<span v-if="attemptReason(attempt, judge)"> · {{ attemptReason(attempt, judge) }}</span></p>
                     </AcornText>
                     <AcornButton v-if="judge.conversation_id" variant="link" alignment="content-start" size="sm">
                       <button type="button" :aria-expanded="conversationId === judge.conversation_id"

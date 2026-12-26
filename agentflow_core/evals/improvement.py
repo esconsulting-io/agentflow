@@ -82,7 +82,7 @@ class EvalImprovementRuntime(Protocol):
         ...
 
     async def run_report(self, run_id: str, principal: AuthenticatedPrincipal) -> dict[str, JsonValue]:
-        """The run's report as ``get`` returns it."""
+        """Report matched scores for comparisons and only aggregate results for holdouts."""
         ...
 
     async def prepare_judge_evaluation(
