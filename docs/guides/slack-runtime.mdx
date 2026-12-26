@@ -19,7 +19,7 @@ flowchart LR
 
   subgraph Ingress["AgentFlow Ingress"]
     HTTP["Signed HTTP Webhooks\n/api/v1/slack/tenants/{tenant_id}/*"]
-    SM["Socket Mode Supervisor\nscripts/run_slack_socket_worker.py"]
+    SM["Socket Mode Supervisor\nagentflow_core/scripts/run_slack_socket_worker.py"]
   end
 
   subgraph Runtime["Durable Execution"]
@@ -156,7 +156,7 @@ Both delivery modes feed the exact same durable execution pipeline (`slack_turn`
 | Mode | Best for | Setup |
 | --- | --- | --- |
 | **Signed HTTP callbacks (recommended for production)** | Publicly reachable HTTPS AgentFlow API | Configure Slack Events, Interactivity, and Slash Commands with the bot-specific tenant URLs below |
-| **Socket Mode worker** | Private networks or local development behind NAT | Store an app-level `xapp-...` token (`app_token`) on the bot and run `scripts/run_slack_socket_worker.py` |
+| **Socket Mode worker** | Private networks or local development behind NAT | Store an app-level `xapp-...` token (`app_token`) on the bot and run `agentflow_core/scripts/run_slack_socket_worker.py` |
 
 ### Tenant-specific signed HTTP callback routes
 
@@ -177,7 +177,7 @@ The legacy shared callback endpoints (`POST /api/v1/slack/events` and `POST /api
 Run the Socket Mode worker separately from web API replicas:
 
 ```bash
-uv run python scripts/run_slack_socket_worker.py
+uv run python agentflow_core/scripts/run_slack_socket_worker.py
 ```
 
 The supervisor loads configured extensions, discovers tenants through standard tenant configuration (`TENANT`, `TENANT_NAMES`, `TENANT_DATABASES`, or PostgreSQL tenant discovery), and maintains one live WebSocket connection per active bot that has a saved `app_token`. Credential or profile edits replace that bot's connection automatically; disabling the bot closes it.
@@ -270,11 +270,11 @@ By default, only Slack users with an explicit AgentFlow user link can run turns.
 
 ## Extension Interactive Actions (`af.slack.action`)
 
-Extensions can register custom Slack Block Kit button handlers through `af.slack.action(...)` inside `setup(af: AgentFlowAPI)` using `SlackActionContext` from the public Extension API (`framework.extensions.api.slack`).
+Extensions can register custom Slack Block Kit button handlers through `af.slack.action(...)` inside `setup(af: AgentFlowAPI)` using `SlackActionContext` from the public Extension API (`agentflow_core.extensions.api.slack`).
 
 ```python
-from framework.extensions import AgentFlowAPI
-from framework.extensions.api.slack import SlackActionContext
+from agentflow_core.extensions import AgentFlowAPI
+from agentflow_core.extensions.api.slack import SlackActionContext
 
 
 async def handle_approve_ticket(ctx: SlackActionContext) -> str | None:

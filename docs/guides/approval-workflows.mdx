@@ -35,10 +35,10 @@ The approval record is durable in PostgreSQL. Persist its ID and proposed argume
 
 ### Static tool approval
 
-Set `require_approval=True` (or pass an approval configuration dict with a custom timeout) on `@tool` from `framework.extensions.api.tools`:
+Set `require_approval=True` (or pass an approval configuration dict with a custom timeout) on `@tool` from `agentflow_core.extensions.api.tools`:
 
 ```python
-from framework.extensions.api.tools import tool
+from agentflow_core.extensions.api.tools import tool
 
 
 @tool(
@@ -49,6 +49,7 @@ from framework.extensions.api.tools import tool
     side_effects="once",
     operation="write",
     cache="never",
+    targets=("record_id",),
     require_approval=True,
 )
 async def delete_record(record_id: str) -> dict[str, str]:
@@ -59,12 +60,12 @@ async def delete_record(record_id: str) -> dict[str, str]:
 
 ### Dynamic approval with `pre_approval_check`
 
-When only high-impact calls need human review (for example refunds above a threshold or edits to locked records), pass an async `pre_approval_check` returning `RequiredApproval` from `framework.extensions.api.tools`:
+When only high-impact calls need human review (for example refunds above a threshold or edits to locked records), pass an async `pre_approval_check` returning `RequiredApproval` from `agentflow_core.extensions.api.tools`:
 
 ```python
 from typing import Any
 
-from framework.extensions.api.tools import RequiredApproval, ToolRuntimeContext, tool
+from agentflow_core.extensions.api.tools import RequiredApproval, ToolRuntimeContext, tool
 
 
 async def require_approval_for_large_credit(
@@ -78,7 +79,7 @@ async def require_approval_for_large_credit(
             "account_code": args["account_code"],
             "amount_cents": args["amount_cents"],
         },
-        server_evidence={"requested_by": runtime.user_id, "tenant": runtime.tenant_id},
+        server_evidence={"requested_by": runtime.identity.user_id, "tenant": runtime.identity.tenant_id},
     )
 
 
@@ -88,6 +89,7 @@ async def require_approval_for_large_credit(
     auth="user",
     side_effects="once",
     operation="write",
+    targets=("account_code",),
     pre_approval_check=require_approval_for_large_credit,
 )
 async def issue_credit(
@@ -96,17 +98,17 @@ async def issue_credit(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    return {"account_code": account_code, "credited_cents": amount_cents, "tenant": runtime.tenant_id}
+    return {"account_code": account_code, "credited_cents": amount_cents, "tenant": runtime.identity.tenant_id}
 ```
 
 Returning `None` lets the tool run immediately; returning `RequiredApproval(preview=..., server_evidence=...)` pauses execution and attaches the server-verified preview to the approval record.
 
 ### Gating sub-agent delegations
 
-Declare the default delegation gate on `@sub_agent` from `framework.extensions.api.agents`:
+Declare the default delegation gate on `@sub_agent` from `agentflow_core.extensions.api.agents`:
 
 ```python
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
 
 
 @sub_agent(
@@ -114,7 +116,7 @@ from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
     name="ContractReviewAgent",
     description="Reviews commercial terms and renewal risk.",
     parents=[MAIN_AGENT_NAME],
-    icon="document-text",
+    icon="document_text",
     require_approval=True,
 )
 class ContractReviewAgent(SubAgent):

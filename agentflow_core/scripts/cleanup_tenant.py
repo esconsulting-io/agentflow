@@ -3,7 +3,7 @@
 Drop a tenant's PostgreSQL database.
 
 Intentionally destructive: removes the entire tenant database (schema + data).
-Re-run scripts/migrate_tenants.py afterwards to recreate the database with a
+Re-run agentflow_core/scripts/migrate_tenants.py afterwards to recreate the database with a
 fresh schema if needed.
 
 Safety guards:
@@ -23,7 +23,7 @@ Examples:
     # Lock production tenants out of accidental drops
     PROTECTED_TENANTS=customer_a,customer_b uv run python scripts/cleanup_tenant.py ...
 
-Connection settings mirror scripts/migrate_tenants.py: AURORA_ENDPOINT /
+Connection settings mirror agentflow_core/scripts/migrate_tenants.py: AURORA_ENDPOINT /
 AURORA_USERNAME / AURORA_PASSWORD (preferred) or DATABASE_URL (fallback).
 The admin database name is taken from POSTGRES_ADMIN_DB (default: postgres).
 """

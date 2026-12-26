@@ -6,7 +6,7 @@ may call it, by depending on a policy from one registry: `agentflow_core/app/aut
 ## Declaring a policy
 
 ```python
-from app.authorization import TENANT_ADMIN, RESOURCE_ACCESS, authorize
+from agentflow_core.app.authorization import TENANT_ADMIN, RESOURCE_ACCESS, authorize
 
 router = APIRouter(prefix="/icons", dependencies=[authorize(TENANT_ADMIN, detail="Tenant admin permission required.")])
 

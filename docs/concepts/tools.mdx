@@ -24,7 +24,7 @@ The catalog classifies each tool's `source` (wire `kind`) as one of four origins
 flowchart LR
     subgraph Authoring["Four Tool Authoring Paths"]
         P1["1. Built-in Core Tools<br/>(source: system)"]
-        P2["2. Extension Python @tool<br/>(framework.extensions.api.tools)"]
+        P2["2. Extension Python @tool<br/>(agentflow_core.extensions.api.tools)"]
         P3["3. Tenant Custom JS/TS & Toolkits<br/>(SugarBun sandbox)"]
         P4["4. External MCP & Custom APIs<br/>(MCP servers & Integrations)"]
     end
@@ -53,12 +53,12 @@ Custom JavaScript/TypeScript tools and toolkits execute exclusively in the **Sug
 
 ### Authoring an extension Python tool
 
-Extension packages import `@tool`, `ToolRuntimeContext`, and related helpers exclusively from `framework.extensions.api.tools`:
+Extension packages import `@tool`, `ToolRuntimeContext`, and related helpers exclusively from `agentflow_core.extensions.api.tools`:
 
 ```python
 from typing import Annotated
 from pydantic import Field
-from framework.extensions.api.tools import ToolRuntimeContext, tool
+from agentflow_core.extensions.api.tools import ToolRuntimeContext, tool
 
 
 @tool(

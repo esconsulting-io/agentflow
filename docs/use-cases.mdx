@@ -193,6 +193,6 @@ flowchart TB
 | **`AgentFlowExtension` & `AgentFlowAPI`** | Register agents, tools, prompt blocks, skills, A2MDX artifacts, mention resolvers, HTTP routers, scheduled jobs, readiness checks, and policies cleanly through `setup(af)`. |
 | **Isolated PostgreSQL migrations** | Core runs its own migration lineage first, then runs each extension's Alembic revisions in a private PostgreSQL schema with its own `alembic_version` table, verified automatically by `/ready`. |
 | **Hierarchical scopes (`northwind_extension` pattern)** | Model real-world hierarchies (such as Region -> Plant, where users browse Regions and enter only granted Plants) with server-enforced `ConversationScopePolicy` and `PersonalScopePolicy`. |
-| **Offline contract verification** | Validate imports (`python -m framework.extensions.check_imports`), run `check_extension()` in a clean process without a database or LLM key, and verify startup composition (`python -m framework.bootstrap.check_extensions`) in CI before deploying. |
+| **Offline contract verification** | Validate imports (`python -m agentflow_core.extensions.check_imports`), run `check_extension()` in a clean process without a database or LLM key, and verify startup composition (`python -m agentflow_core.bootstrap.check_extensions`) in CI before deploying. |
 
 **Start building:** [Extending AgentFlow](/guides/extending-agentflow), [Decorators](/guides/decorators), [Scopes and access](/guides/scopes-and-access), [AI Agents Guide](/ai-agents-guide).

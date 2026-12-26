@@ -85,7 +85,7 @@ If you are connecting a client to an existing hosted AgentFlow deployment rather
 
 <Note>
 **Root agents vs custom agents vs sub-agent assignments:**
-The tenant's default root agent (`MainAgent`) is created during tenant bootstrap (`python -m framework.database.tenant_provisioning <tenant>`). Once the tenant is bootstrapped, administrators create additional custom agents with `POST /api/v1/agents` and attach a specialist as a child of an existing agent with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}` (and inspect assigned children via `GET /api/v1/agents/{agent_id}/sub-agents`).
+The tenant's default root agent (`MainAgent`) is created during tenant bootstrap (`python -m agentflow_core.database.tenant_provisioning <tenant>`). Once the tenant is bootstrapped, administrators create additional custom agents with `POST /api/v1/agents` and attach a specialist as a child of an existing agent with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}` (and inspect assigned children via `GET /api/v1/agents/{agent_id}/sub-agents`).
 </Note>
 
 ## Shared vocabulary

@@ -30,7 +30,7 @@ If a dependency download fails, check your package index and network access.
 ## Write the extension and its first test
 
 Core loads a module by name, reads its `extension` object and calls `setup(af)` once. Type `af.` in
-your editor to explore the [registration groups](extension-reference.md#registration-groups). The older `register()` callback remains supported.
+your editor to explore the [registration groups](extension-reference.md#registration-groups).
 
 This block creates the package, writes its entry point and adds a test beside it. It produces no
 output on success. Use a writable directory and keep filenames and capitalization exactly as shown.

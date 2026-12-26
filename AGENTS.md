@@ -66,7 +66,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
 - **Customer JS tool sandbox**: SugarBun is the only runtime and inspector for custom tools and toolkits
  (`agentflow_core/tools/sandbox/sugarbun_*`); AgentFlow interprets JSDoc tags itself in `agentflow_core/tools/jsdoc_tool_parser.py`
- and owns worker pooling. The `sugarbun` wheel is not on PyPI: CI and the Dockerfile build it from the private
+ and owns worker pooling. The `sugarbun` wheel is not on PyPI: CI and the Dockerfile build it from the public
  `esconsulting-io/sugarbun` repo at the commit in `agentflow_core/sandbox/sugarbun.ref` (`--build-context sugarbun-source=...`). JavaScript
  tools use `sandbox_mode="sugarbun"`. `python_analysis` / `python_stats` run Pyodide on single-use stateful SugarBun
  workers (`agentflow_core/tools/sandbox/worker_pool.py`, `agentflow_core/sandbox/pyodide/runner.ts`) that read only the vendored Pyodide

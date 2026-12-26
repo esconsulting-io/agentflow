@@ -53,11 +53,11 @@ AgentFlow Core bundles three built-in environments under `eval_environments/`:
 - **`generic`:** General-purpose baseline environment.
 - **`tool_selection`:** Uses `interaction_mode="generic_v1"` to test tool selection behavior cleanly.
 
-Extensions can package domain-specific environments through `EvalEnvironmentContribution` and `af.evals.environment(...)` in `setup(af: AgentFlowAPI)` from the public Extension API (`framework.extensions`). Always set `interaction_mode="generic_v1"` for new environments and keep any custom `interaction_handler` strictly pure and synchronous (no database, network, or provider I/O inside the handler):
+Extensions can package domain-specific environments through `EvalEnvironmentContribution` and `af.evals.environment(...)` in `setup(af: AgentFlowAPI)` from the public Extension API (`agentflow_core.extensions`). Always set `interaction_mode="generic_v1"` for new environments and keep any custom `interaction_handler` strictly pure and synchronous (no database, network, or provider I/O inside the handler):
 
 ```python
 from pathlib import Path
-from framework.extensions import (
+from agentflow_core.extensions import (
     AgentFlowAPI,
     EvalEnvironmentContribution,
     EvalEnvironmentInteractionOutcome,

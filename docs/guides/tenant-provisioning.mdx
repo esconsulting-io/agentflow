@@ -14,7 +14,7 @@ Use this runbook whenever you onboard a new tenant to AgentFlow. Tenant provisio
 Run the provisioning entrypoint from the active application image (with your deployment's `DATABASE_URL` or `AURORA_*`, `ENCRYPTION_KEY`, `AGENTFLOW_EXTENSION_MODULES`, and AWS/S3 credentials configured):
 
 ```bash
-uv run python -m framework.database.tenant_provisioning acme
+uv run python -m agentflow_core.database.tenant_provisioning acme
 ```
 
 Useful CLI flags:
@@ -61,7 +61,7 @@ sequenceDiagram
 If S3, migrations, or bootstrap fail partway through, the database keeps its phase receipt intact and nothing is destructively rolled back. Fix the underlying dependency and re-run the exact same command:
 
 ```bash
-uv run python -m framework.database.tenant_provisioning acme
+uv run python -m agentflow_core.database.tenant_provisioning acme
 ```
 
 Retries rerun idempotent S3 configuration, remaining migrations, and catalog convergence while preserving any previously committed model selections.

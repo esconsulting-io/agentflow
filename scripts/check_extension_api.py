@@ -1,8 +1,8 @@
 """Keep the extension API explicit and versioned (rulebook LAYER-3, roadmap C24).
 
-1. Snapshot: every name in ``__all__`` of the public roots (``framework.extensions``, ``framework.extensions.api.*``,
-   ``app.extension_api``, ``app.extension_artifacts``) is recorded in ``verification/extension_api_v1.json`` with its
-   kind and, for callables and classes, its parameter shape. Any drift fails until ``--update`` records it, so every
+1. Snapshot: every name in ``__all__`` of the public extension roots is recorded under its historical key
+   in ``verification/extension_api_v1.json`` with its kind and, for callables and classes, its parameter shape.
+   Any drift fails until ``--update`` records it, so every
    surface change is a reviewed snapshot diff (CODEOWNERS). A breaking change (a removed name, a changed kind, a
    removed or renamed parameter, a parameter that became required) is refused by ``--update`` unless
    ``EXTENSION_API_VERSION`` is above the snapshot's ``api_version``.
@@ -222,8 +222,9 @@ def _example_package(rel: str) -> str | None:
 # --- checks (also rules LAYER-3/api-snapshot and LAYER-3/public-imports) --------------------------------------
 
 PUBLIC_IMPORTS_FIX = (
-    "Import from framework.extensions, framework.extensions.api.<capability>, app.extension_api or "
-    "app.extension_artifacts; add what is missing to the extension API."
+    "Import from agentflow_core.extensions, agentflow_core.extensions.api.<capability>, "
+    "agentflow_core.app.extension_api or agentflow_core.app.extension_artifacts; "
+    "add what is missing to the extension API."
 )
 SNAPSHOT_FIX = "review the surface change, then run `python scripts/check_extension_api.py --update`."
 
@@ -332,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{SNAPSHOT_PATH.name}: LAYER-3 breaking change {problem}")
             print(
                 "fix: keep the symbol (deprecate it) or bump EXTENSION_API_VERSION in "
-                "framework/extensions/contracts.py "
+                "agentflow_core/content_sources/descriptors.py "
                 "and document the consumer migration in docs/extending.md."
             )
             return 1

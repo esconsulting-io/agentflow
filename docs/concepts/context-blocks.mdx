@@ -54,10 +54,10 @@ When an agent runs at root position (`DIRECT`), AgentFlow injects a `<current_us
 
 ## Authoring a dynamic Prompt Block in an extension
 
-In an `AgentFlowExtension`, place dynamic block modules under `prompts/dynamic/<name>/PROMPT.py` and import exclusively from `framework.extensions.api.prompts`:
+In an `AgentFlowExtension`, place dynamic block modules under `prompts/dynamic/<name>/PROMPT.py` and import exclusively from `agentflow_core.extensions.api.prompts`:
 
 ```python
-from framework.extensions.api.prompts import (
+from agentflow_core.extensions.api.prompts import (
     PromptBlockEmpty,
     PromptContext,
     SkipPromptBlockCache,

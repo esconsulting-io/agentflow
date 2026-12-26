@@ -198,11 +198,11 @@ Direct sub-agent runs execute the specialist as the root run and require an exis
 
 ## Authoring a code-defined sub-agent in an extension
 
-Import `SubAgent`, `sub_agent`, and `MAIN_AGENT_NAME` from `framework.extensions.api.agents` (and `ProgressPhrase` from `framework.extensions.api.artifacts`):
+Import `SubAgent`, `sub_agent`, and `MAIN_AGENT_NAME` from `agentflow_core.extensions.api.agents` (and `ProgressPhrase` from `agentflow_core.extensions.api.artifacts`):
 
 ```python
-from framework.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
-from framework.extensions.api.artifacts import ProgressPhrase
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+from agentflow_core.extensions.api.artifacts import ProgressPhrase
 
 
 @sub_agent(

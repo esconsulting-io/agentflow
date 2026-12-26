@@ -374,7 +374,7 @@ All documentation lives in a single unified directory: **[`docs/`](docs/README.m
 | [**Quickstart**](docs/quickstart.mdx) | Full-stack local launch, Docker Compose, REST, SDKs, and CLI. |
 | [**Use Cases**](docs/use-cases.mdx) | Seven real-world reference architectures built on AgentFlow Core. |
 | [**Using Docs with AI Agents**](docs/ai-agents-guide.mdx) | `llms.txt`, `.md` mirrors, OpenAPI & Extension API contracts for coding agents. |
-| [**Extending AgentFlow**](docs/guides/extending-agentflow.mdx) | Building extensions on `AgentFlowAPI` v1 with isolated schemas and offline testing. |
+| [**Extending AgentFlow**](docs/guides/extending-agentflow.mdx) | Building extensions with `setup(af)` and extension API v2 with isolated schemas and offline testing. |
 | [**Agent Lab & Evaluations**](docs/guides/evaluations.mdx) | Multi-candidate testing, blinded LLM judging, human calibration, and CI gates. |
 | [**Deployment & Operations**](docs/guides/deployment.mdx) | Process roles, connection budgets, Redis, observability, table retention, and troubleshooting. |
 | [**Engineering & Internals Index**](docs/README.md) | Deep request traces, ADRs, generated config & retention tables, and rules engine docs. |

@@ -79,6 +79,7 @@ Every rule here is checked by `make rules` (CI job `rules`), except `external` o
 | [LAYER-3/api-snapshot](#layer_3_api_snapshot) | public extension API differs from its snapshot | block | script |
 | [LAYER-3/public-imports](#layer_3_public_imports) | example or extension doc imports a non-public first-party module | block | script |
 | [LAYER-3/private-reexport](#layer_3_private_reexport) | public extension root imports a private module or name | block | script |
+| [LAYER-3/legacy-snippets](#layer_3_legacy_snippets) | Documentation or example uses a legacy Core module | block | script |
 | [MIG-1/schema-drift](#mig_1_schema_drift) | migrated schema differs from the model metadata | external | external |
 | [MIG-2/immutable-history](#mig_2_immutable_history) | merged migration history differs from agentflow_core/migrations/versions.lock | block | script |
 | [MIG-6/drop-before-stable](#mig_6_drop_before_stable) | revision drops a table or column the latest stable release still maps | block | script |
@@ -3512,7 +3513,7 @@ def render(rows: list["Event"]) -> str:
 - Scope: agentflow_core/extensions/**, agentflow_core/app/extension_api.py, agentflow_core/app/extension_artifacts.py
 - Waiver: none
 - Why: Extensions pin a Core version and call its public roots. An unreviewed change to that surface breaks installed extensions on upgrade; the snapshot makes every change a reviewed diff (CODEOWNERS).
-- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/extensions/contracts.py and a consumer migration in docs/extending.md.
+- Fix: Review the surface change, then run `python scripts/check_extension_api.py --update`. A breaking change (removed name, changed kind, removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extending.md.
 - Good example in the tree: `verification/extension_api_v1.json`
 
 <a id="layer_3_public_imports"></a>
@@ -3524,7 +3525,7 @@ def render(rows: list["Event"]) -> str:
 - Scope: examples/**, docs/**, *.md
 - Waiver: none
 - Why: Authors copy what examples and docs show. An example importing Core internals teaches extensions to depend on modules that change without notice.
-- Fix: Import from framework.extensions, framework.extensions.api.<capability>, app.extension_api or app.extension_artifacts; add what is missing to the extension API.
+- Fix: Import from agentflow_core.extensions, agentflow_core.extensions.api.<capability>, agentflow_core.app.extension_api or agentflow_core.app.extension_artifacts; add what is missing to the extension API.
 - Good example in the tree: `examples/hello_extension/`
 
 <a id="layer_3_private_reexport"></a>
@@ -3538,6 +3539,18 @@ def render(rows: list["Event"]) -> str:
 - Why: Whatever a public root exports is a contract. A name defined in a `_`-prefixed module looks free to change, so a later rename there silently breaks installed extensions.
 - Fix: A public extension root imports only from modules and names that do not start with `_`; rename the defining module or symbol.
 - Good example in the tree: `agentflow_core/extensions/__init__.py`
+
+<a id="layer_3_legacy_snippets"></a>
+
+## LAYER-3/legacy-snippets: Documentation or example uses a legacy Core module
+
+- Mode: block
+- Detector: script in `rules/layer_3_legacy_snippets.py`
+- Scope: docs/**/*.md, docs/**/*.mdx, examples/**; excluding docs/engineering/rules.md
+- Waiver: none
+- Why: Copied examples should work without the old top-level packages.
+- Fix: Use the indicated agentflow_core path. Extension authors should import only public extension APIs.
+- Good example in the tree: `docs/guides/extending-agentflow.mdx`
 
 <a id="mig_1_schema_drift"></a>
 

@@ -11,7 +11,7 @@ This is the fastest path from zero to a live streaming turn against AgentFlow ov
 
 <Tabs>
   <Tab title="Local dev bypass">
-    Start AgentFlow locally (`make local` or `uv run python -m uvicorn main:app --port 8000`) with `DEV_AUTH_BYPASS=true`:
+    Start AgentFlow locally (`make local` or `uv run python -m uvicorn agentflow_core.main:app --port 8000`) with `DEV_AUTH_BYPASS=true`:
 
     ```bash
     export AGENTFLOW_ENDPOINT="http://localhost:8000"

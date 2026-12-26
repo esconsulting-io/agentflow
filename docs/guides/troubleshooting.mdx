@@ -42,7 +42,7 @@ curl -i http://localhost:8001/ready
 | Startup fails mentioning `WORKER_MODE` | Non-local environments (`ENVIRONMENT` not in `dev`/`development`/`test`/`testing`/`local`) require an explicit `WORKER_MODE` (`web`, `worker`, or `both`). Set it and restart. |
 | Startup fails on deprecated + new auth env vars | Setting a deprecated `AUTH0_*` or `AGENT_MCP_AUTH0_*` variable alongside its `AGENTFLOW_AUTH_*` / `AGENT_MCP_OIDC_*` replacement fails startup even if the old variable is empty. Remove the old variables completely. |
 | Startup fails on invalid boolean/number | Strict parsers reject typos (such as `maybe` or `0` for `WORKER_CONCURRENCY`). Check the exact setting named in the startup error. |
-| `/health` returns `200`, `/ready` returns `503` | Database is unmigrated, unreachable, missing its `[agentflow-catalog:v1]` receipt, or Redis ping failed (`> 1s` in production). Run `make db-migrate-docker` (or `uv run python scripts/migrate_tenants.py`) and verify `REDIS_URL`. |
+| `/health` returns `200`, `/ready` returns `503` | Database is unmigrated, unreachable, missing its `[agentflow-catalog:v1]` receipt, or Redis ping failed (`> 1s` in production). Run `make db-migrate-docker` (or `uv run python agentflow_core/scripts/migrate_tenants.py`) and verify `REDIS_URL`. |
 | Migrations fail complaining `DATABASE_URL` is missing | Migration commands intentionally fail without a real database URL. Do not run migrations with `AGENTFLOW_ALLOW_NO_DATABASE=true`. |
 | OpenAPI routes return `404` | System probes (`/health`, `/ready`, `/docs`) are unversioned. Application endpoints live under `/api/v1/...` (for example `/api/v1/agents`, `/api/v1/artifact-types`). |
 
@@ -57,7 +57,7 @@ A common local failure is keeping Docker's `postgres` hostname in `.env` while r
 
 ```bash
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow \
-  uv run python scripts/db_migrate.py
+  uv run python agentflow_core/scripts/db_migrate.py
 ```
 
 ## Redis fail-closed `503` and database saturation
@@ -88,8 +88,8 @@ A dropped network or SSE connection is **not** a cancellation and does **not** a
 ## SugarBun JS/TS tools and Pyodide (`python_analysis`)
 
 - **Custom tool validation/import fails:** Persisted custom tools and toolkits require JavaScript/TypeScript running in **SugarBun** (`sandbox_mode="sugarbun"`). Only `@agentflow/sandbox` is allowed as a bare import (`require()` and `.tsx` are rejected), and `@allowNet` accepts at most 10 public FQDNs. Legacy Python `function_code` tools are retired; migrate to SugarBun JS/TS or use `python_analysis`.
-- **SugarBun runtime `TIMEOUT` or `SECURE_EXECUTION_ERROR`:** Exceeding the tool timeout kills the worker. Verify `@allowNet` lists every target hostname (redirects are refused and HTTP bodies are capped at 1 MiB). Run `uv run python scripts/check_sandbox.py` to validate the sandbox binary and assets in your container image.
-- **Pyodide startup timeout on macOS:** Loading Pyodide takes ~1.5 seconds on Linux, but often over 60 seconds on macOS where JavaScriptCore interprets WebAssembly. Raise `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS=180` in your local macOS `.env`, and verify `AGENTFLOW_PYODIDE_DIR` contains the vendored assets (`uv run python scripts/fetch_pyodide_assets.py`).
+- **SugarBun runtime `TIMEOUT` or `SECURE_EXECUTION_ERROR`:** Exceeding the tool timeout kills the worker. Verify `@allowNet` lists every target hostname (redirects are refused and HTTP bodies are capped at 1 MiB). Run `uv run python agentflow_core/scripts/check_sandbox.py` to validate the sandbox binary and assets in your container image.
+- **Pyodide startup timeout on macOS:** Loading Pyodide takes ~1.5 seconds on Linux, but often over 60 seconds on macOS where JavaScriptCore interprets WebAssembly. Raise `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS=180` in your local macOS `.env`, and verify `AGENTFLOW_PYODIDE_DIR` contains the vendored assets (`uv run python agentflow_core/scripts/fetch_pyodide_assets.py`).
 
 ## S3 / LocalStack and FFmpeg podcast synthesis
 

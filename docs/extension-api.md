@@ -1,9 +1,11 @@
 # Extension authoring API v2
 
-The supported authoring imports live under `framework.extensions.api`, grouped by capability. Installation descriptors
-and contribution registration use `framework.extensions`; trusted HTTP adapters use `app.extension_api` and
-`app.extension_artifacts`. The plugin-provider implementation packages are not a second registration API for extension
-authors. A descriptor declares a literal `api_version=2`; unsupported versions fail before registration.
+The supported authoring imports live under `agentflow_core.extensions.api`, grouped by capability. Installation descriptors
+and contribution registration use `agentflow_core.extensions`; trusted HTTP adapters use `agentflow_core.app.extension_api` and
+`agentflow_core.app.extension_artifacts`. The plugin-provider implementation packages are not a second registration API for extension
+authors. Pass `setup=setup` to `AgentFlowExtension` and declare contributions inside the synchronous
+`setup(af: AgentFlowAPI)` callback. The descriptor defaults to `api_version=2`. Core rejects unsupported versions
+before registration.
 
 The public API includes the following contracts.
 
@@ -22,7 +24,7 @@ The public API includes the following contracts.
   call `resolve_shared_integration_grant(provider_id)`. The first lookup resolves all declared providers in one
   requester-scoped host call; later lookups share that request cache. Undeclared providers fail explicitly.
 - Explicit tenant context and tenant-scoped SQLAlchemy sessions.
-- Coded HTTP errors: `app.extension_api` exports `ApiError`, `ErrorCode` and `define_error_code(extension_id, name,
+- Coded HTTP errors: `agentflow_core.app.extension_api` exports `ApiError`, `ErrorCode` and `define_error_code(extension_id, name,
   *, description)`, which registers `"<extension_id>.<name>"` once. See [API errors](api-errors.md).
 - Exact field validators, the existing research bare-domain contract, `xml_attr`, communication draft attachment
   content, and `MAIN_AGENT_NAME` for declaring the configured main agent's parent relationship.
@@ -35,17 +37,17 @@ methods on returned host objects do not become public merely because a supported
 
 ## Tenant and administration helpers
 
-- `framework.extensions.api.validation.require_tenant_name(name: str) -> str` returns the unchanged database
+- `agentflow_core.extensions.api.validation.require_tenant_name(name: str) -> str` returns the unchanged database
   name or raises `ValueError`. Use 1–63 lowercase ASCII letters, digits, hyphens or underscores, starting with a
   letter or digit. Validation grants no access.
-- `framework.extensions.api.persistence.bound_tenant_session()` is an async context manager yielding an
+- `agentflow_core.extensions.api.persistence.bound_tenant_session()` is an async context manager yielding an
   SQLAlchemy `AsyncSession`. It raises `RuntimeError` without an explicit task tenant, even with standalone
   configuration. Use it inside an authorized tenant binding and close it before changing tenants.
   Use `async with bound_tenant_session() as session, session.begin():` for a transaction. Existing
   `get_async_session()` retains standalone fallback.
-- `framework.extensions.api.persistence.extension_migration_schema(extension_id: str) -> str` returns the
+- `agentflow_core.extensions.api.persistence.extension_migration_schema(extension_id: str) -> str` returns the
   schema name Core assigns to that extension's migrations. Use it for extension-owned table metadata.
-- Await `app.extension_api.require_tenant_admin_principal(current_principal, detail=...)` with a verified
+- Await `agentflow_core.app.extension_api.require_tenant_admin_principal(current_principal, detail=...)` with a verified
   `AuthenticatedPrincipal` and a denial message. It returns `None` on success and raises HTTP 403
   (`TENANT_ADMIN_REQUIRED`) on denial. It uses Core's existing admin permission and development bypass rules.
   Check tenant membership and selected scope separately.
@@ -55,10 +57,9 @@ methods on returned host objects do not become public merely because a supported
 Optionally declare `requires_core=">=0.17"` on `AgentFlowExtension`. See the
 [compatibility policy](compatibility.md#extension-contract) for warning behavior and older host limitations.
 
-Version 1 is the only supported major extension API contract today. Additive symbols do not require a major bump;
+Core accepts only extension API version 2. Additive symbols do not require a major bump;
 consumers still need a Core release that actually supplies them. Breaking public names or semantics require a new API
-version, a documented consumer migration and explicit compatibility qualification. There is no prior major version to
-claim N-1 support for yet, and no speculative compatibility branch is installed.
+version, a documented consumer migration and explicit compatibility qualification.
 
 The source changes and unpublished wheel qualification do not update a consumer's committed package pin or prove
 adoption. Prepare the compatible consumer changes against the exact candidate; publish/select an immutable shared Core
@@ -68,9 +69,9 @@ descriptor's API version alone, numeric package version ordering, or an optional
 ## Curated authoring versus advanced host integration
 
 Ordinary authored agents, tools, prompt builders, resolvers and artifact schemas should use the capability modules.
-A tool reads and stores attachment bytes through `framework.extensions.api.attachments`, which binds storage to the
-current tenant and agent. `framework.extensions.api.evals` exposes the business-egress guard and active evaluation
-environment; `framework.extensions.api.host.host_config()` exposes typed, read-only host settings.
+A tool reads and stores attachment bytes through `agentflow_core.extensions.api.attachments`, which binds storage to the
+current tenant and agent. `agentflow_core.extensions.api.evals` exposes the business-egress guard and active evaluation
+environment; `agentflow_core.extensions.api.host.host_config()` exposes typed, read-only host settings.
 
 A trusted installation may also compose advanced host services: multi-resource artifact transactions, attachment
 ingestion pipelines, fixture-engine isolation, provisioning locks, shared caches, query/rendering engines or

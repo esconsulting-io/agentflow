@@ -136,7 +136,7 @@ await client.prompt_blocks.create(
   </Tab>
   <Tab title="Dynamic block (Extension API)">
 ```python
-from framework.extensions.api.prompts import PromptBlockEmpty, PromptContext, prompt_block
+from agentflow_core.extensions.api.prompts import PromptBlockEmpty, PromptContext, prompt_block
 
 
 @prompt_block(
@@ -175,7 +175,7 @@ result = await client.agents.run(
 </Tabs>
 
 <Note>
-In extension packages, always import `prompt_block`, `static_block`, `PromptContext`, `PromptBlockEmpty`, and `SkipPromptBlockCache` from `framework.extensions.api.prompts`.
+In extension packages, always import `prompt_block`, `static_block`, `PromptContext`, `PromptBlockEmpty`, and `SkipPromptBlockCache` from `agentflow_core.extensions.api.prompts`.
 </Note>
 
 ## Impact preview, versioning, and revert

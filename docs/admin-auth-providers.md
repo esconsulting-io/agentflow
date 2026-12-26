@@ -22,7 +22,7 @@ extension startup validation.
 
 ## Registering a provider
 
-An extension registers its providers from its `register()` callback. Every name below is exported by
+An extension registers its providers from its `setup(af)` callback. Every name below is exported by
 `agentflow_core.extensions`, so `python -m agentflow_core.extensions.check_imports` accepts the package without an exceptions
 file entry. `agentflow_core.plugins` is the host's provider registry, not a public import root.
 
@@ -31,12 +31,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from agentflow_core.extensions import (
+    AgentFlowAPI,
     AuthPrincipal,
     AuthProvider,
     ScopeRef,
     TenantMapping,
-    register_admin_auth_provider,
-    register_tenant_mapping_provider,
 )
 
 
@@ -56,9 +55,9 @@ class CustomerTenantMapper:
     ) -> TenantMapping | None: ...
 
 
-def register() -> None:
-    register_admin_auth_provider("customer", CustomerAuthProvider())
-    register_tenant_mapping_provider("customer", CustomerTenantMapper())
+def setup(af: AgentFlowAPI) -> None:
+    af.auth.admin_provider("customer", CustomerAuthProvider())
+    af.scopes.tenant_mapping("customer", CustomerTenantMapper())
 ```
 
 `register_runtime_auth_provider`, `register_scope_directory_provider` and `register_scope_resolver`, with the
@@ -141,7 +140,7 @@ from typing import Any
 
 import jwt
 
-from agentflow_core.extensions import AuthPrincipal, AuthProvider, register_machine_auth_provider
+from agentflow_core.extensions import AgentFlowAPI, AuthPrincipal, AuthProvider
 
 ISSUER = "https://login.customer.example"
 
@@ -188,8 +187,8 @@ class ServiceAuthProvider(AuthProvider):
             return None
 
 
-def register() -> None:
-    register_machine_auth_provider("customer", ServiceAuthProvider(public_key="..."))
+def setup(af: AgentFlowAPI) -> None:
+    af.auth.machine_provider("customer", ServiceAuthProvider(public_key="..."))
 ```
 
 ### `supports`: which tokens are yours

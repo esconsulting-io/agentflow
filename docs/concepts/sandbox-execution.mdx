@@ -40,7 +40,7 @@ Every persisted custom tool (`POST /api/v1/tools`) and [Toolkit](/concepts/toolk
 
 ### Source inspection and JSDoc contract tags
 
-When you validate or register a JS/TS module (`.ts`, `.js`, `.mjs`, or `.cjs`; `.tsx` is rejected), AgentFlow invokes `sugarbun inspect` to extract export names, parameter lists, JSON schemas, and raw JSDoc tags, and then interprets every AgentFlow tag in `framework/tools/jsdoc_tool_parser.py`.
+When you validate or register a JS/TS module (`.ts`, `.js`, `.mjs`, or `.cjs`; `.tsx` is rejected), AgentFlow invokes `sugarbun inspect` to extract export names, parameter lists, JSON schemas, and raw JSDoc tags, and then interprets every AgentFlow tag in `agentflow_core/tools/jsdoc_tool_parser.py`.
 
 | JSDoc tag | Purpose & syntax |
 | --- | --- |
