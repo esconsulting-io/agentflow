@@ -46,6 +46,11 @@ block lists; it defaults to `index.md`. If that page is missing or lists nothing
 directories and root pages instead. Calling `register_agent_team_wiki` again with the same arguments is a no-op, and
 calling it with different arguments is an error. Agents defined in the database cannot opt in yet.
 
+Registering also adds `available_team_wiki` to that agent's default prompt composition, at its catalog position,
+when the block is installed. With bundled content switched off (`AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`) the
+block is absent and the default skips it. Saved compositions are not changed; agents that do not register never get
+the block by default.
+
 ## API contract (`scope=team`)
 
 Every `/api/v1/wiki/*` route takes `scope=personal|team` as a query parameter. It defaults to `personal`, which behaves

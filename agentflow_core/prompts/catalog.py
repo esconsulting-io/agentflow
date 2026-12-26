@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentflow_core.agent_catalog.definitions import agent_definitions
 from agentflow_core.catalog_scope_policy import can_manage_catalog_owner
+from agentflow_core.installation.contributions import extension_contribution_registry
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.prompts.block_registry import (
     PromptBlockRegistration,
@@ -407,8 +408,10 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
 
     A registered block joins when its effective ``agents=`` targeting (a shared
     row's retarget, else the registration) names ``agent_name`` (the agent's
-    own block, e.g. ``research_role``) or when it is a static block with no
-    targeting (a global block, e.g. ``soul``).
+    own block, e.g. ``research_role``), when an extension contribution adds it
+    for this agent (e.g. ``register_agent_team_wiki``; skipped when the block is
+    not in the catalog), or when it is a static block with no targeting (a
+    global block, e.g. ``soul``).
     Each joins at its catalog position so the composition never reorders
     blocks across locked slots.
 
@@ -430,18 +433,20 @@ def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name:
     if unavailable:
         raise PromptBlockContractError(f"Default prompt blocks are unavailable: {', '.join(unavailable)}")
     catalog_index = {item.id: index for index, item in enumerate(items)}
+    contributed = extension_contribution_registry.agent_prompt_block_defaults(agent_name)
     for item in items:
         reg = prompt_block_registry.get_block(item.id)
+        targeted = agent_name in item.target_agents or item.id in contributed
         if (
             reg is None
-            or not (agent_name in item.target_agents or (not item.target_agents and item.block_type == "static"))
+            or not (targeted or (not item.target_agents and item.block_type == "static"))
             or not reg.default_enabled
             or not item.available
             or not item.capabilities.can_remove
             or item.id in default_ids
         ):
             continue
-        if item.target_agents:
+        if targeted:
             # Fixed defaults are intentionally not sorted by catalog position.
             # Targeted additions follow every earlier entry without reordering them.
             insert_at = max(

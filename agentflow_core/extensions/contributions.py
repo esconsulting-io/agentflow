@@ -65,7 +65,8 @@ def register_agent_team_wiki(
     """Let an agent use the tenant's shared team wiki.
 
     The agent's wiki tools then accept ``scope="team"``, and its prompt lists up to 50 entries of the team page at
-    ``index_path``. When the tenant service principal runs the agent (not a person, and not a run delegated by one),
+    ``index_path``; that ``available_team_wiki`` block joins the agent's default prompt composition when it is
+    installed. When the tenant service principal runs the agent (not a person, and not a run delegated by one),
     it may write only under ``service_write_prefixes`` (directories ending in ``/``) and may never delete.
     """
     extension_contribution_registry.register_agent_team_wiki(
