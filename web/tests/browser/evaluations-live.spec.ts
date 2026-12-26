@@ -190,7 +190,7 @@ test("evaluation preflight requires reasoning and retries only the matching laun
     }
     await checkLimits.promise;
     await route.fulfill({ json: {
-      ...monthlyBudget, candidate_slots: 1, judge_slots: 1, judge,
+      ...monthlyBudget, candidate_slots: 1, judge_slots: 1, judge: body.judge ?? judge,
       shared_budget: { ...monthlyBudget.shared_budget, settled_usd: "26.25", remaining_usd: "71.25" },
       user_budget: { ...monthlyBudget.user_budget, settled_usd: "7.00", remaining_usd: "17.00" },
       max_cost_usd: body.max_cost_usd ?? null,
@@ -261,6 +261,15 @@ test("evaluation preflight requires reasoning and retries only the matching laun
     checkLimits.resolve();
   }
   await expect(limitsStatus).toBeHidden();
+  await expect(wizard.getByText(/Configured judge unavailable/)).toBeVisible();
+  await expect(run).toBeDisabled();
+  const judgePicker = wizard.getByRole("region", { name: "Judge settings" }).getByRole("button", { name: /^Model and reasoning/ });
+  await judgePicker.click();
+  await page.getByRole("menuitem", { name: /^Model:/ }).click();
+  await page.getByRole("menuitemradio", { name: "Reasoning model" }).click();
+  await judgePicker.click();
+  await page.getByRole("menuitem", { name: /^Effort:/ }).click();
+  await page.getByRole("menuitemradio", { name: "Low", exact: true }).click();
   try {
     await expect(run).toBeEnabled({ timeout: 5000 });
   } catch (error) {
@@ -1097,7 +1106,7 @@ test("long evaluation questions leave every results column in view on desktop", 
   }
 });
 
-test("completed runs show attempt outcomes without banners", async ({ page, context }) => {
+test("completed runs with no scores warn only after attempts settle", async ({ page, context }) => {
   const wire = fixture();
   const attempt: Attempt = {
     id: "answer-one", question_id: "question-one", agent_id: "support-agent", model_id: "fixture-model",
@@ -1109,7 +1118,7 @@ test("completed runs show attempt outcomes without banners", async ({ page, cont
   const summary = page.getByRole("region", { name: "Run summary", exact: true });
   await expect(summary.getByRole("button", { name: "Errors, 1", exact: true })).toBeVisible();
   await expect(summary.getByRole("button", { name: "Not judged, 1", exact: true })).toBeVisible();
-  await expect(summary.locator("acorn-inline-alert")).toHaveCount(0);
+  await expect(summary.locator("acorn-inline-alert")).toHaveText("No scores available");
 
   wire.runAttempts.push({ ...attempt, id: "answer-three", candidate_position: 2, status: "running", candidate_answer: null });
   await page.reload();

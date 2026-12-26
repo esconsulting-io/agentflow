@@ -432,7 +432,10 @@ async function launch() {
       </SettingsSection>
       <SettingsSection v-if="!reviewRun" variant="card" title="Judge settings">
         <ModelReasoningPicker v-model="judgeSelection" v-model:reasoning="judgeReasoning" label="Model and reasoning"
-          :choices="judgeChoices" :reasoning-choices="judgeReasoningChoices" :notice="judgeNotice" :disabled="busy" />
+          :choices="judgeChoices" :reasoning-choices="judgeReasoningChoices" :disabled="busy" />
+        <AcornInlineAlert v-if="judgeNotice" tone="warning" announcement="polite">
+          <p data-acorn-inline-alert-message>{{ judgeNotice }}</p>
+        </AcornInlineAlert>
       </SettingsSection>
       <SettingsSection variant="card" title="Run limits">
         <div data-acorn-settings-rows>
