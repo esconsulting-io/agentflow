@@ -3,6 +3,19 @@
   "owner": "agentflow-standalone-app",
   "rules": [
     {
+      "id": "standalone/tab-content-gap",
+      "summary": "Leave at least Acorn md below underlined tabs before the first text or frame in each panel.",
+      "source": "SKILL.md#tab-content-spacing",
+      "priority": "P2",
+      "appliesTo": { "components": ["Tabs"] },
+      "enforcement": "probe",
+      "probe": {
+        "id": "tab-content-gap",
+        "steps": "Open each tab at desktop and phone widths. At scroll start pass the tab list and first visible text block or painted frame. Exclude padding wrappers.",
+        "expect": [{ "observation": "crowded", "state": "present", "before": false, "after": false }]
+      }
+    },
+    {
       "id": "standalone/model-picker-includes-reasoning",
       "summary": "Put reasoning effort in the same Acorn ModelPicker dropdown as model selection whenever the workflow can save an effort for the selected model.",
       "explanation": "Use one dropdown to select a model and its supported reasoning effort. Show both selections on the closed trigger and in its accessible name. For example, an experiment run lets people pick GPT-5.4 and High effort through the same dropdown. Model-only workflows and models without configurable reasoning omit the effort action.",
