@@ -135,7 +135,7 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
           <template #cell="{ row, column, columnId, value }">
             <TableRecordIdentity v-if="columnId === 'question'" :name="String(value)" :action-label="String(value)" fill-available-width
               aria-haspopup="dialog" @activate="emit('open', row.questionIndex, row.turnIndex, $event.currentTarget as HTMLElement)">
-              <template #label><AcornText><span class="question-answer">{{ value }}</span></AcornText></template>
+              <template v-if="!draft" #label><AcornText><span class="question-answer">{{ value }}</span></AcornText></template>
             </TableRecordIdentity>
             <AcornText v-else-if="columnId === 'answer'" :max-lines="draft ? 2 : 0" expandable expansion="tooltip"><span class="question-answer" :class="{ 'question-answer-preview': draft }">{{ value }}</span></AcornText>
             <AcornTooltip v-else-if="columnId === 'edit'">
