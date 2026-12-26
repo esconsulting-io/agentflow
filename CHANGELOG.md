@@ -20,6 +20,12 @@ The first public release. It contains:
   `examples/hello_extension/`.
 - Budget admission, usage accounting, and code-owned model pricing.
 
+### Changed
+
+- Slack slash commands reach the agent as the full text the user typed, including the command name (for example
+  `/record https://example.com/meeting`), so one bot can serve several commands. A command typed without arguments
+  now runs with the command name as its message.
+
 ## [0.24.0rc1] - 2026-12-26
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.

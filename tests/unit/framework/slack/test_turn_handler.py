@@ -1488,7 +1488,12 @@ async def test_binding_route_falls_back_to_app_mention(binding) -> None:
 
 
 @pytest.mark.asyncio
-async def test_command_creates_a_thread_anchor_without_republishing_private_command_text():
+@pytest.mark.parametrize(
+    ("text", "model_text"),
+    [("request <!channel>", "/example request <!channel>"), ("", "/example")],
+    ids=["with_arguments", "bare_command"],
+)
+async def test_command_creates_a_thread_anchor_without_republishing_private_command_text(text, model_text):
     from agentflow_core.slack.commands import SlackCommand
     from agentflow_core.slack.events import slack_origin_id
 
@@ -1506,7 +1511,7 @@ async def test_command_creates_a_thread_anchor_without_republishing_private_comm
         channel_id="CTEST",
         user_id="UTEST",
         command="/example",
-        text="request <!channel>",
+        text=text,
     ).to_turn()
     await handler.handle_turn(turn)
     client.chat_postMessage.assert_awaited_once_with(
@@ -1518,7 +1523,7 @@ async def test_command_creates_a_thread_anchor_without_republishing_private_comm
     threaded, received_context = handler._handle_thread_turn.await_args.args
     assert received_context is context
     assert threaded.thread_ts == "1700000000.000001"
-    assert threaded.text == "request <!channel>"
+    assert threaded.text == model_text
     assert threaded.origin_id == slack_origin_id(team_id="TTEST", channel_id="CTEST", thread_ts=threaded.thread_ts)
     assert threaded.message_id == turn.message_id
     assert handler._handle_thread_turn.await_args.kwargs == {"binding": None}

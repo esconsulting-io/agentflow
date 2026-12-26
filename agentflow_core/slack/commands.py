@@ -22,6 +22,11 @@ class SlackCommand(BaseModel):
     text: str
     channel_name: str | None = Field(default=None, max_length=255)
 
+    @property
+    def typed_text(self) -> str:
+        """Return the invocation as the user typed it so one bot can tell its commands apart."""
+        return f"{self.command} {self.text}" if self.text else self.command
+
     def to_turn(self) -> SlackTurn:
         invocation = str(self.invocation_id)
         return SlackTurn(
@@ -31,7 +36,7 @@ class SlackCommand(BaseModel):
             thread_ts=None,
             message_ts=invocation,
             event_ts=invocation,
-            text=self.text,
+            text=self.typed_text,
             message_id=invocation,
             event_id=invocation,
             origin_id=f"slack-command:{self.team_id}:{invocation}",
