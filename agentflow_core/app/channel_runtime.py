@@ -44,8 +44,12 @@ class AgentFlowChannelRuntimeService:
         agent_chat_func: AgentChatFunc = start_agent_chat,
     ) -> None:
         identity = parse_canonical_principal_id(principal_user_id)
-        if identity.kind != "human":
-            raise ValueError("Channel runtime principal must be human")
+        if identity.kind != "human" and not (
+            charged_principal_id is not None
+            and principal_user_id != charged_principal_id
+            and is_chat_bot_principal(principal_user_id, tenant_id=tenant_id, provider=bot_provider)
+        ):
+            raise ValueError("Channel runtime principal must be human or a distinct peer bot in this tenant")
         self._principal = AuthenticatedPrincipal(
             identity=identity,
             credential_identity=identity,

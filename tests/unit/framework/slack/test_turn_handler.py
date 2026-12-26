@@ -12,6 +12,7 @@ from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
 from agentflow_core.attachment_policy import MAX_ATTACHMENT_FILE_COUNT
 from agentflow_core.slack.events import SlackAssistantContext, normalize_slack_event
 from agentflow_core.slack.file_ingest import SlackFileIngestError
+from agentflow_core.slack.identity import slack_bot_identity
 from agentflow_core.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ACTION_ID,
@@ -202,6 +203,7 @@ def _regenerate_action() -> SlackRegenerateAction:
 
 
 class FakeIntegrationService:
+    start_human_turn = AsyncMock()
     from agentflow_core.slack.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
 
     async def get_thread_binding(self, **kwargs):
@@ -698,6 +700,7 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
             "channel": "D123",
             "thread_ts": "1737678000.123456",
             "text": "<https://tenant-a.example.test/agent/c/conv-new|Open conversation in the app>",
+            "metadata": {"event_type": "agentflow_notice", "event_payload": {}},
             "unfurl_links": False,
             "unfurl_media": False,
         }
@@ -1666,3 +1669,44 @@ async def test_thread_reply_gate_ignores_unclaimed_disabled_and_duplicate_mentio
     await handler.handle_turn(turn)
     assert handler._resolve_turn_context.await_count == int(handled)
     assert handler._handle_thread_turn.await_count == int(handled)
+
+
+@pytest.mark.parametrize(("text", "route"), [("<@UBOT> which region?", "app_mention"), ("done", "message.thread")])
+async def test_peer_turn_uses_its_own_identity_and_normal_addressing(text, route):
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message",
+                "subtype": "bot_message",
+                "channel_type": "group",
+                "channel": "C123",
+                "thread_ts": "1700000000.000001",
+                "ts": "1700000001.000001",
+                "user": "UPEER",
+                "bot_id": "BPEER",
+                "text": text,
+            },
+        }
+    )
+    peer = SimpleNamespace(id=uuid4(), name="Sender")
+    integration = FakeIntegrationService()
+    integration.get_thread_binding = AsyncMock(return_value=SimpleNamespace(conversation_id="conv1"))
+    integration.require_bot = AsyncMock(
+        return_value=SimpleNamespace(bot_scopes=["groups:history", "app_mentions:read"])
+    )
+    integration.get_installation = AsyncMock(return_value=SimpleNamespace(bot_user_id="UBOT"))
+    integration.claim_peer_turn = AsyncMock(return_value=peer)
+    handler = SlackAgentTurnHandler(
+        runtime_factory=AgentFlowChannelRuntimeService,
+        tenant_id="tenant-a",
+        slack_client=FakeSlackClient(),
+        integration_service=integration,
+    )
+    handler._handle_thread_turn = AsyncMock()
+    await handler.handle_turn(turn)
+    routed, context = handler._handle_thread_turn.await_args.args
+    assert routed.route == route
+    assert context.principal_user_id == slack_bot_identity("tenant-a", peer.id).user_id
+    assert context.charged_principal_id == slack_bot_identity("tenant-a", integration.bot_id).user_id
+    handler._build_runtime(context)

@@ -256,14 +256,22 @@ def _payload_from_envelope(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
     return envelope
 
 
-def _is_ignorable_event(event: Mapping[str, Any]) -> bool:
-    """Return True for bot-authored or ignorable-subtype events that must never be routed.
+SLACK_NOTICE_METADATA = {"event_type": "agentflow_notice", "event_payload": {}}
 
-    A bot-authored event carries ``bot_id``; routing it (including an ``app_mention``
-    from the app itself) would echo/self-trigger an agent loop.
-    """
+
+def _is_ignorable_event(event: Mapping[str, Any]) -> bool:
+    # Peer mentions use only the message event, so they cannot also start an app_mention turn.
     if _first_string(event.get("bot_id")):
-        return True
+        metadata = event.get("metadata")
+        return not (
+            event.get("type") == "message"
+            and event.get("channel_type") in {"channel", "group"}
+            and event.get("thread_ts") != event.get("ts")
+            and _first_string(event.get("text"))
+            and not (
+                isinstance(metadata, Mapping) and metadata.get("event_type") == SLACK_NOTICE_METADATA["event_type"]
+            )
+        )
     return _first_string(event.get("subtype")) in _IGNORED_MESSAGE_SUBTYPES
 
 
@@ -287,7 +295,7 @@ def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
         _first_string(event.get("thread_ts"))
         and _first_string(event.get("user"))
         and channel_type in {"channel", "group", "mpim"}
-        and event.get("subtype") in {None, "file_share", "thread_broadcast"}
+        and event.get("subtype") in {None, "file_share", "thread_broadcast", "bot_message"}
     ):
         return "message.thread"
     return None

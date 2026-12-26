@@ -340,4 +340,9 @@ def test_normalizes_human_thread_replies_but_not_unaddressed_channel_messages(ch
     assert normalize_slack_event({"team_id": "T123", "event": event}) is None
     event.pop("subtype")
     event["bot_id"] = "B123"
+    if channel_type == "mpim":
+        assert normalize_slack_event({"team_id": "T123", "event": event}) is None
+        return
+    assert normalize_slack_event({"team_id": "T123", "event": event}).route == "message.thread"
+    event["metadata"] = {"event_type": "agentflow_notice"}
     assert normalize_slack_event({"team_id": "T123", "event": event}) is None

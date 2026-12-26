@@ -38,6 +38,8 @@ async def _linked_principal_id(
         turn = normalize_slack_event(request.payload)
         if turn is None:
             raise ValueError("Slack job does not contain a supported event.")
+        if turn.bot_id:
+            return None
         team_id, user_id = turn.team_id, turn.user_id
     else:
         action = normalize_regenerate_action(request.payload) or normalize_registered_action(request.payload)

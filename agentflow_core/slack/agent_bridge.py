@@ -29,7 +29,7 @@ from agentflow_core.models.response_policy import observe_reply
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.slack.assistant_surface import SLACK_ASSISTANT_WORKING_STATUS
 from agentflow_core.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
-from agentflow_core.slack.events import SlackTurn
+from agentflow_core.slack.events import SLACK_NOTICE_METADATA, SlackTurn
 from agentflow_core.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
@@ -301,7 +301,9 @@ class SlackAgentBridge:
         if self._progress_message_ts is not None:
             await self._slack_client.chat_update(ts=self._progress_message_ts, **payload)
             return self._progress_message_ts
-        posted = await self._slack_client.chat_postMessage(thread_ts=turn.thread_ts, **payload)
+        posted = await self._slack_client.chat_postMessage(
+            thread_ts=turn.thread_ts, metadata=SLACK_NOTICE_METADATA, **payload
+        )
         image_message_ts = posted["ts"]
         if not isinstance(image_message_ts, str) or not image_message_ts:
             raise RuntimeError("Slack did not acknowledge the image placeholder.")
