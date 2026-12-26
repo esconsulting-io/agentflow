@@ -273,7 +273,9 @@ async def test_candidate_overrides_dispatch_then_adopt_and_apply_with_assignment
         assert (narrowed["prompt_blocks"], narrowed["temperature"]) == ([added_block], 1.0)
         assert kept.id in narrowed["selected_tools"] and narrowed_away.id not in narrowed["selected_tools"]
         read = (await client.get(f"/api/v1/evals/runs/{run_id}")).json()
-        assert read["status"] == "completed", read
+        assert read["status"] == "failed", read
+        rejected = await client.post(f"/api/v1/evals/runs/{run_id}/configurations/0/adopt", json={"name": "Baseline"})
+        assert rejected.status_code == 409, rejected.text
         attempt = next(a for a in read["questions"][0]["candidate_attempts"] if a["candidate_position"] == 1)
         assert attempt["label"] == "Narrowed" and attempt["overrides"]["tools"]["remove"] == [
             narrowed_away.id,

@@ -101,7 +101,11 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
                 ), None
             if any(message.get("role") == "tool" for message in messages):
                 return "Probe finished.", None
-            assert tool.name in {entry["function"]["name"] for entry in tools}
+            available = {entry["function"]["name"] for entry in tools}
+            if recorded_mode == "isolated" and not mocked:
+                assert tool.name not in available
+                return "Probe finished.", None
+            assert tool.name in available
             return None, [
                 SimpleNamespace(
                     id="probe_" + uuid4().hex,

@@ -133,7 +133,8 @@ async def _selected_configuration(
 ) -> tuple[Any, Any, dict[str, Any]]:
     """A candidate that completed and was judged on every question of a finished run."""
     run, attempts, configuration = await _run_candidate(run_id, position, current_user)
-    if cast(str, run.status) != "completed":
+    # A different model may have failed. Only the selected configuration must be fully scored.
+    if cast(str, run.status) not in {"completed", "failed"}:
         raise ApiError(
             409,
             ErrorCode.EVALUATION_COMPARISON_INCOMPLETE,

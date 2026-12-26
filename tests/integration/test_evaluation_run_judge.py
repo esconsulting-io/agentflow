@@ -209,6 +209,7 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 headers={"Idempotency-Key": uuid4().hex},
             )
             assert judge_rerun.status_code == 202, judge_rerun.text
+            assert (await client.get(calibration_url)).json()["can_reserve"] is False
             await process_active_job(client, run_id)
             candidate_rerun = await client.post(
                 f"/api/v1/evals/runs/{run_id}/candidate-attempts/{attempt['id']}/rerun",

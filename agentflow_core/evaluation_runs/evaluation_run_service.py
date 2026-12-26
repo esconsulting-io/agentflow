@@ -402,8 +402,31 @@ class EvaluationRunService:
             .where(EvaluationQuestion.run_id == run.id, EvaluationJudgeAttempt.status.in_(("pending", "running")))
             .limit(1)
         )
-        run.status = "running" if active_candidate is not None or active_judge is not None else "completed"
-        if run.status == "completed":
+        if active_candidate is not None or active_judge is not None:
+            run.status = "running"
+        else:
+            # A rerun supersedes earlier failures only in its own question and candidate slot.
+            candidate, judge = EvaluationCandidateAttempt, EvaluationJudgeAttempt
+            slot = (candidate.question_id, candidate.candidate_position)
+            latest = (
+                select(
+                    candidate.status.label("answer"),
+                    judge.status.label("score"),
+                    judge.verdict["verdict"].astext.label("verdict"),
+                )
+                .join(EvaluationQuestion, EvaluationQuestion.id == candidate.question_id)
+                .outerjoin(judge, judge.candidate_attempt_id == candidate.id)
+                .where(EvaluationQuestion.run_id == run.id)
+                .distinct(*slot)
+                .order_by(*slot, candidate.attempt_number.desc(), judge.attempt_number.desc())
+                .subquery()
+            )
+            scored = (
+                (latest.c.answer == "completed")
+                & (latest.c.score == "completed")
+                & latest.c.verdict.in_(("pass", "fail"))
+            )
+            run.status = "completed" if await session.scalar(select(func.bool_and(scored.is_(True)))) else "failed"
             run.active_job_id = None
         run.updated_at = utc_now_aware()
 
