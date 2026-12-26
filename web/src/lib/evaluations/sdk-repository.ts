@@ -432,7 +432,7 @@ export function createSdkEvaluationsRepository(options: {
   async function currentRun(sdk: EvaluationClient, run: Run, signal: AbortSignal) {
     return parseRun((await sdk.client.get({ ...sdk.request(), url: runPath(run.id), query: summaryParams })).data, run.id);
   }
-  return {
+  const repository: EvaluationsRepository = {
     key, retire,
     reviews: {
       reserve: (run, signal) => withClient(signal, async sdk =>
@@ -459,11 +459,15 @@ export function createSdkEvaluationsRepository(options: {
       if (!runActive(parsed) && (runEpochs.get(id) ?? 0) === startEpoch) terminalRunCache.set(id, parsed);
       return parsed;
     }),
-    startImprovement: (id, signal) => withClient(signal, async ({ request }, viewer) => {
+    startImprovement: (run, signal) => withClient(signal, async ({ request }, viewer) => {
+      const id = run.id;
       if (!viewer.admin || !/^eval_[a-f0-9]{24}$/.test(id)) throw new EvaluationUnavailable();
+      const setup = await repository.setup(signal);
+      const model = improvementModel(setup, run);
+      if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget. The app shows results. Briefly recommend the next step based on the new comparison, its coverage and uncertainty. Leave the saved agent unchanged.`;
-      for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin)) {
+      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. The app shows results. Briefly recommend the next step based on the new comparison, its coverage and uncertainty. Leave the saved agent unchanged.`;
+      for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) return event.conversation_id;
         if (event.type === "error") break;
       }
@@ -613,7 +617,7 @@ export function createSdkEvaluationsRepository(options: {
         return {
           agents, models: models.filter(model => model.available && model.provider_accessible !== false).map(model => ({
             id: model.id, name: model.name || model.id, provider: model.provider || undefined, reasoning: model.supported_reasoning_efforts ?? [], defaultEffort: model.default_reasoning_effort,
-            rates: model.cost_per_1k_tokens, judge: model.capabilities?.supports_json_schema_response_format === true,
+            rates: model.cost_per_1k_tokens, tools: model.capabilities.supports_tools === true, judge: model.capabilities?.supports_json_schema_response_format === true,
           })),
         };
       }),
@@ -747,4 +751,12 @@ export function createSdkEvaluationsRepository(options: {
       return parseRun((await validateEvaluationConfigurationApiV1EvalsRunsRunIdConfigurationsCandidatePositionValidatePost({ ...sdk.request(), path:{run_id:validatedId(run.id),candidate_position:position},body:input,headers:{"Idempotency-Key":key} })).data);
     }),
   };
+  return repository;
+}
+
+export function improvementModel(setup: import("./contracts.ts").SetupOptions, run: Run) {
+  const configured = setup.agents.find(agent => agent.id === evalImproverId)?.model;
+  const eligible = setup.models.filter(model => model.tools);
+  const preferences = [configured, run.judge.model_id, ...attempts(run).map(attempt => attempt.model_id)];
+  return preferences.find(id => eligible.some(model => model.id === id)) ?? eligible[0]?.id;
 }

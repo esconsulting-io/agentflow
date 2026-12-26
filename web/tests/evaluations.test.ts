@@ -51,13 +51,23 @@ test("an improvement review opens the saved chat only after the backend starts i
     const body = await new Request(input, init).json();
     assert.equal(body.origin_metadata.run_id, id);
     assert.ok(body.message.includes(id));
+    assert.equal(body.model, "judge");
+    assert.ok(!body.message.includes("disabled-model"));
     return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""), {
       headers: { "Content-Type": "text/event-stream" },
     });
   }, true);
-  assert.equal(await repository.startImprovement!(id, signal), "conv_review");
+  const run = { ...answersRun(), id };
+  repository.setup = async () => ({
+    agents: [{ id: "7c07bebd-a1d8-4b35-8a93-f6a930e854df", name: "Improver", model: "disabled-model" }],
+    models: [
+      { id: "candidate", name: "Candidate", tools: false, judge: false, reasoning: [] },
+      { id: "judge", name: "Judge", tools: true, judge: true, reasoning: [] },
+    ],
+  });
+  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
   frames = [accepted];
-  await assert.rejects(repository.startImprovement!(id, signal), IncompleteStreamError);
+  await assert.rejects(repository.startImprovement!(run, signal), IncompleteStreamError);
 });
 
 test("recorded evaluation conversations preserve visible tool activity and fence unrelated conversations and artifacts", async () => {

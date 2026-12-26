@@ -14,7 +14,7 @@ import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analy
 import { formatUsd } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
-const props = defineProps<{ repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; busy: boolean; configurationReady: boolean; qualityWarning: string;
+const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; busy: boolean; configurationReady: boolean; qualityWarning: string;
   actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null; configurationFormTarget?: HTMLElement | null }>();
 const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
@@ -171,13 +171,13 @@ function selectAction(event: CustomEvent<MenuSelectDetail>) {
   const { value } = event.detail;
   if (value === "blind") emit("blind");
   else if (value === "start-improvement" && props.repository.startImprovement && !reviewChat.value) {
-    const start = props.repository.startImprovement, id = props.run.id;
+    const start = props.repository.startImprovement, run = props.run;
     void change(async () => {
-      const chat = await start(id, lifetime.signal);
-      if (id === props.run.id) reviewChat.value = chat;
+      const chat = await start(run, lifetime.signal);
+      if (run.id === props.run.id) reviewChat.value = chat;
     }, "Couldn’t confirm the review started. Check Chat before trying again.");
   }
-  else if (value === "improve") window.location.assign(`/chat/conversations?layout=focused&${props.run.is_holdout ? "reviewRun" : "evalRun"}=${props.run.id}`);
+  else if (value === "improve") window.location.assign(props.link(`/chat/conversations?layout=focused&${props.run.is_holdout ? "reviewRun" : "evalRun"}=${props.run.id}`));
   else if (value === "repeat" && !repeatReason.value) emit("repeat", undefined, menuButton.value);
   else if (bulkAvailable.value && (value === "rerun-failed" || value === "rejudge")) openBulk(value);
 }
@@ -217,7 +217,7 @@ function saveConfiguration() {
     <div class="run-actions">
       <slot name="record-actions" />
       <AcornButton v-if="reviewChat" variant="secondary" size="sm">
-        <a :href="`/chat/conversations?layout=focused&evalRun=${run.id}&conversation=${encodeURIComponent(reviewChat)}`">Open review in chat</a>
+        <a :href="link(`/chat/conversations?layout=focused&evalRun=${run.id}&conversation=${encodeURIComponent(reviewChat)}`)">Open review in chat</a>
       </AcornButton>
       <AcornButton v-if="run.status === 'queued' || run.status === 'running'" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="requestCancel">Cancel run</button></AcornButton>
       <AcornMenu label="Run actions" placement="bottom-end" @menu-select="selectAction">

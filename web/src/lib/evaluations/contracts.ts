@@ -215,7 +215,7 @@ export type BulkInput = { include_unknown?: boolean; only_verdict?: "fail"; judg
 export interface CatalogPage<T> { rows: T[]; next: string | null }
 export interface SetupOptions {
   agents: { id: string; name: string; model?: string | null; reasoning?: Reasoning | null }[];
-  models: { id: string; name: string; provider?: string; reasoning: string[]; defaultEffort?: string | null; rates?: Record<string, number | null> | null; judge: boolean }[];
+  models: { id: string; name: string; provider?: string; reasoning: string[]; defaultEffort?: string | null; rates?: Record<string, number | null> | null; judge: boolean; tools?: boolean }[];
 }
 export interface EvaluationTranscript {
   id: string;
@@ -233,7 +233,7 @@ export interface ReviewApi {
 }
 
 export interface EvaluationsRepository {
-  startImprovement?(runId: string, signal: AbortSignal): Promise<string>;
+  startImprovement?(run: Run, signal: AbortSignal): Promise<string>;
   readonly reviews?: ReviewApi;
   readonly key: string;
   viewer(signal: AbortSignal): Promise<Viewer>;

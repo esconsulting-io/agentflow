@@ -36,6 +36,9 @@ const runBanners = {
       <AcornInlineAlert v-if="run.status !== 'completed'" :tone="runBanners[run.status].tone" announcement="polite">
         <div data-acorn-inline-alert-message><p><strong>{{ runBanners[run.status].label }}</strong></p></div>
       </AcornInlineAlert>
+      <AcornInlineAlert v-else-if="progress.scored < progress.total && !progress.counts.running && !progress.counts.pending" tone="warning" announcement="polite">
+        <p data-acorn-inline-alert-message>{{ progress.scored ? "Scoring incomplete" : "No scores available" }}</p>
+      </AcornInlineAlert>
       <div v-if="activity || progress.etaSeconds !== null" class="evaluation-run-progress-line">
         <AcornText v-if="activity" size="sm" tone="secondary"><span>{{ activity }}</span></AcornText>
         <AcornText v-if="progress.etaSeconds !== null" size="sm" tone="secondary"><span>{{ formatRemaining(progress.etaSeconds) }} left at the current rate</span></AcornText>

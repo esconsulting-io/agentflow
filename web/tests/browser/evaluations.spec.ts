@@ -93,7 +93,7 @@ test("local/lab.evals.runs.browse", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Support onboarding", exact: true })).toBeVisible();
   const table = page.getByRole("table", { name: "Evaluation runs" });
   await expect(table.getByRole("columnheader", { name: "Questions", exact: true })).toHaveCount(0);
-  await expect(table.getByRole("columnheader", { name: "Progress", exact: true })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Attempts completed", exact: true })).toBeVisible();
   await expect(table.getByRole("row", { name: /Support onboarding/ }).getByRole("cell", { name: "2 / 2", exact: true })).toBeVisible();
   const search = page.getByRole("searchbox", { name: "Search runs" });
   await search.fill("missing");

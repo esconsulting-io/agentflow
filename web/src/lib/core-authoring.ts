@@ -26,14 +26,14 @@ export async function authoringConversation(request: RequestOptions, agentId: st
   return parseConversationCreateResponse(data).conversation;
 }
 
-export async function* authoringEvents(request: RequestOptions, agentId: string, conversationId: string | null, text: string, messageId: string, origin: Origin) {
+export async function* authoringEvents(request: RequestOptions, agentId: string, conversationId: string | null, text: string, messageId: string, origin: Origin, model?: import("@es-agentflow/sdk").BaseAgentRequest["model"]) {
   const options = request({stream:true});
   const connection = new AbortController();
   try {
     const events = streamChatWithAgentApiV1AgentsAgentIdChatPost({
       ...options, path: { agent_id: agentId }, signal: AbortSignal.any([options.signal, connection.signal]),
       sseMaxRetryAttempts: 1,
-      body: { ...origin, message: text, message_id: messageId, conversation_id: conversationId, stream: true, verbose: false },
+      body: { ...origin, model, message: text, message_id: messageId, conversation_id: conversationId, stream: true, verbose: false },
     });
     for await (const raw of events) yield parseEvent(raw);
   } finally {
