@@ -15,7 +15,7 @@
 | Content root | The directory where the framework discovers an installation's or extension's named content. |
 | Bundled content pack | A content directory distributed with Core and discovered at startup. |
 
-The extension walkthrough shows how these contributions are registered. [Extending AgentFlow](extending.md)
+The extension walkthrough shows how these contributions are registered. [Extending AgentFlow](guides/extending-agentflow.mdx)
 
 ## Knowledge base
 

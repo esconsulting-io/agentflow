@@ -1,4 +1,9 @@
-# Extending AgentFlow
+---
+title: "Write an extension by hand"
+description: "Build a welcome-desk extension with an agent, a tool, an artifact view, a setting and a scope hierarchy, then check it offline without a database."
+sidebarTitle: "Write one by hand"
+keywords: ["extension tutorial", "setup(af)", "AgentFlowAPI", "check_extension", "check_imports", "check_extensions"]
+---
 
 Use the default extension API version (2). Pass knowledge base IDs through the runtime scope and use the assigned `retrieval` tool for searches.
 
@@ -30,7 +35,7 @@ If a dependency download fails, check your package index and network access.
 ## Write the extension and its first test
 
 Core loads a module by name, reads its `extension` object and calls `setup(af)` once. Type `af.` in
-your editor to explore the [registration groups](extension-reference.md#registration-groups).
+your editor to explore the [registration groups](/guides/extensions/descriptor#registration-groups).
 
 This block creates the package, writes its entry point and adds a test beside it. It produces no
 output on success. Use a writable directory and keep filenames and capitalization exactly as shown.
@@ -161,7 +166,7 @@ python check_welcome.py
 
 Look for **use only the public extension API**, then a summary with one agent, one tool, one artifact,
 one provider and two scope levels, followed by **Welcome checks passed**. If an import is rejected,
-use the [public import table](extension-reference.md#supported-python-imports). If a name is missing,
+use the [public import table](/guides/extensions/public-api). If a name is missing,
 compare the names in setup, the decorators and the artifact folder. A view error identifies the file
 and line to fix. The kit runs your code in a fresh process. It is not a sandbox.
 
@@ -183,118 +188,8 @@ package in the server's Python environment and set the variables there too.
 
 ## Where to go next
 
-The [extension reference](extension-reference.md) covers the public API, packaging, access policies,
-content and deployment. For a working directory with user-specific access, try the
-[Northwind example](../examples/northwind_extension/README.md).
-
-### Walkthrough: the hello extension
-
-[Run Hello](extension-reference.md#walkthrough-the-hello-extension), the output of `agentflow extension new` with a
-prompt, skills, a knowledge base and an artifact, plus an authenticated route and a second tool.
-
-### Adding an agent
-
-[Choose an agent ID, parent agents and default tools](extension-reference.md#adding-an-agent).
-
-### Ship an artifact view
-
-[Package a view with sample data](extension-reference.md#ship-an-artifact-view) for validation and preview.
-
-### Machine authentication
-
-[Verify service tokens yourself](admin-auth-providers.md#machine-authentication-providers) with a provider registered as
-`af.auth.machine_provider` and selected by `AGENTFLOW_MACHINE_AUTH_PROVIDER`. If users and machines share an issuer, the
-provider must define `supports`, or a machine can be accepted as a user.
-
-### Scope access policy
-
-[Check access to conversations and personal data](extension-reference.md#scope-access-policy) on the server.
-
-### Scope directory levels
-
-[Declare parent levels and their rules](extension-reference.md#scope-directory-levels) for navigation and administration.
-
-### Recording usage by scope
-
-[Record the verified scope path](extension-reference.md#recording-usage-by-scope) for per-scope caching reports.
-
-### Optional scope management
-
-[Implement creation, renaming and access grants](extension-reference.md#optional-scope-management).
-
-<details>
-<summary>More reference topics</summary>
-
-### [Supported Python imports](extension-reference.md#supported-python-imports)
-
-### [Slack message buttons](extension-reference.md#slack-message-buttons)
-
-### [An explicit base prompt for one invocation](extension-reference.md#an-explicit-base-prompt-for-one-invocation)
-
-### [Walkthrough: Region and Plant](extension-reference.md#walkthrough-region-and-plant)
-
-### [Adding a static prompt block](extension-reference.md#adding-a-static-prompt-block)
-
-### [Adding a dynamic prompt block](extension-reference.md#adding-a-dynamic-prompt-block)
-
-### [Adding an artifact type](extension-reference.md#adding-an-artifact-type)
-
-### [Publishing a shared evaluation question set](extension-reference.md#publishing-a-shared-evaluation-question-set)
-
-### [Adding a skill](extension-reference.md#adding-a-skill)
-
-### [Adding a tool](extension-reference.md#adding-a-tool)
-
-### [Tool source and assignment requirements](extension-reference.md#tool-source-and-assignment-requirements)
-
-### [Complete bundled-tool disposition](extension-reference.md#complete-bundled-tool-disposition)
-
-### [Adding a mention type](extension-reference.md#adding-a-mention-type)
-
-### [Customer-owned toolkits](extension-reference.md#customer-owned-toolkits)
-
-### [SugarBun sandbox](extension-reference.md#sugarbun-sandbox)
-
-### [Adding a code-managed KB template](extension-reference.md#adding-a-code-managed-kb-template)
-
-### [Customer / external extension](extension-reference.md#customer--external-extension)
-
-### [Code module](extension-reference.md#code-module)
-
-### [HTTP routes and authentication](extension-reference.md#http-routes-and-authentication)
-
-### [Shared chat preferences](extension-reference.md#shared-chat-preferences)
-
-### [Installation-owned system-agent relationships](extension-reference.md#installation-owned-system-agent-relationships)
-
-### [Resource assignment and access policy](extension-reference.md#resource-assignment-and-access-policy)
-
-### [Scope write audit and recovery](extension-reference.md#scope-write-audit-and-recovery)
-
-### [Member discovery before runtime exchange](extension-reference.md#member-discovery-before-runtime-exchange)
-
-### [Transactional scope reference guards](extension-reference.md#transactional-scope-reference-guards)
-
-### [Platform model policy](extension-reference.md#platform-model-policy)
-
-### [Extension eval environments](extension-reference.md#extension-eval-environments)
-
-### [Extension database migrations](extension-reference.md#extension-database-migrations)
-
-### [External content](extension-reference.md#external-content)
-
-### [Declaring administrator settings](extension-reference.md#declaring-administrator-settings)
-
-### [Test an extension without a database](extension-reference.md#test-an-extension-without-a-database)
-
-### [Verifying changes](extension-reference.md#verifying-changes)
-
-### [Installation-wide tool restrictions](extension-reference.md#installation-wide-tool-restrictions)
-
-### [Scoped machine runtime sessions](extension-reference.md#scoped-machine-runtime-sessions)
-
-### [Public-fetch host policy](extension-reference.md#public-fetch-host-policy)
-
-### [Installation tenant discovery](extension-reference.md#installation-tenant-discovery)
-
-</details>
+- The [descriptor and setup reference](/guides/extensions/descriptor) lists every registration group and descriptor field.
+- [Run the Hello example](/guides/extensions/hello-example) against a local stack and chat with its agent.
+- [Test an extension](/guides/extensions/testing) covers the offline checks in more detail.
+- For a directory with user-specific access, see the [scope provider reference](/guides/extensions/scopes) and the
+  `examples/northwind_extension/` package in a Core checkout.

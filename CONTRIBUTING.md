@@ -5,7 +5,7 @@ pull request needs. Everyone taking part follows the [code of conduct](.github/C
 privately as described in [SECURITY.md](.github/SECURITY.md), not in a public issue.
 
 This repository is AgentFlow Core. To build your own agents, tools, and content, write an extension instead of
-changing Core: see [`docs/extending.md`](docs/extending.md) and the runnable
+changing Core: see [Extending AgentFlow](docs/guides/extending-agentflow.mdx) and the runnable
 [`examples/hello_extension/`](examples/hello_extension/).
 
 ## Development setup
@@ -55,7 +55,7 @@ reviewers check most often:
 - Imports are absolute (`ruff` enforces this). Format with `ruff format` at a 120-character line length.
 - Comments and docstrings describe what the code is and does, not its history.
 - No customer-, tenant-, or deployment-specific content in this repository. Product content belongs in an
-  `AgentFlowExtension` (see [`docs/extending.md`](docs/extending.md)); hosts, tenants and credentials come from
+  `AgentFlowExtension` (see [Extending AgentFlow](docs/guides/extending-agentflow.mdx)); hosts, tenants and credentials come from
   configuration.
 - No hard-coded model ids in framework code: calls resolve through the tenant model waterfall (explicit choice,
   tenant Default model, cheapest enabled capable model, or a clear error).

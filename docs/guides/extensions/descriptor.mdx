@@ -1,0 +1,303 @@
+---
+title: "Descriptor and setup"
+description: "The AgentFlowExtension descriptor, the setup(af) callback, every AgentFlowAPI registration group, and how Core loads extensions at startup."
+sidebarTitle: "Descriptor and setup"
+keywords: ["AgentFlowExtension", "AgentFlowAPI", "setup(af)", "AGENTFLOW_EXTENSION_MODULES", "registration groups", "api_version"]
+---
+
+Build your agents, tools, prompts, skills, and knowledge bases in an **extension**: a Python package that names an
+`AgentFlowExtension` descriptor and is loaded by module path from `AGENTFLOW_EXTENSION_MODULES`. Fork AgentFlow Core
+only to contribute to the framework itself; product, customer, and deployment content belongs in an extension.
+
+An extension contributes two kinds of things:
+
+- **Code**, registered by the descriptor's `setup(af)` callback: agent classes, `@tool` functions, default tool
+  assignments, auth and integration providers, API routers, scheduled jobs.
+- **Content**, read from the descriptor's `content_root`, one folder per item, in the same layout Core uses for its
+  built-ins. See [Content discovery](/guides/extensions/content-discovery).
+
+One descriptor owns both the code registration callback and the additive content root, so a deployment cannot
+accidentally load only half of an extension.
+
+## Loading
+
+There is no package scanning or entry-point discovery. An installed package does nothing unless its module is named
+in `AGENTFLOW_EXTENSION_MODULES` (comma-separated dotted module paths, without `.py`):
+
+```bash
+export AGENTFLOW_EXTENSION_MODULES=customer_agentflow.extension
+```
+
+Each module must export exactly one `extension` object of type `AgentFlowExtension`. Duplicate IDs fail startup.
+
+## Descriptor fields
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Stable lowercase kebab-case identifier. Duplicate IDs fail startup. |
+| `version` | Semantic version string. |
+| `api_version` | Literal `2`, the Extension API version the descriptor was written for. Omitted defaults to `2`; unsupported versions fail before registration. |
+| `requires_core` | Optional Core version constraint, for example `">=0.17"`. |
+| `setup` | Synchronous callback that receives an `AgentFlowAPI` at startup. Content-only extensions can omit it. |
+| `content_root` | Optional `Path` to packaged prompts, artifacts, skills, knowledge bases, mentions, entity resolvers, and evaluation question sets. |
+| `migrations` | Optional `ExtensionMigrationSet(versions_root=...)` pointing to isolated Alembic revisions. See [Database migrations](/guides/extensions/migrations). |
+| `evaluation_question_sets` | Optional tuple of `EvaluationQuestionSetContribution(id=..., name=..., scenario_file=..., eval_environment=...)` for files under `content_root/eval_question_sets`. See [Evaluations](/guides/extensions/evaluations#shared-evaluation-question-sets). |
+| `tenant_chat_settings` | Optional boolean (default `False`) that opts the installation into [shared chat preferences](/guides/extensions/settings-and-policies#shared-chat-preferences). |
+| `internal_proxy_available` | Optional synchronous check for tools declared with `auth="internal"`. See [Tools](/guides/extensions/tools#adding-a-tool). |
+
+Write a synchronous `def setup(af: AgentFlowAPI) -> None` and import both `AgentFlowAPI` and `AgentFlowExtension`
+from `agentflow_core.extensions`. Choose one callback: supplying both `setup` and the older `register` raises
+`InvalidExtensionError`.
+
+<Warning>
+Keep the descriptor module thin and side-effect-free. Migration discovery imports descriptor modules without calling
+`setup(af)`. Perform fallible configuration checks inside `setup(af)` before mutating registries.
+</Warning>
+
+## Registration groups
+
+Inside `setup(af)`, the `af` object groups the public registration functions by capability. Each method is the
+existing function with its original arguments, so signatures, documentation and validation are unchanged. The one
+convenience is `af.agents.add`: its optional keyword `tools` calls `register_agent_tool_defaults` after registering
+the agent. If that call fails, the implementation remains registered, just as it would with separate calls. Keep using
+decorators for code definitions and `content_root` for packaged files.
+
+Paths in the right column are relative to `agentflow_core.extensions`.
+
+| Setup call | Public registration function |
+| --- | --- |
+| `af.agents.add` | `api.agents.AgentFactory.register_implementation` |
+| `af.agents.tool_defaults` | `register_agent_tool_defaults` |
+| `af.agents.artifact_defaults` | `register_agent_artifact_defaults` |
+| `af.agents.relationship_defaults` | `register_agent_relationship_defaults` |
+| `af.tools.client` | `register_client` |
+| `af.tools.cached` | `api.tools.register_cached_tool` |
+| `af.tools.runtime_policy` | `register_tool_runtime_policy` |
+| `af.routes.add` | `register_api_router` |
+| `af.auth.admin_provider` | `register_admin_auth_provider` |
+| `af.auth.machine_provider` | `register_machine_auth_provider` |
+| `af.auth.runtime_provider` | `register_runtime_auth_provider` |
+| `af.auth.request_user_profile` | `register_request_user_profile_provider` |
+| `af.scopes.directory` | `register_scope_directory_provider` |
+| `af.scopes.resolver` | `register_scope_resolver` |
+| `af.scopes.tenant_mapping` | `register_tenant_mapping_provider` |
+| `af.settings.section` | `register_settings_section` |
+| `af.mentions.definitions` | `api.mentions.register_mention_definitions` |
+| `af.mentions.provider` | `api.mentions.register_mention_provider` |
+| `af.mentions.placeholder_provider` | `api.mentions.register_placeholder_mention_provider` |
+| `af.integrations.manifest` | `register_integration_manifest` |
+| `af.integrations.manifest_bindings` | `register_integration_manifest_bindings` |
+| `af.integrations.probe` | `register_integration_probe` |
+| `af.integrations.native_provisioner` | `register_native_integration_provisioner` |
+| `af.integrations.shared_provider` | `register_shared_integration_provider` |
+| `af.integrations.shared_requirement` | `api.integrations.register_shared_integration_requirement` |
+| `af.integrations.availability_resolver` | `api.integrations.register_integration_availability_resolver` |
+| `af.policies.catalog_exposure` | `register_catalog_exposure_policy` |
+| `af.policies.resource` | `register_resource_policy` |
+| `af.policies.platform_model` | `register_platform_model_policy` |
+| `af.policies.public_fetch` | `register_public_fetch_policy` |
+| `af.budgets.guardrail_identity_contributor` | `register_budget_guardrail_identity_contributor` |
+| `af.budgets.policy_template_default` | `register_budget_policy_template_default` |
+| `af.budgets.scoped_cache_coverage` | `register_scoped_cache_coverage` |
+| `af.budgets.primary_context_provider` | `register_budget_primary_context_provider` |
+| `af.budgets.reporting_entitlement_provider` | `register_budget_reporting_entitlement_provider` |
+| `af.budgets.reporting_subject_label_provider` | `register_budget_reporting_subject_label_provider` |
+| `af.budgets.scoped_definition_validator` | `register_scoped_budget_definition_validator` |
+| `af.budgets.scoped_funding_resolver` | `register_scoped_budget_funding_resolver` |
+| `af.lifecycle.readiness_check` | `register_readiness_check` |
+| `af.lifecycle.scheduled_job` | `register_scheduled_job` |
+| `af.lifecycle.shutdown_hook` | `register_shutdown_hook` |
+| `af.events.workflow_provider` | `register_workflow_event_provider` |
+| `af.events.streaming_tags` | `register_streaming_tags` |
+| `af.evals.environment` | `register_eval_environment` |
+| `af.slack.action` | `api.slack.register_slack_action` |
+
+## A composition module
+
+Use one small composition module in your package. This illustrative fragment combines several registration paths.
+The functions it calls but does not define (`customer_current_user`, `customer_configuration_is_available`) and the
+`customer_agentflow.*` modules stand for your own code. The [Hello example](/guides/extensions/hello-example) is the
+runnable minimum.
+
+```python
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
+
+from agentflow_core.app.extension_api import AuthenticatedPrincipal, get_current_principal
+from agentflow_core.extensions import (
+    AgentFlowAPI,
+    AgentFlowExtension,
+    ExtensionApiRouterMount,
+    ExtensionMigrationSet,
+    IntegrationField,
+    IntegrationManifest,
+    IntegrationProbeBinding,
+    ProbeResult,
+    RequestUserProfile,
+)
+
+# Every extension route depends on the host's principal check. Routers missing it are rejected at startup.
+api_router = APIRouter(prefix="/customer", tags=["customer"], dependencies=[Depends(get_current_principal)])
+
+
+@api_router.get("/accounts/{account_id}")
+async def get_customer_account(
+    account_id: str, principal: AuthenticatedPrincipal = Depends(get_current_principal)
+) -> dict[str, str]: ...
+
+
+async def probe_customer_system(credentials: dict[str, str]) -> ProbeResult: ...
+
+
+async def refresh_customer_accounts(tenant_id: str, config: dict[str, object]) -> dict[str, object]: ...
+
+
+async def close_customer_connections() -> None: ...
+
+
+async def load_request_user_profile() -> RequestUserProfile | None:
+    profile = await customer_current_user()
+    if profile is None:
+        return None
+    return RequestUserProfile(
+        title=profile.title,
+        department=profile.department,
+        is_manager=profile.is_manager,
+    )
+
+
+def require_configuration() -> None:
+    if not customer_configuration_is_available():
+        raise RuntimeError("Customer system configuration is unavailable")
+
+
+def setup(af: AgentFlowAPI) -> None:
+    from customer_agentflow.agents import CustomerAgent
+    from customer_agentflow.auth import CustomerRuntimeAuthProvider
+    from customer_agentflow.workflow_events import CustomerWorkflowEventProvider
+    from customer_agentflow import tools as _tools  # imports @tool definitions
+
+    af.agents.add("CustomerAgent", CustomerAgent)
+    af.auth.runtime_provider("customer", CustomerRuntimeAuthProvider())
+    af.events.workflow_provider(CustomerWorkflowEventProvider())
+    af.agents.tool_defaults("CustomerAgent", {"customer_lookup"})
+    af.agents.relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
+    af.agents.artifact_defaults("CustomerAgent", {"warehouse_query_result"})
+    af.policies.catalog_exposure(
+        policy_id="customer.catalog",
+        hidden_tools={"internal_admin_probe"},
+        hidden_artifacts={"internal_audit_record"},
+    )
+    af.routes.add(
+        "customer.api",
+        api_router,
+        mount=ExtensionApiRouterMount.API_V1,
+    )
+    af.auth.request_user_profile(load_request_user_profile)
+    af.integrations.probe("customer_system", probe_customer_system)
+    af.integrations.manifest(
+        IntegrationManifest(
+            provider_id="customer_system",
+            display_name="Customer system",
+            category="records",
+            description="Customer-owned record system.",
+            auth_scheme="api_key",
+            fields=(
+                IntegrationField(
+                    field_id="api_key",
+                    key_id="customer_system_api_key",
+                    display_name="API key",
+                    env_vars=("CUSTOMER_SYSTEM_API_KEY",),
+                    description="API key for the customer system.",
+                ),
+            ),
+            docs_url="https://customer.example/docs",
+            probe=IntegrationProbeBinding(probe_id="customer_system"),
+            capabilities=("records",),
+        )
+    )
+    af.lifecycle.readiness_check("customer_system.configuration", require_configuration)
+    af.lifecycle.scheduled_job(
+        "customer_account_refresh",
+        schedule="0 6 * * *",
+        timezone="UTC",
+        handler=refresh_customer_accounts,
+    )
+    af.lifecycle.shutdown_hook("customer_system.connections", close_customer_connections)
+
+
+extension = AgentFlowExtension(
+    id="customer-agentflow",
+    version="1.0.0",
+    setup=setup,
+    content_root=Path(__file__).resolve().parent / "content",
+    migrations=ExtensionMigrationSet(
+        versions_root=Path(__file__).resolve().parent / "migrations" / "versions",
+    ),
+)
+```
+
+The descriptor is a composition boundary, not a second framework. Tools still use `@tool`; agents use
+`af.agents.add`; auth, scope, and tenant providers use the provider helpers in `agentflow_core.extensions`;
+integration manifests and probes use their existing registries. The callback imports and registers those code
+capabilities explicitly. The content root supplies prompts, artifacts, skills, knowledge bases, mentions, and entity
+resolvers through the same discovery code as Core.
+
+## Supported capabilities
+
+| Capability | Registration path |
+|---|---|
+| Agents and sub-agents | decorators plus `af.agents.add` in `setup(af)` |
+| Resource assignment and access policy | `af.policies.resource` in `setup(af)` |
+| Tools | `@tool` modules imported by `setup(af)` |
+| Admin/machine/runtime auth, scope directory/resolution, tenant mapping | `af.auth.admin_provider`, `af.auth.machine_provider` (optionally with `MachineTokenMatcher`), `af.auth.runtime_provider`, `af.scopes.directory`, `af.scopes.resolver` and `af.scopes.tenant_mapping` with the `AuthProvider`, `AuthPrincipal`, `ScopeRef`, `ScopePath`, `ScopeLevel`, `ScopeOption` and `TenantMapping` contracts |
+| Integration catalog and health probes | `af.integrations.manifest` and `af.integrations.probe` |
+| Bindings for an existing core integration | `af.integrations.manifest_bindings(...)` |
+| Workflow event catalog and external goal waits | `af.events.workflow_provider(...)` in `setup(af)` |
+| Shared integration actions and grants | `af.integrations.shared_provider(...)` in `setup(af)` |
+| Native integration provisioning | `af.integrations.native_provisioner(...)` |
+| Shared client singleton ownership | `af.tools.client(...)` |
+| Default agent-tool and agent-relationship assignments and readiness | `af.agents.tool_defaults`, `af.agents.relationship_defaults` and `af.lifecycle.readiness_check` |
+| Client catalog exposure | `af.policies.catalog_exposure(...)` with exact tool and artifact names |
+| Trusted HTTP endpoints | `af.routes.add(...)` with an explicit `API_V1` or `FIXED_PATH` mount; every route depends on `get_current_principal`/`get_current_user` or is listed in `public_routes` with a reason |
+| Scheduled jobs | `af.lifecycle.scheduled_job(...)` with an exact cron, timezone, and async handler |
+| Bounded process cleanup | `af.lifecycle.shutdown_hook(...)` with a stable id and async callback |
+| Installation platform-model policy | `af.policies.platform_model(...)` with code-owned specs and exact platform replacements |
+| UI streaming tags | `af.events.streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
+| Request user-profile enrichment | `af.auth.request_user_profile` |
+| Deterministic eval environments | `af.evals.environment(EvalEnvironmentContribution(...))` in `setup(af)` |
+| Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
+| Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+Installations that placed Python modules in the former top-level `toolkits/` prototype must import those modules in
+their extension's `setup(af)` before updating Core. Their existing `@tool` definitions register through the same tool
+registry. Tenant JavaScript toolkit imports continue to use the [catalog API](/concepts/toolkits).
+
+## Startup order and failures
+
+At startup, AgentFlow registers built-in agents, validates all configured descriptors, calls each extension's
+registration callback once, validates the combined agent and provider registries, discovers tools and content,
+validates combined default assignments and integration probes, and then runs the existing tenant convergence.
+Lifespan startup mounts the already-validated extension routers before serving. Duplicate agent, tool, provider,
+integration, probe, router, or readiness identifiers fail startup.
+
+Registration callbacks are a fail-stop startup boundary. Perform fallible configuration validation before importing
+modules or mutating registries. If a callback raises, AgentFlow rejects startup even when loose content discovery is
+enabled. Decorator and import side effects are not transactionally rolled back, so the failed process must terminate
+and restart after the problem is fixed. The loader preserves the failure because callbacks can leave partially
+registered providers, tools and jobs.
+
+Readiness checks must be synchronous, side-effect-free configuration checks; failures are redacted before they reach
+startup diagnostics.
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Public Python API" icon="file-code" href="/guides/extensions/public-api">
+    The import roots extension code may use, and how the API is versioned.
+  </Card>
+  <Card title="Test an extension" icon="vial" href="/guides/extensions/testing">
+    Check imports, startup composition and declarations without a database.
+  </Card>
+</CardGroup>

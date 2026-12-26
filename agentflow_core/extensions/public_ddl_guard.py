@@ -89,7 +89,7 @@ def assert_public_schema_unchanged(
     if diff:
         raise PublicSchemaChangedError(
             f"Extension {extension_id!r} revision {revision!r} changed core-owned public schema DDL; extension "
-            f"migrations may only change their own schema (docs/extending.md, 'Extension database migrations'):\n"
+            f"migrations may only change their own schema (docs/guides/extensions/migrations.mdx):\n"
             f"{diff.describe()}"
         )
 

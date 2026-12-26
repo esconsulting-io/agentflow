@@ -1,0 +1,136 @@
+---
+title: "Hello and Northwind examples"
+description: "Walk through the runnable Hello extension in a Core checkout, run it against the local stack and chat with its agent, and find the Northwind scope example."
+sidebarTitle: "Hello and Northwind examples"
+keywords: ["hello_extension", "northwind_extension", "example extension", "HelloAgent", "check_extensions", "make local"]
+---
+
+A Core checkout ships two complete, tested extensions under `examples/`:
+
+- `examples/hello_extension/` registers a `HelloAgent` sub-agent with two tools, two prompt blocks, two skills, two
+  artifacts with packaged views, a knowledge base template and one authenticated route.
+- `examples/northwind_extension/` lists Regions, authorizes entry into a Plant and keeps conversation reads and
+  personal memory within the selected Plant. See the [scope provider reference](/guides/extensions/scopes) for the
+  contracts it implements.
+
+## The Hello package
+
+```text
+examples/hello_extension/
+  pyproject.toml, README.md, Dockerfile, .github/   # packaging, CI and container build
+  conftest.py                                       # imports the source tree in Core's test suite
+  tests/                                            # offline checks
+  hello_extension/
+    extension.py                                    # the descriptor AgentFlow loads
+    agents.py                                       # HelloAgent, a sub-agent of MainAgent
+    tools.py                                        # the hello_greet tool
+    greetings.py                                    # the pick_greeting tool
+    api.py                                          # authenticated extension route
+    content/prompts/static/hello_role/PROMPT.md     # HelloAgent's role prompt block
+    content/prompts/static/greeting_languages/PROMPT.md  # when to use pick_greeting
+    content/skills/hello-greeting/SKILL.md          # an on-demand playbook for formal greetings
+    content/skills/greeting-etiquette/SKILL.md      # formal greetings in other languages
+    content/artifacts/hello_card/                   # artifact definition, packaged view and preview data
+    content/artifacts/greeting_card/                # a card that shows the greeting's language
+    content/knowledge_bases/hello_docs/KB.yaml      # a KB template tenant admins can create from
+```
+
+Lines that end in an `# example addition` comment, and blocks between `example addition: begin` and
+`example addition: end` comments, are the parts beyond a minimal extension. The example's README lists them.
+
+`extension.py` is the whole composition boundary:
+
+```python
+from pathlib import Path
+
+from agentflow_core.extensions import (
+    AgentFlowAPI,
+    AgentFlowExtension,
+    ExtensionApiRouterMount,  # example addition
+)
+
+
+def setup(af: AgentFlowAPI) -> None:
+    from hello_extension.agents import AGENT_NAME, Greeter
+    from hello_extension.api import router  # example addition
+    from hello_extension.greetings import PICK_GREETING  # example addition
+    from hello_extension.tools import TOOL_NAME
+
+    af.agents.add(AGENT_NAME, Greeter, tools=[TOOL_NAME, "load_skill", "retrieval"])
+    af.agents.tool_defaults(AGENT_NAME, [PICK_GREETING])  # example addition
+    af.routes.add("hello.api", router, mount=ExtensionApiRouterMount.API_V1)  # example addition
+
+
+extension = AgentFlowExtension(
+    id="hello-extension",
+    version="0.1.0",
+    setup=setup,
+    content_root=Path(__file__).resolve().parent / "content",
+)
+```
+
+`agents.py` declares the agent. [Adding an agent](/guides/extensions/agents) explains each argument:
+
+```python
+from agentflow_core.extensions.api.agents import MAIN_AGENT_NAME, SubAgent, sub_agent
+
+AGENT_NAME = "HelloAgent"
+
+
+@sub_agent(
+    agent_id="ed477293-5999-46eb-b650-d900103c595d",
+    name=AGENT_NAME,
+    label="Hello",
+    icon="chat",
+    parents=[MAIN_AGENT_NAME],
+    description="Greet a visitor by name. Delegate requests for a personal greeting here.",
+    verbosity="low",  # example addition
+)
+class Greeter(SubAgent):
+    """Welcome a visitor."""
+```
+
+## Run Hello against the local stack
+
+Start from a Core checkout where the [quickstart](/quickstart) works. On the host, from the repository root:
+
+```bash
+export PYTHONPATH="$PWD/examples/hello_extension"
+export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
+# Optional: omit bundled agent discovery when the extension registers every required implementation.
+# export AGENTFLOW_AGENT_PACKAGES=
+uv run python -m agentflow_core.extensions.check_imports examples/hello_extension/hello_extension
+uv run python -m agentflow_core.bootstrap.check_extensions
+make db-migrate            # migrations plus the catalog sync, which now includes HelloAgent
+uv run python -m uvicorn agentflow_core.main:app --port 8000 --log-config agentflow_core/config/uvicorn_logging.json
+```
+
+`check_extensions` runs the configured registration callbacks and content discovery without starting the server or
+pre-warming a tenant. [Test an extension](/guides/extensions/testing#check-startup-composition) explains its output
+and exit codes.
+
+<Note>
+`make up` and `make local` ignore `AGENTFLOW_EXTENSION_MODULES` and `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` from
+your shell. Put `PYTHONPATH=examples/hello_extension` (relative to the checkout) and
+`AGENTFLOW_EXTENSION_MODULES=hello_extension.extension` in `.env.local` instead. With Docker Compose, mount the package
+into the API container and set the same two variables in `.env`; `PYTHONPATH` must name the path inside the
+container.
+</Note>
+
+## Chat with HelloAgent
+
+HelloAgent is now in the catalog with `hello_greet`, `pick_greeting`, both skills and both prompt blocks assigned, and
+MainAgent can delegate to it. Chat with it directly, as in the [quickstart](/quickstart#option-3-connect-to-an-existing-deployment).
+Set `BASE` to your API's address (`http://localhost:8000` for the `uvicorn` command above, `http://127.0.0.1:8001` for
+`make up` or `make local`):
+
+```bash
+AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "HelloAgent") | .id')
+curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" -H 'Content-Type: application/json' \
+  -d '{"message": "Greet Ada in French.", "message_id": "hello-1"}'
+```
+
+The `end` event's `content.result` is `Bonjour, Ada!`, produced by a `pick_greeting` call. A Core integration test
+runs the catalog sync with this extension against a fresh tenant database and checks every assignment.
+
+In the web app, open **Configuration → Artifacts → Language greeting card** to preview the card's packaged sample.

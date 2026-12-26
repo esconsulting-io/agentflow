@@ -29,7 +29,7 @@ def main() -> int:
     checked = 0
 
     for section in ("concepts", "guides"):
-        for page in sorted((ROOT / section).glob("*.mdx")):
+        for page in sorted((ROOT / section).rglob("*.mdx")):
             source = page.read_text()
             relative = page.relative_to(ROOT).as_posix()
             for match in METHOD_PATH.finditer(source):

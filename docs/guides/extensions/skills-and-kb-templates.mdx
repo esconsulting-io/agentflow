@@ -1,0 +1,109 @@
+---
+title: "Skills and knowledge base templates"
+description: "Ship on-demand skill playbooks and code-managed knowledge base templates from an extension, and understand how skills, tools and agents depend on each other."
+sidebarTitle: "Skills and KB templates"
+keywords: ["SKILL.md", "load_skill", "required_skills", "required_tools", "KB.yaml", "knowledge base template", "template_only"]
+---
+
+Skills live under `skills/` and knowledge base templates under `knowledge_bases/` in your extension's `content_root`,
+one folder per item. The folder name is the canonical name. See [Skills](/concepts/skills) and
+[Knowledge bases](/concepts/knowledge-bases) for how they behave at runtime.
+
+## Adding a skill
+
+Skills are long-form playbooks loaded on demand, not always injected into the prompt:
+
+```text
+my_extension/content/skills/qbr-prep/SKILL.md
+```
+
+```markdown
+---
+agents: [MainAgent]
+description: How to prepare for a customer QBR
+---
+
+# QBR Prep Playbook
+...
+```
+
+The catalog of available skills is injected into the system prompt via the `available_skills` block. When the LLM
+decides a skill is relevant, it calls `load_skill("qbr-prep")` and receives the full playbook body. A skill whose
+frontmatter lists an agent in `agents:` is assigned to that agent by default.
+
+Skill uploads preserve portable frontmatter such as `license`, `compatibility`, and `metadata`. The import preview
+identifies additional keys that AgentFlow preserves without applying. This includes `allowed-tools`. Declare exact
+AgentFlow tool names under `required_tools` when the skill depends on them. Support files, including scripts, are
+available as text through `load_skill`. Loading a skill never executes a file.
+
+## How skills, tools and agents depend on each other
+
+New agents independently select no core skill roots; the default Report output includes report-preparation
+through its dependency contract. New-agent skill defaults live only in the Core template; bundled agents retain their purpose-specific skill assignments. Standard describes
+where a skill comes from, not whether it must be assigned.
+
+A skill declares the skills it always needs in `required_skills:` frontmatter, stored on its catalog row:
+`html-canvas` and `motion-html-canvas` declare `html-template-registry`, so it is available to any run that
+includes them. Required skills are derived from the selected roots, not persisted as extra `agent_skills` rows.
+Removing the last canvas root releases the implicit template access; an explicit template assignment remains intact.
+The skills API exposes `required_skills` so editors can show what a selection includes. Create, upload and update
+accept both `required_skills` and `required_artifacts`; a skill cannot require itself.
+
+`goal-management` is run-only: active goal turns and background goal follow-ups receive the skill and
+`load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
+an older saved assignment exists. Catalog disablement, runtime policy, and explicit skill allowlists
+still apply. The prompt cache includes goal mode so a goal catalog cannot leak into ordinary turns.
+Resolving run resources uses one tenant session, three bulk root reads (skills, artifacts, tools), and at most
+two bulk dependency-metadata reads plus bulk ownership checks, with no per-resource round trips or assignment writes. Ordinary runs omit unsupported producers when a required playbook is missing or disabled, preserving the saved
+selection for restoration. Explicit incomplete run scopes and missing active-goal requirements still fail.
+
+A tool declares the skills that teach it with `@tool(required_skills=(...))`, and such a tool also depends on
+`load_skill`. Selecting `planning` includes the `planning` playbook plus
+transitive skill companions. The skills API reports these as included by the owning tool rather than saving
+extra selections. Their `load_skill` capability and the playbooks’ declared tools converge with the
+owning tool. Selecting the skill instead supplies its declared tools through the existing assignment
+path. Removing the final independent tool/skill root releases derived access; explicit choices stay.
+Managed tool dependencies are not independent skill roots, preventing cycles from re-granting a
+policy-disabled or removed skill. Explicit run tool/skill scopes and runtime policy remain limits.
+Selecting optional Planning includes its playbook; neither Planning nor its playbook is independently preselected
+on new agents.
+
+This is deliberately **not** an inverse index of every skill’s `required_tools`: a tool used in a
+specialized workflow does not require every workflow that mentions it. The [bundled-tool disposition](/guides/extensions/tools#complete-bundled-tool-disposition)
+covers the complete bundled catalog. Canvas/podcast/plan creation need these playbooks; standalone
+`update_artifact` edits existing assigned, editable artifacts using the common validated patch contract; it does not grant plan creation.
+The 14 goal tools retain goal-scoped guidance rather than granting it to ordinary runs. Authoring
+skills are role-specific guidance, not prerequisites of generic workspace or review tools. Export,
+web/research, memory/wiki, conversation/attachment/KB retrieval, MCP discovery, delegation, models,
+settings, YouTube, and other utilities are self-contained tools; they must not pull in
+report preparation, brand, authoring, or unrelated specialist skills. Their resource/tool dependencies
+remain as listed there. Revisit this explicit contract when introducing a tool that needs a playbook.
+
+## Adding a code-managed KB template
+
+Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed or onboarding recipe:
+
+```yaml
+schema_version: 1
+kind: knowledge_base_template
+template_only: true
+name: Public Documentation
+description: Public documentation content for a tenant.
+agents: [MainAgent]
+source:
+  type: website
+  url_from: tenant.website_url
+  crawl:
+    max_depth: 3
+    max_pages: 20
+    delay_seconds: 1.0
+defaults:
+  group: Knowledge Bases
+  icon: web-crawl
+  chunking:
+    strategy: html
+    chunk_size: 1200
+    overlap_percentage: 0.125
+```
+
+`template_only: true` exposes the recipe to tooling/UI without auto-creating a KB. Concrete system seeds add a stable `id`, optional `tenants: [...]`, and a concrete `source.path` or `source.url`; bootstrap syncs those into the tenant DB and assigns them to the listed agents. Dynamic bindings such as `tenant.website_url` are resolved by onboarding/UI flows, not by developers editing YAML per tenant.

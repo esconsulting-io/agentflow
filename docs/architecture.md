@@ -109,7 +109,7 @@ check `context.cancellation_token`.
 - `tools/` — tool implementations grouped by domain. Auto-imported
   by `agentflow_core.tools.discovery` at Phase 1 startup.
 - `prompts/`, `artifacts/`, `skills/` — **content primitives**
-  (folder-per-item). See §7 and `docs/extending.md`.
+  (folder-per-item). See §7 and `docs/guides/extensions/content-discovery.mdx`.
 - `config/` — `agentflow_core/config/settings.py` centralises env reads; exports
   `settings`, `MAIN_AGENT_NAME`, retrieval defaults, content-pack path
   lists, Auth0 claim keys.
@@ -470,7 +470,7 @@ lineages and catalog bootstrap.
   `agentflow_core/knowledge/system_kbs.py`; populated into every tenant
   during `bootstrap_tenant`.
 
-See `docs/extending.md` for worked examples and
+See `docs/guides/extensions/` for worked examples and
 `.cursor/rules/02-agents-and-tools.mdc` for the full decorator
 reference.
 
@@ -498,7 +498,7 @@ Background workers, durable jobs and conversation goals are described in [Backgr
   document sources, search, KB endpoints.
 - `.cursor/rules/05-testing-and-ops.mdc` — test runner, Makefile,
   migrations, Docker, debugging.
-- `docs/extending.md` — folder-per-item worked examples.
+- `docs/guides/extensions/` — folder-per-item worked examples.
 - `agentflow_core/scripts/inspect_agent.py` — dump an agent's full catalog
   (prompt blocks, tools, skills, artifacts, sub-agents).
 

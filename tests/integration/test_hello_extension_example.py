@@ -1,7 +1,7 @@
 """The runnable example extension under ``examples/hello_extension`` converges into a real tenant database.
 
 The catalog sync runs as a subprocess through ``scripts/sync_system_catalog.py`` with the example named in
-``AGENTFLOW_EXTENSION_MODULES``, exactly as ``docs/extending.md`` tells a reader to configure it.
+``AGENTFLOW_EXTENSION_MODULES``, exactly as ``docs/guides/extensions/hello-example.mdx`` tells a reader to configure it.
 """
 
 import os

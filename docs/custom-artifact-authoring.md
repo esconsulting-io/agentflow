@@ -5,7 +5,7 @@ Custom artifacts use the A2MDX document contract owned by
 catalog as available and unassigned; availability is managed separately from
 authoring, and the Settings flow assigns the saved catalog row to agents.
 
-For a code-owned type, [ship the same view and example beside ARTIFACT.py](extending.md#ship-an-artifact-view).
+For a code-owned type, [ship the same view and example beside ARTIFACT.py](guides/extensions/artifacts.mdx#ship-an-artifact-view).
 
 ## End-to-end flow
 

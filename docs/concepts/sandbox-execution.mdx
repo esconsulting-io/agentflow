@@ -47,7 +47,7 @@ When you validate or register a JS/TS module (`.ts`, `.js`, `.mjs`, or `.cjs`; `
 | `@name` | Override the exported function name as the model-facing tool name. |
 | `@description` | Model-facing description of what the tool does. |
 | `@param` | Parameter type and description (for example `@param {string} ticker Stock symbol`). Optional parameters use JS defaults or TS `?` markers. |
-| `@integrationDependencies.<integration_id>` | Declares a dependency on a tenant integration with mode `required` or `optional` (for example `@integrationDependencies.custom_api_billing required`). |
+| `@integrationDependencies.<integration_id>` | Declares a dependency on a tenant integration with mode `required`, `optional` or `runtime_only` (for example `@integrationDependencies.custom_api_billing required`). |
 | `@allowNet` | JSON string array of allowed public hostnames, populating the tool's `network_allowlist` (for example `@allowNet ["api.example.com"]`). Declare at most one `@allowNet` tag per tool. |
 | `@tags` | Comma-separated discovery tags (for example `@tags finance, pricing`). |
 | `@group` | UI catalog group label (`@category` is also accepted as an alias for group). |
@@ -121,6 +121,20 @@ Both `@allowNet` in JSDoc and `network_allowlist` in the REST API are validated 
 During [Tool Draft Previews](/concepts/versioning-and-portability#tool-and-skill-draft-previews) (`POST /api/v1/tools/drafts/{draft_id}/preview`), network access and integration credentials are always disabled even when the draft declares `@allowNet` or `@integrationDependencies`. Draft previews verify logic and schemas without touching live external systems.
 </Warning>
 
+### Validation, failures and telemetry
+
+- Validation and import run `sugarbun inspect` for code facts and then `sugarbun bundle --toolkit` to prove the module
+  bundles. Imports are checked on the syntax tree: only `@agentflow/sandbox` is a bare import, and `require()` is
+  refused. `SandboxHostBridge` answers `integration.credential` with the tenant, declared-dependency, availability,
+  and scope checks.
+- A call waits for a free worker until its own execution timeout. A timeout kills the worker and is reported as
+  `TIMEOUT`; guest errors are reported as `SECURE_EXECUTION_ERROR` with the error's first line and no stack.
+- Without a delegated cgroup (`SUGARBUN_CGROUP`), as on ECS Fargate, SugarBun caps memory with a supervisor watchdog
+  and applies no CPU share limit. The readiness probe reports `memory_limit` as `cgroup` or `watchdog`.
+- Every tenant-owned sandboxed tool execution emits redacted telemetry with the tenant, tool name, toolkit id and
+  version, sandbox mode, success or failure, duration, timeout, and failure class. Inputs, results, and credential
+  values are not logged.
+
 ---
 
 ## Part 2: Pyodide Python 3.14 Sandbox (`python_analysis` and `python_stats`)
@@ -132,7 +146,7 @@ When an agent needs to crunch numbers, clean tabular data, run regressions, or s
 
 ### Architecture and strict isolation
 
-Each Python execution runs on a **single-use stateful SugarBun worker** that boots **Pyodide** (CPython 3.14.8 compiled to `wasm32`) from a vendored, SHA-256-verified asset directory (`sandbox/pyodide/assets.json`).
+Each Python execution runs on a **single-use stateful SugarBun worker** that boots **Pyodide** (CPython 3.14.8 compiled to `wasm32`) from a vendored, SHA-256-verified asset directory (`AGENTFLOW_PYODIDE_DIR`, default `/opt/agentflow/pyodide`, pinned in `sandbox/pyodide/assets.json`).
 
 - **Installed packages:** Python 3.14 standard library, `numpy`, `pandas`, `python-dateutil`, `pytz`, and `six`. No arbitrary `pip install` or dynamic wheel downloads occur at runtime.
 - **Zero ambient authority:** The worker receives read-only permission solely for the vendored Pyodide asset directory. It has **no network access**, **no environment variables**, **no subprocesses**, **no filesystem writes**, and **no host bridge** (any `sugarbun.hostCall` attempt from Python raises `PermissionError`).

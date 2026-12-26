@@ -116,8 +116,31 @@
             "group": "Extend AgentFlow",
             "pages": [
               "guides/extending-agentflow",
+              "guides/extensions/first-extension",
+              "guides/extensions/hello-example",
               "guides/decorators",
-              "guides/scopes-and-access"
+              "guides/scopes-and-access",
+              {
+                "group": "Extension reference",
+                "pages": [
+                  "guides/extensions/descriptor",
+                  "guides/extensions/public-api",
+                  "guides/extensions/agents",
+                  "guides/extensions/tools",
+                  "guides/extensions/prompt-blocks",
+                  "guides/extensions/artifacts",
+                  "guides/extensions/skills-and-kb-templates",
+                  "guides/extensions/mentions",
+                  "guides/extensions/content-discovery",
+                  "guides/extensions/routes-and-auth",
+                  "guides/extensions/scopes",
+                  "guides/extensions/settings-and-policies",
+                  "guides/extensions/integrations-and-jobs",
+                  "guides/extensions/evaluations",
+                  "guides/extensions/migrations",
+                  "guides/extensions/testing"
+                ]
+              }
             ]
           },
           {

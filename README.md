@@ -142,7 +142,7 @@ python -m agentflow_core.extensions.check_imports my_extension
 ```
 
 - Start with the runnable [**Hello extension**](examples/hello_extension/) and the hierarchical [**Northwind (Region → Plant) extension**](examples/northwind_extension/).
-- Read the [Extending AgentFlow guide](docs/guides/extending-agentflow.mdx) (`docs/extending.md` for the CI-tested bash walkthrough) and the [Extension reference](docs/extension-reference.md).
+- Read the [Extending AgentFlow guide](docs/guides/extending-agentflow.mdx) ([Write an extension by hand](docs/guides/extensions/first-extension.mdx) is the CI-tested bash walkthrough) and the [extension reference](docs/guides/extensions/descriptor.mdx).
 
 ---
 

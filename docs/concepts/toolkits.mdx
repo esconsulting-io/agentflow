@@ -149,6 +149,49 @@ curl -X DELETE "https://api.example.com/api/v1/toolkits/billing_ops" \
 Use the REST contract above (`{source, module_name, filename?, agent_id?, assign_to_agent?}`) for toolkit validation and import. Check the [Toolkits API Reference](/api-reference/toolkits/validate-toolkit) for exact response schemas before wiring automated CI/CD uploads.
 </Warning>
 
+## Module contract
+
+AgentFlow parses JSDoc `@tool` metadata from the source, archives the module to the tenant's S3 bucket under
+`toolkits/`, and creates tenant-local tools with `source="toolkit"`. The validate and import request body is
+`source`, `module_name`, and optional `filename` (default `module.ts`). The legacy `manifest` JSON shape is rejected
+with HTTP `422` and an explicit migration error.
+
+The module contract is intentionally narrow. Each exported function (or exported `const` function) becomes one tool,
+tool names must satisfy the naming rules above, and argument schemas are derived from the TypeScript signature plus
+`@param` descriptions. `export default`, overloaded exports, `export declare function`, and destructured or rest
+parameters are rejected, because calls map named arguments onto plain parameter names.
+
+AgentFlow interprets the JSDoc tags itself:
+
+- `@allowNet ["api.example.com", "files.example.com"]` is the only network allowlist form: one tag per tool, a JSON
+  array (it may span lines) of bare hostnames. Spaces around a hostname are trimmed; schemes, ports, paths, trailing
+  dots, IP literals, and an empty list are errors. At most 10 distinct hosts. Every allowlisted host must resolve to a
+  public address: a name that resolves to a private, loopback, link-local, or metadata address (including `.internal`
+  and `.local` names) is refused, because tool source is tenant-authored. Without `@allowNet` a tool has no network.
+- `@requireApproval` alone (or exactly `true`) requires approval; exactly `false` does not; any other value (`yes`,
+  `TRUE`, ...) is an error.
+- `@tags read only, finance` splits on commas only, so a tag may contain spaces.
+- `@integrationDependencies.<integration_id>` takes `required`, `optional` or `runtime_only`. Dependencies are
+  persisted on the tool configuration and resolved at execution time through the tenant external API key service.
+
+## Operating toolkits
+
+- Production should leave `CUSTOMER_TOOLKITS_ENABLED` enabled and set `CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER=true`
+  or `ENVIRONMENT=production`; either makes startup and readiness fail closed when the SugarBun sandbox is
+  unavailable. Toolkit policy flags are validated installation settings; malformed boolean values fail process
+  startup. Unset sandbox requirements inherit the environment policy. Explicit false disables the readiness
+  requirement, and configuration changes require a restart.
+- Customer JavaScript and TypeScript is discovered and run only by SugarBun. The image installs the `sugarbun` Python
+  package (which carries its CLI) and the distro `libjavascriptcoregtk-6.0-1`; `SUGARBUN_CLI` overrides the CLI path.
+- Tenant-created tools with `function_code` are JavaScript modules with `sandbox_mode="sugarbun"`. No runtime executes
+  Python `function_code`: a past migration archived every saved Python function-code tool (`available = false`,
+  `configuration.disabled_reason = "python_function_code_retired"`) and deleted its agent assignments. Recreate such a
+  tool as a JavaScript tool, or use `python_analysis` for Python analysis.
+- Inline custom tools do not require S3. Imported toolkit modules do: configure `S3_ENDPOINT_URL` (or
+  `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO during local development, then provision the tenant bucket
+  with `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
+- Validate the release image, not only a developer shell, with `uv run python agentflow_core/scripts/check_sandbox.py`.
+
 ## Related concepts
 
 <CardGroup cols={2}>

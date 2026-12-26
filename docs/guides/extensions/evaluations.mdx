@@ -1,0 +1,106 @@
+---
+title: "Evaluations"
+description: "Package deterministic evaluation environments and shared, read-only evaluation question sets with an extension."
+sidebarTitle: "Evaluations"
+keywords: ["EvalEnvironmentContribution", "EvalEnvironmentDataset", "af.evals.environment", "eval_question_sets", "live_tools", "no_match"]
+---
+
+See [Evaluations](/guides/evaluations) for running evaluations. This page covers what an extension can ship.
+
+## Evaluation environments
+
+Extensions can package named deterministic eval environments without adding their
+identifiers to the internal eval endpoint or local dashboard runner. Register
+the pack from the extension's explicit callback:
+
+```python
+from pathlib import Path
+
+from agentflow_core.extensions import (
+    AgentFlowAPI,
+    EvalEnvironmentDataset,
+    EvalEnvironmentContribution,
+)
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.evals.environment(
+        EvalEnvironmentContribution(
+            name="customer",
+            environment_root=PACKAGE_ROOT / "eval_environments" / "customer",
+            datasets=(
+                EvalEnvironmentDataset(
+                    id="customer_smoke",
+                    scenario_file=PACKAGE_ROOT / "eval_datasets" / "customer_smoke.json",
+                ),
+            ),
+        )
+    )
+```
+
+`environment_root` is an absolute packaged directory containing `ENVIRONMENT.json`.
+Dataset ids are optional aliases used by the local runner; a scenario file is
+optional when the dashboard remains the scenario source. Eval-environment names and
+dataset ids are globally unique, and duplicates fail deterministically.
+
+Customer-specific packs may additionally provide typed hooks for environment-key
+resolution and reference clock/prompt guidance. Keep these hooks deterministic
+and bounded. The descriptor module must remain side-effect-free: migration
+discovery imports descriptors but never invokes `setup(af)`, so it cannot
+install eval environments or execute their hooks.
+
+An environment interaction mocks only the exact tool name it declares. An
+environment may also list `live_tools`: the unmocked tools and sub-agents that
+may execute live inside it. Any other unmocked tool call or sub-agent delegation
+then fails as a tool error that names the related tools the environment does
+answer, and nothing live runs. Without `live_tools`, every other registered tool
+follows its ordinary AgentFlow implementation, including its usual credentials,
+permissions, approvals, provider calls, and side effects. That mode is not an
+egress sandbox: an eval that calls a real tool may make paid provider requests
+or change external data. Add an interaction for a tool only when the eval should
+replace that tool's real implementation with controlled environment data.
+
+A format 2 interaction marked `"no_match": "empty"` answers a call to its tool
+when no other interaction does, including a call whose query matched a rule that
+is scoped to other arguments (optionally narrowed with `match_arguments`, such as
+`{"action": "search"}`). Declare it on search and list tools with the tool's
+empty result. Leave it off exact lookups and writes, so a wrong id or argument
+stays an `EVAL_ENVIRONMENT_ARGUMENT_MISMATCH`.
+
+## Shared evaluation question sets
+
+Put scenario JSON under `content/eval_question_sets/` and declare each set in the extension descriptor with an
+explicit name and optional eval environment. These sets are shared read-only defaults; user-created sets remain
+private to their owner in the tenant database. The environment controls which tools are mocked and its live-tool
+allowlist controls unmocked calls; an empty allowlist permits no live tools. New environment registrations should
+choose `interaction_mode="generic_v1"`.
+
+Only standalone questions with expected answers are imported. Multi-turn scenarios are not flattened into unrelated
+questions. At run creation, question text, expected answers, and the environment binding are copied into the run's
+question rows, so later changes to packaged data do not rewrite existing results. Do not include tenant data in
+extension content.
+
+```python
+from pathlib import Path
+
+from agentflow_core.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
+
+CONTENT = Path(__file__).resolve().parent / "content"
+
+extension = AgentFlowExtension(
+    id="welcome",
+    version="0.1.0",
+    content_root=CONTENT,
+    evaluation_question_sets=(
+        EvaluationQuestionSetContribution(
+            id="smoke_questions",
+            name="Smoke questions",
+            scenario_file=CONTENT / "eval_question_sets" / "smoke_questions.json",
+        ),
+    ),
+)
+```
+
+Pass `eval_environment=` with the name of a registered environment to bind a set to it.

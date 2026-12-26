@@ -1,0 +1,274 @@
+---
+title: "Scope providers"
+description: "Reference for extension scope providers: access policies, typed directory levels, per-scope usage recording, optional scope management and its audit, member discovery and transactional reference guards."
+sidebarTitle: "Scope providers"
+keywords: ["ScopeLevel", "ConversationScopePolicy", "PersonalScopePolicy", "ScopeManagement", "TenantDirectoryProvider", "TransactionalScopeWriteValidator", "scoped_cache_coverage"]
+---
+
+A scope directory lists the places a person can work in (for example Regions and Plants), a scope resolver validates a
+selected path, and a tenant mapping provider maps a root scope to its tenant. Register them with `af.scopes.directory`,
+`af.scopes.resolver` and `af.scopes.tenant_mapping` in `setup(af)`. [Scopes and access control](/guides/scopes-and-access)
+explains the model and the headers clients send; this page is the contract reference for provider authors. The
+Northwind example in a Core checkout (`examples/northwind_extension/`) implements a `Region -> Plant` hierarchy.
+
+## Scope access policy
+
+A registered scope resolver opts in by **inheriting** either or both abstract classes from
+`agentflow_core.extensions`. Matching method names alone have no effect. Registration stays the same.
+
+- `ConversationScopePolicy.conversation_read_scope(*, path)` returns `"tenant"` for a root only,
+  `"exact"` for one partition, or a nonempty `frozenset[str]` of immediate child types to include
+  alongside the selection. Core lists children once for the authenticated principal. Each must be
+  enabled, match the selected parent and provider, and have an allowed type. Scope identity includes
+  the authenticated tenant and the entire path from its mapped root.
+- `PersonalScopePolicy.authorize_personal_scope(*, principal, scope, is_tenant_admin)` checks the
+  caller's selection. `require_personal_scope_partition(*, scope)` checks eligibility for personal
+  Wiki and Memory when partitioning is active. Both return only `None` on success.
+
+These methods are synchronous local checks. Raise `PermissionError` to deny. Errors and unexpected
+answers deny access. Without the corresponding base class, account reads stay exact, HQ includes
+accounts, and product and tenant roots retain tenant-wide reads. Personal selection retains account
+and HQ for admins and only the signed account for other callers. Partitioning remains off by default.
+
+## Scope directory levels
+
+Declare a list or tuple on your existing directory provider. Register the provider as usual in the extension's
+`setup(af)` callback. The example returns no options until you supply the lookup for the requesting principal.
+
+```python
+from agentflow_core.extensions import (
+    AgentFlowAPI,
+    AuthPrincipal,
+    ScopeLevel,
+    ScopeOption,
+    ScopeRef,
+)
+
+
+class Places:
+    scope_levels = (
+        ScopeLevel("region", label="Region", can_enter=False, can_create=True),
+        ScopeLevel("plant", label="Plant", parent="region", can_enter=True, can_grant=True, can_create=True),
+    )
+
+    async def list_scope_options(
+        self, *, principal: AuthPrincipal, parent: ScopeRef | None = None
+    ) -> list[ScopeOption]:
+        return []
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.scopes.directory("places", Places())
+```
+
+Each level has at most one parent. Several levels can share a parent. Use its ID in `parent`, which appears as
+`parent_level_id` in `GET /api/v1/admin/scopes/providers`. Declaration order controls display order.
+Registration rejects blank or whitespace-padded IDs and labels, duplicate IDs, missing parents, cycles and
+non-boolean rule values other than `None` for typed levels.
+
+| Rule | What the level supports |
+| --- | --- |
+| `can_enter` | Choosing a scope as the current place of work |
+| `can_grant` | Granting access at this level |
+| `can_create` | Adding a scope from the web app |
+
+Each rule describes the level and **never grants permission to a person**. The server must authorize each request
+for the specific person and scope. If access is unclear, deny it. Omitted rules mean unstated (`None` in Python,
+`null` in JSON). Explicit `False` means the level does not support the action. In the example, regions cannot
+be entered and the provider says nothing about granting access to a region.
+
+## Recording usage by scope
+
+Registering a directory and resolver alone leaves the default tenant budget context's
+`reporting_lineage` empty. A per-scope caching report selects tenant-attributed usage
+whose recorded lineage contains the requested scope. Include every segment of the
+verified path so a request at a site also counts toward its parent area.
+
+Use the existing primary budget context provider. Build its `reporting_lineage` from the
+`scope_path` Core passes to the provider. For each segment, use its `ref.provider`,
+`ref.scope_type` and `ref.scope_id` as the lineage entry's `provider`, `subjectType` and
+`subjectId`. Keep the default tenant attribution subject. Leave unscoped calls unchanged.
+The provider must support read-only calls without a run and produce the same reporting
+ancestry and attribution for an administrator as for a member using that path.
+
+After verifying the recorded rows, **set the date to the first full UTC day after recording
+was switched on**. Choose a day covered for every tenant and level served by the provider.
+The declaration makes a statement about the past. It never enables recording or fills in old rows.
+
+Pass your existing `scoped_context` callback to the budget provider in `setup(af)`.
+
+```python
+from datetime import date
+
+from agentflow_core.extensions import AgentFlowAPI
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.budgets.primary_context_provider(scoped_context)
+    af.budgets.scoped_cache_coverage("places", recorded_since=date(2026, 4, 12))
+```
+
+Declare each provider once, using its exact ID and a Python `date`. Strings and datetimes
+are rejected. Both the offline extension check and the test kit warn if the primary provider
+is missing.
+
+`GET /api/v1/admin/usage/cache-reports?range=30d` requires tenant admin permission and
+a verified selection using the usual scope headers. Directory capabilities for entering,
+creating or granting scopes do not grant report access. Core checks the **current** context
+for a matching lineage entry and tenant attribution. It cannot verify historical completeness.
+
+- A response with `status="not_recorded"` has no totals. Its reason is `undeclared`,
+  `future` or `incompatible` (missing ancestry or different attribution). Only an absent
+  route or undeclared coverage permits a legacy lookup.
+- When recording began within the range, `coverage_limited` is true and `since` gives
+  the first included UTC date. A covered period with no requests has zero totals.
+- Refreshing summaries return HTTP 503 with `usage_summary_refreshing`. Provider failures
+  and timeouts are errors. Retry the request without switching scopes or using tenant totals.
+
+Declaring coverage lets the web app show a per-scope caching report. If the Core route is
+absent or coverage is undeclared, the Caching tab keeps its previous data source. Standalone
+uses its legacy report where supported. Other providers use the Cost summary, including
+the **This month** range. The summary follows the extension's attribution and reporting
+entitlements. Without scope-specific attribution or restrictions, it can include the whole
+tenant, just as it does elsewhere on the Cost page.
+
+## Optional scope management
+
+Use the existing directory registration. On the directory instance set a plain attribute, for example
+`self.scope_management = ScopeManagement(grant=self.grant, revoke=self.revoke, list_grants=self.lookup)`.
+Import the types below from `agentflow_core.extensions`. Only callbacks in this declaration enable operations.
+Use a fully typed `scope_levels` hierarchy. For a configured directory, call
+`GET /api/v1/admin/scopes/management?provider_id=...`. The response lists declared `operations` and effective
+operations `by_level`. Combine this with the levels in `GET /api/v1/admin/scopes/providers`. Hide controls
+absent from the effective list. Without a declaration both collections are empty.
+
+POST JSON under `/api/v1/admin/scopes/management`. Each callback takes two positional arguments, the verified
+`AuthPrincipal` and the indicated request. Return the indicated model with the exact tenant and complete path.
+
+| Path | Callback | Request | Result | Required level rule |
+| --- | --- | --- | --- | --- |
+| /create | create | ScopeCreate | ManagedScope | can_create |
+| /rename | rename | ScopeRename | ManagedScope | can_create |
+| /grants/list | list_grants | ScopeGrantQuery | ScopeGrantList | can_grant |
+| /grants/grant | grant | ScopeGrantTarget | ScopeGrantChange | can_grant |
+| /grants/revoke | revoke | ScopeGrantTarget | ScopeGrantChange | can_grant |
+
+Core checks tenant administration and the active tenant. For existing targets supply the full root-to-target
+`path` of `ScopeRef` objects. Core checks the level chain, resolves the exact path as the caller and checks the
+root mapping. For create, pass `provider_id`, `level`, `parent_path` and `name`. Only a root takes an empty parent
+path. Create that root and its tenant association together under the authenticated tenant. Recheck authorization,
+including any narrower policy, and ancestry in the extension transaction to prevent races.
+
+Runtime sessions also need a complete, nonempty canonical session path. For all five operations the target
+path (the parent path for create) must start with the entire session path. Core rejects ancestors, siblings,
+root creation and malformed session paths with 403 `scope_session_hierarchy_forbidden` before calling
+the resolver. Direct sign-ins and machine credentials retain their existing tenant-admin checks.
+If any resolved segment is disabled, only grant lookup and revocation are allowed. Return the full path
+with the disabled flag so an authorized administrator can inspect and remove assignments.
+
+* Your extension decides whether sibling names must be unique. If it requires uniqueness, reject a duplicate
+  atomically with `ScopeManagementConflict` (409). Always publish the current integer `revision` in directory
+  option metadata. Rename compares the required revision and increments it atomically. Raise
+  `ScopeManagementConflict` if the revision is stale. Return the new name, revision and path for either change.
+* Resolve `subject` as a human sign-in ID in the tenant's trusted identity namespace. Always refuse ambiguous
+  identities. If your extension has a directory of people, refuse unknown identities too. Without a directory,
+  you may store a grant before someone first signs in only if you bind it to the configured trusted issuer.
+  The grant must never match the same subject from a different issuer.
+  Grant and revoke set direct access to true and false respectively. Repeats return `changed=false`.
+  Lookup returns `direct` and only the ancestor references that actually confer access in `inherited_from`.
+  Respect `limit` (1–100, default 100) and set `truncated` if more remain. Never infer inheritance in the client.
+* Recheck current access in the resolver's `resolve_validated_scope_path` on every scoped runtime admission,
+  including after revocation. Raise ValueError for lost access. Refresh discovery from the same authority.
+  Existing work can finish. Runtime tokens default to 3600 seconds (configured TTL clamped to 60–3600).
+* Raise `ScopeManagementDenied` (403) or the conflict above only for definite refusals before commit.
+
+### Scope write audit and recovery
+
+After authorization and path checks, Core commits `scope.<op>.intent` with the actor, requested target
+and a fresh `operation_id` before calling create, rename, grant or revoke. HTTP 503
+`scope_write_not_started` means Core could not save intent and never called the extension.
+Grant lookup does not write audit events.
+
+Core holds no audit transaction or connection during the extension call. A second commit records
+`scope.<op>.outcome` with the same ID. A `completed` outcome includes the validated result and `changed`
+(false for repeated grants or revocations). A `refused` or `conflict` outcome records `changed=false`.
+An unexpected exception or invalid response records `unconfirmed`. Errors include only the exception type.
+
+HTTP 502 `scope_write_unconfirmed` includes `details.operation_id`. Use it to correlate the two events.
+Stage `provider` means the answer was lost or invalid. Stage `audit` means Core could not confirm outcome
+persistence. Cancellation or an audit failure can leave only intent. The extension may already have committed.
+Check the current directory and extension history before retrying. A missing outcome proves neither success
+nor failure.
+
+## Member discovery before runtime exchange
+
+An installation can add the optional `TenantDirectoryProvider` capability to its configured admin auth
+provider. Import it and `TenantAccess` from `agentflow_core.extensions`. Existing registration stays the same.
+Implement `async def list_tenant_access(self, *, token: str) -> tuple[TenantAccess, ...] | None`.
+Verify the bearer independently of the current tenant and load all memberships in one bulk read.
+Return `None` for rejected credentials, `()` for no access and raise on outages. Each
+`TenantAccess(principal=..., role="member")` (or `"admin"`) carries the same verified issuer and
+subject and a distinct canonical `AuthPrincipal.tenant_name`. Supply only the authority for that tenant.
+Core sends no selection hints and exposes only `tenant` and `role` through `GET /api/v1/tenants`.
+The response sorts `items` by tenant name. Pass `next_cursor` as `cursor` until null. The default and maximum
+`limit` are 500. Core slices the verified memberships in memory.
+
+With a tenant directory, both operations require a bearer even in development. For `GET /api/v1/scopes`,
+also select a tenant with `x-agentflow-tenant` or `snc-tenant`. Omitting the selection returns 422. Core
+rechecks membership before listing scopes. If you send both headers, the values must agree or Core
+returns 400 with `identity_header_conflict`.
+
+Without a tenant directory, skip tenant discovery (501). The scopes route accepts a direct human sign-in
+and uses its verified tenant, including an OIDC tenant claim or `AGENTFLOW_AUTH_DEFAULT_TENANT`.
+A tenant header is optional and must match. Runtime sessions, machine credentials and delegated
+principals receive 403. With `DEV_AUTH_BYPASS` enabled, Core uses the development principal when no
+bearer is supplied. Otherwise missing credentials return 401.
+
+Declaring typed levels with explicit `can_enter` on every level and at least one `True` opts into member
+listing. **Your directory must filter by the verified principal and the active tenant**, even for a forged
+parent. Scope IDs are local to that tenant. Core cannot detect a mislabelled record from another tenant.
+Omit both `parent_type` and `parent_id` for roots or provide both for direct children. Core checks the
+configured provider, level, parent and unique references across the entire result. A bad row fails the batch.
+Each member option exposes only `ref`, `parent_ref`, `display_name`, `description` and `disabled`.
+For `GET /api/v1/scopes`, `disabled: true` means the member cannot enter that scope but can still list its children.
+Keep administrative data in `metadata`, which Core omits from this response.
+Only `POST /api/v1/auth/runtime/exchange` and the resolver authorize entry.
+
+Return a stable list or tuple in one set-based lookup. Core makes one directory call and no per-item queries.
+The response includes `levels`, the first 500 `items` and `truncated`. This bounds the response count while
+allowing a provider to fetch just 501 rows to signal overflow. Core validates every supplied row in memory.
+There is no cursor or search. Narrow large directories with parent levels. Never treat a truncated list as complete.
+
+Both routes send `Cache-Control: no-store`. An empty successful list means no visible choices. Errors carry
+a `code` of `discovery_signed_out` (401), `discovery_no_access` (403), `request_invalid` (422), `discovery_not_supported` (501, including
+legacy or absent directories), or `discovery_unavailable` (503). A missing route on older Core returns 404.
+On 503, Core logs `member_access.unavailable` with the stage (`tenant_directory`, `scope_directory` or
+`invalid_response`) and exception type. For `ScopeDirectoryLoadingError`, respect the `Retry-After` header
+in whole seconds. Core rounds the provider delay up and never returns partial options.
+
+## Transactional scope reference guards
+
+A registered scope resolver can also implement the optional
+`TransactionalScopeWriteValidator` protocol from `agentflow_core.extensions`. Core calls
+`validate_scope_writes_in_session(session=..., requests=...)` before saving scoped
+overrides, resource bindings, or tenant mappings. Each `ScopeWriteRequest` carries
+the owner `ScopeRef` and any included/excluded scope IDs in that provider's
+namespace. Providers without this capability retain their existing behavior.
+
+Use the supplied tenant `AsyncSession`: acquire shared transaction locks, then
+revalidate the complete referenced ancestry. Raise `ValueError` for invalid or
+archived scopes, or `PluginProviderUnavailableError` when validation is unavailable.
+Never commit, roll back, close the session, or move validation into another
+connection. Locks must survive until the caller commits or rolls back.
+
+Core writers that save multiple references can submit the complete batch before
+their first write. Core’s internal dispatcher calls the provider method above once per provider in
+provider-name order. The provider must order its locks deterministically and
+reuse locks for subsequent writes in that transaction; callers must batch first
+when multiple scopes could require conflicting lock orders.
+
+This hook alone does not enable archival. A provider's archive operation must
+take the corresponding exclusive transaction locks, revalidate its hierarchy,
+and check all current core references in the same transaction. Every writer
+process and every formal ownership writer must adopt the compatible guard before
+archive is enabled. Authorization remains the caller's responsibility.

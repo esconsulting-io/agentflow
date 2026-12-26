@@ -1,0 +1,193 @@
+---
+title: "Routes and authentication"
+description: "Mount authenticated FastAPI routers from an extension, declare public routes, plug in auth providers, issue scoped machine runtime sessions, and set public-fetch host policies."
+sidebarTitle: "Routes and authentication"
+keywords: ["af.routes.add", "ExtensionApiRouterMount", "get_current_principal", "public_routes", "machine_provider", "issue_machine_runtime_session", "public_fetch", "request_user_profile"]
+---
+
+## Authenticated routes
+
+AgentFlow does not install a global auth middleware; every route declares its own dependency. Make every route on a
+router depend on `get_current_principal` or `get_current_user` from `agentflow_core.app.extension_api`, then mount it
+with `af.routes.add`:
+
+```python
+from fastapi import APIRouter, Depends
+
+from agentflow_core.app.extension_api import AuthenticatedPrincipal, get_current_principal
+from agentflow_core.extensions import AgentFlowAPI, ExtensionApiRouterMount
+
+router = APIRouter(
+    prefix="/welcome",
+    tags=["welcome"],
+    dependencies=[Depends(get_current_principal)],
+)
+
+
+@router.get("/whoami")
+async def whoami(
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> dict[str, str]:
+    return {"subject": principal.identity.subject, "tenant": principal.tenant_name}
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.routes.add("welcome.api", router, mount=ExtensionApiRouterMount.API_V1)
+```
+
+## Public routes
+
+When extension routers mount, Core rejects
+any route that does not depend on `get_current_principal` or `get_current_user` from `agentflow_core.app.extension_api`, directly or
+through another dependency. A route that is deliberately public, or verifies its own credential (a JWKS document, a
+token exchange that checks a partner's bearer, a healthcheck), is listed with the reason it needs no AgentFlow
+principal. Paths are the router's own paths, before the `/api/v1` mount prefix:
+
+```python
+from agentflow_core.extensions import AgentFlowAPI, ExtensionApiRouterMount
+
+
+def setup(af: AgentFlowAPI) -> None:
+    af.routes.add(
+        "customer.keys",
+        keys_router,
+        mount=ExtensionApiRouterMount.FIXED_PATH,
+        public_routes={("GET", "/.well-known/jwks.json"): "Public signing keys for delegated tokens."},
+    )
+```
+
+Startup also fails on a listed route the router no longer serves, or one that already verifies a principal. Each
+public route is logged at startup (`extension_api_router.public_route`). `/internal/*` is reserved for Core.
+Extension routers carry FastAPI HTTP routes only: a WebSocket route, a mounted sub-application or a raw Starlette
+route fails at startup, because Core cannot check its authentication.
+
+## Mounting
+
+Extension routers are mounted during application lifespan startup, after every
+configured extension has registered and before the server accepts requests.
+Use `ExtensionApiRouterMount.API_V1` for customer-facing endpoints; AgentFlow
+adds the `/api/v1` prefix, so the router must not include it. Use
+`ExtensionApiRouterMount.FIXED_PATH` only when an upstream machine or webhook
+contract owns the exact path. Fixed-path routers may not smuggle routes under
+`/api/v1`. Router ids and mount order are deterministic, and startup rejects
+empty/non-HTTP routers plus duplicate or parameter-name-equivalent method/path
+contracts before mounting any extension route. The OpenAPI cache is invalidated
+after mounting so extension schemas appear in the served contract.
+
+## Auth providers
+
+Register auth providers in `setup(af)` and select each one by its registered id:
+
+- `af.auth.admin_provider` registers a custom `AuthProvider` for administrator and human sign-in, selected with
+  `AGENTFLOW_ADMIN_AUTH_PROVIDER`. See [Custom AdminAuthProvider](/guides/authentication#custom-adminauthprovider).
+- `af.auth.machine_provider` verifies service credentials the built-in
+  [trusted M2M issuers](/guides/authentication#machine-clients-m2m) cannot, such as opaque tokens or token
+  introspection. Select it with `AGENTFLOW_MACHINE_AUTH_PROVIDER`; `default` keeps the built-in verification. If users
+  and machines share an issuer, the provider must define `supports`, or a machine can be accepted as a user.
+- `af.auth.runtime_provider` plugs into [runtime session exchange](/guides/authentication#runtime-session-auth-exchange-and-refresh).
+
+### Request user-profile enrichment
+
+At most one extension may register a request user-profile provider. The async
+provider returns the immutable `RequestUserProfile` model or `None`; AgentFlow
+continues with empty profile enrichment when no provider is registered or when
+the provider fails. Register it with `af.auth.request_user_profile(...)`; the
+[composition module](/guides/extensions/descriptor#a-composition-module) shows one.
+
+## Scoped machine runtime sessions
+
+After verifying a service credential and authorizing its tenant and full directory
+ancestry, an extension can call the supported in-process issuance API:
+
+```python
+from agentflow_core.extensions import MachineRuntimeSessionRequest, PrincipalRef, issue_machine_runtime_session
+
+session = await issue_machine_runtime_session(
+    MachineRuntimeSessionRequest(
+        identity=PrincipalRef(
+            provider=verified_identity_provider,
+            issuer=verified_issuer,
+            subject=verified_service_subject,
+            kind="service",
+        ),
+        tenant_name=authorized_tenant,
+        scope_path=validated_scope_path,
+        grants=("agentflow:conversations",),
+        lifetime_seconds=300,
+        client_id=verified_client_id,
+    )
+)
+# session.accessToken, session.expiresAt (actual epoch seconds), session.tenant
+client_response = session.model_dump(mode="json")  # filtered scopedContext; no server authority
+```
+
+This is a trusted extension boundary, not a credential verifier. The extension
+must derive the hierarchy from its authorized directory, never caller headers.
+The identity provider/issuer/subject must match the existing service credential
+identity to preserve conversation ownership; the scope directory may have a
+different provider. No delegation or conversation ownership updates occur.
+
+Grants must be explicit and nonempty. Deployment-wide session scope defaults do
+not apply to machines. Positive requested lifetimes are capped at 300 seconds.
+`RUNTIME_SCOPE_PARTITIONING_ENABLED` must be active. Core resolves the same scoped
+configuration, knowledge-base bindings and budget context used by runtime chat,
+then persists the existing generation-fenced snapshot before signing a token.
+Resolution or persistence failures raise `RuntimeSessionError` and issue no token.
+The result's `scopedContext` is the same filtered client projection used by the
+built-in exchange adapter. `session.model_dump(mode="json")` and
+`session.model_dump_json()` exclude `server_scoped_context`, which contains
+sensitive server-only principal, tenant mapping, budget and provider context.
+Use those serializers for responses; never serialize `__dict__` or return
+`server_scoped_context` to clients. The serialized response includes the bearer
+token and is intended only for its authorized recipient.
+
+Use the returned bearer token with existing runtime APIs. Authentication restores
+the client identity, scope path, effective settings and budget context. Generic
+`POST /api/v1/auth/runtime/refresh` returns 403 for machines; they must re-exchange
+through their external credential provider. User exchange/refresh and Bridge
+exchange retain their existing request and response contracts.
+
+Machine grants retain existing endpoint semantics. In particular,
+`agentflow:agent:chat` authorizes machine chat execution, where machine principals
+can set `tool_approval_policies`, including `"never"` to disable approval for
+all enabled tools in that turn. The approval override currently checks machine
+principal type, with no separate approval capability. Legacy machine tokens with
+the same chat grant already have this authority; scoped session issuance does not
+add a permission or change that gate. `agentflow:conversations` alone cannot
+enter chat and does not grant this execution authority. Extensions must treat
+machine chat grants as workflow-trust authority. Separating chat from approval
+overrides requires a product decision and a coordinated authorization change.
+
+The explicit-grant and active-partition requirements also apply to machine/service
+principals returned by runtime-auth providers through generic exchange. Empty
+grants are rejected with 403; disabled partition enforcement is rejected with 503.
+These are intentional fail-closed restrictions. User/admin exchange retains its
+existing defaults and does not require machine partition enforcement.
+
+Each machine issuance uses a fresh, core-generated session family. Reuse the
+issued token until near expiry instead of issuing one per API request. Expiry
+prevents authentication but does not itself remove stored rows. Each issuance
+adds a generation row, a snapshot, and one scope-member row per ancestry node;
+without cleanup, storage grows with cumulative issuance and ancestry depth.
+Core has a helper that removes bounded pages of expired snapshots and
+unreferenced expired families (scope members cascade), but nothing schedules it
+yet. Plan cleanup ownership, capacity monitoring and cadence before high-volume
+adoption.
+
+A stable family is not a storage-only optimization: issuing into the same
+principal/family advances its generation and invalidates older sessions. Reusing
+one family across accounts would revoke unrelated account sessions for the same
+service. A future reuse contract must isolate tenant, service identity and account
+and define concurrent-session behavior. This API intentionally accepts no
+caller-selected family. Family reuse alone would not remove old snapshots.
+
+## Public-fetch host policy
+
+In `setup(af)`, trusted extensions may call `af.policies.public_fetch(domain, user_agent=..., before_request=...)`. The domain and its subdomains have one non-overlapping owner. Shared SSRF-safe public fetches resolve the identity and await the optional access callback independently on every validated redirect hop; the identity is never forwarded to an unrelated host. Contact addresses belong in installation code, never agent prompts or tenant-user personalization.
+
+An access callback may raise `PublicFetchPolicyError` with code `RATE_LIMITED` or `FETCH_UNAVAILABLE` and an explicit retryable flag. The URL reader retains that failure per page, so other readable pages remain usable. Extensions own any cross-process coordination; a local process lock cannot guarantee a service-wide quota.
+
+## Slack message buttons
+
+Register an async handler with `af.slack.action(action_id, handler)` in `setup(af)`. See
+[Extension interactive actions](/guides/slack-runtime) in the Slack runtime guide for an example and the delivery rules.

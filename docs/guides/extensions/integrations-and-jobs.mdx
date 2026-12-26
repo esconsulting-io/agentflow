@@ -1,0 +1,95 @@
+---
+title: "Integrations, events and jobs"
+description: "Own integration availability and provisioning, workflow-event and shared-integration providers, scheduled jobs and shutdown hooks, and the installation's tenant roster from an extension."
+sidebarTitle: "Integrations, events and jobs"
+keywords: ["IntegrationManifest", "register_integration_availability_resolver", "NativeIntegrationProvisioner", "workflow_provider", "shared_provider", "scheduled_job", "AGENTFLOW_TENANT_DISCOVERY_PROVIDER"]
+---
+
+The [composition module](/guides/extensions/descriptor#a-composition-module) shows how these registrations look
+together in `setup(af)`. See [Integrations](/concepts/integrations) for how tenants connect integrations at runtime.
+
+## Integration availability
+
+An extension whose tools use a different connection from a core transport must register its availability owner
+through `af.integrations.availability_resolver` (`register_integration_availability_resolver` in `agentflow_core.extensions.api.integrations`). Its optional
+`dependency_resolver(tenant_id, dependency, authenticated_principal)` returns the existing exact
+`ToolIntegrationDependencyAvailability` contract and takes precedence over native availability, including when it
+reports unavailable. An installed bot, for example, cannot satisfy a requester-owned connection. Preserve the
+requested provider, capability, required flag, and visibility; return no credential material.
+
+Integration-level and capability-level callbacks can share their bounded lookup with
+`resolve_request_cached_integration_availability`. Use an owner-namespaced cache key including the tenant and
+canonical requester ID. Core preserves the request/evaluation lifetime and cancellation of shared in-flight work;
+do not use a process-wide grant cache or key user grants by tenant alone. Existing integrations without a registered
+dependency owner retain their declared availability behavior.
+
+## Native integration provisioning
+
+A managed key-pair integration can also own its provisioning behavior. Register
+its `IntegrationManifest` first, then register exactly one
+`NativeIntegrationProvisioner` under the same exact integration id. The
+provisioner implements only `get_state(tenant_id)`, `install(tenant_id)`, and
+`test_connection(tenant_id)` and returns the corresponding typed result models
+exported by `agentflow_core.extensions`. Duplicate ownership fails registration;
+calling a known native manifest without a provisioner produces an explicit
+not-found error. Provisioners do not receive application lifecycle or arbitrary
+router hooks.
+
+## Workflow-event and shared-integration providers
+
+Workflow-event and shared-integration providers are also single-owner runtime
+contracts. AgentFlow core does not install implementations for either contract;
+an installation that needs these capabilities must register providers through a
+configured extension. A second extension provider remains a startup error, so
+module ordering never silently selects an owner.
+
+This is a breaking ownership change for installations that previously relied on
+the built-in GraphQL fallbacks. Such installations must deploy an extension that
+registers both providers before invoking shared-integration or external-event
+operations; otherwise the runtime raises the corresponding explicit
+provider-unavailable error.
+
+Only one workflow-event provider may be registered, and a second provider fails
+startup deterministically. The provider owns three remote operations: fetch the
+event catalog, arm an external event wait, and cancel that wait. Timer- and
+date-backed goal waits do not require a provider; attempts to list or arm
+external event waits fail explicitly when no provider is configured. An
+installation supplies these implementations through its configured extension.
+
+## Scheduled jobs and shutdown hooks
+
+Scheduled-job contributions are deterministic code ownership, not arbitrary
+lifecycle hooks. AgentFlow validates their exact five-field cron and IANA
+timezone, rejects duplicate or built-in job types, seeds the job through normal
+tenant bootstrap, and binds the async handler during worker startup. Existing
+tenant rows remain operator-owned and are not overwritten. Removing an extension
+leaves its job rows intact but excludes them from worker claims while no handler
+is registered; reinstalling the extension resumes them.
+
+`af.lifecycle.shutdown_hook(...)` registers bounded process cleanup with a stable id and an async callback, and
+`af.lifecycle.readiness_check(...)` registers a synchronous, side-effect-free configuration check.
+
+## Installation tenant discovery
+
+An installation can configure `AGENTFLOW_TENANT_DISCOVERY_PROVIDER=your_extension.tenants:discover`
+to supply its active tenant roster. The callable implements
+`agentflow_core.extensions.tenant_discovery.TenantDiscoveryProvider`: it accepts the environment mapping and returns
+a list of unique, exact tenant names. Reads must be bounded, read-only, and raise when no fresh authoritative
+roster is available. Core imports this callable directly; migration discovery does not register HTTP routers.
+The module path is trusted deployment configuration, like an extension package name; never derive it from
+request headers, tenant settings or agent input. Install the provider package and configure the same resolver
+on API, migration and worker processes before relying on shared discovery.
+
+The explicit `TENANT` operation target takes precedence, allowing provisioning and single-database migrations.
+Otherwise the provider is exclusive with `TENANT_NAMES` and `TENANT_DATABASES`. Without a provider, existing
+explicit-list and PostgreSQL catalog discovery apply. A provider failure never falls back to catalog discovery.
+Single-tenant local installations need no provider or AWS dependency.
+
+Migrations, fleet readiness, general workers, and Slack workers use the shared resolver. Readiness still verifies
+the selected databases' migration catalog evidence; admission alone cannot make an unmigrated database ready.
+General workers use only the provider's discovered roster, pause new polling after a failed refresh, and do not
+reintroduce removed tenants from initialized connection pools. Discovery refreshes every 60 seconds; work already
+in flight is not revoked by a roster change. Provider caching adds its documented freshness interval.
+Pausing after an expired/unavailable authoritative roster is intentional: retaining old membership could keep
+polling a tenant whose admission was removed. Restore the provider's healthy authoritative read to resume;
+do not switch to catalog fallback. Unconfigured discovery retains its existing last-good refresh behavior.

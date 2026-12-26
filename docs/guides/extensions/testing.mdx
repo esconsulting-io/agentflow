@@ -1,0 +1,112 @@
+---
+title: "Test an extension"
+description: "Check an extension's imports, startup composition and declarations without PostgreSQL, Redis or a model key, and inspect what an agent receives."
+sidebarTitle: "Test an extension"
+keywords: ["check_extension", "check_extensions", "check_imports", "ExtensionCheckError", "inspect_agent", "offline test"]
+---
+
+You do not need PostgreSQL, Redis, or LLM API keys to test an extension's imports, declarations, scope hierarchy,
+settings schema, or artifact views. Run these three checks in your extension's CI.
+
+## Check imports
+
+Run the default-deny import checker so your extension never binds to private Core internals:
+
+```bash
+python -m agentflow_core.extensions.check_imports my_extension
+```
+
+It prints **use only the public extension API** when every import names a [public root](/guides/extensions/public-api).
+If an advanced host extension must retain a reviewed private import, record it in an exceptions file
+(`--exceptions core-import-boundary.json`); stale entries fail the check.
+
+## Check startup composition
+
+Run the bootstrap verifier with the same `AGENTFLOW_EXTENSION_MODULES` and provider variables you deploy:
+
+```bash
+export AGENTFLOW_EXTENSION_MODULES=welcome.extension
+export AGENTFLOW_SCOPE_DIRECTORY_PROVIDER=places
+python -m agentflow_core.bootstrap.check_extensions
+```
+
+The check runs the configured registration callbacks and content discovery without starting the server or
+pre-warming a tenant. Each extension summary counts discovered items and lists declarations Core ignored.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Every extension loaded and every declaration was used. |
+| `1` | At least one declaration was unused. |
+| `2` | Loading or validation failed. |
+
+A skill marked **Replaced** keeps the earlier definition and does not fail the check. Conflicts between separate
+extension roots still fail loading.
+
+## Write assertions with `check_extension`
+
+Import `check_extension` from `agentflow_core.extensions.api.testing`. Pass the same dotted descriptor module you would
+put in `AGENTFLOW_EXTENSION_MODULES`. The module and its dependencies must be importable in your Python environment.
+
+```python
+import pytest
+
+from agentflow_core.extensions.api.testing import check_extension
+
+
+@pytest.fixture(scope="module")
+def result():
+    return check_extension("hello_extension.extension")
+
+
+def test_extension_loads_cleanly(result):
+    assert not result.warnings, result.summary
+
+
+def test_greeting_card(result):
+    assert result.artifact_view("hello_card").example_data == {"message": "Hello, Sam!"}
+```
+
+This runs the same offline composition and validation as `python -m agentflow_core.bootstrap.check_extensions`. Each
+call starts a fresh interpreter and discards it on success, error or timeout. Reuse the result for several assertions.
+
+- `result.scope_levels("places")` gives the ordered typed `ScopeLevel` declarations for a directory. Only hierarchies
+  declared entirely with `ScopeLevel` objects are returned. An empty tuple means there is no typed hierarchy,
+  including when levels are missing or declared as plain dictionaries. This checks the hierarchy and rule flags. It
+  does not exercise requests or authorize anyone.
+- `result.settings_section("greetings")` gives the registered schema and defaults. Persisted values require a tenant
+  database.
+- `result.artifact_view("hello_card")` gives the validated `mdx_source` and `example_data`. Use a browser to check the
+  rendered layout.
+- Missing names raise `KeyError`. Read `result.summary` for the full startup report and `result.warnings` for version
+  and provider warnings, unused declarations and replacements. A failed check raises `ExtensionCheckError`.
+
+Use `providers={"scope_directory": "places"}` to select a provider for this check. The other keys are
+`scope_resolver`, `tenant_mapping`, `admin_auth`, `machine_auth` and `runtime_auth`. No provider is selected
+automatically from the extension's declarations.
+
+<Warning>
+**Run only trusted extensions.** The child process runs the extension's own code and is not a sandbox. It runs in a
+temporary directory, with Core's dotenv search disabled, the current Python import paths and only the Windows system
+directory variables inherited by default.
+</Warning>
+
+Use `pass_env=("DEMO_REGION",)` to forward specific variables by name. No `DATABASE_URL` is needed. The timeout
+defaults to 90 seconds; pass `timeout=180` for a slower environment. Keep registration and readiness checks
+independent of external services if you want the check to work offline.
+
+## Verifying changes
+
+In a Core checkout, these commands show what an agent sees without a database:
+
+```bash
+# Scaffold a content starting point from Core's templates
+uv run python scripts/new_content.py artifact schedule_followup --agent MainAgent
+
+# Text table of everything MainAgent sees
+uv run python agentflow_core/scripts/inspect_agent.py MainAgent
+
+# Same data as JSON, in the shape of GET /api/v1/agents/{agent_id}/manifest
+uv run python agentflow_core/scripts/inspect_agent.py MainAgent --json
+```
+
+On a running server, `GET /api/v1/agents/{agent_id}/manifest` shows the full assigned catalog.

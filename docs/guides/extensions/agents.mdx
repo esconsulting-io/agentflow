@@ -1,0 +1,103 @@
+---
+title: "Agents"
+description: "Declare an agent or sub-agent in an extension, choose its identity, tools and parents, override its base prompt for one invocation, and adjust installation-wide relationships."
+sidebarTitle: "Agents"
+keywords: ["@agent", "@sub_agent", "af.agents.add", "agent_id", "relationship defaults", "AGENTFLOW_AGENT_PACKAGES", "RuntimeContext"]
+---
+
+An agent is a class decorated with `@agent` (a root agent a user chats with) or `@sub_agent` (a worker that one or
+more parent agents delegate to; sub-agents can also be chat roots). Core registers its built-in agents from
+`agentflow_core/bundled/agents/`. An extension declares its classes in its own modules and registers them with
+`af.agents.add` in `setup(af)`. The [Hello example](/guides/extensions/hello-example#the-hello-package) declares its
+sub-agent in `agents.py`. The [decorator reference](/guides/decorators) lists every decorator argument.
+
+## Adding an agent
+
+What each piece of a declaration does:
+
+- **Identity.** `name` is the catalog key that prompt blocks, skills, KB templates, and tool defaults refer to.
+  `agent_id` is the agent's id in every tenant database, so it must be stable. Generate a new UUID once per agent and
+  never change it. `description` is what a parent agent reads when deciding to delegate.
+- **Instructions.** Agents carry no prompt text in code. Give the agent its role with a prompt block whose
+  frontmatter targets it (`agents: [HelloAgent]`); it also receives the shared Core blocks.
+- **Tools.** The `tools` argument to `af.agents.add` assigns tools when a tenant's catalog converges. The framework adds
+  the tools an agent's resources require (for example `load_skill` once a skill is assigned).
+- **Skills and knowledge bases.** A skill whose frontmatter lists the agent in `agents:` is assigned to it, and so is a
+  knowledge base created from a KB template that lists it.
+- **Relationships.** `parents=` creates the delegation edges. `af.agents.relationship_defaults` adds or excludes edges
+  for an installation (see [below](#installation-owned-relationships)).
+- **Model settings.** `llm_config`, `voice`, `style`, and `verbosity` set the agent's defaults; tenant admins can
+  override response preferences per agent. The Hello example adds `verbosity="low"`.
+
+Tenants receive the agent the next time their catalog converges: at startup for pre-warmed tenants, on first use, or
+through `make db-migrate` / `agentflow_core/scripts/sync_system_catalog.py`. In a Core checkout,
+`uv run python agentflow_core/scripts/inspect_agent.py HelloAgent` lists its prompt blocks without a database;
+`GET /api/v1/agents/{agent_id}/manifest` shows the full assigned catalog of a running server.
+
+<Note>
+A code-defined agent is a system agent. `PATCH /api/v1/agents/{agent_id}` lets tenant administrators override editable
+configuration fields (`additional_context`, `available`, `description`, `icon`, `kb_retrieval_options`, `llm_config`,
+`max_turns`, `memory_policy`, `prompt_chips`, `style`, `verbosity`, `voice`) and editable metadata (`label`,
+`require_approval`, `icon_color`, `animation_type`). Overrides are tracked in `system_agent_overridden_fields` and
+preserved across deploys. Editing `name` or other system-owned fields returns HTTP `409` (`AGENT_SYSTEM_READONLY`).
+</Note>
+
+## An explicit base prompt for one invocation
+
+For an extension-owned workflow such as email drafting, pass a trusted base prompt to
+`agent.run(..., request_context=context)`. Import both types from the agent authoring API.
+
+```python
+from agentflow_core.extensions.api.agents import AgentInvocationMode, RuntimeContext
+
+context = RuntimeContext(
+    agent_invocation_mode=AgentInvocationMode.DIRECT,
+    system_prompt_override="Draft the requested email using the supplied thread.",
+    memory_enabled=False,
+)
+```
+
+The override replaces the static base for this invocation. The runtime still adds its invocation overlay, agent
+response preferences, and applicable context. An ordinary programmatic context renders its prompt for this run.
+Delegated children render their own base. Persisted chat prompt composition belongs to Prompt Builder and chat
+preparation.
+
+## Installation-owned relationships
+
+`af.agents.relationship_defaults(parent_name, child_names, *, excluded_child_agent_names=())` adds default child
+relationships and can exclude exact declared children for one installation. For example,
+`af.agents.relationship_defaults("MainAgent", (), excluded_child_agent_names=("ResearchAgent",))` removes only that
+direct edge; it does not delete ResearchAgent or other parents' relationships. Names are validated against the
+completed implementation registry at startup, including known tenant-disabled agents. Explicit extension additions and
+exclusions for the same edge are contradictory and fail startup. Without exclusions, decorator and additive defaults
+retain their existing behavior.
+
+Tenant bootstrap applies exclusions after the declared and additive union, then reconciles the existing active
+code-managed graph under its normal agent locks and transaction. This removes existing active or disabled edges
+between active system agents, preserves user-created agents and their relationships, and refreshes sub-agent counts.
+Known implementations remain valid exclusion targets when their tenant agent row is disabled; bootstrap ignores edges
+involving those inactive agents until the agents become active again.
+
+Relationship rows have no assignment provenance: a manual re-add of an excluded system edge is also removed on later
+bootstrap. This is an installation graph policy, not a runtime ban or a user-choice-aware initial selection. Removing
+the exclusion permits the ordinary declared default to be inserted active on the next bootstrap. No relationship IDs,
+agent definitions, conversation history or migration lineage change.
+
+## Default tools and artifacts for new agents
+
+New-agent tool, skill and artifact selections come only from the Core template; extensions do not contribute them.
+`af.agents.tool_defaults` and `af.agents.artifact_defaults` assign defaults to the named code-defined agents only.
+
+## Agent package discovery
+
+Agent implementation discovery is installation composition. `AGENTFLOW_AGENT_PACKAGES` is an ordered, comma-separated
+list of importable Python packages (default `agents`). The API and cold workers both load configured extensions first,
+then call each package's required synchronous `register_agent_implementations()` entrypoint (which returns `None`).
+The default `agents` entrypoint uses generic decorated-class discovery and contributes its assignment manifest through
+the same registry used by extensions.
+
+An explicitly empty value selects extension-only registration. An unknown package or module import failure stops
+bootstrap. No package is silently skipped, and a completed composition must contain an implementation. Extension
+callbacks may register agents directly without adding a package to this list. Repeated factory loads reuse the
+completed composition. A descriptor-only host is described in
+[Content discovery](/guides/extensions/content-discovery#descriptor-only-hosts).

@@ -51,7 +51,7 @@ RULES = [
         fix=(
             f"{api.SNAPSHOT_FIX[0].upper()}{api.SNAPSHOT_FIX[1:]} A breaking change (removed name, changed kind, "
             "removed or newly required parameter) needs a major EXTENSION_API_VERSION bump in "
-            "agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extending.md."
+            "agentflow_core/content_sources/descriptors.py and a consumer migration in docs/extension-api.md."
         ),
         example=SNAPSHOT,
         rationale=(
