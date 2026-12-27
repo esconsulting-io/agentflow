@@ -23,14 +23,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ 'conversation-change': [id: string | null] }>();
 
-const notes = new Map<string, string>();
 const renderers: ChatArtifactRenderers = {
   ...siteArtifactRenderers,
-  evaluation_results: ({ artifact, conversationId }) => {
+  evaluation_results: ({ artifact }) => {
     const content = artifact.content;
     if (props.questionSets && content && typeof content === 'object' && 'run_id' in content &&
       typeof content.run_id === 'string' && /^eval_[a-f0-9]{24}$/.test(content.run_id)) {
-      return h(ChatEvaluationResults, { context: props.questionSets, runId: content.run_id, notes: notes.get(`${conversationId}:${artifact.id}`) });
+      return h(ChatEvaluationResults, { context: props.questionSets, runId: content.run_id });
     }
     return artifact.generating ? 'Loading results…' : 'Evaluation unavailable.';
   },
@@ -70,26 +69,14 @@ function chatAgent<T extends { defaultModel?: string }>(agent: T, id: string) {
   return id === defaultAgentId && replacement ? { ...agent, defaultModel: replacement } : agent;
 }
 type Snapshot = Awaited<ReturnType<ChatRepository["load"]>>;
-function reviewSnapshot(snapshot: Snapshot) {
+function withImproverModel(snapshot: Snapshot) {
   const { conversation } = snapshot;
-  if (conversation.agentId !== defaultAgentId) return snapshot;
-  let review = false;
-  const entries = snapshot.entries.map(entry => {
-    if (entry.kind === 'user') review = entry.text.endsWith(reviewNextStep);
-    if (!review || entry.kind !== 'assistant' || entry.status !== 'completed') return entry;
-    const results = entry.artifacts?.find(item => item.type === 'evaluation_results' && item.state === 'ready');
-    if (!results) return entry;
-    review = false;
-    const text = entry.timeline?.filter(item => item.kind === 'text').map(item => item.text).join('\n').trim() || entry.text;
-    if (text) notes.set(`${conversation.id}:${results.id}`, text);
-    return { ...entry, text: '', timeline: entry.timeline?.filter(item => item.kind !== 'text') };
-  });
-  return { ...snapshot, entries, conversation: chatAgent(conversation, conversation.agentId) };
+  return { ...snapshot, conversation: chatAgent(conversation, conversation.agentId) };
 }
 function follow(stream: ChatRepository["followSaved"]) {
   if (!stream) return;
   return async function* (id: string, signal: AbortSignal) {
-    for await (const snapshot of stream(id, signal)) yield reviewSnapshot(snapshot);
+    for await (const snapshot of stream(id, signal)) yield withImproverModel(snapshot);
   };
 }
 const evaluationRepository: ChatRepository = {
@@ -98,27 +85,27 @@ const evaluationRepository: ChatRepository = {
   watchBackground: follow(props.repository.watchBackground),
   async list(signal, cursor, options) {
     const page = await props.repository.list(signal, cursor, options);
-    if (welcome) await resolveImprover(signal, page.agents?.find(agent => agent.id === defaultAgentId)?.defaultModel);
-    if (!replacement && !page.loadInitial) return page;
+    await resolveImprover(signal, page.agents?.find(agent => agent.id === defaultAgentId)?.defaultModel);
+    if (!replacement) return page;
     const load = page.loadInitial;
     return { ...page, agents: page.agents?.map(agent => chatAgent(agent, agent.id)),
       loadInitial: load && (async (id, signal) => {
         const snapshot = await load(id, signal);
-        return reviewSnapshot(snapshot);
+        return withImproverModel(snapshot);
       }),
       conversations: page.conversations.map(row => chatAgent(row, row.agentId)) };
   },
   async load(id, signal) {
     const snapshot = await props.repository.load(id, signal);
-    if (welcome && snapshot.conversation.agentId === defaultAgentId) await resolveImprover(signal, snapshot.conversation.defaultModel);
-    return reviewSnapshot(snapshot);
+    if (snapshot.conversation.agentId === defaultAgentId) await resolveImprover(signal, snapshot.conversation.defaultModel);
+    return withImproverModel(snapshot);
   },
   async send(id, text, options, publish, control, replace) {
     const settings = options.agentId === defaultAgentId && replacement && !options.settings?.model
       ? { ...options.settings, model: replacement } : options.settings;
     const snapshot = await props.repository.send(id, text, { ...options, settings }, publish,
-      (stop, row) => control(stop, row && chatAgent(row, row.agentId)), replace && (next => replace(reviewSnapshot(next))));
-    return reviewSnapshot(snapshot);
+      (stop, row) => control(stop, row && chatAgent(row, row.agentId)), replace && (next => replace(withImproverModel(next))));
+    return withImproverModel(snapshot);
   },
 };
 const startupPending = ref(true);
@@ -140,7 +127,7 @@ defineExpose({
   <AgentFlowConversation
     ref="surface"
     v-bind="{ ...$props, ...evaluationChat }"
-    :repository="questionSets ? evaluationRepository : repository"
+    :repository="welcome ? evaluationRepository : repository"
     :mode="mode ?? (conversationId ? 'conversation' : 'workspace')"
     :question-set-renderer="ChatQuestionSetArtifact"
     :artifact-renderers="renderers"

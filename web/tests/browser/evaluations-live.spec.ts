@@ -1110,7 +1110,7 @@ test("long evaluation questions leave every results column in view on desktop", 
   }
 });
 
-test("an improvement review presents the matched report and keeps generated figures in agent notes", async ({ page, context }) => {
+test("an improvement review summarizes only shared verdicts and preserves the recommendation", async ({ page, context }) => {
   const wire = sdkChatApi();
   wire.conversations.get(savedChatId)!.agent_id = evalImproverId;
   const id = "eval_123456789012345678901234";
@@ -1119,7 +1119,7 @@ test("an improvement review presents the matched report and keeps generated figu
   wire.artifacts.set("comparison", { id: "comparison", conversation_id: savedChatId, artifact_type: type, content: { run_id: id }, state: {} });
   wire.messages.set(savedChatId, [
     { id: "request", role: "user", content: "Review evaluation " + id + ". " + reviewNextStep },
-    { id: "reply", role: "assistant", content: 'Baseline passed 4/6.\n<artifact-marker type="evaluation_results" id="comparison" title="Evaluation results" stream_status="completed" />' },
+    { id: "reply", role: "assistant", content: 'Repeat the interrupted attempts before deciding.\n<artifact-marker type="evaluation_results" id="comparison" title="Evaluation results" stream_status="completed" />' },
     { id: "followup", role: "user", content: "What next?" },
     { id: "answer", role: "assistant", content: "Check the missing judgments." },
   ]);
@@ -1127,14 +1127,14 @@ test("an improvement review presents the matched report and keeps generated figu
   wire.fetcher = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/runs/" + id)) return Response.json({ ...summary, id, questions: [{
-      ...creator.questions[0], id: "question-one", position: 0, candidate_attempts: [{
-        candidate_position: 0, id: "answer-one", question_id: "question-one", model_id: "openai/gpt-5.4",
+      ...creator.questions[0], id: "question-one", position: 0, candidate_attempts: [0, 1].map(candidate_position => ({
+        candidate_position, id: "answer-" + candidate_position, question_id: "question-one", model_id: "openai/gpt-5.4",
         agent_id: "support-agent", reasoning: { mode: "default" }, attempt_number: 1, conversation_id: null,
-        candidate_answer: "In the help center.", status: "completed", judge_attempts: [] }],
+        candidate_answer: "In the help center.", status: "completed", judge_attempts: [] })),
     }] });
     if (path.endsWith("/runs/" + id + "/report")) return Response.json({ run_id: id, status: "failed", questions: [{ question_id: "question-one" }],
-      candidates: [{ candidate_position: 0, planned_attempts: 6, scored_attempts: 6, matched: { passed: 2, scored: 4, excluded: 2 },
-        conditional_accuracy: metric, planned_task_success: metric, scoring_coverage: metric, cost: metric, latency: metric, tokens: metric }],
+      candidates: [0, 1].map(candidate_position => ({ candidate_position, planned_attempts: 6, scored_attempts: 6, matched: { passed: 2, scored: 4, excluded: 2 },
+        conditional_accuracy: metric, planned_task_success: metric, scoring_coverage: metric, cost: metric, latency: metric, tokens: metric })),
       total_cost: { ...metric, status: "partial", value: 0.13, covered_attempts: 33, total_attempts: 36 }, total_execution_time: metric });
     return fetch(input, init);
   };
@@ -1143,9 +1143,8 @@ test("an improvement review presents the matched report and keeps generated figu
     await expect(page.getByText("Check the missing judgments.")).toBeVisible();
     await expect(page.getByRole("table", { name: "Evaluation results" })).toContainText("2/4");
     await expect(page.getByText(/33 of 36 settled/)).toBeVisible();
-    const prose = page.getByText("Baseline passed 4/6.");
-    await expect(prose).toBeHidden();
-    await page.getByText("Unverified agent notes").click();
+    const prose = page.getByText("Repeat the interrupted attempts before deciding.");
+    await expect(page.getByText("Matched passes tied at 2 of 4 across all configurations.")).toBeVisible();
     await expect(prose).toBeVisible();
   } finally { await close(); }
 });
