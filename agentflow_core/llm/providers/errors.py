@@ -65,6 +65,22 @@ class ProviderAcceptedStreamError(ProviderTransportError):
     """An accepted generation failed while reading; resending cannot be inferred safe."""
 
 
+class ProviderStreamInterruptedError(ProviderAcceptedStreamError):
+    """Connection failed after the provider accepted the request."""
+
+
+class ProviderStreamTruncatedError(ProviderAcceptedStreamError):
+    """Stream closed without a completion marker."""
+
+
+class ProviderStreamGenerationError(ProviderAcceptedStreamError):
+    """Provider reported an error inside an accepted stream."""
+
+
+class ProviderStreamPayloadError(ProviderAcceptedStreamError):
+    """An event could not be decoded."""
+
+
 def sdk_transient_errors() -> tuple[type[Exception], ...]:
     """Only a loaded SDK can have raised one of its transport exceptions."""
     if "litellm.exceptions" not in sys.modules:

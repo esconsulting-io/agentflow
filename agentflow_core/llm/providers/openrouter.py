@@ -29,7 +29,12 @@ from agentflow_core.llm.providers.chat import (
     project_chat_output,
 )
 from agentflow_core.llm.providers.errors import (
+    ProviderAcceptedStreamError,
     ProviderRequestNotSent,
+    ProviderStreamGenerationError,
+    ProviderStreamInterruptedError,
+    ProviderStreamPayloadError,
+    ProviderStreamTruncatedError,
     ProviderTransportError,
 )
 from agentflow_core.llm.providers.http import ProviderHTTPResponse, open_provider_response, provider_auth_headers
@@ -65,14 +70,19 @@ def _decode(raw: str | bytes, response: httpx.Response, *, stream: bool) -> Chat
         body = json.loads(raw)
     except (UnicodeDecodeError, ValueError):
         raise ProviderTransportError("OpenRouter returned invalid chat JSON") from None
-    if not isinstance(body, dict) or body.get("error") is not None:
-        raise ProviderTransportError("OpenRouter reported a generation failure")
+    generation_error = ProviderStreamGenerationError if stream else ProviderTransportError
+    if not isinstance(body, dict):
+        raise ProviderTransportError("OpenRouter returned a malformed chat response")
+    if body.get("error") is not None:
+        raise generation_error("OpenRouter reported a generation failure")
     choices = body.get("choices")
     if not isinstance(choices, list) or (not choices and not (stream and isinstance(body.get("usage"), dict))):
         raise ProviderTransportError("OpenRouter returned a malformed chat response")
     for choice in choices:
-        if not isinstance(choice, dict) or choice.get("error") is not None or choice.get("finish_reason") == "error":
-            raise ProviderTransportError("OpenRouter reported a generation failure")
+        if not isinstance(choice, dict):
+            raise ProviderTransportError("OpenRouter returned a malformed choice")
+        if choice.get("error") is not None or choice.get("finish_reason") == "error":
+            raise generation_error("OpenRouter reported a generation failure")
         item = choice.get("delta" if stream else "message")
         if not isinstance(item, dict):
             raise ProviderTransportError("OpenRouter omitted the chat message")
@@ -215,9 +225,13 @@ class _OpenRouterStream:
                         return
                     if event.data:
                         yield _decode(event.data, self._response, stream=True)
-            raise ProviderTransportError("OpenRouter stream ended before the completion marker")
+            raise ProviderStreamTruncatedError("OpenRouter stream ended before the completion marker")
+        except ProviderAcceptedStreamError:
+            raise
+        except ProviderTransportError as exc:
+            raise ProviderStreamPayloadError("OpenRouter returned an invalid stream event") from exc
         except (httpx.RequestError, SSEError):
-            raise ProviderTransportError("OpenRouter stream was interrupted") from None
+            raise ProviderStreamInterruptedError("OpenRouter stream was interrupted") from None
         finally:
             await self._opened.aclose()
 

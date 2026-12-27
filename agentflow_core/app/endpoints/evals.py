@@ -15,7 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as StarletteRequest
 
-from agentflow_core.agent_chat_error_classifier import classify_agent_chat_error
+from agentflow_core.agent_chat_error_classifier import STREAM_FAILURE_REASONS, classify_agent_chat_error
 from agentflow_core.app import candidate_config
 from agentflow_core.app.agent_chat_execution import execute_agent_chat
 from agentflow_core.app.api_errors import ApiError, legacy_detail_message
@@ -272,7 +272,9 @@ def _require_completed_evaluation_chat(response: dict[str, Any], *, role: str) -
     if error_category == "charge_unknown" or (
         run_status == "failed" and isinstance(error, dict) and error.get("error_category") == "charge_unknown"
     ):
-        raise _EvaluationChatFailure(f"The provider may have charged for this {role} request.", "charge_unknown")
+        reason = STREAM_FAILURE_REASONS.get(error_type) if isinstance(error_type, str) else None
+        warning = f"The provider may have charged for this {role} request."
+        raise _EvaluationChatFailure(f"{reason} {warning}" if reason else warning, "charge_unknown")
     safe_error = redact_value(error, max_string=500)
     error_text = (
         json.dumps(safe_error, ensure_ascii=False, sort_keys=True) if safe_error is not None else "no error detail"

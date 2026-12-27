@@ -7,8 +7,10 @@ import json
 import httpx
 import pytest
 
+from agentflow_core.app.endpoints.evals import _EvaluationChatFailure, _require_completed_evaluation_chat
 from agentflow_core.llm.billing.provider_receipts import InvalidProviderCostReceiptError, provider_cost_receipt
 from agentflow_core.llm.litellm_service import provider_rejection_proves_no_spend
+from agentflow_core.llm.provider_stream import _prime_async_stream
 from agentflow_core.llm.providers.chat import ChatRequest
 from agentflow_core.llm.providers.errors import ProviderRateLimitError, ProviderRequestNotSent, ProviderTransportError
 from agentflow_core.llm.providers.openrouter import OpenRouterChatAdapter
@@ -85,10 +87,12 @@ async def test_stream_carries_tool_reasoning_and_post_finish_exact_receipt():
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "reason"),
     [
-        "",
-        'data: {"error":{"code":429}}\n\n',
+        (None, "stream was interrupted"),
+        ("", "ended without a completion marker"),
+        ('data: {"error":{"code":429,"message":"private"}}\n\n', "reported an error during generation"),
+        ("data: {broken\n\n", "invalid stream event"),
         pytest.param(
             "data: "
             + json.dumps(
@@ -103,19 +107,31 @@ async def test_stream_carries_tool_reasoning_and_post_finish_exact_receipt():
                 }
             )
             + "\n\n",
+            "invalid stream event",
             id="malformed-reasoning",
         ),
     ],
 )
-async def test_accepted_stream_failure_never_proves_no_spend(body):
-    response = httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=body)
+async def test_accepted_stream_failure_never_proves_no_spend(body, reason):
+    async def events():
+        if body is None:
+            yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+            raise httpx.ReadError("disconnect")
+        yield body.encode()
+
+    response = httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=events())
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
         stream = await OpenRouterChatAdapter().open_stream(_request(client))
         with pytest.raises(ProviderTransportError) as raised:
-            async for _ in stream:
+            async for _ in await _prime_async_stream(stream, provider_accepted=True):
                 pass
     assert response.is_closed
     assert not provider_rejection_proves_no_spend(raised.value)
+    error = {"error_type": type(raised.value).__name__, "error_message": "private"}
+    with pytest.raises(_EvaluationChatFailure, match=reason) as failure:
+        _require_completed_evaluation_chat({"run_status": "failed", "error": error}, role="judge")
+    assert failure.value.error_category == "charge_unknown"
+    assert "private" not in str(failure.value)
 
 
 async def test_rejected_http_response_retains_no_spend_evidence():

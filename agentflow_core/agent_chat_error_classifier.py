@@ -14,6 +14,7 @@ from typing import Any, Literal, NotRequired, TypedDict, get_args
 from agentflow_core.connections.requirements import CONNECTION_REQUIRED_ERROR_TYPE, MissingConnectionReason
 from agentflow_core.exceptions import ToolError
 from agentflow_core.execution_contract import ERROR_CLASSIFICATION_KEYS
+from agentflow_core.llm.providers import errors as provider_errors
 from agentflow_core.llm.retry_manager import provider_retry_after_seconds
 from agentflow_core.security.redaction import redact_text, redact_value
 from agentflow_core.utils.json_types import JsonObject
@@ -101,6 +102,13 @@ _MODEL_PRICING_USER_MESSAGES = {
         "Choose another model, or ask an admin to publish its rate card."
     ),
 }
+STREAM_FAILURE_REASONS = {
+    provider_errors.ProviderStreamInterruptedError.__name__: "The provider stream was interrupted.",
+    provider_errors.ProviderStreamTruncatedError.__name__: "The provider stream ended without a completion marker.",
+    provider_errors.ProviderStreamGenerationError.__name__: "The provider reported an error during generation.",
+    provider_errors.ProviderStreamPayloadError.__name__: "The provider returned an invalid stream event.",
+}
+
 # Accounting failures whose request may already have been sent and charged: the
 # provider omitted its charge or usage, or AgentFlow could not record it. Distinct
 # from a pre-dispatch policy refusal, because money may have moved. The generic
@@ -113,7 +121,8 @@ _CHARGE_UNKNOWN_ERROR_TYPES = frozenset(
         "ProviderBillableUsageMissingError",
         "StreamTokenCountingError",
         "LLMUsageAccountingError",
-        "ProviderAcceptedStreamError",
+        provider_errors.ProviderAcceptedStreamError.__name__,
+        *STREAM_FAILURE_REASONS,
     }
 )
 _CHARGE_UNKNOWN_USER_MESSAGE = (

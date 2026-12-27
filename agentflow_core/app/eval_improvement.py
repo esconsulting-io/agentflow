@@ -200,22 +200,30 @@ def _summary(detail: EvaluationRunResponse) -> dict[str, JsonValue]:
     }
 
 
-def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
-    """Use the chat table's matched slots for comparisons. Keep coverage and errors separate."""
-    candidates = report["candidates"]
-    if len(candidates) <= 1:
-        return report
-    per_configuration = {
+_INDIVIDUAL_SCORE_FIELDS = frozenset(
+    {
+        "planned_attempts",
+        "eligible_attempts",
+        "scored_attempts",
         "passed_attempts",
         "failed_attempts",
         "conditional_accuracy",
         "planned_task_success",
         "scoring_coverage",
     }
+)
+
+
+def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
+    """Use the chat table's matched slots for comparisons. Keep coverage and errors separate."""
+    candidates = report["candidates"]
+    if len(candidates) <= 1:
+        return report
     return {
         **report,
         "candidates": [
-            {key: value for key, value in candidate.items() if key not in per_configuration} for candidate in candidates
+            {key: value for key, value in candidate.items() if key not in _INDIVIDUAL_SCORE_FIELDS}
+            for candidate in candidates
         ],
     }
 
@@ -524,14 +532,7 @@ class ApplicationEvalImprovement:
                                 "reasoning_in_use",
                                 "matched",
                                 "verdict_comparison",
-                                "planned_attempts",
-                                "eligible_attempts",
-                                "scored_attempts",
-                                "passed_attempts",
-                                "failed_attempts",
-                                "conditional_accuracy",
-                                "planned_task_success",
-                                "scoring_coverage",
+                                *_INDIVIDUAL_SCORE_FIELDS,
                                 "cost",
                                 "latency",
                                 "tokens",
