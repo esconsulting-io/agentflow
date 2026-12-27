@@ -26,6 +26,13 @@ The first public release. It contains:
   `/record https://example.com/meeting`), so one bot can serve several commands. A command typed without arguments
   now runs with the command name as its message.
 
+### Fixed
+
+- Automatic Slack app creation refuses a bot scope that an app manifest cannot request, such as the classic `read`
+  scope, before calling Slack, and names it. When Slack rejects a manifest with `invalid_manifest`, the error now
+  includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
+  can DM it and reply to its DMs.
+
 ## [0.28.0rc1] - 2026-12-27
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.

@@ -36,6 +36,7 @@ from agentflow_core.database.migration_models import Agent, SlackBot, SlackInsta
 from agentflow_core.models.slack_provisioning import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from agentflow_core.security.fingerprints import credential_fingerprint
 from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
+from agentflow_core.slack.scopes import invalid_bot_scopes
 from agentflow_core.slack.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
 from agentflow_core.slack.user_links import slack_user_link_redirect_uris
 from agentflow_core.utils.datetime_utils import utc_now_aware
@@ -98,9 +99,31 @@ class SlackAppCreationUncertainError(SlackProvisioningConflictError):
 class _SlackRejectedError(SlackProvisioningError):
     """Slack explicitly rejected a request; some documented errors remain uncertain."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, details: tuple[str, ...] = ()) -> None:
         self.code = code
-        super().__init__(f"Slack provisioning failed: {code}.")
+        self.details = details
+        reasons = f" {'; '.join(details)}." if details else ""
+        super().__init__(f"Slack provisioning failed: {code}.{reasons}")
+
+
+# Slack's manifest validation names each problem by message and JSON pointer; neither carries a credential.
+_MAX_MANIFEST_ERRORS = 5
+_MAX_MANIFEST_ERROR_CHARS = 200
+_MANIFEST_ERROR_TEXT = re.compile(r"[^\x20-\x7e]")
+
+
+def _manifest_error_details(result: dict[str, Any]) -> tuple[str, ...]:
+    errors = result.get("errors")
+    if not isinstance(errors, list):
+        return ()
+    details: list[str] = []
+    for error in errors[:_MAX_MANIFEST_ERRORS]:
+        if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+            continue
+        pointer = error.get("pointer")
+        text = f"{pointer}: {error['message']}" if isinstance(pointer, str) and pointer else error["message"]
+        details.append(_MANIFEST_ERROR_TEXT.sub(" ", text)[:_MAX_MANIFEST_ERROR_CHARS])
+    return tuple(details)
 
 
 class SlackAuthorizationState(BaseModel):
@@ -226,6 +249,13 @@ def _callback_manifest(
         )
         if scope in bot_scopes
     )
+    if "im:history" in bot_scopes:
+        # People can DM the bot and reply to its DMs only when the App Home Messages tab accepts messages.
+        final_manifest["features"]["app_home"] = {
+            "home_tab_enabled": False,
+            "messages_tab_enabled": True,
+            "messages_tab_read_only_enabled": False,
+        }
     if events:
         final_manifest["settings"]["event_subscriptions"] = {
             "request_url": event_request_url,
@@ -630,7 +660,14 @@ class SlackAppProvisioningService:
         # A rejected bot never uses Slack authority. The authorization takes its own session, so it is fetched
         # between this check and the locked re-check rather than while the bot is locked (QRY-2).
         async with self._session(tenant_id) as session:
-            self._provisionable_state(await session.get(SlackBot, bot_id), bot_username)
+            candidate = await session.get(SlackBot, bot_id)
+            self._provisionable_state(candidate, bot_username)
+            invalid = invalid_bot_scopes(cast(Any, candidate).bot_scopes)
+            if invalid:
+                raise ValueError(
+                    "Remove Slack scopes that an app cannot request as bot scopes, then save the bot: "
+                    f"{', '.join(invalid)}."
+                )
         token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
         async with self._session(tenant_id) as session:
             bot = cast(Any, await session.get(SlackBot, bot_id, with_for_update={"nowait": True}))
@@ -752,5 +789,6 @@ class SlackAppProvisioningService:
         if not result["ok"]:
             code = result.get("error")
             safe_code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,64}", code) else "request_rejected"
-            raise _SlackRejectedError(safe_code)
+            details = _manifest_error_details(result) if safe_code == "invalid_manifest" else ()
+            raise _SlackRejectedError(safe_code, details)
         return result

@@ -31,6 +31,7 @@ from agentflow_core.slack.app_provisioning import (
 )
 from agentflow_core.slack.identity import slack_bot_identity
 from agentflow_core.slack.records import SlackBotRecord, SlackInstallationRecord, SlackUserLinkRecord
+from agentflow_core.slack.scopes import SLACK_BOT_SCOPE_PATTERN
 from agentflow_core.slack.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
     SlackAppSettings,
@@ -104,7 +105,7 @@ class SlackSettingsResponse(BaseModel):
     provisioning: SlackProvisioningStatus | None = None
 
 
-SlackBotScope = Annotated[str, Field(pattern=r"^[a-z_]+(?::[a-z_.]+)*$")]
+SlackBotScope = Annotated[str, Field(pattern=SLACK_BOT_SCOPE_PATTERN)]
 
 
 class SlackBotRequest(BaseModel):

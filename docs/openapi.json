@@ -49830,7 +49830,7 @@
           },
           "bot_scopes": {
             "items": {
-              "pattern": "^[a-z_]+(?::[a-z_.]+)*$",
+              "pattern": "^(?:commands|incoming-webhook|[a-z_]+(?:\\.[a-z_]+)*:[a-z_]+(?:\\.[a-z_]+)*)$",
               "type": "string"
             },
             "minItems": 1,
@@ -49932,7 +49932,7 @@
           },
           "bot_scopes": {
             "items": {
-              "pattern": "^[a-z_]+(?::[a-z_.]+)*$",
+              "pattern": "^(?:commands|incoming-webhook|[a-z_]+(?:\\.[a-z_]+)*:[a-z_]+(?:\\.[a-z_]+)*)$",
               "type": "string"
             },
             "title": "Bot Scopes",
