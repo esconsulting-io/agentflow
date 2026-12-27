@@ -396,11 +396,11 @@ async def test_bound_peer_turns_are_finite_even_with_concurrent_delivery(
         }
     )
 
-    def recipient_client(token):
+    def recipient_client(*, token):
         assert token == BOT_TOKEN
         return client
 
-    monkeypatch.setattr(http_dispatcher, "_slack_client_factory", recipient_client)
+    monkeypatch.setattr(http_dispatcher, "AsyncWebClient", recipient_client)
     dispatcher = http_dispatcher.SlackHttpDispatcher(integration_service=receiver)
     dispatcher.dispatch_turn = AsyncMock()
     await dispatcher.dispatch_peer_reply(delivery["payload"], tenant)
