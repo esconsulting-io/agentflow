@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from agentflow_core.slack.app_provisioning import (
     _DEFINITE_CREATE_REJECTIONS,
+    SlackAppProvisioningService,
     _callback_manifest,
     _require_public_callback_urls,
+    _SlackRejectedError,
 )
+from agentflow_core.slack.scopes import invalid_bot_scopes
 
 _BASE = {
     "display_information": {"name": "Helper"},
@@ -45,6 +49,11 @@ def test_callback_manifest_adds_commands_interactivity_and_scoped_events_without
             "bot_events": ["app_mention", "message.groups", "message.im"],
         },
     }
+    assert manifest["features"]["app_home"] == {
+        "home_tab_enabled": False,
+        "messages_tab_enabled": True,
+        "messages_tab_read_only_enabled": False,
+    }
     assert manifest["oauth_config"] is _BASE["oauth_config"]
     assert "slash_commands" not in _BASE["features"]
     assert _BASE["settings"] == {"socket_mode_enabled": False}
@@ -55,6 +64,81 @@ def test_callback_manifest_omits_commands_and_events_when_none_are_configured() 
 
     assert "slash_commands" not in manifest["features"]
     assert "event_subscriptions" not in manifest["settings"]
+    assert "app_home" not in manifest["features"]
+
+
+def test_dm_and_thread_scopes_subscribe_every_message_event_and_open_the_messages_tab() -> None:
+    """A bot that DMs people, reads their replies and follows its channel threads (Project Memory's Slack setup)."""
+    scopes = [
+        "commands", "app_mentions:read", "channels:history", "groups:history", "mpim:history",
+        "chat:write", "users:read", "im:write", "im:history",
+    ]  # fmt: skip
+    manifest = _manifest(["/record"], scopes)
+
+    assert manifest["settings"]["event_subscriptions"]["bot_events"] == [
+        "app_mention",
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim",
+    ]
+    assert manifest["features"]["app_home"]["messages_tab_enabled"] is True
+    assert manifest["features"]["app_home"]["messages_tab_read_only_enabled"] is False
+    assert [command["command"] for command in manifest["features"]["slash_commands"]] == ["/record"]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["commands", "incoming-webhook", "chat:write", "chat:write.public", "users:read.email", "links.embed:write"],
+)
+def test_granular_bot_scopes_are_accepted(scope: str) -> None:
+    assert invalid_bot_scopes([scope]) == []
+
+
+@pytest.mark.parametrize(
+    "scope", ["read", "post", "bot", "client", "identify", "identity.basic", "Chat:write", "chat:"]
+)
+def test_classic_identity_and_malformed_scopes_are_rejected(scope: str) -> None:
+    assert invalid_bot_scopes(["chat:write", scope]) == [scope]
+
+
+async def test_invalid_manifest_reports_slacks_pointer_and_message() -> None:
+    def slack(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "ok": False,
+                "error": "invalid_manifest",
+                "errors": [
+                    {"message": "Invalid scope: read", "pointer": "/oauth_config/scopes/bot"},
+                    {"message": "x" * 500, "pointer": "/features/slash_commands/0/command"},
+                    "not an error object",
+                ],
+            },
+        )
+
+    service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
+    with pytest.raises(_SlackRejectedError) as raised:
+        await service._api("apps.manifest.validate", {"manifest": {}}, token="xoxe-test")
+
+    assert raised.value.code == "invalid_manifest"
+    assert raised.value.details[0] == "/oauth_config/scopes/bot: Invalid scope: read"
+    assert len(raised.value.details) == 2 and len(raised.value.details[1]) == 200
+    assert str(raised.value).startswith(
+        "Slack provisioning failed: invalid_manifest. /oauth_config/scopes/bot: Invalid scope: read;"
+    )
+
+
+async def test_other_rejections_keep_only_the_error_code() -> None:
+    service = SlackAppProvisioningService(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200, json={"ok": False, "error": "invalid_auth", "errors": [{"message": "m"}]}
+            )
+        )
+    )
+    with pytest.raises(_SlackRejectedError, match=r"^Slack provisioning failed: invalid_auth\.$"):
+        await service._api("apps.manifest.validate", {"manifest": {}}, token="xoxe-test")
 
 
 @pytest.mark.parametrize(

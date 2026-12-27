@@ -583,6 +583,23 @@ async def test_no_invocation_or_invalid_username_is_rejected_before_slack_author
     assert (await bot_service.get_app_settings(tenant_id=owned_tenant)).bot_scopes == ("chat:write",)
 
 
+async def test_classic_bot_scope_is_refused_before_slack_authority_is_used(owned_tenant):
+    """dev-next regression: a stored ``read`` scope made apps.manifest.validate answer invalid_manifest."""
+    bot_id = await create_bot()
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        bot.bot_scopes = ["read", "commands", "chat:write", "im:write", "im:history"]
+        await session.commit()
+
+    def forbidden(_request):
+        raise AssertionError("An invalid scope must not use Slack authority.")
+
+    service = SlackAppProvisioningService(transport=httpx.MockTransport(forbidden))
+    with pytest.raises(ValueError, match=r"cannot request as bot scopes, then save the bot: read\.$"):
+        await service.provision_bot(**provision_args(owned_tenant, bot_id))
+    assert await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id) is None
+
+
 @pytest.mark.parametrize("managed", [True, False])
 async def test_bot_appearance_updates_owned_app_and_retains_confirmed_state(owned_tenant, managed):
     """A new service read must retain the icon/name, without replacing commands or credentials."""
