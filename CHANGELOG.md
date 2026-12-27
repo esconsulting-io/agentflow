@@ -26,6 +26,33 @@ The first public release. It contains:
   `/record https://example.com/meeting`), so one bot can serve several commands. A command typed without arguments
   now runs with the command name as its message.
 
+## [0.28.0rc1] - 2026-12-27
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`; leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.28.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Use workspace models and scoped chat links for evaluation reviews by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/67
+* Keep judge selection accessible during preflight by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/69
+* Remove the redundant chunk count from the KB content header by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/70
+* [ES-1051] Block customer names in Core and drop the old release secret names by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/71
+* [ES-1280] Name wiki version authors and link run authors to their conversation by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/72
+* Use scoped Core batch jobs for KB creation activity by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/73
+* Keep eval comparisons on matched scores and surface uncertain judge charges by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/74
+* Release 0.27.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/65
+* Use the evaluation comparison for matched results and show partial spend by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/75
+* Keep the budget visible before evaluation work starts by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/76
+* Let Slack agents respond to peers in shared threads without looping by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/77
+* [ES-1281] Let extensions open Slack modals from a button and handle their submissions inline by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/78
+* Keep generated claims separate from matched evaluation results by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/79
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.27.0rc2...v0.28.0rc1
+
 ## [0.27.0rc1] - 2026-12-26
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
