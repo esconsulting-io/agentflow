@@ -25,7 +25,9 @@ FlagKind = Literal["rollout", "operational", "capability", "development", "vendo
 
 # Default deadline for the rollout flags registered when the registry was introduced (package version 0.8.0,
 # 2026-12-07; one minor release per weekday). Move a flag's deadline only with a written reason.
-_INITIAL_ROLLOUT_DEADLINE = "0.30.0"
+# Defer one minor release while consumers still run pre-0519 workers. Retiring the approval,
+# auth, integration and catalog switches together would force unrelated cutovers during migration.
+_INITIAL_ROLLOUT_DEADLINE = "0.31.0"
 
 
 @dataclass(frozen=True)
