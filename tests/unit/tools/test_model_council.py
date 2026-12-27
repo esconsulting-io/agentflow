@@ -710,7 +710,7 @@ async def test_court_judgment_type_updates_artifact_status():
         )
 
     assert results[-1]["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
-    assert update_calls[-1]["status_label"] == "The Council has entered judgment."
+    assert update_calls[-1]["status_label"] == "Ready"
     assert update_calls[-1]["judgment_type"] == ["majority_opinion", "dissenting_opinion"]
 
 
@@ -980,7 +980,7 @@ async def test_rapporteur_run_attaches_structured_concordance():
 
     final_content = update_calls[-1]
     assert final_content["phase"] == "complete"
-    assert final_content["status_label"] == "The Rapporteur files the concordance."
+    assert final_content["status_label"] == "Ready"
     assert final_content["synthesis"] == "Ship behind a feature flag."
 
     rapporteur = final_content["rapporteur"]

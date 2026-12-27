@@ -12,13 +12,8 @@ class MagazineContent(BaseModel):
 
 
 MAGAZINE_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="cover", status="Choosing the cover energy..."),
-    ProgressPhrase(phase="pull_quotes", status="Setting the pull quotes just so..."),
-    ProgressPhrase(phase="feature_spread", status="Laying out the feature spread..."),
-    ProgressPhrase(phase="headline", status="Giving the headline a little sparkle..."),
-    ProgressPhrase(phase="captions", status="Threading captions into place..."),
-    ProgressPhrase(phase="masthead", status="Dusting off the masthead..."),
-    ProgressPhrase(phase="polish", status="Sending the layout through glam..."),
+    ProgressPhrase(phase="cover", status="Designing"),
+    ProgressPhrase(phase="layout", status="Formatting"),
 )
 
 
@@ -49,6 +44,12 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     Required: a complete, self-contained HTML document inside the `magazine` tag.
     Use for rich editorial layouts and visual presentations.
     The HTML renders in an isolated iframe with full CSS support.
+    Write finished editorial copy. Open with a short headline and the lead visual. Put supporting numbers
+    and narrative below. Use a single continuous page with responsive gutters, clear type hierarchy and
+    a full-width illustration where requested. The reader supplies the frame, toolbar and document title.
+    Avoid nested cards, decorative side stripes, repeated titles or metrics, generic captions and labels like
+    "Cover headline". Never print authoring instructions, layout notes, viewport sizes or print settings.
+    For narrow screens stack the content, wrap long headings and keep the main visual in the first screen.
     Preserve the requested title and supplied facts. Do not invent reporting periods, lifecycle stages,
     causes, trends, thresholds, or forecasts. Label recommendations as proposed actions rather than facts.
     Responsive layouts must keep every supplied field and chart label readable: reflow or use a contained

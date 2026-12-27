@@ -12225,12 +12225,42 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-entity-brief",
+      "name": "Account or opportunity brief",
+      "kind": "table",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/renderers.ts"
+      ],
+      "facts": {
+        "task": "review-evidence"
+      },
+      "modes": [
+        {
+          "id": "saved",
+          "name": "Read indicators and evidence",
+          "facts": {
+            "displays": "indicator-value-source"
+          }
+        },
+        {
+          "id": "search",
+          "name": "Search evidence",
+          "facts": {
+            "filters": "indicator-value-source"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-data-dictionary",
       "name": "Data dictionary",
       "kind": "table",
       "view": "/chat/conversations",
       "files": [
-        "src/artifacts/DataDictionary.vue",
+        "src/artifacts/ReferenceTable.vue",
         "src/artifacts/renderers.ts"
       ],
       "facts": {
@@ -12413,7 +12443,7 @@
         "src/components/chat/ChatSurface.vue",
         "src/components/chat/LiveChatSurface.vue",
         "src/lib/live-chat-workspace-view.ts",
-        "src/artifacts/AgentDraft.vue"
+        "src/artifacts/ResourceDraft.vue"
       ],
       "facts": {
         "task": "review-artifact",

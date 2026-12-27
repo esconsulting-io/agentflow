@@ -575,6 +575,14 @@ def _by_name() -> dict:
 
 
 class TestArtifactDefaults:
+    def test_bundled_slats_have_generation_and_completion_labels(self):
+        for name, spec in _by_name().items():
+            if name.startswith("_"):
+                continue
+            assert spec.in_progress_status, name
+            assert spec.default_status in {"Ready", "Draft"}, name
+        assert _by_name()["generated_image"].default_status == "Ready"
+
     def test_calendar_artifact_is_not_registered_in_core(self):
         # The Contoso meetings/calendar domain lives in the extension repo;
         # core registers no calendar artifact type.
@@ -621,15 +629,6 @@ class TestArtifactDefaults:
 
         assert missing == []
 
-    def test_magazine_declares_progress_updates(self):
-        magazine = _by_name()["magazine"]
-        assert [step.phase for step in magazine.progress_updates[:3]] == [
-            "cover",
-            "pull_quotes",
-            "feature_spread",
-        ]
-        assert magazine.progress_update_interval_bytes == 1600
-
     def test_html_canvas_artifacts_use_shared_progress_defaults(self):
         html_canvas = _by_name()["html_canvas"]
         motion_canvas = _by_name()["motion_html_canvas"]
@@ -646,18 +645,18 @@ class TestArtifactDefaults:
         ]
         assert artifact_progress_state("html_canvas", index=1) == {
             "progress_phase": "composition",
-            "status_label": "Designing the canvas...",
+            "status_label": "Designing",
         }
         assert artifact_progress_payload("art_1", "motion_html_canvas", index=2) == {
             "type": "artifact_progress",
             "artifact_id": "art_1",
             "artifact_type": "motion_html_canvas",
             "phase": "motion",
-            "status": "Tuning the motion...",
+            "status": "Animating",
         }
         assert require_artifact_progress_state("html_canvas", index=1) == {
             "progress_phase": "composition",
-            "status_label": "Designing the canvas...",
+            "status_label": "Designing",
         }
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
@@ -670,13 +669,13 @@ class TestArtifactDefaults:
 
     def test_artifact_progress_can_use_tool_owned_updates(self):
         progress_updates = (
-            ProgressPhrase(phase="brief", status="Starting the canvas..."),
-            ProgressPhrase(phase="composition", status="Designing the canvas..."),
+            ProgressPhrase(phase="brief", status="Preparing"),
+            ProgressPhrase(phase="composition", status="Designing"),
         )
 
         assert artifact_progress_state_from_updates(progress_updates, index=1, owner_label="create_html_canvas") == {
             "progress_phase": "composition",
-            "status_label": "Designing the canvas...",
+            "status_label": "Designing",
         }
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             artifact_progress_state_from_updates(progress_updates, index=-1, owner_label="create_html_canvas")
@@ -697,7 +696,7 @@ class TestArtifactDefaults:
         ]
         assert artifact_progress_state("podcast_episode", index=1) == {
             "progress_phase": "voiceover",
-            "status_label": "Recording the voiceover...",
+            "status_label": "Recording",
         }
 
     def test_podcast_episode_summary(self):

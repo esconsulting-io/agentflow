@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import KpiCardContent, summarize_vi
     label="KPI cards",
     icon="dashboard",
     default_status="Ready",
+    in_progress_status="Calculating",
     supports_streaming=False,
     display_mode="inline",
     content_schema=KpiCardContent,

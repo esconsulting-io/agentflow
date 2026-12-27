@@ -1154,7 +1154,7 @@ async def get_conversation_timeline(
         approval_states=await _timeline_approval_states(conversation_id, timeline.parts),
     )
 
-    # The marker carries identity, while the current title belongs to the saved instance.
+    # The marker carries identity, while the current title and status belong to the saved instance.
     cards = [
         (message, match["artifact_id"], match["artifact_type"])
         for message in ui_messages
@@ -1162,10 +1162,10 @@ async def get_conversation_timeline(
         for match in iter_artifact_markers(message["content"])
         if match["stream_status"] == "complete" and match["renderable"] == "true"
     ]
-    titles = await ArtifactReadStore(db).authored_titles(conversation_id, {id_ for _, id_, _ in cards})
+    slats = await ArtifactReadStore(db).slat_metadata(conversation_id, {id_ for _, id_, _ in cards})
     for message, id_, kind in cards:
-        if title := titles.get((id_, kind)):
-            message.setdefault("artifact_refs", []).append({"artifact_id": id_, "artifact_type": kind, "title": title})
+        if slat := slats.get((id_, kind)):
+            message.setdefault("artifact_refs", []).append({"artifact_id": id_, "artifact_type": kind, **slat})
 
     conversation_payload = _conversation_metadata_payload(conversation)
     conversation_payload["attention_status"] = _attention_status_from_active_markers(timeline.markers)

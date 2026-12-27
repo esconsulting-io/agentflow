@@ -3,6 +3,6 @@
 <Column id="content" gap="sm">
   <Row id="status" justify="start"><Badge id="state" tone="neutral">Invitation draft</Badge></Row>
   <Text id="recipients" preserve_whitespace="true">{{/recipients}}</Text>
-  <Text id="when" variant="caption">{{/when}}</Text>
+  <Text id="when" variant="caption">{{/date}} · {{/start}} – {{/endDate}} · {{/end}} {{/timeZone}}</Text>
   <Text id="agenda" preserve_whitespace="true">{{/agenda}}</Text>
 </Column>

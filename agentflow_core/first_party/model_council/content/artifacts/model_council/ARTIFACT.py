@@ -8,7 +8,7 @@ from agentflow_core.artifacts import artifact
     name="model_council",
     label="Model Council",
     icon="chats",
-    default_status="Complete",
+    default_status="Ready",
     in_progress_status="Deliberating",
     auto_open="on_complete",
     supports_streaming=False,

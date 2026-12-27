@@ -129,7 +129,7 @@ test('saved maps retain their place list and report incomplete, failed, and mism
     await closeArtifact(page, 'Dispatch sites');
 
     await opener(page, 'Saving coverage').press('Enter');
-    await expect(page.getByText('Loading artifact…', { exact: true })).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Loading artifact' }).locator('acorn-skeleton').last()).toBeVisible();
     await expect(mapViewer(page)).toHaveCount(0);
     await closeArtifact(page, 'Saving coverage');
 

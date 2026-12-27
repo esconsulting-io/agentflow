@@ -1,12 +1,16 @@
 """Reusable image generation for any agent, independent of its chat transport."""
 
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
 from agentflow_core import ToolRuntimeContext, tool
 from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.progress import artifact_result_delta_payload
+from agentflow_core.artifacts.writer import new_artifact_id
 from agentflow_core.attachments import ingest_bytes
+from agentflow_core.cancellation import OperationCancelled
 from agentflow_core.context.usage import LLMUsageContext
 from agentflow_core.exceptions import ToolError
 from agentflow_core.llm.image_generation import ImageGenerationError, ImageModelUnavailableError
@@ -50,7 +54,7 @@ async def generate_image(
     model: ImageGenerationModelId | None = None,
     *,
     runtime: ToolRuntimeContext,
-) -> dict[str, Any]:
+) -> AsyncIterator[dict[str, Any]]:
     """Create an image.
 
     Args:
@@ -87,63 +91,94 @@ async def generate_image(
             reason=str(error),
             alternatives=None,
         ) from error
-    try:
-        image = await generate_image_bytes(
-            model=image_model,
-            options=ImageGenerationOptions(
-                size=size,
-                quality=quality,
-                aspect_ratio=aspect_ratio,
-                background=background,
-                output_format=output_format,
-            ),
-            prompt=prompt,
-            tenant_id=identity.tenant_id,
-            principal_user_id=identity.user_id,
-            usage_context=LLMUsageContext(
-                agent_id=identity.agent_id,
-                conversation_id=conversation.conversation_id,
-                call_id=runtime.execution.call_id,
-                parent_call_id=runtime.execution.parent_call_id,
-                root_call_id=runtime.execution.root_call_id,
-            ),
-            usage_event_key=f"image:{runtime.execution.call_id}",
+    ratio = aspect_ratio or {"1536x1024": "3:2", "1024x1536": "2:3"}.get(size or "", "1:1")
+    # Reserve the presentation ID without persisting a broken attachment if the provider refuses the call.
+    artifact_id = new_artifact_id()
+    conversation_id = conversation.conversation_id
+
+    def preview(status: str) -> dict[str, Any]:
+        return artifact_result_delta_payload(
+            artifact_id=artifact_id,
+            artifact_type="generated_image",
+            conversation_id=conversation_id,
+            content={"title": title, "aspect_ratio": ratio},
+            state={"stream_status": status},
         )
-    except ImageModelUnavailableError as error:
-        raise ModelArgumentUnavailableError(
-            tool_name="generate_image",
-            argument="model",
-            model=image_model,
-            purpose="generate this image",
-            reason=str(error),
-            alternatives=None,
-        ) from error
-    stored = await ingest_bytes(
-        content_bytes=image.data,
-        filename=f"generated-image.{image.extension}",
-        content_type=image.content_type,
-        agent_id=identity.agent_id,
-        conversation_id=conversation.conversation_id,
-        tenant=identity.tenant_id,
-        source="generated_image",
-        uploaded_by_user_id=identity.user_id,
-    )
-    artifact = await ArtifactService.create_artifact(
-        conversation_id=conversation.conversation_id,
+
+    yield preview("executing")
+    try:
+        try:
+            image = await generate_image_bytes(
+                model=image_model,
+                options=ImageGenerationOptions(
+                    size=size,
+                    quality=quality,
+                    aspect_ratio=aspect_ratio,
+                    background=background,
+                    output_format=output_format,
+                ),
+                prompt=prompt,
+                tenant_id=identity.tenant_id,
+                principal_user_id=identity.user_id,
+                usage_context=LLMUsageContext(
+                    agent_id=identity.agent_id,
+                    conversation_id=conversation.conversation_id,
+                    call_id=runtime.execution.call_id,
+                    parent_call_id=runtime.execution.parent_call_id,
+                    root_call_id=runtime.execution.root_call_id,
+                ),
+                usage_event_key=f"image:{runtime.execution.call_id}",
+            )
+        except ImageModelUnavailableError as error:
+            raise ModelArgumentUnavailableError(
+                tool_name="generate_image",
+                argument="model",
+                model=image_model,
+                purpose="generate this image",
+                reason=str(error),
+                alternatives=None,
+            ) from error
+        stored = await ingest_bytes(
+            content_bytes=image.data,
+            filename=f"generated-image.{image.extension}",
+            content_type=image.content_type,
+            agent_id=identity.agent_id,
+            conversation_id=conversation.conversation_id,
+            tenant=identity.tenant_id,
+            source="generated_image",
+            uploaded_by_user_id=identity.user_id,
+        )
+        artifact = await ArtifactService.create_artifact(
+            artifact_id=artifact_id,
+            conversation_id=conversation_id,
+            artifact_type="generated_image",
+            content={
+                "title": title,
+                "image_file_id": stored["file_id"],
+                "filename": stored["name"],
+                "content_type": image.content_type,
+                "width": image.width,
+                "height": image.height,
+                "model": image.model,
+            },
+            created_by_part_id=conversation.message_id,
+            state={"stream_status": "complete"},
+        )
+    except OperationCancelled:
+        yield preview("cancelled")
+        raise
+    except Exception:
+        yield preview("error")
+        raise
+
+    yield artifact_result_delta_payload(
+        artifact=artifact,
+        artifact_id=artifact.id,
         artifact_type="generated_image",
-        content={
-            "title": title,
-            "image_file_id": stored["file_id"],
-            "filename": stored["name"],
-            "content_type": image.content_type,
-            "width": image.width,
-            "height": image.height,
-            "model": image.model,
-        },
-        created_by_part_id=conversation.message_id,
-        state={"stream_status": "complete"},
+        conversation_id=conversation_id,
+        content=artifact.content,
     )
-    return {
+    yield {
         "artifact_ids": [artifact.id],
         "title": title,
         "image_file_id": stored["file_id"],

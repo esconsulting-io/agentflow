@@ -505,7 +505,7 @@ async def _run_after_create(after_create: ArtifactAfterCreate, artifact: Artifac
         await after_create(artifact)
 
 
-def _new_artifact_id() -> str:
+def new_artifact_id() -> str:
     return f"art_{uuid.uuid4().hex[:12]}"
 
 
@@ -521,7 +521,7 @@ def _new_artifact_data(
 ) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
-        id=artifact_id or _new_artifact_id(),
+        id=artifact_id or new_artifact_id(),
         conversation_id=conversation_id,
         artifact_type=artifact_type,
         content=content,
@@ -598,7 +598,7 @@ async def _content_write_target(db: Any, artifact_id: str) -> ArtifactData | Non
         return revision
     return await ArtifactStore(db).fork_artifact_draft_revision(
         artifact_id,
-        draft_id=_new_artifact_id(),
+        draft_id=new_artifact_id(),
         conversation_id=scope.conversation_id,
         owner_call_id=scope.agent_call_id,
         publisher_call_id=await _draft_publisher_call_id(scope),

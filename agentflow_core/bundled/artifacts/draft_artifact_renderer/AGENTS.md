@@ -14,10 +14,10 @@ conversation; the SPA watches the instance live and renders a preview from its
 - `content_schema`: `CustomArtifactDefinition`, the A2MDX draft contract with
   `extra="forbid"`
 - Draft content has exactly `{mdx: {catalog_id: "basic", source}, example_data}`; `catalog_id` is nested under `mdx`.
-- `state_schema`: `CustomArtifactDraftState { stream_status?, saved: bool, saved_at?: str, saved_artifact_id?: str }`
+- `state_schema`: `CustomArtifactDraftState { stream_status?, saved: bool, saved_at?: str, saved_artifact_id?: str, assigned: bool, discarded: bool, discarded_at?: str }`
 - `supports_streaming=False`, `auto_open="on_output"`
-- `actions={"saved": StateAction(timestamp_key="saved_at")}`,
-  `requires_review=True`, `review_resolves_on=["saved"]`
+- `actions={"saved": StateAction(timestamp_key="saved_at"), "discarded": StateAction(timestamp_key="discarded_at")}`,
+  `requires_review=True`, `review_resolves_on=["saved", "discarded"]`
 - `agent=["ResourceAuthorAgent"]`, `display_mode="panel"`
 - `summarizer`: reports the A2MDX surface id and previews the head of the MDX source.
 
@@ -61,22 +61,25 @@ Existing 65,536-byte example-data and component row-count limits still apply.
 3. SPA watches artifact-instance events on that conversation; on
    `artifact_type == "draft_artifact_renderer"`, renders a live preview from
    `content.mdx.source`.
-4. User clicks Save. SPA calls `POST /api/v1/artifact-types/from-draft/{draft_id}`.
+4. Edit saves a new draft revision through the artifact content endpoint.
+   Discard sends `{"state":{"discarded":true}}` to `PATCH /api/v1/artifacts/{id}/state`.
+   Discard and Create are mutually exclusive. Both lock further edits.
+   Create calls `POST /api/v1/artifact-types/from-draft` with `draft_id` in the request body.
    Backend validates state + content, inserts the catalog row with
    `name = "custom_artifact_<32-hex>"`, icon `ui-card`,
    `supports_streaming=False`, `actions={}`, auto-built MDX teaching prompt,
    `mdx_source` + `example_data` persisted alongside, then writes
    `saved=True`, `saved_at`, `saved_artifact_id` back into the draft instance in
    the same transaction. Returns the new `ArtifactTypeDetail`.
-5. SPA invalidates local catalog cache and attaches the new artifact to an agent
+5. The Artifacts settings workflow also attaches the new artifact to an agent
    via `POST /api/v1/agents/{id}/artifacts/{artifact_id}` (artifact must be
-   `available=true`).
+   `available=true`). Reopened chat drafts create the catalog type without adding an agent assignment.
 
 ## Routes the SPA touches
 
 All under `/api/v1`. Catalog CRUD + attachment + chat-stream + conversation
 create. `ArtifactTypeCreateRequest` accepts `mdx_source` + `example_data` for
-direct A2MDX creation. Use `/from-draft/{draft_id}` to land a conversational draft, or POST
+direct A2MDX creation. Use `/from-draft` to land a conversational draft, or POST
 `/artifact-types` directly with `mdx_source` to skip the agent.
 
 ## Catalog row contract (from `ArtifactTypeCreateRequest`)
@@ -105,7 +108,7 @@ action names must match `^[a-z0-9_]+$`.
    + `content.example_data` through the SPA's `A2mdxArtifactContent` component.
 5. **CustomArtifactEditor** (optional) — basic MDX source editor. The artifact
    editor falls back to chat-driven authoring for the v1 release.
-6. Save button → `POST /artifact-types/from-draft/{draft_id}`.
+6. Save button → `POST /artifact-types/from-draft`.
 7. Catalog refresh + agent-attachment step (`POST /agents/{id}/artifacts/{artifact_id}`).
 8. Icon dropdown must offer keys from `framework.ui_icon_contract.UI_ICON_KEYS`. Adding an icon adds it to that
    set and to every client's glyph map.
@@ -127,7 +130,7 @@ action names must match `^[a-z0-9_]+$`.
 - `framework/artifacts/legacy_custom_renderer.py` — deprecated render-spec contracts for existing catalog rows.
 - `app/artifacts/custom_artifact_service.py` — atomic `finalize_custom_artifact_draft`
 - `framework/artifacts/custom_artifact_prompt.py` — `build_custom_artifact_mdx_teaching_prompt`.
-- `app/endpoints/artifact_types.py` — catalog CRUD + `/from-draft/{draft_id}`.
+- `app/endpoints/artifact_types.py` — catalog CRUD + `/from-draft`.
 - `app/endpoints/conversations.py` — `ConversationCreateRequest` with `origin_metadata`.
 - `app/endpoints/artifacts.py` — runtime instance endpoints (`GET /{id}`, `PATCH /{id}/state`, `POST /{id}/action`).
 - `skills/artifact-authoring/SKILL.md` — the skill the agent loads to do the drafting.

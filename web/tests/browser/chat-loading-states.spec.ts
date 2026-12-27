@@ -365,11 +365,15 @@ test('a report that fails to load keeps retry inside its companion alert', async
   });
   const fetcher = wire.fetcher;
   let failures = 1;
+  let status = 503;
+  let release!: () => void;
+  const retryResponse = new Promise<void>(resolve => { release = resolve; });
   wire.fetcher = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname.endsWith('/api/v1/artifacts/launch-report') && failures > 0) {
       failures--;
-      return Promise.resolve(Response.json({ detail: 'Artifact temporarily unavailable' }, { status: 503 }));
+      const response = Response.json({ detail: 'Internal diagnostic' }, { status });
+      return status === 410 ? retryResponse.then(() => response) : Promise.resolve(response);
     }
     return fetcher(input, init);
   };
@@ -386,12 +390,71 @@ test('a report that fails to load keeps retry inside its companion alert', async
     failures = Infinity;
     await open.press('Enter');
     await expect(error).toBeVisible();
+    status = 410;
+    const retry = error.getByRole('button', {name: 'Try again', exact: true});
+    await retry.press('Enter');
+    await expect(retry).toHaveAttribute('aria-busy', 'true');
+    await expect(retry).toBeDisabled();
+    release();
+    await expect(page.getByRole('alert').filter({hasText: 'This artifact is no longer available.'})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Try again', exact: true})).toHaveCount(0);
+    await expect(page.getByText('Internal diagnostic')).toHaveCount(0);
+    await panel.press('Enter');
+
+    status = 503;
+    await open.press('Enter');
+    await expect(error).toBeVisible();
     failures = 0;
     await error.getByRole('button', {name: 'Try again', exact: true}).press('Enter');
     await expect(page.getByText('Confirm both approvals.', {exact: true})).toBeVisible();
     await expect(error).toBeHidden();
     await expect(page.getByRole('heading', {name: 'Launch checklist', exact: true, level: 3})).toBeFocused();
   } finally {
+    release();
     await close();
   }
 });
+
+for (const [type, title, content, expected] of [
+  ['meetings', 'Meetings', { meetings: [{ name: 'Design review', start: '2027-01-12T09:00:00Z' }] }, 'Design review'],
+  ['action_list', 'Recommendations', { rows: [{ action: 'Schedule a review', reason: 'The pilot ends on Friday' }] }, 'Schedule a review'],
+  ['table', 'Sales by region', { dataset: {
+    columns: [{ name: 'Region' }, { name: 'Orders' }], rows: [{ Region: 'North', Orders: 42 }], total_rows: 1, truncated: false,
+  } }, 'North'],
+  ['data_dictionary', 'Sales glossary', { summary: 'Sales model', rows: [
+    { name: 'Revenue', kind: 'Measure', definition: 'Sum of order values' },
+  ] }, 'Sum of order values'],
+  ['spreadsheet', 'Renewal workbook', {
+    sheets: [{ name: 'Forecast', cells: { A1: { formula: '=6*7' } } }],
+    calculation: { sheets: [{ name: 'Forecast', row_count: 3, column_count: 2, cells: { A1: { display: '42', value: 42 } } }] },
+  }, '42'],
+  ['kpi_card', 'Accounts', { kpis: [{ title: 'Active accounts', value: 42 }] }, 'Active accounts'],
+  ['draft_email', 'Renewal', { to: ['ava@example.com'], subject: 'Renewal', body: 'Please review the proposal.' }, 'Please review the proposal.'],
+] as const) {
+  test('artifact placeholder yields to saved ' + type, async ({context, page}) => {
+    const wire = sdkChatApi();
+    const id = 'art_loading';
+    const panel = type === 'draft_email' || type === 'spreadsheet';
+    wire.artifactTypes.set(type, panel ? 'panel' : 'inline');
+    wire.artifacts.set(id, {
+      id, conversation_id: savedChatId, artifact_type: type, content, preview: {title},
+      updated_at: '2026-12-24T12:00:00Z', state: {stream_status: 'complete'},
+    });
+    wire.messages.get(savedChatId)![1]!.content = `<artifact-marker id="${id}" type="${type}" title="${title}" stream_status="complete" />`;
+    const release = hold(wire, url => url.pathname.endsWith('/api/v1/artifacts/' + id));
+    const {close} = await connectLiveChat(context, page, wire);
+    try {
+      if (panel) await page.getByRole('button', {name: 'Open ' + title, exact: true}).click();
+      const view = page.locator(panel ? 'acorn-panel[data-acorn-chat-artifact]:visible' : '[data-acorn-chat-inline-media]:visible');
+      const status = view.getByRole('status', {name: 'Loading artifact', exact: true});
+      await expect(status.locator('acorn-skeleton').first()).toBeVisible();
+      await expect(view.locator('acorn-empty-state:visible,acorn-loading-indicator:visible')).toHaveCount(0);
+      release();
+      await expect(view.getByText(expected, {exact: false}).filter({ visible: true }).first()).toBeVisible();
+      await expect(status).toHaveCount(0);
+    } finally {
+      release();
+      await close();
+    }
+  });
+}

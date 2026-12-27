@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AcornBox } from '@es-agentflow/acorn-ui-vue';
 
-defineProps<{ railLabel?: string; fill?: boolean }>();
+defineProps<{ railLabel?: string; fill?: boolean; flush?: boolean }>();
 </script>
 
 <template>
@@ -13,7 +13,7 @@ defineProps<{ railLabel?: string; fill?: boolean }>();
       </aside>
     </div>
   </div>
-  <AcornBox v-else inset="md" data-drawer-region="single" :class="{ 'drawer-region-fill': fill }"><slot /></AcornBox>
+  <AcornBox v-else :inset="flush ? 'none' : 'md'" data-drawer-region="single" :class="{ 'drawer-region-fill': fill }"><slot /></AcornBox>
 </template>
 
 <style scoped>

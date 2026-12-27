@@ -11,6 +11,7 @@ from agentflow_core.attachments.saved_file import SavedFileResult
     label="File",
     icon="description",
     default_status="Ready",
+    in_progress_status="Saving",
     supports_streaming=False,
     display_mode="inline",
     llm_authored=False,

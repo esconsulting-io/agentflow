@@ -16,7 +16,8 @@ ARTIFACT_MARKER_TAG_PATTERN = re.compile(
     r'id="(?P<artifact_id>art_[A-Za-z0-9_-]{1,128})" '
     r'stream_status="(?P<stream_status>in_progress|executing|complete|error|cancelled)" '
     r'has_renderable_payload="(?P<renderable>true|false)"'
-    r'(?: failure_reason="(?P<failure_reason>[a-z0-9_]+)")? />'
+    r'(?: failure_reason="(?P<failure_reason>[a-z0-9_]+)")?'
+    r'(?: display_mode="(?P<display_mode>inline|panel)")? />'
 )
 ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN = re.compile(
     r"</?artifact-marker(?![A-Za-z0-9_-])(?:\"[^\"]*\"|'[^']*'|[^\"'>])*>"

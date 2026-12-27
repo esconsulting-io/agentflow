@@ -8,6 +8,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 
 from agentflow_core.artifacts.chart_specs import validate_structured_chart_spec
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
 
 # Versioned with browser renderers so corrected drawings replace older captures.
 HTML_CHART_RENDERER_VERSION = 5
@@ -17,7 +18,13 @@ MAX_NATIVE_CHART_SERIES = 8
 MAX_RENDERED_HTML_BYTES = 4 * 1024 * 1024
 
 HTML_CHART_GUIDANCE = (
-    """For numeric charts, use native charts rather than drawing axes, labels or marks yourself.
+    """Reuse saved charts, tables, metrics, KPI cards and generated images from this conversation with
+<figure data-artifact="art_ID"></figure>. Replace art_ID with the exact existing artifact ID.
+Keep the figure completely empty, without data-chart, captions, or style elements. The app supplies the content
+and any saved chart or table title. Use a class for layout, e.g. <figure class="cover" data-artifact="art_ID"></figure>.
+Put CSS in the document head and target .cover img, never [data-artifact] or [data-chart] (removed on render).
+Use at most eight figures total including native charts. Never invent IDs or reference another canvas.
+For numeric charts, use native charts rather than drawing axes, labels or marks yourself.
 Place an empty figure anywhere in your HTML layout. Its data-chart attribute contains a report chart JSON spec:
 <figure data-chart='{"type":"bar","title":"Revenue (USD)","categories":["Q1","Q2"],
 "series":[{"name":"Revenue","data":[100000,150000]}]}'></figure>
@@ -56,12 +63,16 @@ def html_chart_source_hash(html: str) -> str:
 
 def validate_html_chart_slots(html: str) -> bool:
     """Validate every slot at the same persistence boundary as ordinary HTML safety."""
-    slots = BeautifulSoup(html, "html.parser").select("[data-chart]")
+    slots = BeautifulSoup(html, "html.parser").select("[data-chart], [data-artifact]")
     if len(slots) > MAX_CANVAS_CHARTS:
-        raise ValueError(f"HTML canvas supports at most {MAX_CANVAS_CHARTS} native charts")
+        raise ValueError(f"HTML canvas supports at most {MAX_CANVAS_CHARTS} native charts or artifact figures")
     for slot in slots:
         if slot.name != "figure" or slot.get_text(strip=True) or slot.find(True):
-            raise ValueError("data-chart must be on an empty figure")
+            raise ValueError("data-chart or data-artifact must be on an empty figure")
+        if "data-artifact" in slot.attrs:
+            if "data-chart" in slot.attrs or not ARTIFACT_ID_PATTERN.fullmatch(str(slot["data-artifact"])):
+                raise ValueError("data-artifact requires a single artifact ID and no data-chart")
+            continue
         try:
             spec = json.loads(str(slot["data-chart"]))
         except (ValueError, TypeError) as exc:

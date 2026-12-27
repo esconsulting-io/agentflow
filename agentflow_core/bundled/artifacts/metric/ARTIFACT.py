@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import MetricContent, summarize_vis
     label="Metric",
     icon="insights",
     default_status="Ready",
+    in_progress_status="Calculating",
     supports_streaming=False,
     display_mode="inline",
     content_schema=MetricContent,

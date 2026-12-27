@@ -9,12 +9,16 @@ from agentflow_core.app.artifacts.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     finalize_custom_artifact_draft,
 )
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.defaults import load_artifact_defaults
 from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
+from agentflow_core.database.base import ArtifactContentConflict
 from agentflow_core.database.connection import get_database
 from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ArtifactModel,
     Conversation,
+    ConversationGrant,
     ScopedResourceBindingModel,
 )
 from agentflow_core.identity.scope_partition import canonical_scope_partition
@@ -74,6 +78,50 @@ async def scoped_draft(processing_tenant):
         return draft_id, conversation_id, label, path
 
     return db, create
+
+
+async def test_custom_draft_review_is_final_in_both_directions(scoped_draft):
+    db, create = scoped_draft
+    draft_id, conversation_id, _, _ = await create()
+    saved_id, saved_conversation_id, _, _ = await create()
+    async with db.async_session_factory() as session, session.begin():
+        await session.execute(
+            text("UPDATE conversations SET scope_partition_key=NULL WHERE id IN (:first, :second)"),
+            {"first": conversation_id, "second": saved_conversation_id},
+        )
+        spec = next(item for item in load_artifact_defaults() if item.name == "draft_artifact_renderer")
+        session.add(
+            ArtifactModel(
+                id=spec.id,
+                name=spec.name,
+                label=spec.label,
+                description=spec.description,
+                body=spec.body,
+                icon=spec.icon,
+            )
+        )
+        for cid in (conversation_id, saved_conversation_id):
+            session.add(
+                ConversationGrant(
+                    id=str(uuid4()),
+                    conversation_id=cid,
+                    grantee_type="user",
+                    grantee_id="scoped-author",
+                    access_level="owner",
+                    grant_source="owner",
+                )
+            )
+    update = ArtifactService.update_artifact_state_for_user_with_action_events
+    draft, _, _ = await update(draft_id, {"discarded": True}, "scoped-author")
+    assert draft.state["discarded"] is True
+    with pytest.raises(ArtifactContentConflict):
+        await update(draft_id, {"discarded": False}, "scoped-author")
+    with pytest.raises(CustomArtifactDraftInvalidError, match="discarded"):
+        await finalize_custom_artifact_draft(draft_id, user_id="scoped-author")
+
+    await finalize_custom_artifact_draft(saved_id, user_id="scoped-author")
+    with pytest.raises(ArtifactContentConflict):
+        await update(saved_id, {"discarded": True}, "scoped-author")
 
 
 @pytest.mark.parametrize("scope_type", ["hq", "account"])

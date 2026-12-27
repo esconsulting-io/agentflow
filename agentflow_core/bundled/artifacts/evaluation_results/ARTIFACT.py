@@ -53,6 +53,7 @@ async def _require_readable_run(
     label="Evaluation results",
     icon="beaker",
     default_status="Ready",
+    in_progress_status="Evaluating",
     supports_streaming=False,
     display_mode="inline",
     content_schema=EvaluationResultsContent,

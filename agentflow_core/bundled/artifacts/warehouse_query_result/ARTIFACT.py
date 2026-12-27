@@ -71,7 +71,7 @@ class WarehouseQueryResultContent(BaseModel):
     name="warehouse_query_result",
     label="Query Result",
     icon="table_cells",
-    default_status="Loaded",
+    default_status="Ready",
     in_progress_status="Querying",
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,

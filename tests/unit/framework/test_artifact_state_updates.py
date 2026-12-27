@@ -807,6 +807,7 @@ async def test_artifact_service_user_state_update_persists_renderer_assignment(
         ("draft_artifact_renderer", {"saved": True}, ["saved"]),
         ("draft_artifact_renderer", {"saved_at": "2026-07-16T12:00:00+00:00"}, ["saved_at"]),
         ("draft_artifact_renderer", {"saved_artifact_id": "artifact-id"}, ["saved_artifact_id"]),
+        ("chart", {"display_mode": "panel"}, ["display_mode"]),
         ("draft_email", {"stream_status": "complete"}, ["stream_status"]),
         ("draft_email", {"status_label": "Done"}, ["status_label"]),
         ("draft_email", {"progress_phase": "finalizing"}, ["progress_phase"]),

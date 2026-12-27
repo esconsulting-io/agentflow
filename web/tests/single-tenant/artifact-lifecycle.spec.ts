@@ -20,16 +20,17 @@ test("author, refine and use a new artifact type across real conversations", asy
   const author = (await first).request().postDataJSON().conversation_id;
   await button("Open artifact draft").click({ timeout: 90_000 });
   await expect(draft).toContainText("Cedar");
+  const [original] = await (await request.get(`${api}/conversations/${author}/artifacts`)).json();
   await message.fill("Revise this same draft. Keep both fields and add a read-only Next step text value bound to next_step. Example: Verify release. No forms.");
   await button("Send").click();
   await expect(draft).toContainText("Verify release", { timeout: 90_000 });
 
   const created = page.waitForResponse(r => r.url().endsWith("/artifact-types/from-draft"));
-  await button("Save artifact").click();
+  await button("Create").click();
   const type = await (await created).json();
   await expect(page.getByRole("table", { name: "Artifact types" })).toContainText(label);
   const drafts = await (await request.get(`${api}/conversations/${author}/artifacts`)).json();
-  expect(drafts).toMatchObject([{ state: { saved_artifact_id: type.id }, content: { mdx: { source: type.mdx_source } } }]);
+  expect(drafts).toMatchObject([{ id: original.id, state: { saved_artifact_id: type.id }, content: { mdx: { source: type.mdx_source } } }]);
 
   await page.goto("/chat/conversations");
   await button("New conversation").and(page.locator('[data-action="create"]')).click();

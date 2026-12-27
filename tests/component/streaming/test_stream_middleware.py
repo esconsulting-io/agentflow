@@ -672,7 +672,7 @@ class TestUIComponentBuffering:
                 "artifact_id": "art_magazine_123",
                 "artifact_type": "magazine",
                 "phase": "cover",
-                "status": "Choosing the cover energy...",
+                "status": "Designing",
             }
         ]
 
@@ -707,8 +707,8 @@ class TestUIComponentBuffering:
             stream_status="executing",
             has_renderable_payload=False,
         )
-        assert states[-1]["progress_phase"] == "pull_quotes"
-        assert middleware.drain_live_stream_payloads()[-1]["status"] == "Setting the pull quotes just so..."
+        assert states[-1]["progress_phase"] == "layout"
+        assert middleware.drain_live_stream_payloads()[-1]["status"] == "Formatting"
 
     @pytest.mark.asyncio
     async def test_magazine_artifact_marker_works_after_previous_chunk(self, middleware, monkeypatch):

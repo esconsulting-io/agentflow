@@ -48,6 +48,7 @@
     "@es-agentflow/acorn-ui-elements": "0.87.150",
     "@es-agentflow/acorn-ui-tokens": "0.87.150",
     "@es-agentflow/acorn-ui-vue": "0.87.150",
+    "dompurify": "3.5.1",
     "fflate": "0.8.3",
     "mammoth": "1.13.0",
     "openid-client": "6.8.9",

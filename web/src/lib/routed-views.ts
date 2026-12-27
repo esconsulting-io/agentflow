@@ -6009,10 +6009,20 @@ export const routedViews = {
               facts: { entry: 'saved-chat-list', authentication: 'none', storage: 'persistent-core-database' } },
           },
         },
+        'chat-entity-brief': {
+          name: 'Account or opportunity brief',
+          kind: 'table',
+          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
+          facts: { task: 'review-evidence' },
+          modes: {
+            saved: { name: 'Read indicators and evidence', facts: { displays: 'indicator-value-source' } },
+            search: { name: 'Search evidence', facts: { filters: 'indicator-value-source' } },
+          },
+        },
         'chat-data-dictionary': {
           name: 'Data dictionary',
           kind: 'table',
-          files: ['src/artifacts/DataDictionary.vue', 'src/artifacts/renderers.ts'],
+          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
           facts: { task: 'read-field-definitions' },
           modes: {
             saved: { name: 'Read fields and definitions', facts: { displays: 'field-type-and-definition' } },
@@ -6061,7 +6071,7 @@ export const routedViews = {
           name: 'Chat artifact companion', kind: 'panel',
           parent: 'chat-conversation-timeline',
           files: ['src/components/chat/ChatWorkspace.vue', 'src/components/chat/ChatSurface.vue', 'src/components/chat/LiveChatSurface.vue',
-            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/AgentDraft.vue'],
+            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue'],
           facts: { task: 'review-artifact', opens: 'artifact-result' },
           modes: {
             'agent-draft': { name: 'Review an agent definition', facts: { displays: 'agent-settings-and-resources' } },

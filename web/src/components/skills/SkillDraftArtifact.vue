@@ -16,6 +16,8 @@ const actions=createSkillsAuthoringActions({host:()=>props.host,occurrence:()=>p
 const readOnly=computed(()=>actions.fieldsLocked.value||Boolean(artifact.value&&(!artifact.value.editable||artifact.value.state.created===true||typeof artifact.value.state.skill_id==='string'||artifact.value.state.discarded===true)));
 const validation=computed(()=>form.value&&!readOnly.value?skillsAuthoringValidation(form.value):'');
 const terminalCopy=computed(()=>artifact.value?.state.discarded===true?'Discarded':artifact.value?.state.created===true||typeof artifact.value?.state.skill_id==='string'?'Created':artifact.value&&!artifact.value.editable?'Read only':'');
+const recovering = computed(() => ['create-unknown','marker-error','return-error'].includes(actions.phase.value));
+const showAction = computed(() => state.value === 'ready' && (recovering.value || !terminalCopy.value && artifact.value?.editable));
 let request:AbortController|null=null;
 async function load(){actions.reset();request?.abort();const token=request=new AbortController(),occurrence=props.occurrence,host=props.host;state.value='loading';artifact.value=null;form.value=null;dirty.value=false;revision.value++;try{const result=await host.read(occurrence,token.signal);if(request!==token||token.signal.aborted||host!==props.host)return;artifact.value=result;form.value=skillsAuthoringForm(result.content);state.value='ready';}catch{if(request===token&&!token.signal.aborted)state.value='error';}}
 function change(patch:Partial<SkillsAuthoringForm>){if(!form.value||readOnly.value)return;form.value={...form.value,...patch};revision.value++;dirty.value=true;actions.changed();}
@@ -41,7 +43,7 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
  <AcornBox v-else><AcornStack>
   <template v-if="state==='error'"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t load skill draft.</div></AcornInlineAlert><AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry loading skill draft</button></AcornButton></template>
   <template v-else-if="form"><AcornInlineAlert v-if="actions.error.value || validation" :tone="actions.unknown.value?'warning':'critical'" announcement="assertive"><div data-acorn-inline-alert-message>{{actions.error.value || validation}}</div></AcornInlineAlert>
-   <div v-if="actions.status.value" class="chat-draft-status" role="status">
+   <div v-if="actions.status.value && !(showAction && actions.executing.value)" class="chat-draft-status" role="status">
     <AcornLoadingIndicator v-if="['saving','creating','recording','returning'].includes(actions.phase.value) || actions.phase.value==='checking' && actions.executing.value" /><AcornText size="sm"><p>{{actions.status.value}}</p></AcornText>
    </div>
    <AcornText v-if="terminalCopy && terminalCopy!==actions.status.value" role="status" size="sm"><p>{{terminalCopy}}</p></AcornText>
@@ -56,8 +58,8 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
    </AcornStack></form></AcornForm>
   </template>
  </AcornStack></AcornBox>
- <AcornStack v-if="state==='ready' && (['create-unknown','marker-error','return-error'].includes(actions.phase.value) || !terminalCopy && artifact?.editable)" slot="footer" direction="inline">
-  <AcornButton v-if="['create-unknown','marker-error','return-error'].includes(actions.phase.value)" variant="primary" size="sm"><button ref="recoveryAction" type="button" :disabled="actions.executing.value" @click="actions.finish()">{{actions.phase.value==='create-unknown'?'Check created skill':'Finish creation'}}</button></AcornButton>
-  <AcornButton v-else variant="primary" size="sm"><button ref="createAction" type="button" :disabled="Boolean(validation)||actions.fieldsLocked.value" @click="actions.create()">Create skill</button></AcornButton>
+ <AcornStack v-if="showAction" slot="footer" direction="inline">
+  <AcornButton v-if="recovering" :loading="actions.executing.value" variant="primary" size="sm"><button ref="recoveryAction" type="button" @click="actions.finish()">{{actions.phase.value==='create-unknown'?'Check created skill':'Finish creation'}}</button></AcornButton>
+  <AcornButton v-else :loading="actions.executing.value" variant="primary" size="sm"><button ref="createAction" type="button" :disabled="!actions.executing.value && (Boolean(validation)||actions.fieldsLocked.value)" @click="actions.create()">Create skill</button></AcornButton>
  </AcornStack>
 </AcornPanel></template>

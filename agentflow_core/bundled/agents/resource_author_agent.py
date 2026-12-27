@@ -30,6 +30,9 @@ exact draft references to the parent.""",
     icon="code_bracket",
     description="Create, edit or delete skills and their files, tools, agents, guardrails, artifact types and prompt "
     "blocks and knowledge bases. Handles agent resource assignments and prompt composition. "
+    "For a knowledge base draft, delegate here before loading the draft spec. Pass the requested name, tags, "
+    "and exact uploaded file IDs or website URL. Show the returned draft using its exact artifact reference "
+    "in your reply. Do not replace the draft with a summary of the source. "
     "Pass the user's request, relevant context, and exact resource or draft IDs. "
     "Uses its own catalog tools and obtains approval before mutations.",
 )

@@ -1362,17 +1362,17 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
           <div data-acorn-navigation-primary>
             <ul><li v-for="item in workspaceAreas" :key="item.id"><a :href="navigationPath(item.id === 'configuration' ? agentsPath : item.pages[0].path)" :aria-current="area.id === item.id ? 'page' : undefined" @pointerenter="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusin="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @pointerleave="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusout="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @click="navigationLink($event, item.id === 'configuration' ? agentsPath : item.pages[0].path)"><span data-acorn-navigation-icon><AppIcon :name="item.icon" /></span><span data-acorn-navigation-label>{{ item.label }}</span></a></li></ul>
           </div>
-          <div data-acorn-navigation-custom class="agents-context">
+          <div v-if="!singleTenant || (!collapsed && (tenantLabel || tenantId || canSignOut))" data-acorn-navigation-custom class="agents-context">
             <AcornText v-if="!collapsed && tenantLabel" size="sm"><span><strong>{{ tenantLabel }}</strong></span></AcornText>
             <WorkspaceScopeSwitcher v-if="!singleTenant" :directory="scopeDirectory" :active="activeContext" :compact="collapsed" :can-manage-scopes="isList && canManageScopes" :disabled="busy || actionBusy || !!availability || isBrand&&brandAssetsPage?.contextBlocked || isFiles&&filesWorkspace?.contextBlocked || isWiki&&wikiWorkspace?.contextBlocked || isMemory&&memoryPage?.contextBlocked || isPersonal&&personalPage?.contextBlocked || skillsContextBlocked || guardrailsContextBlocked || mentionsContextBlocked || isChat&&chatContextBlocked || isModelAccess&&modelAccessWorkspace?.contextBlocked || isToolAuthoring&&toolAuthoringWorkspace?.contextBlocked || isTools&&toolsBusy" @apply="applyContext" @open-scopes="emit('open-scopes')" />
             <AcornText v-if="!collapsed&&tenantId" size="sm"><span>Tenant: {{tenantId}}</span></AcornText>
-            <div v-if="!collapsed && canSignOut" class="agents-live-actions"><AcornButton variant="ghost" size="sm"><button v-if="!singleTenant" type="button" :disabled="busy || actionBusy" @click="leaveWorkspace('change-workspace')">{{ canChangeTenant ? 'Change tenant' : 'Change workspace' }}</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" :disabled="busy || actionBusy" @click="leaveWorkspace('sign-out')">Sign out</button></AcornButton></div>
+            <div v-if="!collapsed && canSignOut" class="agents-live-actions"><AcornButton v-if="!singleTenant" variant="ghost" size="sm"><button type="button" :disabled="busy || actionBusy" @click="leaveWorkspace('change-workspace')">{{ canChangeTenant ? 'Change tenant' : 'Change workspace' }}</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" :disabled="busy || actionBusy" @click="leaveWorkspace('sign-out')">Sign out</button></AcornButton></div>
           </div>
           <div data-acorn-navigation-footer>
             <div data-acorn-navigation-utilities>
               <AcornTooltip>
-                <button type="button" data-acorn-navigation-utility aria-label="Workspace information"><span data-acorn-navigation-icon><AppIcon name="status.info" /></span></button>
-                <template #content><span>{{ tenantLabel ?? catalog?.context.workspace ?? 'AgentFlow workspace' }} · {{ scope }}</span></template>
+                <button type="button" data-acorn-navigation-utility data-acorn-tooltip-toggle aria-label="Workspace information"><span data-acorn-navigation-icon><AppIcon name="status.info" /></span></button>
+                <template #content><span>{{ tenantLabel ?? tenantId ?? (activeContext.localDevelopment ? 'Local workspace' : catalog?.context.workspace ?? 'AgentFlow workspace') }} · {{ scope }}</span></template>
               </AcornTooltip>
             </div>
             <AcornTooltip>
