@@ -2,18 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import StrictBool
 
 from agentflow_core.artifacts import ContentEditAction, StateAction, artifact
-from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.artifacts.state_models import ArtifactDraftState
 from agentflow_core.models.skill_preview import SkillPreviewReceipt
 from agentflow_core.skills.draft import SkillDraftContent
 
 
-class DraftSkillState(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    stream_status: ArtifactStreamStatus | None = None
+class DraftSkillState(ArtifactDraftState):
     created: bool = False
     created_at: str | None = None
     skill_id: str | None = None

@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import ChartContent, summarize_visu
     label="Chart",
     icon="bar_chart",
     default_status="Ready",
+    in_progress_status="Plotting",
     supports_streaming=False,
     display_mode="inline",
     content_schema=ChartContent,

@@ -1,5 +1,10 @@
 {
-  "recipients": "Design team",
-  "when": "15 October 2026, 10\u201311 UTC",
-  "agenda": "Review the prototype."
+  "title": "Design review",
+  "recipients": "design@example.com",
+  "agenda": "Review the prototype.",
+  "date": "2026-10-15",
+  "endDate": "2026-10-15",
+  "start": "10:00",
+  "end": "11:00",
+  "timeZone": "UTC"
 }

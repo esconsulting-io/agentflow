@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AcornCard, AcornStack, AcornHeading, AcornText, AcornListItem } from '@es-agentflow/acorn-ui-vue';
+import { AcornCard, AcornEmptyState, AcornStack, AcornHeading, AcornText, AcornListItem } from '@es-agentflow/acorn-ui-vue';
 
 defineProps<{ rows: { action: string; reason: string }[] }>();
 </script>
@@ -19,7 +19,7 @@ defineProps<{ rows: { action: string; reason: string }[] }>();
           </AcornStack>
         </AcornListItem>
       </AcornStack>
-      <AcornText v-else tone="secondary"><p>No recommendations yet.</p></AcornText>
+      <AcornEmptyState v-else :value="{ heading: 'No recommendations yet.', headingLevel: 4 }" />
     </AcornStack>
   </AcornCard>
 </template>

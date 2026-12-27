@@ -844,10 +844,6 @@ export type AgentCreateRequest = {
      */
     reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
-     * Require Approval
-     */
-    require_approval?: boolean;
-    /**
      * Skill Ids
      */
     skill_ids?: Array<string>;
@@ -855,6 +851,12 @@ export type AgentCreateRequest = {
      * Style
      */
     style?: 'default' | 'balanced' | 'bullet-pointed' | 'narrative' | 'step-by-step';
+    /**
+     * Sub Agent Assignment Overrides
+     */
+    sub_agent_assignment_overrides?: {
+        [key: string]: ToolAssignmentOverrides;
+    };
     /**
      * Sub Agent Ids
      */
@@ -1062,12 +1064,6 @@ export type AgentDetail = {
      * Reply Mode
      */
     reply_mode: 'when_relevant' | 'mentions_only' | 'always';
-    /**
-     * Require Approval
-     *
-     * Whether a parent's delegation to this agent requires approval.
-     */
-    require_approval: boolean;
     resolved_llm_config: ResolvedLlmConfig;
     /**
      * Revision
@@ -3488,10 +3484,6 @@ export type AgentUpdateRequest = {
      * Reply Mode
      */
     reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
-    /**
-     * Require Approval
-     */
-    require_approval?: boolean;
     /**
      * Style
      */
@@ -21284,10 +21276,6 @@ export type PortableAgentConfigurationInput = {
      */
     reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
-     * Require Approval
-     */
-    require_approval?: boolean;
-    /**
      * Required Tool Ids
      *
      * Tools derived by the destination's resource requirements.
@@ -21301,6 +21289,12 @@ export type PortableAgentConfigurationInput = {
      * Style
      */
     style?: 'default' | 'balanced' | 'bullet-pointed' | 'narrative' | 'step-by-step';
+    /**
+     * Sub Agent Assignment Overrides
+     */
+    sub_agent_assignment_overrides?: {
+        [key: string]: ToolAssignmentOverrides;
+    };
     /**
      * Sub Agent Ids
      */
@@ -21430,10 +21424,6 @@ export type PortableAgentConfigurationOutput = {
      */
     reply_mode?: 'when_relevant' | 'mentions_only' | 'always';
     /**
-     * Require Approval
-     */
-    require_approval?: boolean;
-    /**
      * Required Tool Ids
      *
      * Tools derived by the destination's resource requirements.
@@ -21447,6 +21437,12 @@ export type PortableAgentConfigurationOutput = {
      * Style
      */
     style?: 'default' | 'balanced' | 'bullet-pointed' | 'narrative' | 'step-by-step';
+    /**
+     * Sub Agent Assignment Overrides
+     */
+    sub_agent_assignment_overrides?: {
+        [key: string]: ToolAssignmentOverrides;
+    };
     /**
      * Sub Agent Ids
      */
@@ -39335,7 +39331,12 @@ export type UnassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDeleteRes
 export type UnassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDeleteResponse = UnassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDeleteResponses[keyof UnassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDeleteResponses];
 
 export type AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutData = {
-    body?: never;
+    /**
+     * Body
+     *
+     * Assignment configuration to set
+     */
+    body?: ToolAssignmentConfig | null;
     path: {
         /**
          * Agent Id
@@ -39368,7 +39369,7 @@ export type AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutErrors =
      */
     409: ApiErrorBody;
     /**
-     * Validation Error
+     * Unprocessable Entity
      */
     422: ApiErrorBody;
 };

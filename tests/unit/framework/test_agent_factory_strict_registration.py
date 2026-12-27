@@ -343,13 +343,6 @@ async def test_catalog_approval_defaults_load_before_assignment_overrides(monkey
     assert tool_manager.get_approval_override("approval_calc") is None
 
 
-def test_sub_agent_approval_config_rejects_falsey_non_object_metadata():
-    with pytest.raises(ValueError, match="agents.metadata must be an object or null"):
-        AgentFactory.sub_agent_approval_config(
-            SimpleNamespace(name="Child", is_system_agent=False, metadata=[])  # type: ignore[arg-type]
-        )
-
-
 @pytest.mark.asyncio
 async def test_load_tool_config_overrides_fails_closed_on_db_failure(monkeypatch):
     monkeypatch.setattr("agentflow_core.agents.agent_factory.AgentAssignmentStore", lambda owner: owner)

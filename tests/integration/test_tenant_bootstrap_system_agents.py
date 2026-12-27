@@ -93,7 +93,7 @@ async def test_bootstrap_converges_code_owned_fields_and_keeps_tenant_owned_ones
                 "UPDATE agents SET description = 'stale', "
                 "extra_metadata = CAST(:metadata AS json) WHERE name = 'ResearchAgent'"
             ),
-            {"metadata": json.dumps({"require_approval": True, "label": "Stale label"})},
+            {"metadata": json.dumps({"tenant_note": "Keep", "label": "Stale label"})},
         )
         await session.commit()
 
@@ -102,7 +102,7 @@ async def test_bootstrap_converges_code_owned_fields_and_keeps_tenant_owned_ones
     config = AgentFactory.list_implementations()["ResearchAgent"]._agent_config
     row = await _agent_row(db, "ResearchAgent")
     assert row.description == config.description
-    assert row.metadata["require_approval"] is True
+    assert row.metadata["tenant_note"] == "Keep"
     assert row.metadata["label"] == config.label
 
 

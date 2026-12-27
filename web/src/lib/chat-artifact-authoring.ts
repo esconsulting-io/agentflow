@@ -9,22 +9,22 @@ export interface ChatArtifactAuthoringOptions {
  navigateToChat():void|Promise<void>;
 }
 const identity=(value:ArtifactDraftOccurrence)=>JSON.stringify([value.artifactId,value.conversationId,value.attemptId,value.occurrenceId]);
-const source=(value:ArtifactDraftOccurrence):ArtifactRendererDraftSource=>({draft:value.draft,status:value.finalized?'saved':'draft',...(value.finalized?{receipt:{resourceId:value.savedType?.id??null,assignment:'needed',recorded:false}}:{})});
+const source=(value:ArtifactDraftOccurrence):ArtifactRendererDraftSource=>value.discarded?{draft:value.draft,status:'discarded'}:({draft:value.draft,status:value.finalized?'saved':'draft',...(value.finalized?{receipt:{resourceId:value.savedType?.id??null,assignment:'needed',recorded:false}}:{})});
 export function createChatArtifactAuthoring(options:ChatArtifactAuthoringOptions){
  const listeners=new Set<()=>void>(),requests=new Set<AbortController>(),rendererRequests=new Set<AbortController>(),accepted=new Set<string>();
  let alive=true,epoch=0,selectionEpoch=0,host:ArtifactAuthoringHost|null=null,sendRequest:AbortController|undefined,returning=false;
- const state:{intent:ArtifactAuthoringIntent|null;conversationId:string|null;turns:AuthoringTurn[];seedPending:boolean;draft:string;selected:ArtifactDraftOccurrence|null;selectionRequest:ArtifactDraftOccurrence|null;session:ArtifactRendererDraftSession|null;loading:boolean;message:string;recovery:'draft'|'artifact'|'conflict'|null;malformedBusy:boolean;leaveOpen:boolean}={intent:null,conversationId:null,turns:[],seedPending:false,draft:'',selected:null,selectionRequest:null,session:null,loading:false,message:'',recovery:null,malformedBusy:false,leaveOpen:false};
+ const state:{intent:ArtifactAuthoringIntent|null;conversationId:string|null;turns:AuthoringTurn[];seedPending:boolean;draft:string;selected:ArtifactDraftOccurrence|null;selectionRequest:ArtifactDraftOccurrence|null;session:ArtifactRendererDraftSession|null;loading:boolean;message:string;recovery:'draft'|'artifact'|'conflict'|null;draftActionBusy:boolean;leaveOpen:boolean}={intent:null,conversationId:null,turns:[],seedPending:false,draft:'',selected:null,selectionRequest:null,session:null,loading:false,message:'',recovery:null,draftActionBusy:false,leaveOpen:false};
  let unsubscribe:(()=>void)|undefined,pendingLeave:{accept:()=>void;decline:()=>void}|undefined;
  const changed=()=>{if(alive)for(const listener of listeners)listener();};
  const current=()=>alive&&state.intent?.contextKey===options.currentContextKey();
  const running=()=>state.turns.some(turn=>turn.status==='pending');
- const pendingWrite=()=>!returning&&(!!state.session?.state.busy||state.malformedBusy);
+ const pendingWrite=()=>!returning&&(!!state.session?.state.busy||state.draftActionBusy);
  const contextBlocked=()=>pendingWrite()||state.recovery==='draft'||state.recovery==='artifact'||state.session?.state.status==='unknown';
  const requiresLeave=()=>!returning&&(!!state.session?.state.dirty||!!state.draft.trim()||running()||pendingWrite()||!!state.recovery);
  const stopStream=()=>{sendRequest?.abort();sendRequest=undefined;for(const turn of state.turns)if(turn.status==='pending')turn.status='cancelled';};
  const retireRendererRequests=()=>{selectionEpoch++;for(const token of rendererRequests)token.abort();rendererRequests.clear();};
  const retireSession=()=>{retireRendererRequests();unsubscribe?.();unsubscribe=undefined;state.session?.dispose();state.session=null;};
- const retire=()=>{epoch++;stopStream();for(const request of requests)request.abort();requests.clear();retireSession();pendingLeave?.decline();pendingLeave=undefined;state.leaveOpen=false;state.loading=false;state.malformedBusy=false;};
+ const retire=()=>{epoch++;stopStream();for(const request of requests)request.abort();requests.clear();retireSession();pendingLeave?.decline();pendingLeave=undefined;state.leaveOpen=false;state.loading=false;state.draftActionBusy=false;};
  function request(renderer=false){
   if(!current()||!host)throw Error('The artifact workspace is no longer current.');
   const token=new AbortController(),generation=epoch,selection=selectionEpoch,intent=state.intent!,adapter=host!;requests.add(token);if(renderer)rendererRequests.add(token);
@@ -106,7 +106,16 @@ export function createChatArtifactAuthoring(options:ChatArtifactAuthoringOptions
   },true);},
   close(){return guarded(()=>{retireSession();state.selected=null;state.selectionRequest=null;state.message='';state.recovery=null;changed();},true);},
   async recover(){if(!current()||!state.selected||state.loading||pendingWrite())return;const task=request(true);state.loading=true;changed();try{const result=await task.adapter.read(task.intent,state.selected,task.value);if(task.valid()){state.loading=false;updateOccurrence(result);mountSession(result);}}catch(error){if(task.valid())state.message=error instanceof Error?error.message:'The saved outcome could not be confirmed.';}finally{task.done();if(task.valid()){state.loading=false;changed();}}},
-  async finalizeMalformed(){if(!current()||!state.selected||state.selected.finalized||!state.selected.canSave||state.malformedBusy||state.recovery)return;const task=request();state.malformedBusy=true;state.message='';changed();try{const result=await task.adapter.finalize(task.intent,state.selected,task.value);if(!task.valid())return;if(result.status!=='saved'){state.message=result.message;state.recovery=result.status==='unknown'?'artifact':null;return;}updateOccurrence(result.occurrence);mountSession(result.occurrence);if(state.session){await state.session.open();return;}const assignment=await task.adapter.assign(task.intent,result.type,task.value);if(!task.valid())return;if(assignment.status!=='assigned'){state.message=assignment.message;state.recovery=assignment.status==='unknown'?'artifact':null;return;}await task.adapter.record(task.intent,result.occurrence,result.type,task.value);if(task.valid())await task.adapter.returnToArtifacts(task.intent,task.value);}catch(error){if(task.valid())state.message=error instanceof Error?error.message:'Artifact saving could not be confirmed.';}finally{task.done();if(task.valid()){state.malformedBusy=false;changed();}}},
+  async discardDraft(){
+   if(!current()||!state.selected?.canEdit||pendingWrite()||state.recovery||state.loading)return;
+   const task=request(true);state.draftActionBusy=true;state.message='';changed();
+   try{
+    const saved=await task.adapter.discard(task.intent,state.selected,task.value);
+    if(task.valid()){updateOccurrence(saved);mountSession(saved);}
+   }catch{if(task.valid()){state.recovery='conflict';state.message='Discard could not be confirmed. Reload the draft to check.';}}
+   finally{task.done();state.draftActionBusy=false;changed();}
+  },
+  async finalizeMalformed(){if(!current()||!state.selected||state.selected.finalized||!state.selected.canSave||state.draftActionBusy||state.recovery)return;const task=request();state.draftActionBusy=true;state.message='';changed();try{const result=await task.adapter.finalize(task.intent,state.selected,task.value);if(!task.valid())return;if(result.status!=='saved'){state.message=result.message;state.recovery=result.status==='unknown'?'artifact':null;return;}updateOccurrence(result.occurrence);mountSession(result.occurrence);if(state.session){await state.session.open();return;}const assignment=await task.adapter.assign(task.intent,result.type,task.value);if(!task.valid())return;if(assignment.status!=='assigned'){state.message=assignment.message;state.recovery=assignment.status==='unknown'?'artifact':null;return;}await task.adapter.record(task.intent,result.occurrence,result.type,task.value);if(task.valid())await task.adapter.returnToArtifacts(task.intent,task.value);}catch(error){if(task.valid())state.message=error instanceof Error?error.message:'Artifact saving could not be confirmed.';}finally{task.done();if(task.valid()){state.draftActionBusy=false;changed();}}},
   requestWorkspaceLeave(action:()=>void){return guarded(action);},
   keepEditing(){pendingLeave?.decline();},discardChanges(){pendingLeave?.accept();},
   newConversation(){return guarded(()=>{retire();state.intent=null;host=null;state.turns=[];state.selected=null;state.selectionRequest=null;state.draft='';state.seedPending=false;state.message='';state.recovery=null;changed();});},

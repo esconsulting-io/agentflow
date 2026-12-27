@@ -58,7 +58,7 @@ test("SDK config writes only changed supported fields and confirms independent s
   // The draft's model, reasoning, approval and memory strings are projections of fields the edit-session slices own: a changed one writes nothing.
   const before = api.calls.filter(call => call.method !== "GET").length;
   await repository.saveConfig(specialistId, { ...saved.config, model: "Invented model", approval: "Always ask", memory: "Disabled" });
-  assert.equal(api.calls.filter(call => call.method !== "GET").length, before);assert.equal(api.configs[specialistId].llm_config.model, "saved-provider-model");assert.equal(api.configs[specialistId].require_approval, false);
+  assert.equal(api.calls.filter(call => call.method !== "GET").length, before);assert.equal(api.configs[specialistId].llm_config.model, "saved-provider-model");
 });
 test("SDK instruction save carries prompt and block revisions and re-reads the accepted prompt", async () => {
   const { repository, api } = setup();await repository.list(signal());await repository.detail(specialistId, signal());

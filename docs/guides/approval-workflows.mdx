@@ -123,15 +123,7 @@ class ContractReviewAgent(SubAgent):
     pass
 ```
 
-Tenant administrators can toggle delegation approval per sub-agent via `PATCH /api/v1/agents/{agent_id}` (or at creation time with `POST /api/v1/agents`):
-
-```json
-{
-  "require_approval": false
-}
-```
-
-The tenant choice wins over the decorator default and survives deploys while preserving the decorator's timeout settings. Tool approval routes (`PUT /api/v1/agents/{agent_id}/tools/{tool_id}`) apply only to assigned tools, not sub-agent delegations.
+Configure each parent independently with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`. A body of `{"approval_required": true}` enables approval and keeps any timeout declared in code.
 
 ## Durable background pauses and revalidation
 
@@ -175,7 +167,7 @@ Use individual responses whenever each approval requires distinct `modified_argu
 Approval behavior resolves across three layers:
 
 1. **Code default:** `@tool(require_approval=...)`, `pre_approval_check`, or `@sub_agent(require_approval=...)`.
-2. **Tenant agent override:** `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` sets `approval_required` and `approval_timeout` (default `300` seconds) per assigned tool; `PATCH /api/v1/agents/{agent_id}` sets `require_approval` for a sub-agent.
+2. **Assignment override**. Set `approval_required` and optionally `approval_timeout` on the parent’s tool or sub-agent assignment.
 3. **Per-run `tool_approval_policies` (machine principals):** Machine/service principals authorized with `agentflow:agent:chat` can supply per-turn `tool_approval_policies` (including `"never"` to run enabled tools unattended in automated workflows). Treat `agentflow:agent:chat` on machine credentials as workflow-trust authority; `agentflow:conversations` alone cannot start chat turns or override approvals.
 
 <Tip>

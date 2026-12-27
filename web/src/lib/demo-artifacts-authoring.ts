@@ -25,6 +25,12 @@ export function createDemoArtifactsAuthoring(call:Call):ArtifactDraftPersistence
    const content=artifactDraftContent(current.content,draft);attempted=true;await call('save-draft',{intent,artifactId:current.artifactId,content},request);const accepted=await read(intent,current,request);
    if(!artifactDraftMatches(accepted.draft,draft))throw new ArtifactWriteError(false);return{status:'saved',occurrence:accepted};
   }catch(error){if(!attempted||error instanceof ArtifactWriteError&&error.definite)return{status:'rejected',message:'Could not save the artifact draft. Your edits are retained.'};unknownDrafts.set(id,{...draft});return{status:'unknown',message:'The draft may have saved. Check saved draft state before saving again.'};}},
+  async discard(intent,occurrence,request){
+   const current=await read(intent,occurrence,request);
+   if(!current.canEdit||current.revision!==occurrence.revision)throw Error('Draft changed before discard.');
+   await call('discard-draft',{intent,artifactId:current.artifactId},request);
+   return read(intent,current,request);
+  },
   async finalize(intent,occurrence,request){const id=key(intent,occurrence);if(unknownTypes.has(id))return{status:'unknown',message:'Check saved artifact state before saving again.'};try{
    const current=await read(intent,occurrence,request),known=current.savedType??created.get(id);if(known)return{status:'saved',type:known,occurrence:current};
    if(current.revision!==occurrence.revision)return{status:'rejected',message:'The saved draft changed. Reload current values before saving.'};

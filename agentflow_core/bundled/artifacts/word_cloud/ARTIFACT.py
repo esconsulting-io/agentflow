@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import WordCloudContent, summarize_
     label="Word cloud",
     icon="cloud",
     default_status="Ready",
+    in_progress_status="Generating",
     supports_streaming=False,
     display_mode="inline",
     content_schema=WordCloudContent,

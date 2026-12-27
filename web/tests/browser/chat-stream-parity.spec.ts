@@ -5,6 +5,8 @@ import {connectLiveChat,waitForChatComposer} from './chat-live-fixture';
 
 test('live artifact preview updates retain the same card after completion', async ({ page, context }) => {
   const wire = sdkChatApi();
+  wire.artifactTypes.set('draft_email', 'panel');
+  wire.artifactViews.set('draft_email', { default_status: 'Draft', in_progress_status: 'Composing' });
   const artifactId = 'art_renewal_email';
   const root = { call_id: 'root-call', root_call_id: 'root-call' };
   const marker = (state: string) => `<artifact-marker type="draft_email" id="${artifactId}" stream_status="${state}" />`;
@@ -37,7 +39,12 @@ test('live artifact preview updates retain the same card after completion', asyn
     const turn = page.locator('[data-acorn-workspace-turn-body]').filter({ hasText: intro });
     const card = turn.locator('acorn-artifact-result-item');
     await expect(card.getByRole('button', { name: 'Open Draft email', exact: true })).toBeVisible();
-    await expect(card.getByRole('status', { name: 'Generating…', exact: true })).toBeVisible();
+    const status = card.getByRole('status', { name: 'Composing', exact: true });
+    await expect(status).toHaveText('Composing');
+    const label = await card.getByRole('button', { name: 'Open Draft email' }).boundingBox();
+    const progress = await status.boundingBox();
+    expect(progress!.x).toBeGreaterThanOrEqual(label!.x + label!.width);
+    expect(Math.abs(label!.y + label!.height / 2 - progress!.y - progress!.height / 2)).toBeLessThan(1);
     const firstCard = await card.elementHandle();
 
     wire.advance();
@@ -337,7 +344,7 @@ test('a report fault ends the open generation state and Escape restores composer
     wire.advance();
     wire.advance();
     await expect(page.getByText(failure, { exact: true })).toBeVisible();
-    await expect(page.getByRole('alert').filter({ hasText: 'This artifact is unavailable.' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'Generation failed.' })).toBeVisible();
     await expect(loading).toBeHidden();
     await expect(open).toBeDisabled();
     const companion = page.locator('acorn-panel[data-acorn-chat-artifact]');
@@ -376,3 +383,85 @@ test('live streaming preserves a paused reading point and drafts while another c
   await expect.poll(() => viewport.evaluate(node => node.scrollTop)).toBe(0);
  }finally{await close();expect(errors).toEqual([]);}
 });
+
+for (const [type, status, label] of [
+  ['generated_image', 'complete', 'Creating image…'],
+  ['generated_image', 'error', 'Creating image…'],
+  ['generated_image', 'cancelled', 'Creating image…'],
+  ['html_canvas', 'cancelled', 'Creating canvas…'],
+  ['motion_html_canvas', 'cancelled', 'Creating animation…'],
+  ['magazine', 'cancelled', 'Creating magazine…'],
+] as const) {
+  test('live visual preview ' + type + ' settles once on ' + status, async ({ page, context }) => {
+    const wire = sdkChatApi();
+    const id = 'art_123456789012';
+    const root = { call_id: 'root-call', root_call_id: 'root-call' };
+    const tool = { ...root, call_id: 'image-call', parent_call_id: root.call_id };
+    const title = 'Alpine lake';
+    const content = { title, image_file_id: 'lake', filename: 'lake.png', width: 1200, height: 800 };
+    const marker = status === 'complete' ? `<artifact-marker type="generated_image" id="${id}" stream_status="complete" />` : '';
+    wire.artifactTypes.set(type, 'inline');
+    const fetch = wire.fetcher;
+    let unavailable = true;
+    wire.fetcher = async (input, init) => {
+      if (!new URL(input instanceof Request ? input.url : input).pathname.endsWith('/attachments/lake/download')) {
+        return fetch(input, init);
+      }
+      if (unavailable) return Response.json({detail:'Unavailable'}, {status:404});
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII=', 'base64');
+      return new Response(png, { headers: { 'Content-Type': 'image/png' } });
+    };
+    wire.artifacts.set(id, { id, conversation_id: savedChatId, artifact_type: type, content, state: { stream_status: 'complete' } });
+    const delta = (seq: number, phase: string) => ({
+      ...tool, type: 'delta', seq, metadata: { content_type: 'artifact_result_delta', live_output: true },
+      content: {
+        type: 'artifact_result_delta', artifact_id: id, artifact_type: type, conversation_id: savedChatId,
+        content: phase === 'complete' ? content : { title, aspect_ratio: '3:2' }, state: { stream_status: phase },
+      },
+    });
+    wire.events([
+      { ...root, type: 'start', seq: 1, content: { name: 'MainAgent', role: 'agent', input: 'Draw a lake' } },
+      { ...tool, type: 'start', seq: 2, content: { name: type === 'generated_image' ? 'generate_image' : 'create_artifact', role: 'tool', input: { title } } },
+      delta(3, 'executing'), delta(4, status),
+      { ...tool, type: 'end', seq: 5, content: { role: 'tool', result: marker } },
+      { ...root, type: 'delta', seq: 6, content: marker || 'Image unavailable.' },
+      { ...root, type: 'end', seq: 7, content: { role: 'agent', result: marker || 'Image unavailable.' } },
+    ]);
+    wire.answer(marker || 'Image unavailable.');
+    wire.hold();
+    const { close } = await connectLiveChat(context, page, wire);
+    try {
+      await expect(page.getByText('My saved answer', { exact: true })).toBeVisible();
+      const editor = page.getByRole('textbox', { name: 'Message', exact: true });
+      await editor.fill('Draw a lake');
+      await editor.press('Enter');
+      await wire.streamStarted;
+      wire.advance();
+      wire.advance();
+      const preview = page.locator('[data-acorn-media-loading]:visible');
+      await expect(preview.getByRole('status')).toHaveText(label, { timeout: 6000 });
+      const box = await preview.boundingBox();
+      if (type === 'generated_image') expect(box!.width / box!.height).toBeCloseTo(1.5, 1);
+      await page.setViewportSize({width:375,height:900});
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await expect(preview).toBeInViewport({ratio:0.99});
+      await expect.poll(() => preview.evaluate(el => el.getAnimations({subtree:true}).length)).toBe(0);
+      wire.advance();
+      await expect(page.getByText(label, {exact:true})).toHaveCount(0);
+      wire.release();
+      await expect(page.getByRole('button', { name: 'Stop response', exact: true })).toBeHidden();
+      await expect(page.locator('[data-media-inspection]')).toHaveCount(marker ? 1 : 0);
+      if (marker) {
+        const view = page.locator('[data-media-kind=generated_image][data-media-inspection]');
+        await expect(view.getByText('Couldn’t load image.')).toBeVisible();
+        unavailable = false;
+        await view.getByRole('button', { name: 'Try again' }).click();
+        await expect(view.getByRole('img', { name: title })).toBeVisible();
+      }
+      await expect(preview).toHaveCount(0);
+    } finally {
+      wire.release();
+      await close();
+    }
+  });
+}

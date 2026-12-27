@@ -52,7 +52,12 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         )
         await session.flush()
         session.add_all([AgentTools(agent_id=agent_id, tool_id=tool_id) for agent_id in ids])
-        session.add_all([AgentSubagents(parent_id=ids[0], child_id=agent_id) for agent_id in ids[1:]])
+        session.add_all(
+            [
+                AgentSubagents(parent_id=ids[0], child_id=agent_id, config={"require_approval": True})
+                for agent_id in ids[1:]
+            ]
+        )
         await session.commit()
     engine = db.engine.sync_engine
     assert engine.pool.size() == DB_POOL_SIZE_DEFAULT
@@ -107,6 +112,8 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
             root = await AgentFactory.create_from_db(ids[0])
             assert root._db_agent_id == ids[0]
             assert len(root.list_sub_agent_ids()) == count - 1
+            if count > 1:
+                assert root.tool_manager.get_effective_approval_config("SnapshotAgent1").enabled
             # Another tenant can sync the process-wide definition after this graph was built.
             runtime_tool.bind_catalog_id(str(uuid4()))
             assigned = root.tool_manager.get_tool_by_id(str(tool_id))

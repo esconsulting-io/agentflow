@@ -1,7 +1,7 @@
 """Canonical reads for active parent/sub-agent execution relationships."""
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import json
@@ -28,6 +28,7 @@ class ActiveSubAgentRelationship:
     child_id: str
     child_name: str
     fingerprint: str
+    config: dict[str, Any] = field(default_factory=dict)
 
 
 def _fingerprint_instant(value: object) -> str:
@@ -44,6 +45,7 @@ def _relationship_fingerprint(row: Any) -> str:
     payload = json.dumps(
         {
             "child_metadata": child_metadata,
+            "assignment": row[5],
             "child_updated_at": _fingerprint_instant(row[4]),
         },
         ensure_ascii=False,
@@ -76,7 +78,7 @@ async def get_active_sub_agent_relationships(
                     rel.child_id,
                     child.name AS child_name,
                     child.extra_metadata AS child_metadata,
-                    child.updated_at AS child_updated_at
+                    child.updated_at AS child_updated_at, rel.config
                 FROM agent_subagents rel
                 JOIN agents parent ON parent.id = rel.parent_id AND parent.archived_at IS NULL
                 JOIN agents child ON child.id = rel.child_id AND child.archived_at IS NULL
@@ -103,6 +105,7 @@ def sub_agent_relationships_from_rows(
                 child_id=child_id,
                 child_name=str(row[2] or child_id),
                 fingerprint=_relationship_fingerprint(row),
+                config=row[5],
             )
         )
     return {parent_id: tuple(children) for parent_id, children in relationships.items()}

@@ -27,6 +27,7 @@ export function createDemoArtifactsRepository(fetcher:typeof fetch=fetch):Artifa
   if(view==='assign-type'){assignments.add(intent.id+':'+(body.type as {id:string}).id);return true;}
   const entry=drafts.get(String(body.artifactId));if(!entry||entry.context!==intent.contextKey)throw new ArtifactWriteError(true);
   if(view==='draft')return structuredClone(entry.artifact);
+  if(view==='discard-draft'){if(entry.typeId)throw new ArtifactWriteError(true);entry.artifact.state={discarded:true};return true;}
   if(view==='save-draft'){if(entry.typeId)throw new ArtifactWriteError(true);entry.artifact.content=structuredClone(body.content);entry.artifact.content_hash=crypto.randomUUID();entry.artifact.updated_at=new Date().toISOString();return structuredClone(entry.artifact);}
   if(view==='draft-type')return entry.typeId?structuredClone(created.get(entry.typeId)):null;
   if(view==='finalize-draft'){

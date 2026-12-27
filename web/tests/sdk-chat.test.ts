@@ -32,7 +32,7 @@ test('podcast access checks the saved file and blocks regeneration for a convers
  wire.conversations.get(savedChatId)!.access_level='viewer';
  const episode=await repository.artifact!(savedChatId,id,signal);
  const request={context:{id},signal};
- await assert.rejects(episode.media!.resolveAsset!({...request,asset:{id:'another-file',filename:'audio.wav'}}),/saved audio changed/);
+ await assert.rejects(episode.media!.resolveAsset!({...request,asset:{id:'another-file',filename:'audio.wav'}}),(err: unknown) => err instanceof Error && err.message === 'Couldn’t load audio.' && err.cause instanceof Error && err.cause.message.includes('saved audio changed'));
  await assert.rejects(episode.media!.regeneratePodcast!({...request,voices:['ara','rex']}),/not available to edit/);
  assert(!wire.calls.some(call=>call.path.endsWith('/download')||call.path.endsWith('/regenerate')));
  repository.retire();

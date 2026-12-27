@@ -37,7 +37,7 @@ from agentflow_core.artifacts.a2mdx_contract import (
     validate_tree_structure,
     walk_nodes,
 )
-from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.artifacts.state_models import ArtifactDraftState
 from agentflow_core.utils.validation import is_unpadded_str
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
@@ -740,10 +740,9 @@ class CustomArtifactDefinition(BaseModel):
         return self
 
 
-class CustomArtifactDraftState(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    stream_status: ArtifactStreamStatus | None = None
+class CustomArtifactDraftState(ArtifactDraftState):
+    discarded: StrictBool = False
+    discarded_at: str | None = None
     saved: bool = False
     saved_at: str | None = None
     saved_artifact_id: UUID | None = None

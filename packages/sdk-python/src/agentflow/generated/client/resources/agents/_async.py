@@ -246,6 +246,8 @@ class AsyncAgentsResource:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponse:
@@ -256,6 +258,8 @@ class AsyncAgentsResource:
             await self._core.execute(
                 OPERATION_161,
                 (agent_id, sub_agent_id),
+                body=body,
+                media_type=media_type,
                 options=options,
                 response_media_type=response_media_type,
             )
@@ -437,6 +441,8 @@ class AsyncAgentsWithResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponse]:
@@ -446,6 +452,8 @@ class AsyncAgentsWithResponse:
         return await self._core.execute(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -624,6 +632,8 @@ class AsyncAgentsWithRawResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AsyncRawResponse:
@@ -633,6 +643,8 @@ class AsyncAgentsWithRawResponse:
         return await self._core.execute_raw(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -811,6 +823,8 @@ class AsyncAgentsWithStreamingResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractAsyncContextManager[AsyncRawResponse]:
@@ -820,6 +834,8 @@ class AsyncAgentsWithStreamingResponse:
         return self._core.stream(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )

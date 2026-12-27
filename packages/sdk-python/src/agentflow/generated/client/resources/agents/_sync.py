@@ -228,6 +228,8 @@ class AgentsResource:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponse:
@@ -237,6 +239,8 @@ class AgentsResource:
         return self._core.execute(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         ).data
@@ -417,6 +421,8 @@ class AgentsWithResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> Response[AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponse]:
@@ -426,6 +432,8 @@ class AgentsWithResponse:
         return self._core.execute(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -604,6 +612,8 @@ class AgentsWithRawResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> RawResponse:
@@ -613,6 +623,8 @@ class AgentsWithRawResponse:
         return self._core.execute_raw(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )
@@ -791,6 +803,8 @@ class AgentsWithStreamingResponse:
         *,
         agent_id: str,
         sub_agent_id: str,
+        body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+        media_type: Literal['application/json'] | None = None,
         response_media_type: Literal['application/json'] | None = None,
         options: RequestOptions | None = None,
     ) -> AbstractContextManager[RawResponse]:
@@ -800,6 +814,8 @@ class AgentsWithStreamingResponse:
         return self._core.stream(
             OPERATION_161,
             (agent_id, sub_agent_id),
+            body=body,
+            media_type=media_type,
             options=options,
             response_media_type=response_media_type,
         )

@@ -20,7 +20,7 @@ import {
  getSettingsApiV1SettingsGet, listToolkitsApiV1ToolkitsGet, getEffectiveConfigApiV1AdminScopesEffectiveConfigGet,
  listArtifactTypesApiV1ArtifactTypesGet, getArtifactTypeApiV1ArtifactTypesArtifactTypeIdGet, updateArtifactTypeApiV1ArtifactTypesArtifactTypeIdPatch,
  putScopedResourceBindingApiV1AdminScopesResourceBindingsPut, getArtifactApiV1ArtifactsArtifactIdGet,
- updateArtifactContentApiV1ArtifactsArtifactIdContentPatch, createArtifactTypeFromDraftApiV1ArtifactTypesFromDraftPost,
+ updateArtifactStateApiV1ArtifactsArtifactIdStatePatch, updateArtifactContentApiV1ArtifactsArtifactIdContentPatch, createArtifactTypeFromDraftApiV1ArtifactTypesFromDraftPost,
  listAgentArtifactTypesApiV1AgentsAgentIdArtifactTypesGet, assignAgentArtifactTypesApiV1AgentsAgentIdArtifactTypesArtifactTypeIdPut,
 } from '@es-agentflow/sdk';
 import {findResourceAuthor} from './resource-author.ts';
@@ -308,6 +308,18 @@ export function createSdkArtifactsRepository(options:SdkArtifactsOptions):Artifa
     if(!artifactDraftMatches(saved.draft,draft))throw Error('Saved draft values were not confirmed.');
     return{status:'saved' as const,occurrence:saved};
    });}catch(error){if(error instanceof ArtifactWriteError&&error.definite&&error.cause instanceof AgentFlowError){if(error.cause.status_code===409)return{status:'conflict',message:'The saved draft changed. Reload current values before saving.'};if(error.cause.status_code===501)return{status:'rejected',message:'The current client or service cannot update an artifact draft. Your edits are retained.'};}if(error instanceof ArtifactWriteError&&!error.definite){draftUnknown.set(id,{...draft});return{status:'unknown',message:'The draft may have saved. Check saved draft state before saving again.'};}return{status:'rejected',message:'Could not save the artifact draft. Your edits are retained.'};}
+  },
+  async discard(intent,occurrence,request){
+   checkIntent(intent,request);
+   return run(intent.contextKey,requestSignal(request),true,async(op,host)=>{
+    const current=await acceptedDraft(op,host,intent,occurrence);
+    if(!current.canEdit||current.revision!==occurrence.revision)throw Error('Draft changed before discard.');
+    op.guard(()=>!request.cancelled);
+    await updateArtifactStateApiV1ArtifactsArtifactIdStatePatch({...op.request(),path:{artifact_id:current.artifactId},body:{state:{discarded:true}}});
+    const saved=await acceptedDraft(op,host,intent,current);
+    if(!saved.discarded)throw Error('Discard was not confirmed.');
+    return saved;
+   });
   },
   async finalize(intent,occurrence,request){
    checkIntent(intent,request);const id=instanceKey(intent,occurrence),known=createdTypes.get(id);

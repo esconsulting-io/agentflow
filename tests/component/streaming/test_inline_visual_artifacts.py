@@ -131,3 +131,70 @@ async def test_packaged_views_accept_their_taught_payload_and_reject_unexpected_
         assert _validate_custom_content(view, persisted[-1].content) == payload
         with pytest.raises(ArtifactContentValidationError):
             _validate_custom_content(view, {**payload, "send": True})
+
+
+async def test_placement_is_per_result_and_survives_saved_references(persisted, monkeypatch):
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_placement", message_id="part_placement", allowed_artifact_types=frozenset({"chart"})
+    )
+    chart = {
+        "kind": "line",
+        "title": "Weekly signups",
+        "rows": [
+            {"week": f"W{i}", "count": count} for i, count in enumerate([125, 148, 138, 162, 184, 171, 196, 216], 1)
+        ],
+        "label_key": "week",
+        "series": [{"key": "count", "label": "Signups"}],
+    }
+    body = json.dumps(chart)
+    source = f"""<chart display_mode="inline">{body}</chart>
+<chart data='{body}' display_mode="panel" />
+<chart>{body}</chart>"""
+    output = (
+        "".join([await middleware.process_chunk(source[i : i + 9]) for i in range(0, len(source), 9)])
+        + await middleware.flush()
+    )
+    assert list(artifact_marker_ids(output)) == [a.id for a in persisted]
+    assert [a.state.get("display_mode") for a in persisted] == ["inline", "panel", None]
+
+    async def lookup(artifact_id):
+        return next(record for record in persisted if record.id == artifact_id)
+
+    monkeypatch.setattr("agentflow_core.streaming.artifact_middleware.ArtifactWriter.get_artifact", lookup)
+    replay = ArtifactMiddleware(
+        conversation_id="conv_placement", message_id="part_replay", allowed_artifact_types=frozenset({"chart"})
+    )
+    for artifact in persisted:
+        assert "display_mode" not in artifact.content
+        marker = await replay.process_chunk(f'<artifact ref="{artifact.id}" />')
+        assert marker and marker in output
+
+
+@pytest.mark.parametrize("placement", ['"modal"', "inline", '"panel" display_mode="inline"'])
+async def test_invalid_placement_rejects_creation(persisted, placement):
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_placement", message_id="part_placement", allowed_artifact_types=frozenset({"chart"})
+    )
+    await middleware.process_chunk(f'<chart display_mode={placement}>{{"kind":"line"}}</chart>')
+    await middleware.flush()
+    assert not persisted
+    assert "display_mode" in middleware.generation_feedback
+
+
+async def test_streaming_placement_is_present_from_first_marker_through_completion(persisted):
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_placement",
+        message_id="part_placement",
+        allowed_artifact_types=frozenset({"report"}),
+        force_streaming_artifact_types={"report"},
+    )
+    opening = await middleware.process_chunk('<report display_mode="inline">')
+    assert 'display_mode="inline"' in opening
+    assert persisted[0].state["display_mode"] == "inline"
+    done = (
+        await middleware.process_chunk("<title>Sales</title><content>Weekly revenue increased.</content></report>")
+        + await middleware.flush()
+    )
+    assert 'stream_status="complete"' in done
+    assert 'display_mode="inline"' in done
+    assert persisted[0].state["display_mode"] == "inline"

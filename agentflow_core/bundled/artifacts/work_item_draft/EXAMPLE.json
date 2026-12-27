@@ -1,4 +1,8 @@
 {
   "subject": "Review prototype",
-  "details": "Design team \u00b7 Due Friday\nCheck keyboard navigation."
+  "details": "Check keyboard navigation.",
+  "assignees": "Design team",
+  "priority": "medium",
+  "dueDate": "2027-01-08",
+  "relatedRecord": "Checkout redesign"
 }

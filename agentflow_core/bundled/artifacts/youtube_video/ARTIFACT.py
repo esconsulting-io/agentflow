@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import YouTubeVideoContent, summari
     label="YouTube video",
     icon="youtube",
     default_status="Ready",
+    in_progress_status="Preparing",
     supports_streaming=False,
     display_mode="inline",
     content_schema=YouTubeVideoContent,

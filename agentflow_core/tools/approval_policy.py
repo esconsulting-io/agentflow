@@ -2,20 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Literal
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from agentflow_core.approval_config import ApprovalConfig, validate_approval_timeout_seconds
-from agentflow_core.identity.authorization import principal_can_administer_agent_resources
-from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.tools.registry import tool_registry
-from agentflow_core.tools.tool_service import ToolCatalogRow, ToolService
-
-
-class ApprovalWaiverDenied(PermissionError):
-    """A non-admin tried to turn off approval that the workspace requires for a tool."""
+from agentflow_core.tools.tool_service import ToolCatalogRow
 
 
 def stored_workspace_approval(
@@ -47,22 +38,3 @@ def workspace_approval(row: ToolCatalogRow) -> ApprovalConfig | None:
         return ApprovalConfig(enabled=True) if row.default_requires_approval else None
     approval = getattr(runtime, "approval_config", None)
     return approval if isinstance(approval, ApprovalConfig) and approval.enabled else None
-
-
-async def require_approval_overrides_within_policy(
-    session: AsyncSession, principal: AuthenticatedPrincipal, require_approval: Mapping[str, bool | None]
-) -> None:
-    """Refuse a non-admin's agent override that turns off approval the workspace requires; tightening is allowed.
-
-    ``require_approval`` maps tool ids to the agent's ``require_approval`` override (None: no override).
-    """
-    if principal_can_administer_agent_resources(principal):
-        return
-    waived = [tool_id for tool_id, required in require_approval.items() if required is False]
-    if not waived:
-        return
-    rows = await ToolService.list_catalog_metadata(include_unavailable=True, session=session, tool_ids=waived)
-    if required := sorted(row.name for row in rows if workspace_approval(row) is not None):
-        raise ApprovalWaiverDenied(
-            f"Only a tenant admin can turn off approval the workspace requires for: {', '.join(required)}."
-        )

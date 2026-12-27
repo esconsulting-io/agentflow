@@ -1,7 +1,9 @@
 @surface work-item-draft catalog=basic
 @root
-<Column id="content" gap="sm">
-  <Row id="status" justify="start"><Badge id="state" tone="neutral">Draft</Badge></Row>
-  <Text id="subject" variant="h3">{{/subject}}</Text>
+<Column id="content" gap="md">
+  <Row id="header" justify="between">
+    <Text id="subject" variant="h3">{{/subject}}</Text>
+    <Badge id="state" tone="neutral">Draft</Badge>
+  </Row>
   <Text id="details" preserve_whitespace="true">{{/details}}</Text>
 </Column>

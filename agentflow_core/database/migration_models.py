@@ -4105,6 +4105,7 @@ class AgentSubagents(Base):
 
     parent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     # NULL = linked; set = removed (the row stays, so a removal is remembered).
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

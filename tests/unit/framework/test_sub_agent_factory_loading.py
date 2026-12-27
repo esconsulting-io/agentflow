@@ -11,7 +11,6 @@ import pytest
 from agentflow_core.agents.agent_build_snapshot import AgentBuildSnapshot
 from agentflow_core.agents.agent_factory import AgentFactory
 from agentflow_core.agents.sub_agent import SubAgent
-from agentflow_core.app.endpoints import agents
 from agentflow_core.bootstrap.tenant_tools import tenant_tools
 from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
 from agentflow_core.catalog.agent_tool_assignment_service import ActiveAgentToolAssignments
@@ -79,6 +78,7 @@ class _FakeSession:
         tool_states: dict[str, dict[str, bool]] | None = None,
         child_names: dict[str, str] | None = None,
     ):
+        self.policies = {}
         self.relationships = relationships
         self.tool_states = tool_states or {}
         self.child_names = child_names or {}
@@ -97,7 +97,14 @@ class _FakeSession:
             parent_ids = params["parent_ids"]
             return _Result(
                 rows=[
-                    (parent_id, child_id, self.child_names.get(child_id, child_id), {}, "v1", {})
+                    (
+                        parent_id,
+                        child_id,
+                        self.child_names.get(child_id, child_id),
+                        {},
+                        "v1",
+                        self.policies.get((parent_id, child_id), {}),
+                    )
                     for parent_id in parent_ids
                     for child_id in self.relationships.get(parent_id, [])
                 ]
@@ -212,44 +219,8 @@ async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkey
     assert parent.tool_manager._llm_tool_alias_for_tool(child_tool) in provider_tool_names
 
 
-@pytest.mark.parametrize("require_approval", [True, False])
-async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced(monkeypatch, require_approval):
-    """The sub-agent panel reports exactly what a delegation to that child enforces.
-
-    A PUT of ``require_approval`` writes ``agents.extra_metadata`` for a
-    user-created sub-agent, so the stored value must reach both the dispatch
-    seam (``ToolManager.get_effective_approval_config``) and the sub-agent API.
-    """
-    db = _FakeDB()
-    db.agents["child"] = AgentConfig(
-        id="child",
-        name="Child",
-        is_system_agent=False,
-        metadata={"require_approval": require_approval},
-    )
-
-    async def _get_database():
-        return db
-
-    monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
-
-    parent = await AgentFactory.create_from_db("parent")
-    child = parent.tool_manager.get_tool_by_id("child")
-    assert child is not None
-
-    effective = parent.tool_manager.get_effective_approval_config("Child")
-    if require_approval:
-        assert effective is not None
-        assert effective.enabled is True
-        assert effective.timeout_seconds is None
-    else:
-        assert effective is None
-
-    assert agents._requires_delegation_approval(db.agents["child"]) is require_approval
-
-
 @pytest.mark.parametrize(
-    ("decorator_default", "stored_metadata", "expected"),
+    ("decorator_default", "assignment", "expected"),
     [
         # No tenant row value: the decorator default is what dispatch enforces.
         (True, {}, True),
@@ -259,17 +230,7 @@ async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced
         (False, {"require_approval": True}, True),
     ],
 )
-async def test_system_sub_agent_approval_override_is_reported_and_enforced(
-    monkeypatch, decorator_default, stored_metadata, expected
-):
-    """Requires approval is a tenant setting for a code-defined sub-agent too.
-
-    ``@sub_agent(require_approval=...)`` supplies only the default;
-    ``agents.extra_metadata.require_approval`` (what the PATCH writes) is the
-    tenant override. Whatever the API reports is what a delegation to that child
-    enforces.
-    """
-
+async def test_system_sub_agent_approval_override_is_enforced(monkeypatch, decorator_default, assignment, expected):
     @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=decorator_default, icon="cpu_chip")
     class ApprovalGateSubAgent(SubAgent):
         """Sub-agent whose delegation approval is tenant-configurable."""
@@ -279,8 +240,8 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
         id="child",
         name="ApprovalGateSubAgent",
         is_system_agent=True,
-        metadata=stored_metadata,
     )
+    db.session.policies["parent", "child"] = assignment
     db.session.child_names["child"] = "ApprovalGateSubAgent"
 
     async def _get_database():
@@ -300,7 +261,6 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
         else:
             assert effective is None
 
-        assert agents._requires_delegation_approval(db.agents["child"]) is expected
     finally:
         AgentFactory.clear_registrations_for_testing()
         for name, implementation in original_implementations.items():
@@ -324,8 +284,8 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
         id="child",
         name="ApprovalTimeoutSubAgent",
         is_system_agent=True,
-        metadata={"require_approval": True},
     )
+    db.session.policies["parent", "child"] = {"require_approval": True}
     db.session.child_names["child"] = "ApprovalTimeoutSubAgent"
 
     async def _get_database():
@@ -588,6 +548,8 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
 
     monkeypatch.setattr("agentflow_core.agents.agent_factory.get_database", _get_database)
 
+    db.session.policies["a", "c"] = {"require_approval": True}
+    db.session.policies["b", "c"] = {"require_approval": False}
     build_counts: dict[str, int] = {}
 
     class _CountingSubAgent(SubAgent):
@@ -612,6 +574,8 @@ async def test_shared_sub_agent_built_once_per_tree(monkeypatch):
     c_via_a = await sub_a.get_sub_agent("c")
     c_via_b = await sub_b.get_sub_agent("c")
     assert c_via_a is c_via_b
+    assert sub_a.tool_manager.get_effective_approval_config("C").enabled
+    assert sub_b.tool_manager.get_effective_approval_config("C") is None
 
 
 async def test_cancelled_waiter_does_not_cancel_shared_build_task(monkeypatch):

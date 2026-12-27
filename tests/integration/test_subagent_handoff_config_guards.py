@@ -408,7 +408,6 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                         max_turns=17,
                         keep_messages=9,
                         additional_context={"policy": "source-policy"},
-                        extra_metadata={"require_approval": True},
                     ),
                     Agent(id=child_id, name=f"CloneChild{suffix}", is_system_agent=False),
                     ToolModel(is_public=True, id=tool_id, name=f"clone_tool_{suffix}", source="custom"),
@@ -438,7 +437,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                         agent_id=parent_id, tool_id=tool_id, config={"require_approval": False, "scope": "read-only"}
                     ),
                     AgentTools(agent_id=parent_id, tool_id=excluded_tool_id, config={"scope": "must-not-copy"}),
-                    AgentSubagents(parent_id=parent_id, child_id=child_id),
+                    AgentSubagents(parent_id=parent_id, child_id=child_id, config={"require_approval": True}),
                     AgentArtifacts(agent_id=parent_id, artifact_id=artifact_id),
                     AgentArtifacts(agent_id=parent_id, artifact_id=excluded_artifact_id),
                 ]
@@ -543,8 +542,13 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             "medium",
             {"policy": "source-policy"},
         )
-        assert saved.metadata["require_approval"] is True
         async with db.async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT config FROM agent_subagents WHERE parent_id=:id AND child_id=:child"),
+                    {"id": created_id, "child": child_id},
+                )
+            ) == {"require_approval": True}
             tools = (
                 await session.execute(
                     text(

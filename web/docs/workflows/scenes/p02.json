@@ -2,7 +2,7 @@
   "scene": "P02",
   "title": "Identity, model, reasoning, style and memory",
   "spec": "tests/browser/agent-create-edit/p02-identity-model.spec.ts",
-  "count": 26,
+  "count": 25,
   "behaviors": [
     {
       "id": "config.agents.configure.specialist-name",
@@ -158,20 +158,20 @@
       "local_test_title": "sdk/config.agents.configure.reasoning-detail-model"
     },
     {
-      "id": "config.agents.configure.dispatch-approval",
+      "id": "config.agents.configure.no-agent-approval",
       "basis": "Reference",
       "checkpoint": "P02.E",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
-      "e2e_test_id": "e2e/config.agents.configure.dispatch-approval",
-      "local_test_title": "sdk/config.agents.configure.dispatch-approval"
+      "workflow_title": "Update response style and memory",
+      "e2e_test_id": "e2e/config.agents.configure.no-agent-approval",
+      "local_test_title": "sdk/config.agents.configure.no-agent-approval"
     },
     {
       "id": "config.agents.configure.voice",
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.voice",
       "local_test_title": "sdk/config.agents.configure.voice"
     },
@@ -180,7 +180,7 @@
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.style",
       "local_test_title": "sdk/config.agents.configure.style"
     },
@@ -189,7 +189,7 @@
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.verbosity",
       "local_test_title": "sdk/config.agents.configure.verbosity"
     },
@@ -198,7 +198,7 @@
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.saved-memory",
       "local_test_title": "sdk/config.agents.configure.saved-memory"
     },
@@ -207,7 +207,7 @@
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.past-conversations",
       "local_test_title": "sdk/config.agents.configure.past-conversations"
     },
@@ -216,7 +216,7 @@
       "basis": "Reference",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.style-memory.open",
       "local_test_title": "sdk/config.agents.configure.style-memory.open"
     },
@@ -225,18 +225,9 @@
       "basis": "Correction",
       "checkpoint": "P02.D",
       "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
+      "workflow_title": "Update response style and memory",
       "e2e_test_id": "e2e/config.agents.configure.memory-preserve",
       "local_test_title": "sdk/config.agents.configure.memory-preserve"
-    },
-    {
-      "id": "config.agents.configure.approval-distinction",
-      "basis": "Reference",
-      "checkpoint": "P02.E",
-      "workflow": "W08",
-      "workflow_title": "Update approval, response style and memory",
-      "e2e_test_id": "e2e/config.agents.configure.approval-distinction",
-      "local_test_title": "sdk/config.agents.configure.approval-distinction"
     }
   ]
 }

@@ -31,7 +31,9 @@ function consumer(t: TestContext, importer: string): Consumer {
     const directory = store(name);
     write(join(directory, 'package.json'), JSON.stringify({ name, version }));
     write(join(directory, 'dist/index.js'), `export const name = '${name}';\n`);
-    const tarball = execFileSync('tar', ['-czf', '-', '-C', directory, '--transform', 's,^\\.,package,', '.']);
+    const archive = join(root, 'archives', name);
+    cpSync(directory, join(archive, 'package'), { recursive: true });
+    const tarball = execFileSync('tar', ['-czf', '-', '-C', archive, 'package']);
     const url = `${registry}/${name}/-/${name.split('/')[1]}-${version}.tgz`;
     tarballs.set(url, tarball);
     const link = join(app, 'node_modules', name);

@@ -61,9 +61,10 @@ async function openDataset(page: Page, title: string) {
   return page.locator('acorn-panel[data-acorn-chat-artifact]').filter({ visible: true });
 }
 
-async function closeDataset(page: Page, title: string) {
+async function closeDataset(page: Page, title: string, failed = false) {
   await page.getByRole('button', { name: 'Close artifact', exact: true }).press('Enter');
-  await expect(opener(page, title)).toBeFocused();
+  if (failed) await expect(opener(page, title)).toBeDisabled();
+  else await expect(opener(page, title)).toBeFocused();
 }
 
 async function expectSingleChartToolbar(report: Locator) {
@@ -244,23 +245,17 @@ test('datasets distinguish loading, failed generation, and invalid saved data', 
   const { close } = await connectLiveChat(context, page, wire);
   try {
     for (const [title, status] of [
-      ['Saving revenue', 'Loading visual…'],
-      ['Failed revenue', 'Visual unavailable'],
+      ['Saving revenue', 'Loading artifact'],
+      ['Failed revenue', 'Generation failed.'],
       ['Invalid revenue', 'View unavailable'],
       ['Empty revenue', 'No data'],
     ]) {
       const viewer = await openDataset(page, title!);
-      await expect(viewer.getByText(status!, { exact: true })).toBeVisible();
+      if (title === 'Saving revenue') await expect(viewer.getByRole('status', { name: status })).toBeVisible();
+      else await expect(viewer.getByText(status!, { exact: true })).toBeVisible();
       const exportData = viewer.locator('[slot="actions"]').getByRole('button', { name: 'Export data' });
-      if (title === 'Empty revenue') {
-        await exportData.press('Enter');
-        await expect(page.getByRole('menuitem', { name: 'Download CSV' })).toBeDisabled();
-        await expect(page.getByRole('menuitem', { name: 'Download XLSX' })).toBeDisabled();
-        await page.keyboard.press('Escape');
-      } else {
-        await expect(exportData).toBeHidden();
-      }
-      await closeDataset(page, title!);
+      await expect(exportData).toBeHidden();
+      await closeDataset(page, title!, title === 'Failed revenue');
     }
   } finally { await close(); }
 });
@@ -303,3 +298,37 @@ for (const mode of ['split', 'carousel', 'gallery']) {
     }
   });
 }
+
+test('saved placement overrides catalog defaults without moving readers between chat and panel', async ({ context, page }) => {
+  const wire = fixture([artifacts[0]!, artifacts[6]!]);
+  wire.artifactTypes.set('line_chart', 'inline');
+  wire.artifactTypes.set('table', 'panel');
+  const response = wire.messages.get(savedChatId)![1]!;
+  response.content = [
+    '<artifact-marker type="line_chart" id="saved-dataset-0" stream_status="complete" has_renderable_payload="true" display_mode="panel" />',
+    '<artifact-marker type="table" id="saved-dataset-1" stream_status="complete" has_renderable_payload="true" display_mode="inline" />',
+  ].join('\n');
+  response.artifact_refs = [
+    { artifact_id: 'saved-dataset-0', artifact_type: 'line_chart', title: 'Revenue line' },
+    { artifact_id: 'saved-dataset-1', artifact_type: 'table', title: 'Revenue records' },
+  ];
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await waitForChatComposer(page);
+    const inline = page.locator('[data-acorn-chat-inline-media]');
+    await expect(inline.getByText('North').first()).toBeVisible();
+    await expect(inline.getByRole('button', { name: 'Open in side panel' })).toHaveCount(0);
+    await inline.getByRole('button', { name: 'Expand table' }).click();
+    await expect(page.getByRole('dialog').getByText('South').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    const panel = await openDataset(page, 'Revenue line');
+    await expect(panel.locator('acorn-chart').first()).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Show in chat' })).toHaveCount(0);
+    await closeDataset(page, 'Revenue line');
+    await page.reload();
+    await expect(opener(page, 'Revenue line')).toBeVisible();
+    await expect(inline.getByRole('button', { name: 'Expand table' })).toBeVisible();
+  } finally {
+    await close();
+  }
+});

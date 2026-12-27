@@ -13,13 +13,12 @@ from datetime import datetime
 import importlib
 from typing import Any
 
-from alembic import command
-from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
+from agentflow_core._migration_imports import migration_imports
 from agentflow_core.bundled.tools.wiki.wiki_tools import delete_wiki, edit_wiki, move_wiki, write_wiki
 from agentflow_core.database.connection import get_database, tenant_context
 from agentflow_core.database.tenant_provisioning import TenantProvisioner
@@ -405,8 +404,7 @@ async def test_retention_caps_page_history_and_purges_expired_versions(tenant: T
 
 async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant: Tenant) -> None:
     """Fails when the 0280 tenant migration does not create wiki_page_versions with its op check and indexes, or cannot
-    be downgraded and re-applied. The revision's own steps run on the head schema: the chain cannot be walked back past
-    the irreversible 0300_agent_lab_candidate_response_contract, after 0518 (whose own test proves the head schema)."""
+    be downgraded and re-applied. Undo only 0518 so unrelated irreversible migrations stay intact."""
     provisioner = TenantProvisioner()
     url = provisioner._build_connection_url(tenant.name, drivername="postgresql+psycopg").render_as_string(
         hide_password=False
@@ -416,8 +414,10 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
     def run_step(step: Any) -> None:
         engine = sa.create_engine(url)
         try:
-            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
-                step()
+            with engine.connect() as connection:
+                context = MigrationContext.configure(connection)
+                with context.begin_transaction(), Operations.context(context):
+                    step()
         finally:
             engine.dispose()
 
@@ -434,9 +434,9 @@ async def test_migration_creates_the_versions_table_on_a_tenant_database(tenant:
         )
         return columns, indexes, checks
 
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = url
-    await asyncio.to_thread(command.downgrade, config, "0517_pdf_vision_default")
+    with migration_imports():
+        team_wiki = importlib.import_module("agentflow_core.migrations.versions.0518_team_wiki_scope")
+    await asyncio.to_thread(run_step, team_wiki.downgrade)
     await asyncio.to_thread(run_step, migration.downgrade)
     assert await schema() == ([], [], [])
     await asyncio.to_thread(run_step, migration.upgrade)

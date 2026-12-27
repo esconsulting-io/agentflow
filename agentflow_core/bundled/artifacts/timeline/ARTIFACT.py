@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import TimelineContent, summarize_v
     label="Timeline",
     icon="timeline",
     default_status="Ready",
+    in_progress_status="Organizing",
     supports_streaming=False,
     display_mode="inline",
     content_schema=TimelineContent,

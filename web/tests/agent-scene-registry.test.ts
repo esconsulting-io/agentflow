@@ -15,7 +15,7 @@ import { analyzeCoverage } from "../scripts/agent-scenes.mjs";
 
 // Scenes type their slices by declaration merging in the app; these tests use loose records.
 type Loose = Record<string, unknown>;
-const saved = { verbosity: "high", require_approval: false, llm_config: { model: "m" }, prompt_chips: [] } as unknown as SdkAgentConfig;
+const saved = { verbosity: "high", available: false, llm_config: { model: "m" }, prompt_chips: [] } as unknown as SdkAgentConfig;
 function repository(result: () => Promise<SdkAgentConfig>) {
   const writes: AgentFields[] = [];
   const fake: FieldsRepository = { readAgentConfig: async () => saved, cachedAgentConfig: () => saved, updateAgentFields: async (_id, fields) => { writes.push(fields);return result(); } };
@@ -23,8 +23,8 @@ function repository(result: () => Promise<SdkAgentConfig>) {
 }
 const style = defineAgentScene({ id: "P02", hydrate: config => ({ "config.style": { verbosity: config.verbosity } }) as never,
   save: [{ domain: "config", kind: "fields", fields: ({ drafts, baselines }) => { const draft = (drafts as Loose)["config.style"] as { verbosity: string }, base = (baselines as Loose)["config.style"] as { verbosity: string };return draft.verbosity === base.verbosity ? {} : { verbosity: draft.verbosity as "low", llm_config: { model: "m2" } }; } }] });
-const approval = defineAgentScene({ id: "P04", hydrate: config => ({ "config.approval": { enabled: config.require_approval } }) as never,
-  save: [{ domain: "config", kind: "fields", fields: ({ drafts, baselines }) => { const draft = (drafts as Loose)["config.approval"] as { enabled: boolean }, base = (baselines as Loose)["config.approval"] as { enabled: boolean };return draft.enabled === base.enabled ? {} : { require_approval: draft.enabled, llm_config: { temperature: 0.1 } }; } }] });
+const approval = defineAgentScene({ id: "P04", hydrate: config => ({ "config.availability": { enabled: config.available } }) as never,
+  save: [{ domain: "config", kind: "fields", fields: ({ drafts, baselines }) => { const draft = (drafts as Loose)["config.availability"] as { enabled: boolean }, base = (baselines as Loose)["config.availability"] as { enabled: boolean };return draft.enabled === base.enabled ? {} : { available: draft.enabled, llm_config: { temperature: 0.1 } }; } }] });
 const text = defineAgentScene({ id: "P09", save: [{ domain: "instructions", kind: "step", run: async ({ drafts }) => confirmed({ instructions: (drafts as Loose).instructions } as never) }] });
 const order = ["builder", "instructions", "config"];
 
@@ -41,16 +41,16 @@ test("the registry lists all sixteen scenes once and nothing is claimed before a
   assert.deepEqual(composeSaveSteps(agentScenes, { agentId: "a", specialist: true, repository: repository(async () => saved).fake }, order).map(step => step.domain), ["builder", "instructions", "config"]);
 });
 test("parallel scenes contribute to one Config write and each gets its confirmed slices back", async () => {
-  const scenes = [style, approval, text], { fake, writes } = repository(async () => ({ ...saved, verbosity: "low", require_approval: true }) as SdkAgentConfig);
+  const scenes = [style, approval, text], { fake, writes } = repository(async () => ({ ...saved, verbosity: "low", available: true }) as SdkAgentConfig);
   const session = createEditSession<Loose>("agent-1");
   for (const [slice, value] of Object.entries(hydrateSlices(scenes, saved, { id: "agent-1", specialist: true }))) session.hydrate(slice, value, session.beginRead());
   session.hydrate("instructions", "Saved text", session.beginRead());session.startEditing();
-  session.change("config.style", { verbosity: "low" });session.change("config.approval", { enabled: true });session.change("instructions", "Draft text");
+  session.change("config.style", { verbosity: "low" });session.change("config.availability", { enabled: true });session.change("instructions", "Draft text");
   const steps = composeSaveSteps(scenes, { agentId: "agent-1", specialist: true, repository: fake }, order);
   assert.deepEqual(steps.map(step => step.domain), ["instructions", "config"], "steps follow the aggregate order");
   assert.deepEqual(await session.save(steps as never), { status: "confirmed", value: ["instructions", "config"] });
-  assert.deepEqual(writes, [{ verbosity: "low", require_approval: true, llm_config: { model: "m2", temperature: 0.1 } }], "one PATCH carries both scenes' fields, with nested settings merged");
-  assert.equal(session.snapshot().dirty, false);assert.deepEqual(session.snapshot().slices["config.approval"]?.baseline, { enabled: true });assert.equal(session.draft("instructions"), "Draft text");
+  assert.deepEqual(writes, [{ verbosity: "low", available: true, llm_config: { model: "m2", temperature: 0.1 } }], "one PATCH carries both scenes' fields, with nested settings merged");
+  assert.equal(session.snapshot().dirty, false);assert.deepEqual(session.snapshot().slices["config.availability"]?.baseline, { enabled: true });assert.equal(session.draft("instructions"), "Draft text");
 });
 test("a Config write that is accepted but unconfirmed, or that two scenes both claim, is reported", async () => {
   const lost = repository(async () => { throw new WriteUnconfirmedError(); });
@@ -103,15 +103,15 @@ test("permissions and Config form contributions compose without a shared file", 
   const viewer = defineAgentScene({ id: "P16", permissions: ({ base }) => ({ create: base.create && false }) });
   assert.deepEqual(composePermissions([create], {} as never, { create: false, availability: true }), { create: true, availability: true });
   assert.deepEqual(composePermissions([create, viewer], {} as never, { create: false, availability: true }), { create: false, availability: true }, "a later scene can narrow an earlier one");
-  const form: AgentSceneDefinition = { id: "P04", configForm: context => context === "edit" ? { slices: ["config.approval"], groups: [{ key: "p04.approval", label: "Approval" }], fields: [{ key: "p04.enabled", group: "p04.approval", kind: "boolean", label: "Require approval" }],
-    values: drafts => ({ "p04.enabled": (drafts["config.approval"] as { enabled: boolean }).enabled }), change: (values, drafts) => values["p04.enabled"] === (drafts["config.approval"] as { enabled: boolean }).enabled ? {} : { "config.approval": { enabled: values["p04.enabled"] } } } : null };
+  const form: AgentSceneDefinition = { id: "P04", configForm: context => context === "edit" ? { slices: ["config.availability"], groups: [{ key: "p04.approval", label: "Approval" }], fields: [{ key: "p04.enabled", group: "p04.approval", kind: "boolean", label: "Require approval" }],
+    values: drafts => ({ "p04.enabled": (drafts["config.availability"] as { enabled: boolean }).enabled }), change: (values, drafts) => values["p04.enabled"] === (drafts["config.availability"] as { enabled: boolean }).enabled ? {} : { "config.availability": { enabled: values["p04.enabled"] } } } : null };
   const composed = composeConfigForm([form, style], "edit");
   assert.deepEqual(composed.fields.map(field => field.key), ["p04.enabled"]);assert.deepEqual(composed.groups.map(group => group.key), ["p04.approval"]);
-  assert.deepEqual(composed.values({ "config.approval": { enabled: false } }), { "p04.enabled": false });
-  assert.deepEqual(composed.change({ "p04.enabled": true }, { "config.approval": { enabled: false } }), { "config.approval": { enabled: true } });
-  assert.deepEqual(composed.change({ "p04.enabled": false }, { "config.approval": { enabled: false } }), {});
+  assert.deepEqual(composed.values({ "config.availability": { enabled: false } }), { "p04.enabled": false });
+  assert.deepEqual(composed.change({ "p04.enabled": true }, { "config.availability": { enabled: false } }), { "config.availability": { enabled: true } });
+  assert.deepEqual(composed.change({ "p04.enabled": false }, { "config.availability": { enabled: false } }), {});
   assert.deepEqual(composeConfigForm([form], "create").fields, []);
-  assert.deepEqual(composeConfigForm([form], "edit", ["config.base"]).fields, [], "a contribution is left out until its slice is loaded");assert.equal(composeConfigForm([form], "edit", ["config.base", "config.approval"]).fields.length, 1);
+  assert.deepEqual(composeConfigForm([form], "edit", ["config.base"]).fields, [], "a contribution is left out until its slice is loaded");assert.equal(composeConfigForm([form], "edit", ["config.base", "config.availability"]).fields.length, 1);
   assert.throws(() => composeConfigForm([form, { ...form, id: "P05" }], "edit"), /More than one scene adds the Config form key/);
 });
 test("legacy create URLs resolve the Agents list and request its dialog", () => {
@@ -164,7 +164,7 @@ test("after a detail read every scene's slices reach the edit session, and Save 
   const scenes = [style, approval, text], { fake, writes } = repository(async () => ({ ...saved, verbosity: "low" }) as SdkAgentConfig);
   const session = createEditSession<Loose>("agent-1");
   hydrateEditSession(session as never, scenes, saved, { id: "agent-1", specialist: true }, session.beginRead());
-  assert.deepEqual(session.snapshot().slices["config.style"]?.baseline, { verbosity: "high" });assert.deepEqual(session.snapshot().slices["config.approval"]?.baseline, { enabled: false });
+  assert.deepEqual(session.snapshot().slices["config.style"]?.baseline, { verbosity: "high" });assert.deepEqual(session.snapshot().slices["config.availability"]?.baseline, { enabled: false });
   session.hydrate("instructions", "Saved", session.beginRead());session.hydrate("resources.tools", ["a"], session.beginRead());session.startEditing();
   assert.deepEqual(await saveEditSession(session as never, scenes, { specialist: true, repository: fake }), { status: "confirmed", value: [] }, "a clean session saves nothing");assert.equal(writes.length, 0);
   session.change("config.style", { verbosity: "low" });session.change("instructions", "Draft");
@@ -214,8 +214,8 @@ test("a scene's own step replaces the foundation's default owner, and an accepti
 // ---- fourth review round -----------------------------------------------------------------------
 
 test("a contribution missing one of its slices sends nothing of its own and its change is never confirmed", async () => {
-  const pair = defineAgentScene({ id: "P05", hydrate: config => ({ "config.a": { on: config.require_approval } }) as never,
-    save: [{ domain: "config", kind: "fields", slices: ["config.a", "config.b"], fields: ({ drafts }) => ({ require_approval: ((drafts as Loose)["config.a"] as { on: boolean }).on && ((drafts as Loose)["config.b"] as { ok: boolean }).ok }) }] });
+  const pair = defineAgentScene({ id: "P05", hydrate: config => ({ "config.a": { on: config.available } }) as never,
+    save: [{ domain: "config", kind: "fields", slices: ["config.a", "config.b"], fields: ({ drafts }) => ({ available: ((drafts as Loose)["config.a"] as { on: boolean }).on && ((drafts as Loose)["config.b"] as { ok: boolean }).ok }) }] });
   const scenes = [style, pair], { fake, writes } = repository(async () => ({ ...saved, verbosity: "low" }) as SdkAgentConfig);
   const session = createEditSession<Loose>("agent-1");
   hydrateEditSession(session as never, scenes, saved, { id: "agent-1", specialist: true }, session.beginRead());session.startEditing();
@@ -240,7 +240,7 @@ test("a scene whose hydrate throws loses only its own slices", () => {
   const broken = defineAgentScene({ id: "P03", hydrate: () => { throw new Error("unexpected schema"); } });
   const problems: string[] = [];
   const slices = hydrateSlices([style, broken, approval], saved, { id: "a", specialist: true }, (scene, error) => problems.push(`${scene}: ${(error as Error).message}`));
-  assert.deepEqual(slices, { "config.style": { verbosity: "high" }, "config.approval": { enabled: false } });assert.deepEqual(problems, ["P03: unexpected schema"]);
+  assert.deepEqual(slices, { "config.style": { verbosity: "high" }, "config.availability": { enabled: false } });assert.deepEqual(problems, ["P03: unexpected schema"]);
   const session = createEditSession<Loose>("a");
   hydrateEditSession(session as never, [style, broken], saved, { id: "a", specialist: true }, session.beginRead(), () => {});
   assert.equal(session.snapshot().slices["config.style"]?.status, "ready");
@@ -261,7 +261,7 @@ test("a scene that cannot read the confirming config after its fields were sent 
     assert.deepEqual(await saveEditSession(session as never, scenes, { specialist: true, repository: fake }), { status: "confirmed", value: ["config"] });
   } finally { console.error = quiet; }
   assert.equal(writes.length, 1);assert.equal(session.snapshot().dirty, false, "the sent draft is the confirmed value, so nothing loops");
-  assert.deepEqual(session.snapshot().slices["config.format"]?.baseline, { verbosity: "low" });assert.deepEqual(session.snapshot().slices["config.approval"]?.baseline, { enabled: false });
+  assert.deepEqual(session.snapshot().slices["config.format"]?.baseline, { verbosity: "low" });assert.deepEqual(session.snapshot().slices["config.availability"]?.baseline, { enabled: false });
   assert.deepEqual(await saveEditSession(session as never, scenes, { specialist: true, repository: fake }), { status: "confirmed", value: [] });assert.equal(writes.length, 1);
 });
 
@@ -276,7 +276,7 @@ test("preview slices are isolated per scene and have one owner, like hydrate", (
   assert.deepEqual(problems, ["P04: no preview data", "P05: More than one scene supplies the config.a preview slice."]);
 });
 test("nothing an owner resolves is adopted for a slice that was not sent, confirmed or observed", async () => {
-  const pair = defineAgentScene({ id: "P05", save: [{ domain: "config", kind: "fields", slices: ["config.a", "config.b"], fields: () => ({ require_approval: true }) }] });
+  const pair = defineAgentScene({ id: "P05", save: [{ domain: "config", kind: "fields", slices: ["config.a", "config.b"], fields: () => ({ available: true }) }] });
   const owner = (result: "confirmed" | "unconfirmed" | "partial") => defineAgentScene({ id: "F00", save: [{ domain: "config", kind: "step", default: true, acceptsFields: true, run: async () => {
     const slices = { "config.a": { on: false }, "config.base": { name: "n" } } as never;
     return result === "confirmed" ? confirmed(slices) : result === "unconfirmed" ? { status: "unconfirmed", error: new Error("x"), observed: slices } : { status: "partial", completed: [], failed: "config", remaining: [], cause: "unconfirmed", error: new Error("x"), observed: slices };
@@ -292,9 +292,9 @@ test("nothing an owner resolves is adopted for a slice that was not sent, confir
 
 /** A session with Instructions and Config both dirty, a text owner that records its writes, and a Config contributor with a check. */
 function checkedSave(check: NonNullable<AgentSceneDefinition["save"]>[number]["check"]) {
-  const order: string[] = [], { fake, writes } = repository(async () => ({ ...saved, require_approval: true }) as SdkAgentConfig);
+  const order: string[] = [], { fake, writes } = repository(async () => ({ ...saved, available: true }) as SdkAgentConfig);
   const owner = defineAgentScene({ id: "P09", save: [{ domain: "instructions", kind: "step", run: async ({ drafts }) => { order.push("instructions");return confirmed({ instructions: (drafts as Loose).instructions } as never); } }] });
-  const checked = defineAgentScene({ id: "P04", hydrate: approval.hydrate, save: [{ ...approval.save![0], slices: ["config.approval"], check } as SceneSaveContribution] });
+  const checked = defineAgentScene({ id: "P04", hydrate: approval.hydrate, save: [{ ...approval.save![0], slices: ["config.availability"], check } as SceneSaveContribution] });
   const scenes = [style, checked, owner], session = createEditSession<Loose>("agent-1");
   for (const [slice, value] of Object.entries(hydrateSlices(scenes, saved, { id: "agent-1", specialist: true }))) session.hydrate(slice, value, session.beginRead());
   session.hydrate("instructions", "Saved text", session.beginRead());session.startEditing();
@@ -304,7 +304,7 @@ test("a scene's pre-save check refuses the whole Save before any domain is sent,
   let checks = 0;
   const { session, scenes, fake, writes, order } = checkedSave(async ({ drafts, baselines, agentId, signal }) => {
     checks++;assert.equal(agentId, "agent-1");assert.equal(signal.aborted, false);
-    assert.deepEqual((drafts as Loose)["config.approval"], { enabled: true });assert.deepEqual((baselines as Loose)["config.approval"], { enabled: false });
+    assert.deepEqual((drafts as Loose)["config.availability"], { enabled: true });assert.deepEqual((baselines as Loose)["config.availability"], { enabled: false });
     return { reason: "Choose an available reviewer." };
   });
   // Only another contribution is dirty: this check does not run.
@@ -312,7 +312,7 @@ test("a scene's pre-save check refuses the whole Save before any domain is sent,
   other.session.change("config.style", { verbosity: "low" });
   assert.equal((await saveEditSession(other.session as never, other.scenes, { specialist: true, repository: other.fake, only: ["config"] })).status, "confirmed");assert.equal(checks, 0);
   // Instructions and this contribution dirty: Save all is refused before Instructions is written.
-  session.change("instructions", "New text");session.change("config.approval", { enabled: true });
+  session.change("instructions", "New text");session.change("config.availability", { enabled: true });
   const sent = writes.length, outcome = await saveEditSession(session as never, scenes, { specialist: true, repository: fake });
   assert.equal(outcome.status, "rejected");assert.equal(checks, 1);assert.deepEqual(order, []);assert.equal(writes.length, sent);
   const error = outcome.status === "rejected" ? outcome.error : null;
@@ -328,30 +328,30 @@ test("a scene's pre-save check refuses the whole Save before any domain is sent,
 test("a pre-save check that passes, throws or never answers", async () => {
   // Passing (sync or async, returning nothing): the Save runs as before.
   const passing = checkedSave(() => undefined);
-  passing.session.change("instructions", "New text");passing.session.change("config.approval", { enabled: true });
+  passing.session.change("instructions", "New text");passing.session.change("config.availability", { enabled: true });
   assert.equal((await saveEditSession(passing.session as never, passing.scenes, { specialist: true, repository: passing.fake })).status, "confirmed");
-  assert.deepEqual(passing.order, ["instructions"]);assert.deepEqual(passing.writes, [{ require_approval: true, llm_config: { temperature: 0.1 } }]);
+  assert.deepEqual(passing.order, ["instructions"]);assert.deepEqual(passing.writes, [{ available: true, llm_config: { temperature: 0.1 } }]);
   // A thrown WriteRejectedError gives its message as the reason and is kept as the cause; any other throw gets a generic reason.
   const cause = new WriteRejectedError("The reviewer isn’t available.");
   const throwing = checkedSave(() => { throw cause; });
-  throwing.session.change("config.approval", { enabled: true });
+  throwing.session.change("config.availability", { enabled: true });
   const thrown = await saveEditSession(throwing.session as never, throwing.scenes, { specialist: true, repository: throwing.fake });
   assert.ok(thrown.status === "rejected" && thrown.error instanceof SaveRefusedError && thrown.error.reason === "The reviewer isn’t available." && thrown.error.cause === cause);
   const broken = checkedSave(() => { throw new TypeError("x is undefined"); });
-  broken.session.change("config.approval", { enabled: true });
+  broken.session.change("config.availability", { enabled: true });
   const failed = await saveEditSession(broken.session as never, broken.scenes, { specialist: true, repository: broken.fake });
   assert.ok(failed.status === "rejected" && failed.error instanceof SaveRefusedError && failed.error.reason === "A check before saving failed, so nothing was saved. Try again.");
   // One that never answers is aborted after the limit and refuses the Save; the session is not left busy.
   let aborted = false;
   const hung = checkedSave(({ signal }) => new Promise<void>(() => { signal.addEventListener("abort", () => { aborted = true; }); }));
-  hung.session.change("instructions", "New text");hung.session.change("config.approval", { enabled: true });
+  hung.session.change("instructions", "New text");hung.session.change("config.availability", { enabled: true });
   const late = await saveEditSession(hung.session as never, hung.scenes, { specialist: true, repository: hung.fake, checkTimeoutMs: 20 });
   assert.ok(late.status === "rejected" && late.error instanceof SaveRefusedError && /didn’t finish/.test(late.error.reason));
   assert.equal(aborted, true);assert.deepEqual(hung.order, []);assert.equal(hung.writes.length, 0);assert.equal(hung.session.snapshot().busy, false);
   // The agent changed while a check was running: nothing of that Save is sent to the new agent.
   let release!: () => void;
   const switching = checkedSave(() => new Promise<void>(done => { release = done; }));
-  switching.session.change("config.approval", { enabled: true });
+  switching.session.change("config.availability", { enabled: true });
   const pending = saveEditSession(switching.session as never, switching.scenes, { specialist: true, repository: switching.fake });
   await new Promise(resolve => setTimeout(resolve, 5));
   switching.session.retarget("agent-2");release();
@@ -361,7 +361,7 @@ test("the session is busy while a pre-save check is pending (PR #27 re-check N1,
   const held = (answer: () => void | { reason: string } = () => undefined) => {
     let release!: () => void, checks = 0;
     const made = checkedSave(() => { checks++;return new Promise(done => { release = () => done(answer()); }); });
-    made.session.change("instructions", "New text");made.session.change("config.approval", { enabled: true });
+    made.session.change("instructions", "New text");made.session.change("config.availability", { enabled: true });
     const pending = saveEditSession(made.session as never, made.scenes, { specialist: true, repository: made.fake });
     return { ...made, pending, release: () => release(), checks: () => checks };
   };
@@ -369,9 +369,9 @@ test("the session is busy while a pre-save check is pending (PR #27 re-check N1,
   // A draft cannot change after it was checked: the change is refused, and what was checked is what is sent.
   const editing = held();await tick();
   assert.equal(editing.session.snapshot().busy, true);
-  assert.throws(() => editing.session.change("config.approval", { enabled: true, reviewer: "unchecked" }), /save is in progress/);
+  assert.throws(() => editing.session.change("config.availability", { enabled: true, reviewer: "unchecked" }), /save is in progress/);
   editing.release();
-  assert.equal((await editing.pending).status, "confirmed");assert.deepEqual(editing.writes, [{ require_approval: true, llm_config: { temperature: 0.1 } }]);
+  assert.equal((await editing.pending).status, "confirmed");assert.deepEqual(editing.writes, [{ available: true, llm_config: { temperature: 0.1 } }]);
   // Edit cannot be left, even with discard, so a late refusal is still this Save's outcome and the drafts are kept.
   const leaving = held(() => ({ reason: "No reviewer." }));await tick();
   assert.equal(leaving.session.stopEditing({ discard: true }), false);
@@ -385,7 +385,7 @@ test("the session is busy while a pre-save check is pending (PR #27 re-check N1,
   returning.session.retarget("agent-2");returning.session.retarget("agent-1");
   for (const [slice, value] of Object.entries(hydrateSlices(returning.scenes, saved, { id: "agent-1", specialist: true }))) returning.session.hydrate(slice, value, returning.session.beginRead());
   returning.session.hydrate("instructions", "Saved text", returning.session.beginRead());returning.session.startEditing();
-  returning.session.change("config.approval", { enabled: true });
+  returning.session.change("config.availability", { enabled: true });
   returning.release();
   assert.equal((await returning.pending).status, "rejected");
   assert.deepEqual(returning.order, []);assert.equal(returning.writes.length, 0);

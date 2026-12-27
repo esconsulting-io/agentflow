@@ -21,6 +21,7 @@ export interface ArtifactDraftOccurrence {
  readonly draft:ArtifactRendererLiteral|null;
  readonly content:Readonly<Record<string,unknown>>;
  readonly savedType:{readonly id:string;readonly name:string}|null;
+ readonly discarded?:boolean;
  readonly finalized:boolean;
  readonly canEdit:boolean;
  readonly canSave:boolean;
@@ -41,6 +42,7 @@ export interface ArtifactAuthoringHost {
  send(intent:ArtifactAuthoringIntent,conversationId:string|null,message:{readonly id:string;readonly text:string},publish:(update:ArtifactAuthoringUpdate)=>void,request:ArtifactAuthoringRequest):Promise<{readonly conversationId:string}>;
  read(intent:ArtifactAuthoringIntent,occurrence:ArtifactDraftOccurrence,request:ArtifactAuthoringRequest):Promise<ArtifactDraftOccurrence>;
  save(intent:ArtifactAuthoringIntent,occurrence:ArtifactDraftOccurrence,draft:ArtifactRendererLiteral,request:ArtifactAuthoringRequest):Promise<ArtifactDraftSaveOutcome>;
+ discard(intent:ArtifactAuthoringIntent,occurrence:ArtifactDraftOccurrence,request:ArtifactAuthoringRequest):Promise<ArtifactDraftOccurrence>;
  finalize(intent:ArtifactAuthoringIntent,occurrence:ArtifactDraftOccurrence,request:ArtifactAuthoringRequest):Promise<ArtifactDraftFinalizeOutcome>;
  assign(intent:ArtifactAuthoringIntent,type:{readonly id:string;readonly name:string},request:ArtifactAuthoringRequest):Promise<ArtifactDraftAssignOutcome>;
  record(intent:ArtifactAuthoringIntent,occurrence:ArtifactDraftOccurrence,type:{readonly id:string;readonly name:string},request:ArtifactAuthoringRequest):Promise<void>;

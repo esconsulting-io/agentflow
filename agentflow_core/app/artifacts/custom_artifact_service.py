@@ -223,6 +223,8 @@ async def finalize_custom_artifact_draft(
         raise ValueError("Artifact author principal does not match the creator")
     async with tenant_write_scope(session) as write_session:
         draft, state = await _lock_draft(write_session, draft_id)
+        if state.discarded:
+            raise CustomArtifactDraftInvalidError("This artifact draft was discarded.")
         if state.saved:
             return await _already_saved_catalog_id(write_session, state)
         conversation, metadata = await _lock_authoring_conversation(write_session, draft, creation_scope_path)

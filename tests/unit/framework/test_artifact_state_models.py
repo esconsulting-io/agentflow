@@ -6,8 +6,9 @@ from agentflow_core.artifacts.defaults import load_artifact_defaults
 load_artifact_defaults()
 
 
-def test_draft_skill_state_accepts_stream_completion():
-    normalized = normalize_artifact_state("draft_skill", {"stream_status": "complete"})
+def test_draft_skill_state_accepts_stream_completion_with_placement():
+    normalized = normalize_artifact_state("draft_skill", {"stream_status": "complete", "display_mode": "inline"})
+    assert normalized["display_mode"] == "inline"
 
     assert normalized["stream_status"] == "complete"
 

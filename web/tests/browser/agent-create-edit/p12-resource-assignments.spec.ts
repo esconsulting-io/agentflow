@@ -735,10 +735,6 @@ test("sdk/config.agents.resources.tool-approval-draft", async ({ page, context }
     await expect(row(page, kinds.tools, "Find a time")).toBeVisible();
     await expect(main(page).getByRole("switch")).toHaveCount(0);await expect(table(page, kinds.tools).getByRole("columnheader", { name: "Approval", exact: true })).toHaveCount(0);
   }
-  // Approval for handing work to the specialist is a separate, editable agent setting.
-  await sections(page).locator('a[href*="/config?"]').click();
-  const dispatch = main(page).getByRole("switch", { name: "Requires approval", exact: true });
-  await expect(dispatch).toBeEnabled();await dispatch.check();await expect(dispatch).toBeChecked();
   expectNoWrites(api);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expectAgentReadState(page);

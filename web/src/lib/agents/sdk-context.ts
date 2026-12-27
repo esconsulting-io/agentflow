@@ -74,7 +74,7 @@ export function availability(id: string, effective: EffectiveConfig, scope: Scop
 }
 export function mappedConfig(config: Config, name: string): AgentConfig {
   const memory = config.memory_policy;
-  return { name, description: config.description ?? "", model: typeof config.llm_config.model === "string" ? config.llm_config.model : "Workspace default", reasoning: reasoningChoiceLabel(reasoningChoice(config.llm_config.reasoning)), approval: "require_approval" in config && config.require_approval ? "Always ask" : "Ask when required", verbosity: ({ low: "Concise", medium: "Balanced", high: "Detailed" } as const)[config.verbosity], memory: memory.archival_auto_recall && memory.conversation_auto_recall ? "Enabled" : !memory.archival_auto_recall && !memory.conversation_auto_recall ? "Disabled" : "Custom" };
+  return { name, description: config.description ?? "", model: typeof config.llm_config.model === "string" ? config.llm_config.model : "Workspace default", reasoning: reasoningChoiceLabel(reasoningChoice(config.llm_config.reasoning)), approval: "Ask when required", verbosity: ({ low: "Concise", medium: "Balanced", high: "Detailed" } as const)[config.verbosity], memory: memory.archival_auto_recall && memory.conversation_auto_recall ? "Enabled" : !memory.archival_auto_recall && !memory.conversation_auto_recall ? "Disabled" : "Custom" };
 }
 /** The ID of the dedicated block that holds an agent's plain-text instructions. */
 export const instructionsBlockId = "instructions";

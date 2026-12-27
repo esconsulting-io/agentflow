@@ -14,7 +14,7 @@ export interface TableRowAction {
   reason?: string | null;
   destructive?: boolean;
 }
-const props = defineProps<{ name: string; actions: readonly TableRowAction[] }>();
+const props = defineProps<{ name: string; loading?: boolean; actions: readonly TableRowAction[] }>();
 const emit = defineEmits<{ select: [action: string, source: HTMLButtonElement] }>();
 const source = ref<HTMLButtonElement | null>(null);
 const id = useId();
@@ -27,7 +27,7 @@ defineExpose({ focus: () => source.value?.focus({ preventScroll: true }) });
 
 <template>
   <AcornMenu v-if="actions.length" :label="`Actions for ${name}`" placement="bottom-end" @menu-select="select" @click.stop>
-    <AcornButton variant="ghost" size="sm"><button ref="source" type="button" data-acorn-menu-trigger :aria-label="`Actions for ${name}`"><AppIcon name="action.more" data-acorn-button-icon="start" /></button></AcornButton>
+    <AcornButton :loading="loading" variant="ghost" size="sm"><button ref="source" type="button" data-acorn-menu-trigger :aria-label="`Actions for ${name}`"><AppIcon name="action.more" data-acorn-button-icon="start" /></button></AcornButton>
     <div data-acorn-menu-content hidden>
       <template v-for="(action, index) in actions" :key="action.id">
         <hr v-if="action.destructive && index > 0 && !actions[index - 1]?.destructive">
