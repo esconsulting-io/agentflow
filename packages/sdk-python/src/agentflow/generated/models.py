@@ -8664,8 +8664,16 @@ class SlackBotProvisionResponse(BaseModel):
     status: Literal['ready'] = Field('ready', title='Status')
 
 
-class BotScope(RootModel[constr(pattern=r'^[a-z_]+(?::[a-z_.]+)*$')]):
-    root: constr(pattern=r'^[a-z_]+(?::[a-z_.]+)*$')
+class BotScope(
+    RootModel[
+        constr(
+            pattern=r'^(?:commands|incoming-webhook|[a-z_]+(?:\.[a-z_]+)*:[a-z_]+(?:\.[a-z_]+)*)$'
+        )
+    ]
+):
+    root: constr(
+        pattern=r'^(?:commands|incoming-webhook|[a-z_]+(?:\.[a-z_]+)*:[a-z_]+(?:\.[a-z_]+)*)$'
+    )
 
 
 class SlackBotRequest(BaseModel):
@@ -8701,9 +8709,11 @@ class SlackBotUpdateRequest(BaseModel):
         extra='forbid',
     )
     agent_id: constr(min_length=1, max_length=255) = Field(..., title='Agent Id')
-    bot_scopes: list[constr(pattern=r'^[a-z_]+(?::[a-z_.]+)*$')] = Field(
-        ..., title='Bot Scopes'
-    )
+    bot_scopes: list[
+        constr(
+            pattern=r'^(?:commands|incoming-webhook|[a-z_]+(?:\.[a-z_]+)*:[a-z_]+(?:\.[a-z_]+)*)$'
+        )
+    ] = Field(..., title='Bot Scopes')
     commands: list[constr(pattern=r'^/[a-z0-9_-]{1,31}$')] | None = Field(
         None, title='Commands'
     )
