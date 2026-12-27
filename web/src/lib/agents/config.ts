@@ -15,7 +15,6 @@ import { reasoningChoice, reasoningEfforts } from "./reasoning.ts";
 
 export { effortLabel, reasoningEfforts } from "./reasoning.ts";
 
-// ---- P02 drafts: identity, model, reasoning, style, memory and dispatch approval --------------------
 /** "" means Default: for the model, resolved to a concrete ID when saved; for reasoning, no override. */
 export interface ModelDraft { model: string; reasoning: string }
 export interface StyleDraft { voice: string; style: string; replyMode?: SdkAgentConfig["reply_mode"] }
@@ -39,14 +38,11 @@ declare module "./drafts.ts" {
     "config.appearance": AgentAppearance;
     /** Specialists only. */
     "config.identity": SpecialistIdentityDraft;
-    /** Dispatch approval (`require_approval`). Specialists only. */
-    "config.approval": boolean;
   }
   interface CreationDrafts {
     /** "" is Default. The model itself is P01's `config.model`. */
     "config.reasoning": string;
     "config.style": CreationStyleDraft;
-    "config.approval": boolean;
   }
 }
 

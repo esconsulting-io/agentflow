@@ -82,8 +82,7 @@ curl -X POST "https://api.example.com/api/v1/agents" \
     "knowledge_base_ids": [],
     "skill_ids": [],
     "artifact_type_ids": [],
-    "guardrail_ids": [],
-    "require_approval": false
+    "guardrail_ids": []
   }'
 ```
   </Tab>
@@ -153,9 +152,9 @@ In extension code, a code-defined sub-agent can also pass `exclude_prompt_block_
 
 A sub-agent can be gated just like a sensitive tool: the parent proposes the delegation, execution pauses, and a reviewer approves, modifies, or denies it.
 
-- Set `require_approval` on `POST /api/v1/agents` or `PATCH /api/v1/agents/{agent_id}`.
-- On code-defined sub-agents, `@sub_agent(require_approval=...)` sets the initial default, not an immutable lock. Tenant administrators can turn the gate on or off, and their saved preference survives future deploys.
-- Because sub-agents are cataloged as agents rather than tools, `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` does not configure delegation approval. `GET /api/v1/agents/{agent_id}` and `PATCH /api/v1/agents/{agent_id}` always report the effective `require_approval` value enforced at runtime.
+Set `approval_required` and an optional `approval_timeout` on `PUT /api/v1/agents/{parent_id}/sub-agents/{child_id}`. An empty object clears the overrides. Omitting the request body preserves them.
+
+When creating a parent, include the child in `sub_agent_ids` and use `sub_agent_assignment_overrides` keyed by child ID. Each entry uses the same fields as `tool_assignment_overrides`, including `require_approval`.
 
 See [Human-in-the-Loop Approvals](/concepts/approvals) for the approval request, response, and expiry lifecycle.
 
@@ -163,7 +162,7 @@ See [Human-in-the-Loop Approvals](/concepts/approvals) for the approval request,
 
 | Capability | Bundled (code-defined) sub-agent | Tenant-created sub-agent |
 | --- | --- | --- |
-| Edit config fields (`llm_config`, `description`, `voice`, `style`, `verbosity`, `max_turns`, `memory_policy`, `available`, `require_approval`, `prompt_chips`, `icon`, `label`) | Allowed via `PATCH /api/v1/agents/{agent_id}`; overrides are tracked and preserved across deploys | Allowed via `PATCH /api/v1/agents/{agent_id}` |
+| Edit config fields (`llm_config`, `description`, `voice`, `style`, `verbosity`, `max_turns`, `memory_policy`, `available`, `prompt_chips`, `icon`, `label`) | Allowed via `PATCH /api/v1/agents/{agent_id}`; overrides are tracked and preserved across deploys | Allowed via `PATCH /api/v1/agents/{agent_id}` |
 | Rename (`name`) or delete (`DELETE /api/v1/agents/{agent_id}`) | Rejected (`409 AGENT_SYSTEM_READONLY`); lifecycle owned by code | Allowed |
 | Model settings across deploys | Preserved when overridden; `tenant_configurable_llm=True` on `@sub_agent` preserves the full saved `llm_config` object rather than merging code-owned keys | Fully tenant-owned |
 | Version history and portable export | Managed in source control (code deployment) | Full [Version History and Export](/concepts/versioning-and-portability) |

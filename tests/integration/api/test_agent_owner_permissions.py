@@ -630,6 +630,23 @@ async def test_attaching_a_sub_agent_requires_changing_the_parent(act_as, owner_
     # Attaching another member's agent under the caller's own agent changes only the caller's agent.
     attached = await owner_client.put(f"/api/v1/agents/{own_agent['id']}/sub-agents/{others_agent['id']}")
     assert attached.status_code == 200, attached.text
+    path = f"/api/v1/agents/{own_agent['id']}/sub-agents/{others_agent['id']}"
+    for body, expected in [
+        ({"approval_required": True, "approval_timeout": 90}, {"require_approval": True, "approval_timeout": 90}),
+        (None, {"require_approval": True, "approval_timeout": 90}),
+        ({"approval_required": False}, {"require_approval": False}),
+        ({}, {}),
+    ]:
+        changed = await owner_client.put(path, json=body)
+        assert changed.status_code == 200, changed.text
+        async with (await get_database()).async_session_factory() as session:
+            assert (
+                await session.scalar(
+                    text("SELECT config FROM agent_subagents WHERE parent_id=:p AND child_id=:c"),
+                    {"p": own_agent["id"], "c": others_agent["id"]},
+                )
+                == expected
+            )
     act_as(_OTHER)
     refusals.append(await owner_client.delete(f"/api/v1/agents/{own_agent['id']}/sub-agents/{others_agent['id']}"))
     for refused in refusals:

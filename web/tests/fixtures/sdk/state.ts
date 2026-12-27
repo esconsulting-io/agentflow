@@ -15,11 +15,11 @@ const memory = { archival_auto_recall: true, conversation_auto_recall: false, mi
 export function config(name: string, sub = false) {
   const llmConfig: AgentLlmConfig = { model: "saved-provider-model", temperature: 0.35, reasoning: { mode: "effort", effort: "high" } };
   return { name, description: "Authoritative saved description", icon: null, llm_config: llmConfig, max_turns: 10, voice: "friendly", style: "balanced", verbosity: "high", prompt_chips: [], prompt_chips_source: "default", default_prompt_chips: [], memory_policy: { ...memory }, tool_ids: ["90000000-0000-4000-8000-000000000011"], knowledge_base_ids: [], skill_ids: [], artifact_type_ids: [], guardrail_ids: [], tool_count: 1, sub_agent_count: 0,
-    ...(sub ? { require_approval: false, parent_ids: [rootId] } : { icon_color: null, additional_context: null, mention_type_keys: null }) };
+    ...(sub ? { parent_ids: [rootId] } : { icon_color: null, additional_context: null, mention_type_keys: null }) };
 }
 /** A specialist row as `GET /agent/{root}/subagents` returns it (SubAgent). */
 export function subRow() {
-  return { id: specialistId, name: "specialist-internal", label: "SDK Specialist", display_name: "SDK Specialist", description: "Specialist description", icon: null, icon_type: null, icon_url: null, icon_display: null, icon_color: null, is_system_agent: false, created_by_user_id: null, inherits_parent_tools: false, tool_count: 1, enabled: false, require_approval: false, voice: "friendly", style: "balanced", verbosity: "high", prompt_chips: [], prompt_chips_source: "default", tool_ids: ["90000000-0000-4000-8000-000000000011"], knowledge_base_ids: [], skill_ids: [], artifact_type_ids: [], guardrail_ids: [], created_at: "2026-11-08T00:00:00Z", updated_at: "2026-11-08T00:00:00Z" };
+  return { id: specialistId, name: "specialist-internal", label: "SDK Specialist", display_name: "SDK Specialist", description: "Specialist description", icon: null, icon_type: null, icon_url: null, icon_display: null, icon_color: null, is_system_agent: false, created_by_user_id: null, inherits_parent_tools: false, tool_count: 1, enabled: false, voice: "friendly", style: "balanced", verbosity: "high", prompt_chips: [], prompt_chips_source: "default", tool_ids: ["90000000-0000-4000-8000-000000000011"], knowledge_base_ids: [], skill_ids: [], artifact_type_ids: [], guardrail_ids: [], created_at: "2026-11-08T00:00:00Z", updated_at: "2026-11-08T00:00:00Z" };
 }
 /** A prompt block as `GET …/prompts/blocks` lists it (PromptBlockCatalogItem). */
 export function promptBlock() {

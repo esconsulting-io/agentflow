@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
-import {mountChatWorkflow,mountArtifactRendererDraftWorkflow} from '@es-agentflow/acorn-ui-elements';
-import type {ArtifactResultItemValue,ChatWorkflowHandle,ArtifactRendererDraftWorkflowHandle,ComposerSendDetail,ComposerChangeDetail,MainAgentTurnValue} from '@es-agentflow/acorn-ui-elements';
+import {mountChatWorkflow} from '@es-agentflow/acorn-ui-elements';
+import type {ArtifactResultItemValue,ChatWorkflowHandle,ComposerSendDetail,ComposerChangeDetail,MainAgentTurnValue} from '@es-agentflow/acorn-ui-elements';
 import {AcornSplitLayout,AcornMainWorkArea,AcornSurfaceHeader,AcornHeading,AcornButton,AcornPanel,AcornBox,AcornText,AcornInlineAlert,AcornConfirmationDialog,AcornLoadingIndicator} from '@es-agentflow/acorn-ui-vue';
 import type {ChatArtifactAuthoring,AuthoringTurn} from '../../lib/chat-artifact-authoring';
 import {artifactAuthoringText,assistantResponseBlocks} from '../../lib/chat-artifact-presentation';
@@ -11,11 +11,12 @@ import type {ArtifactDraftOccurrence} from '../../lib/artifact-authoring';
 import type {SkillsAuthoringContent,SkillsAuthoringOccurrence} from '../../lib/skills-authoring';
 import SkillDraftArtifact from '../skills/SkillDraftArtifact.vue';
 import NativeChatItem from './NativeChatItem.vue';
+import RendererDraft from '../../artifacts/RendererDraft.vue';
 import AppIcon from '../AppIcon.vue';
 const props=defineProps<{controller:ChatArtifactAuthoring|ChatSkillsAuthoring;menuOpen:boolean}>();
 const emit=defineEmits<{'open-navigation':[button:HTMLButtonElement];'create-skill':[content:SkillsAuthoringContent]}>();
-const revision=ref(0),state=computed(()=>{void revision.value;return {...props.controller.state};}),workflow=shallowRef<ChatWorkflowHandle|null>(null),target=ref<HTMLElement|null>(null),renderer=ref<HTMLElement|null>(null),actions=ref<HTMLElement|null>(null),heading=ref<HTMLElement|null>(null),panelHeading=ref<HTMLElement|null>(null),split=ref<{element:HTMLElement|null}|null>(null),narrow=ref(false);
-let view:ArtifactRendererDraftWorkflowHandle|undefined,unsubscribe:(()=>void)|undefined,resize:ResizeObserver|undefined,origin:HTMLElement|null=null;
+const revision=ref(0),state=computed(()=>{void revision.value;return {...props.controller.state};}),workflow=shallowRef<ChatWorkflowHandle|null>(null),target=ref<HTMLElement|null>(null),badge=ref<HTMLElement|null>(null),actions=ref<HTMLElement|null>(null),heading=ref<HTMLElement|null>(null),panelHeading=ref<HTMLElement|null>(null),split=ref<{element:HTMLElement|null}|null>(null),narrow=ref(false);
+let unsubscribe:(()=>void)|undefined,resize:ResizeObserver|undefined,origin:HTMLElement|null=null;
 const skillController=computed(()=>props.controller.kind==='skills'?props.controller:null);
 const artifactController=computed(()=>props.controller.kind==='artifact'?props.controller:null);
 const artifactState=computed(()=>{void revision.value;return artifactController.value?.state;});
@@ -50,12 +51,11 @@ function resultValue(occurrence:ArtifactDraftOccurrence|SkillsAuthoringOccurrenc
     id: occurrence.occurrenceId, artifactId: occurrence.artifactId,
     type: skill ? 'Skill' : 'Artifact renderer', label: skill ? 'Skill draft' : 'Artifact draft', summary: '',
     presentation: 'inline', icon: chatArtifactIcon(skill ? 'draft_skill' : 'draft_artifact_renderer'),
-    state: 'ready', statusLabel: 'finalized' in occurrence && occurrence.finalized ? 'Saved' : undefined,
+    state: 'ready', statusLabel: 'discarded' in occurrence && occurrence.discarded ? 'Discarded' : 'finalized' in occurrence && occurrence.finalized ? 'Saved' : undefined,
     selected: state.value.selected?.occurrenceId === occurrence.occurrenceId,
     actions: [{ id: 'open-artifact', label: skill ? 'Open skill draft' : 'Open artifact draft' }],
   };
 }
-function mountRenderer(){view?.dispose();view=undefined;if(renderer.value&&actions.value&&session.value)view=mountArtifactRendererDraftWorkflow(renderer.value,{session:session.value,actionsContainer:actions.value,feedbackAnnouncement:'assertive',onClose:()=>void close()});}
 onMounted(async()=>{
  unsubscribe=props.controller.subscribe(()=>{revision.value++;sync();});
  workflow.value=mountChatWorkflow(target.value!,{transcriptKey:state.value.intent!.id,label:skillController.value?'Messages in skill design':'Messages in artifact design',composerLabel:'Message'});
@@ -63,9 +63,8 @@ onMounted(async()=>{
  const node=split.value?.element;if(node){const measure=()=>{narrow.value=node.getBoundingClientRect().width<700;};resize=new ResizeObserver(measure);resize.observe(node);measure();}
  await nextTick();if(skillController.value)void skillController.value.start();else if(artifactState.value?.seedPending)workflow.value.composer.querySelector<HTMLButtonElement>('[data-acorn-composer-send]')?.click();
 });
-watch(session,()=>void nextTick(mountRenderer));
 watch(skillDraft,editor=>skillController.value?.bindEditor(editor));
-onBeforeUnmount(()=>{skillController.value?.bindEditor(null);resize?.disconnect();unsubscribe?.();view?.dispose();workflow.value?.composer.removeEventListener('composer-change',change);workflow.value?.composer.removeEventListener('composer-send-request',send);workflow.value?.dispose();});
+onBeforeUnmount(()=>{skillController.value?.bindEditor(null);resize?.disconnect();unsubscribe?.();workflow.value?.composer.removeEventListener('composer-change',change);workflow.value?.composer.removeEventListener('composer-send-request',send);workflow.value?.dispose();});
 defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get requiresLeaveGuard(){return props.controller.requiresLeaveGuard;},requestWorkspaceLeave:props.controller.requestWorkspaceLeave});
 </script>
 <template>
@@ -86,7 +85,10 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
    </div></div></template>
   </AcornMainWorkArea></template>
   <template #companion><SkillDraftArtifact v-if="skillController?.host && skillState?.selected" ref="skillDraft" class="chat-artifact" :occurrence="skillState.selected" :host="skillController.host" @close="close" @draft-state="skillController.editorChanged()" @create="emit('create-skill',$event)" /><AcornPanel v-else-if="artifactController && artifactState && panelOpen" class="chat-artifact" :body-scroll="artifactState.selectionRequest && artifactState.loading ? 'content' : 'panel'" label="Artifact draft" dismiss-action="close" dismiss-label="Close artifact draft" @panel-dismiss-request="close">
-   <AcornHeading slot="header" size="sm"><h2 ref="panelHeading" tabindex="-1">Artifact draft</h2></AcornHeading>
+   <div slot="header" class="chat-heading"><AcornHeading size="sm"><h2 ref="panelHeading" tabindex="-1">{{ artifactState.intent?.seed.label || 'Artifact draft' }}</h2></AcornHeading><span ref="badge" /></div>
+   <div slot="actions" ref="actions">
+     <AcornButton v-if="artifactState.selected && !artifactState.selected.draft && !artifactState.selected.finalized && artifactState.selected.canSave && !artifactState.recovery" variant="primary" size="sm" :loading="artifactState.draftActionBusy"><button type="button" :disabled="artifactState.draftActionBusy" @click="artifactController.finalizeMalformed()">Create</button></AcornButton>
+   </div>
    <AcornBox v-if="state.message && (!session || state.message !== sessionState?.message)"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{ state.message }}</div></AcornInlineAlert></AcornBox>
    <AcornBox v-if="artifactState.selectionRequest" :class="{'chat-loading-panel':artifactState.loading}">
      <div v-if="artifactState.loading" class="chat-loading-status" role="status">
@@ -98,9 +100,10 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
        <AcornButton variant="secondary" size="sm"><button type="button" @click="artifactController.open(artifactState.selectionRequest!)">Retry loading artifact draft</button></AcornButton>
      </template>
    </AcornBox>
-   <fieldset class="chat-renderer-boundary" :disabled="Boolean(artifactState.recovery) || artifactState.loading"><div ref="renderer" /></fieldset>
-   <AcornBox v-if="artifactState.selected && !artifactState.selected.draft"><AcornText><p>{{ artifactState.selected.finalized ? 'Saved. The renderer definition is unavailable.' : 'The renderer definition is unavailable or unsupported.' }}</p></AcornText></AcornBox>
-   <div slot="footer" class="chat-renderer-actions"><div ref="actions" :inert="Boolean(artifactState.recovery) || artifactState.loading" /><AcornButton v-if="artifactState.recovery" variant="secondary" size="sm" :loading="artifactState.loading"><button type="button" :disabled="artifactState.loading" @click="artifactController.recover()">{{ artifactState.recovery === 'draft' ? 'Check saved draft' : artifactState.recovery === 'conflict' ? 'Reload current values' : 'Check saved artifact' }}</button></AcornButton><AcornButton v-if="artifactState.selected && !artifactState.selected.draft && !artifactState.selected.finalized && artifactState.selected.canSave && !artifactState.recovery" variant="primary" size="sm" :loading="artifactState.malformedBusy"><button type="button" :disabled="artifactState.malformedBusy" @click="artifactController.finalizeMalformed()">Save artifact</button></AcornButton></div>
+   <fieldset class="chat-renderer-boundary" :disabled="Boolean(artifactState.recovery) || artifactState.loading"><RendererDraft v-if="session && artifactState.selected" :key="artifactState.selected.artifactId" :session="session" :header-status="badge ?? undefined" :header-actions="actions ?? undefined"
+     :name="artifactState.intent?.seed.label ?? 'artifact draft'" :content="artifactState.selected.content" :blocked="running || Boolean(artifactState.recovery) || artifactState.draftActionBusy || artifactState.loading" @discard="artifactController.discardDraft()" /></fieldset>
+   <AcornBox v-if="artifactState.selected && !session && !artifactState.selected.draft"><AcornText><p>{{ artifactState.selected.finalized ? 'Saved. The renderer definition is unavailable.' : 'The renderer definition is unavailable or unsupported.' }}</p></AcornText></AcornBox>
+   <div v-if="artifactState.recovery" slot="footer" class="chat-renderer-actions"><AcornButton variant="secondary" size="sm" :loading="artifactState.loading"><button type="button" :disabled="artifactState.loading" @click="artifactController.recover()">{{ artifactState.recovery === 'draft' ? 'Check saved draft' : artifactState.recovery === 'conflict' ? 'Reload current values' : 'Check saved artifact' }}</button></AcornButton></div>
   </AcornPanel></template>
  </AcornSplitLayout>
  <Teleport to="body"><AcornConfirmationDialog :key="leaveDialogKey" :open="state.leaveOpen" @confirmation-action="$event.detail.action === 'confirm' ? controller.discardChanges() : controller.keepEditing()"><section data-acorn-confirmation-dialog-content><header><AcornHeading size="sm"><h2 data-acorn-confirmation-dialog-title>{{skillController?'Unsaved skill changes':'Unsaved artifact changes'}}</h2></AcornHeading></header><div data-acorn-confirmation-dialog-body><AcornBox><AcornText><p data-acorn-confirmation-dialog-message>Discard these changes before leaving this draft?</p></AcornText></AcornBox></div><footer class="chat-renderer-actions"><AcornButton variant="secondary" size="sm"><button type="button" data-acorn-confirmation-dialog-cancel>Keep editing</button></AcornButton><AcornButton variant="destructive" size="sm"><button type="button" data-acorn-confirmation-dialog-confirm>Discard changes</button></AcornButton></footer></section></AcornConfirmationDialog></Teleport>

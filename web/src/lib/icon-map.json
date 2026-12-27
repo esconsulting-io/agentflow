@@ -7,6 +7,7 @@
     "action.close": "x",
     "action.configure": "settings",
     "action.continue": "arrow-right",
+    "action.copy": "copy",
     "action.copy-link": "link",
     "action.detach": "minus",
     "action.download": "download",

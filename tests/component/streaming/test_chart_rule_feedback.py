@@ -514,3 +514,22 @@ async def test_malformed_categorical_annotations_and_rows_are_fed_back(persisted
     deals = 'series=\'[{"key":"deals","label":"Deals"}]\''
     tag = f"<chart kind='bar' {rows_attribute(rows)} {deals} {annotations_attribute(entries)} />"
     await assert_fed_back(persisted, tag, expected)
+
+
+async def test_scatter_markers_match_the_saved_groups(persisted):
+    spec = {
+        "kind": "scatter",
+        "rows": [{"label": 2, "sales": 4, "region": "West"}, {"label": 3, "sales": 5, "region": "East"}],
+        "series": [{"key": "sales", "label": "Sales"}],
+        "group_key": "region",
+        "auto_markers": True,
+        "markers": [{"key": "East", "shape": "triangle"}],
+    }
+    for key, shape, error in [("sales", "square", "marker keys"), ("West", "hex", "marker shape")]:
+        invalid = {**spec, "markers": [{"key": key, "shape": shape}]}
+        await assert_fed_back(persisted, f"<chart>{json.dumps(invalid)}</chart>", error)
+    middleware, _ = await stream(f"<chart>{json.dumps(spec)}</chart>")
+    assert middleware.generation_feedback is None
+    saved = persisted[0].content
+    assert saved["markers"] == spec["markers"]
+    assert saved["auto_markers"] is True

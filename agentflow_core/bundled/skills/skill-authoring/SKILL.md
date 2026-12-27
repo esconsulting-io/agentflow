@@ -18,7 +18,7 @@ Skill support files use files to add/replace and delete_files to remove. Preserv
 
 ## Workflow
 
-In a creation editor or on a preview request, draft for review. The panel handles registration.
+In a creation editor or on a preview request, draft for review. The draft’s Create action handles registration.
 For direct catalog changes outside the editor, use the approval flow in resource-authoring.
 Keep preview-only fields out of catalog writes.
 

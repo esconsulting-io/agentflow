@@ -9,5 +9,5 @@ import '../../../src/theme.css';
 
 createApp({ render: () => [
   h(AcornText, () => h('p', 'Local sample data · app-owned Vue renderer · no model or backend writes')),
-  h(AgentFlowConversation, { repository: projectBriefPreview, mode: 'workspace', artifactRenderers: siteArtifactRenderers }),
+  h(AgentFlowConversation, { repository: projectBriefPreview, mode: 'workspace', artifactRenderers: siteArtifactRenderers(projectBriefPreview) }),
 ] }).mount('#app');

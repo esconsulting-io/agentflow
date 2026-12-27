@@ -101,7 +101,12 @@ class ToolManager:
             raise ValueError("require_approval must be a boolean")
         if require_approval:
             timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-            self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
+            default = getattr(self._tools_by_name.get(tool_name), "approval_config", None)
+            policy = default if isinstance(default, ApprovalConfig) else ApprovalConfig()
+            changes: dict[str, bool | int] = {"enabled": True}
+            if timeout is not None:
+                changes["timeout_seconds"] = timeout
+            self.set_approval_override(tool_name, policy.model_copy(update=changes))
         else:
             self.set_approval_override(tool_name, None)
 
@@ -124,6 +129,11 @@ class ToolManager:
                     data={"tool_name": tool_name, "agent_id": agent_id, **exception_log_data(e)},
                     exc_info=True,
                 )
+
+    def replace_assignment_policy(self, agent_id: str, tool_name: str, config: dict[str, Any]) -> None:
+        self._approval_overrides.pop(tool_name, None)
+        self.clear_execution_timeout_override(tool_name)
+        self.apply_assignment_policies(agent_id, {tool_name: config})
 
     def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
         for tool_name, cfg in tool_configs.items():

@@ -135,11 +135,11 @@ class TestDeriveStatus:
             body="",
             default_status="Draft",
             in_progress_status="Composing",
-            actions={"created": "created_at", "deleted": "deleted_at"},
+            actions={"created": "created_at", "deleted": "deleted_at", "viewed": "viewed_at"},
         )
 
         assert derive_status(spec, {"created": False, "deleted": False}) == "Draft"
-        assert derive_status(spec, {}) == "Draft"
+        assert derive_status(spec, {"created": True, "viewed": True}) == "created"
 
     def test_last_declared_action_wins_when_multiple_flags_truthy(self) -> None:
         spec = Artifact(

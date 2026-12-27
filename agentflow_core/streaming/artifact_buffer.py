@@ -198,6 +198,7 @@ class ArtifactStreamBuffer:
         self._artifact_publications: dict[str, ArtifactData] = {}
         self._artifact_public_ids: dict[str, str] = {}
         self.artifact_execution_marked = False  # Whether "executing" state has been persisted
+        self.current_display_mode: str | None = None
         self.last_emitted_artifact_marker: str | None = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature: str | None = None
@@ -727,6 +728,7 @@ class ArtifactStreamBuffer:
         self.tag_start = None
         self.active_artifact_id = None
         self.artifact_execution_marked = False
+        self.current_display_mode = None
         self.last_emitted_artifact_marker = None
         self.last_partial_renderable_unit_count = 0
         self.last_partial_content_signature = None

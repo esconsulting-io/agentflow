@@ -21,6 +21,7 @@ from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
 from agentflow_core.database.base import ConversationGrantData
 from agentflow_core.database.connection import get_async_session, get_database
 from agentflow_core.database.conversation_grant_store import ConversationGrantStore
+from agentflow_core.exceptions import OptimisticLockError
 from agentflow_core.execution.runtime_context import RuntimeContext
 from agentflow_core.models.executable import EventType
 from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
@@ -141,3 +142,34 @@ async def test_update_artifact_revises_in_place_and_refuses_stale_and_sent_draft
         )
     unchanged = await ArtifactService.get_artifact(draft.id)
     assert unchanged is not None and unchanged.content == sent.content
+
+
+async def test_edit_existing_task_draft_preserves_identity_and_rejects_stale_edits(revision_world) -> None:
+    """A saved chat task can acquire structured fields without losing its notes or overwriting newer edits."""
+
+    conversation_id, user_id, _ = revision_world
+    draft = await ArtifactService.create_artifact_with_context(
+        conversation_id=conversation_id,
+        artifact_type="work_item_draft",
+        content={
+            "subject": "Review prototype",
+            "details": "Check keyboard navigation.",
+            "dueDate": "",
+            "relatedRecord": "",
+            "priority": "",
+            "assignees": "",
+        },
+        created_by_part_id="msg_task",
+    )
+    assert draft.updated_at is not None
+    revision = draft.updated_at.isoformat()
+    content = {**draft.content, "dueDate": "2027-01-12", "relatedRecord": "Checkout", "assignees": "Maya"}
+    await ArtifactService.update_artifact_content_for_user(
+        draft.id, content, "msg_edit", user_id, expected_updated_at=revision
+    )
+    with pytest.raises(OptimisticLockError):
+        await ArtifactService.update_artifact_content_for_user(
+            draft.id, draft.content, "msg_stale", user_id, expected_updated_at=revision
+        )
+    saved = await ArtifactService.get_artifact(draft.id)
+    assert saved is not None and saved.content == content

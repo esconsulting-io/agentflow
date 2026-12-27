@@ -1,8 +1,4 @@
 <script setup lang="ts">
-// The Config form's own fields (name, description, verbosity) are the workspace draft `modelValue`;
-// P02's fields (specialist name, icon, model, reasoning, approval, voice, style, recall) are edit-session
-// slices; other scenes add groups and fields through the registry's `configForm` seam.
-// Config is one native form. Scene sections join it; their dialog editors own separate forms.
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { AcornConfigurationForm, AcornForm, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration } from "@es-agentflow/acorn-ui-vue";
@@ -69,7 +65,7 @@ let contributed = composeConfigForm(scene.scenes, "edit", Object.keys(sliceValue
 
 /** P02's own settings are shown once their slices are loaded (a saved SDK agent). */
 const own = computed(() => { const ready = sliceValues("draft");return "config.model" in ready && "config.style" in ready && "config.memory" in ready; });
-const specialist = computed(() => { const ready = sliceValues("draft");return "config.identity" in ready && "config.approval" in ready; });
+const specialist = computed(() => { const ready = sliceValues("draft");return "config.identity" in ready; });
 /**
  * A live agent whose P02 slices did not load. Model, reasoning, approval and memory are saved only
  * through those slices, so their original controls are shown read-only: an edit there would be dropped.
@@ -111,7 +107,7 @@ function ownValues(pick: "draft" | "baseline"): { identity: Values; temperature:
   return {
     identity: specialist.value && identity ? { "p02.specialistName": identity.name } : {},
     temperature: { [temperatureField.name]: sampling.temperature },
-    settings: { ...(style.replyMode ? { "p02.replyMode": style.replyMode } : {}), "p02.voice": style.voice, "p02.style": style.style, "p02.savedMemories": memory.savedMemories, "p02.pastConversations": memory.pastConversations, ...Object.fromEntries(advancedFields.map(field => [field.name, sampling[field.key]])), ...(specialist.value ? { "p02.requireApproval": slices["config.approval"] === true } : {}) },
+    settings: { ...(style.replyMode ? { "p02.replyMode": style.replyMode } : {}), "p02.voice": style.voice, "p02.style": style.style, "p02.savedMemories": memory.savedMemories, "p02.pastConversations": memory.pastConversations, ...Object.fromEntries(advancedFields.map(field => [field.name, sampling[field.key]])) },
   };
 }
 const descriptionField = { key: "description", group: "identity", kind: "multiline", fieldLayout: "vertical", label: "Description", placeholder: "Describe what this agent helps with.", helpText: "Summarize this agent’s role. It appears in the Agents list and is searchable.", emptyValue: "No description" } as const;
@@ -169,7 +165,6 @@ function contributedConfiguration(): ConfigurationFormConfiguration | null {
   const keys = fields.map(field => field.key), pick = (all: Values) => Object.fromEntries(Object.entries(all).filter(([key]) => keys.includes(key)));
   return { groups, fields, values: pick({ ...props.modelValue, ...contributed.values(sliceValues("draft")) }), defaults: pick({ ...props.detail.config, ...contributed.values(sliceValues("baseline")) }) };
 }
-/** Dispatch approval, response style and memory, and the advanced model settings. */
 function settingsConfiguration(): ConfigurationFormConfiguration {
   const values = ownValues("draft").settings, defaults = ownValues("baseline").settings;
   const groups: Groups = [
@@ -178,7 +173,6 @@ function settingsConfiguration(): ConfigurationFormConfiguration {
     { key: "advanced", label: "Advanced model settings" },
   ];
   const fields: Fields = [
-    ...(specialist.value ? [{ key: "p02.requireApproval", group: "delegation", kind: "boolean", label: "Requires approval", helpText: "Ask for approval before another agent hands work to this specialist. Approval for individual tools is set on Tools." }] as Fields : []),
     ...(values["p02.replyMode"] !== undefined ? [{
       key: "p02.replyMode", group: "response", kind: "select", label: "Reply behavior",
       helpText: "Applies to every chat. Respond when relevant lets the agent stay silent, even when asked directly.",
@@ -318,7 +312,7 @@ const temperatureErrors = computed<Readonly<Record<string, string>>>(() => {
 });
 const settingsErrors = computed<Readonly<Record<string, string>>>(() => {
   void props.busy;void JSON.stringify(samplingNow());
-  const errors: Record<string, string> = marks(["p02.replyMode", "p02.voice", "p02.style", "verbosity", "p02.savedMemories", "p02.pastConversations", "p02.requireApproval", ...advancedFields.map(field => field.name)]);
+  const errors: Record<string, string> = marks(["p02.replyMode", "p02.voice", "p02.style", "verbosity", "p02.savedMemories", "p02.pastConversations", ...advancedFields.map(field => field.name)]);
   const field = advancedFields.find(item => item.key === refusedNow.value?.field);
   if (field && refusedNow.value) errors[field.name] = refusedNow.value.message;
   return errors;
@@ -355,8 +349,6 @@ function change(event: ConfigurationChangeDetail) {
     if (specialist.value) {
       const identity = ready["config.identity"] as SpecialistIdentityDraft, nextIdentity = { name: String(all["p02.specialistName"] ?? identity.name) };
       if (JSON.stringify(nextIdentity) !== JSON.stringify(identity)) edit.change("config.identity", nextIdentity);
-      const approval = (all["p02.requireApproval"] ?? ready["config.approval"]) === true;
-      if (approval !== ready["config.approval"]) edit.change("config.approval", approval);
     }
   }
   if (contributed.fields.length) for (const [slice, value] of Object.entries(contributed.change(all, ready))) if (slice in ready) edit.change(slice as never, value as never);
@@ -458,7 +450,6 @@ watch(() => props.editing, async (editing, wasEditing) => {
           />
         </fieldset>
 
-    <!-- Config sections other scenes render themselves (AgentsWorkspace fills this): after the model settings, before dispatch approval. -->
     <!-- The hidden marker takes no space and no gap; it shows where the slot is while no scene renders anything in it. -->
     <span hidden data-config-scene-units></span>
     <slot name="scene-units" />

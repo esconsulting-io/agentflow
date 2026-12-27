@@ -107,7 +107,7 @@ Key `@sub_agent`-specific parameters:
 - `parents`: parent agent name or list of names (`MAIN_AGENT_NAME` targets the installation's main agent). Use `af.agents.relationship_defaults(parent, children, excluded_child_agent_names=...)` to adjust topology per installation.
 - `input_model`: optional Pydantic `BaseModel` defining a typed delegation payload.
 - `exclude_prompt_block_ids`: drops chat-oriented blocks from the initial default composition seeded for this sub-agent without deleting them from the catalog or overwriting a tenant's saved Prompt Builder composition. Unknown or runtime-managed block IDs fail bootstrap.
-- `require_approval`: default delegation gate (`bool` or approval config dict). Tenant administrators can toggle it on or off via `PATCH /api/v1/agents/{agent_id}`; their setting persists across deploys while keeping the decorator's timeout terms.
+- `require_approval` sets the default. A parent can override it on its assignment. Only a tenant admin can waive a required default.
 - `evictable`: defaults to `True` (unlike `@tool`, which defaults to `False`) so large delegated results can be evicted from parent working memory once stale.
 - `progress_updates`: tuple of `ProgressPhrase(phase=..., status=...)` entries rendered inline while the sub-agent runs.
 

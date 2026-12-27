@@ -168,7 +168,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             await integrity.require_configuration_fingerprint(root_id, "test-user", original, snapshot=True)
             for row, field, changed in [
                 (child, "verbosity", "high"),
-                (child, "extra_metadata", {"require_approval": True}),
+                (relation, "config", {"require_approval": True}),
                 (skill, "body", "Changed"),
                 (support, "content", "Changed"),
                 (prompt, "body", "Changed"),

@@ -378,3 +378,7 @@ In Button content, put `data-acorn-button-icon="start"` or `"end"` on the direct
 Shared reference: Acorn's [icon maps and assets](https://github.com/esconsulting-io/agentflow-ui-neutral/blob/main/apps/docs/src/content/docs/components/icons.mdx) describes supplied icon content and optional scoped overrides. This app uses the shared Tabler SVG renderer.
 
 Verify the real app with the local browser configuration and render the standalone previews: navigation and page icons, the arrow, lock and success check must render as SVGs from the shared Acorn setup, remain decorative, and preserve native control names, focus and layout. These local checks do not establish connected Auth0 verification.
+
+## Tab content spacing
+
+Leave at least `--acorn-space-md` between an underlined tab list and the first text or frame. Use the layout gap or a content wrapper. Acorn resets panel padding. Measure every active tab at desktop and phone widths, including code and file viewers.

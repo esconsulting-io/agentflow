@@ -15,6 +15,6 @@ export async function startArtifactDesign(context:BrowserContext,page:Page,prepa
 export async function openArtifactDraft(context:BrowserContext,page:Page,prepare?:(wire:ReturnType<typeof sdkArtifactsApi>)=>void){
  const wire=await startArtifactDesign(context,page,prepare);await page.getByRole('button',{name:'Open artifact draft',exact:true}).first().click();await expect(artifactDraftPanel(page)).toBeVisible();return wire;
 }
-export async function editArtifactDraft(page:Page){await artifactDraftPanel(page).getByRole('button',{name:'Edit draft',exact:true}).click();await expect(artifactDraftPanel(page).getByRole('textbox',{name:'A2MDX source',exact:true})).toBeVisible();}
+export async function editArtifactDraft(page:Page){await artifactDraftPanel(page).getByRole('button',{name:/^Actions for /}).click();await page.getByRole('menuitem',{name:'Edit source'}).click();await expect(artifactDraftPanel(page).getByRole('textbox',{name:'A2MDX source',exact:true})).toBeVisible();}
 export const savedDraftWrites=(wire:ReturnType<typeof sdkArtifactsApi>)=>wire.calls.filter(call=>call.method==='PATCH'&&call.path.endsWith('/content'));
 export const finalizations=(wire:ReturnType<typeof sdkArtifactsApi>)=>wire.calls.filter(call=>call.method==='POST'&&call.path==='/api/v1/artifact-types/from-draft');

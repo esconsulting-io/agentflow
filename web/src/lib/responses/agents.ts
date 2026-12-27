@@ -118,7 +118,6 @@ export interface AgentDetail extends Agent {
   reflection_criteria?: string | null;
 
   reply_mode?: ReplyMode;
-  require_approval: boolean;
   animation_type: string | null;
 }
 
@@ -192,7 +191,6 @@ export const AGENT_DETAIL_KEYS = [
   "reflection_model",
   "reflection_criteria",
   "reply_mode",
-  "require_approval",
   "animation_type",
   "locked_arguments",
 ] as const;
@@ -226,7 +224,6 @@ export function parseAgentDetail(value: unknown): AgentDetail {
     ...presentField(raw, "reflection_model", requireNullableStringField),
     ...presentField(raw, "reflection_criteria", requireNullableStringField),
     ...("reply_mode" in raw ? { reply_mode: requireEnumField(raw, "reply_mode", REPLY_MODES) } : {}),
-    require_approval: requireBooleanField(raw, "require_approval"),
     animation_type: requireNullableStringField(raw, "animation_type"),
   };
 }

@@ -1,11 +1,19 @@
 {
+  "title": "Design workshop",
   "events": [
     {
+      "id": "sketch",
+      "title": "Sketch the onboarding flow",
+      "start": "2026-10-15T10:00:00-04:00",
+      "end": "2026-10-15T11:00:00-04:00",
+      "location": "Studio B"
+    },
+    {
       "id": "review",
-      "title": "Design review",
-      "start": "2026-10-15T10:00:00Z",
-      "end": "2026-10-15T11:00:00Z",
-      "location": "Studio"
+      "title": "Prototype review",
+      "start": "2026-10-15T11:15:00-04:00",
+      "end": "2026-10-15T12:00:00-04:00",
+      "description": "Choose two designs for testing."
     }
   ]
 }

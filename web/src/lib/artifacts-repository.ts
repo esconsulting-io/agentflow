@@ -1,7 +1,7 @@
 import type { ArtifactDetailsUpdate } from './artifact-details';
 import type {ArtifactTypeRecord,ArtifactsHost,ArtifactAvailabilityCommand,ArtifactAvailabilityConfirmation} from './artifacts';
 import type {ArtifactAuthoringHost} from './artifact-authoring';
-export type ArtifactDraftPersistence=Pick<ArtifactAuthoringHost,'send'|'read'|'save'|'finalize'|'assign'>;
+export type ArtifactDraftPersistence=Pick<ArtifactAuthoringHost,'send'|'read'|'save'|'discard'|'finalize'|'assign'>;
 export interface ArtifactsRepository{
  mode?:'demo'|'live';
  authoring?:ArtifactDraftPersistence;

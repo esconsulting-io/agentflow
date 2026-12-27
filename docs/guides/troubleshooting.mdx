@@ -104,6 +104,5 @@ A dropped network or SSE connection is **not** a cancellation and does **not** a
 | --- | --- | --- |
 | `system_agent_not_in_release` | `WARNING` | Expected briefly during rolling deploys when two releases serve one tenant; if persistent, the agent was removed from code without retiring its row. |
 | `malformed_tool_authority_metadata` | `ERROR` | Corrupt catalog or tool assignment metadata on that agent. |
-| `invalid_sub_agent_approval_setting` | `ERROR` | Malformed `require_approval` value on a custom sub-agent. |
 
 `MainAgent` is never silently skipped; if its row is invalid, the listing request fails outright.

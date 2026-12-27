@@ -645,6 +645,7 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             artifact_id=artifact.id,
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
+            display_mode=state.get("display_mode"),
         )
 
     async def _resolve_magazine_payload(self, output: str) -> str:
@@ -798,10 +799,26 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             self._reset_current_tag_state()
             return output
 
+        # Placement belongs to the instance, outside each artifact's content schema.
+        known_artifact = tag_type in self._known_artifact_types()
+        attributes = _QUOTED_ATTR_VALUE_PATTERN.sub("", tag_start) if known_artifact else ""
+        if known_artifact and "display_mode" in attributes:
+            count = len(re.findall(r"\sdisplay_mode(?=[\s=/>])", attributes))
+            mode = next(
+                (attr for attr in HTML_ATTRIBUTE_PATTERN.finditer(tag_start) if attr[1] == "display_mode"), None
+            )
+            if count and (count != 1 or mode is None or mode[3] not in ("inline", "panel")):
+                return output + await self._reject_generated_artifact(
+                    AuthoredArtifactValidationError('Use one display_mode="inline" or display_mode="panel".'), tag_start
+                )
+            if mode:
+                self.current_display_mode = mode[3]
+                rest = self.buffer[len(tag_start) :]
+                self.tag_start = tag_start = tag_start[: mode.start()].rstrip() + tag_start[mode.end() :]
+                self.buffer = tag_start + rest
+
         # Artifacts change in place only through update_artifact; a tag always creates a new one.
-        if tag_type in self._known_artifact_types() and INLINE_REVISION_ATTR_PATTERN.search(
-            _QUOTED_ATTR_VALUE_PATTERN.sub("", tag_start)
-        ):
+        if known_artifact and INLINE_REVISION_ATTR_PATTERN.search(attributes):
             return output + await self._reject_generated_artifact(
                 AuthoredArtifactValidationError(
                     INLINE_REVISION_UNSUPPORTED
@@ -1170,12 +1187,14 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
         stream_status: str,
         has_renderable_payload: bool,
         failure_reason: str | None = None,
+        display_mode: str | None = None,
     ) -> str:
         if not artifact_type or not artifact_id:
             raise ValueError("artifact_type and artifact_id are required for artifact markers")
         artifact_id = self._artifact_public_ids.get(artifact_id, artifact_id)
 
         normalized_status = self._normalize_stream_status(stream_status)
+        placement = f' display_mode="{display_mode}"' if display_mode in ("inline", "panel") else ""
         failure_attribute = f' failure_reason="{html.escape(failure_reason, quote=True)}"' if failure_reason else ""
 
         return (
@@ -1184,7 +1203,7 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             f' id="{html.escape(artifact_id, quote=True)}"'
             f' stream_status="{normalized_status}"'
             f' has_renderable_payload="{str(has_renderable_payload).lower()}"'
-            f"{failure_attribute}"
+            f"{failure_attribute}{placement}"
             f" />"
         )
 
@@ -1203,6 +1222,7 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             stream_status=stream_status,
             has_renderable_payload=has_renderable_payload,
             failure_reason=failure_reason,
+            display_mode=self.current_display_mode,
         )
         if marker == self.last_emitted_artifact_marker:
             return ""
@@ -1341,7 +1361,10 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             self._queued_live_stream_payloads.append(payload)
 
     def _terminal_artifact_state(self, name: str, stream_status: str) -> dict[str, Any]:
-        return terminal_artifact_state(name, stream_status)
+        state = terminal_artifact_state(name, stream_status)
+        if self.current_display_mode:
+            state["display_mode"] = self.current_display_mode
+        return state
 
     def _track_streamed_artifact(self, artifact: ArtifactData) -> None:
         self._streamed_artifact_ids[artifact.id] = None
@@ -1562,6 +1585,7 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             stream_status=stream_status,
             has_renderable_payload=False,
             failure_reason=marker_failure_reason,
+            display_mode=self.current_display_mode,
         )
 
     def _synthesize_close_tag(self) -> str:
@@ -1754,6 +1778,8 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             return ""
 
         initial_state: dict[str, Any] = {"stream_status": "in_progress"}
+        if self.current_display_mode:
+            initial_state["display_mode"] = self.current_display_mode
         artifact_default = get_artifact_default(artifact_type)
         if artifact_default is not None and self._artifact_uses_progress_stream(artifact_default):
             self._artifact_progress_index = 0

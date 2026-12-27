@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import TableContent, summarize_visu
     label="Table",
     icon="table_cells",
     default_status="Ready",
+    in_progress_status="Preparing",
     supports_streaming=False,
     display_mode="inline",
     content_schema=TableContent,

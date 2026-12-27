@@ -226,7 +226,7 @@ test("F2: a first parent Core applied but never answered is found by the next re
   api.setBeforeRequest(async call => {
     if (`${call.method} ${call.path}` !== attach) return;
     const { icon_color: _color, additional_context: _context, mention_type_keys: _mentions, ...rest } = api.state.configs[billingId] as Record<string, unknown>;
-    api.state.configs[billingId] = { ...rest, require_approval: false, parent_ids: [rootId] } as never;api.state.parents.set(billingId, rootId);
+    api.state.configs[billingId] = { ...rest, parent_ids: [rootId] } as never;api.state.parents.set(billingId, rootId);
   });
   api.failNth(attach, 1, 503);
   assert.equal((await outcomeOf(() => repository.saveParents(billingId, [rootId]))).status, "unconfirmed");

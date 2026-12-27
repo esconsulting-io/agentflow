@@ -6013,6 +6013,28 @@ export const routedViews = {
               facts: { entry: 'saved-chat-list', authentication: 'none', storage: 'persistent-core-database' } },
           },
         },
+        'chat-entity-brief': {
+          name: 'Account or opportunity brief',
+          kind: 'table',
+          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
+          facts: { task: 'review-evidence' },
+          modes: {
+            saved: { name: 'Read indicators and evidence', facts: { displays: 'indicator-value-source' } },
+            search: { name: 'Search evidence', facts: { filters: 'indicator-value-source' } },
+          },
+        },
+        'chat-data-dictionary': {
+          name: 'Data dictionary',
+          kind: 'table',
+          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
+          facts: { task: 'read-field-definitions' },
+          modes: {
+            saved: { name: 'Read fields and definitions', facts: { displays: 'field-type-and-definition' } },
+            search: { name: 'Search fields', facts: { filters: 'name-type-definition' } },
+            sort: { name: 'Sort fields', facts: { ordering: 'field-or-type' } },
+            empty: { name: 'See an empty dictionary', facts: { displays: 'empty-state' } },
+          },
+        },
         'chat-conversation-timeline': {
           name: 'Conversation messages',
           kind: 'collection',
@@ -6053,9 +6075,12 @@ export const routedViews = {
           name: 'Chat artifact companion', kind: 'panel',
           parent: 'chat-conversation-timeline',
           files: ['src/components/chat/ChatWorkspace.vue', 'src/components/chat/ChatSurface.vue', 'src/components/chat/LiveChatSurface.vue',
-            'src/lib/live-chat-workspace-view.ts'],
+            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue'],
           facts: { task: 'review-artifact', opens: 'artifact-result' },
           modes: {
+            'agent-draft': { name: 'Review and edit an agent definition', facts: { displays: 'agent-settings-and-resources', saves: 'reviewed-revision' } },
+            'create-agent': { name: 'Create the reviewed agent', facts: { creates: 'agent-from-draft' } },
+            'discard-agent-draft': { name: 'Confirm discarding an agent draft', facts: { resolves: 'discarded' } },
             split: { name: 'Read an artifact beside the conversation', facts: { layout: 'split' } },
             expanded: { name: 'Widen an artifact beside the conversation', facts: { layout: 'wide-split' } },
             compact: { name: 'Read an artifact in the full work area', facts: { layout: 'companion-only' } },

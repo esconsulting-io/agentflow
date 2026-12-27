@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
-from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.artifacts.state_models import ArtifactDraftState
 from agentflow_core.domain_errors import ToolDraftGenerationError
 from agentflow_core.icons.contracts import IconSelection
 from agentflow_core.security.redaction import redact_text
@@ -53,13 +53,10 @@ class ToolDraftContent(BaseModel):
         return value
 
 
-class ToolDraftState(BaseModel):
+class ToolDraftState(ArtifactDraftState):
     """Lifecycle state for a reviewed JavaScript tool draft."""
 
-    model_config = ConfigDict(extra="forbid")
-
     preview: ToolDraftPreviewReceipt | None = None
-    stream_status: ArtifactStreamStatus | None = None
     created: StrictBool = False
     created_at: str | None = None
     tool_id: str | None = None

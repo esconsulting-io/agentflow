@@ -700,20 +700,6 @@ async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overri
     ]
 
 
-async def test_update_system_sub_agent_stores_tenant_require_approval_override(fake_database):
-    """Requires approval is a tenant setting for code-defined sub-agents too.
-
-    The decorator only supplies the default, so the PATCH must be accepted and
-    persisted as ``extra_metadata.require_approval`` — the value
-    ``AgentFactory.sub_agent_approval_config`` reads back for dispatch.
-    """
-    updated = await AgentConfigurationService.update_agent("child", {"require_approval": True})
-
-    assert updated is not None
-    assert updated.metadata["require_approval"] is True
-    assert fake_database.updates == [("child", {"metadata": {"require_approval": True}})]
-
-
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
     fake_database.session.edges[("a", "user_child")] = True
 
@@ -831,7 +817,7 @@ async def test_update_sub_agent_rejects_invalid_llm_config_max_tokens(fake_datab
     assert fake_database.updates == []
 
 
-async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
+async def test_update_sub_agent_clears_label_without_losing_other_metadata(fake_database):
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",
         name="UserChild",
@@ -839,12 +825,11 @@ async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_data
         metadata={"color": "blue", "label": "Old Label"},
     )
 
-    await AgentConfigurationService.update_agent("user_child", {"label": "", "require_approval": True})
+    await AgentConfigurationService.update_agent("user_child", {"label": ""})
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"] == {
         "color": "blue",
-        "require_approval": True,
     }
 
 
@@ -862,7 +847,6 @@ async def test_create_agent_activates_initial_tool_assignment_rows(fake_database
         name="New Child",
         description="Created by the UI",
         label="Research Helper",
-        require_approval=True,
         tool_ids=[kept_tool_id, new_tool_id],
         kb_ids=[],
         skill_ids=[],
@@ -876,7 +860,7 @@ async def test_create_agent_activates_initial_tool_assignment_rows(fake_database
     assert created.label == "Research Helper"
     assert "tool_assignments" not in created.metadata
     assert created.metadata["label"] == "Research Helper"
-    assert created.metadata["require_approval"] is True
+    assert "require_approval" not in created.metadata
     assert created.llm_config == {}
     assert created.max_turns == 25
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]

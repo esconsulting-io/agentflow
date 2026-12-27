@@ -58,12 +58,9 @@ export const relationshipsDomain: WireDomain = {
       }
       return request.reply(entry);
     }
-    // Core answers `GET /agent/{id}/config` for any agent by its own ID, a specialist included, with the root
-    // shape (app/endpoints/management.py get_agent_config: AgentConfigResponse has no parent_ids or
-    // require_approval). The foundation's resolver does not address a specialist that way, so it is answered here.
     const own = /^\/api\/v1\/agent\/([^/]+)\/config$/.exec(path);
     if (own && method === "GET" && !request.target && state.parents.has(own[1]) && own[1] in state.configs) {
-      const { parent_ids: _parents, require_approval: _approval, ...rest } = state.configs[own[1]] as Record<string, unknown>;
+      const { parent_ids: _parents, ...rest } = state.configs[own[1]] as Record<string, unknown>;
       return request.reply({ ...rest, icon_color: null, additional_context: null, mention_type_keys: null });
     }
     // The same holds for its saved prompt and its tools: Core finds the agent by its own ID alone
@@ -95,9 +92,8 @@ export const relationshipsDomain: WireDomain = {
       if (refused) return refused;
       const row = state.subs.find(agent => agent.id === id) ?? { ...subRow(), id, name: listed?.name ?? id, label: listed?.display_name ?? id, display_name: listed?.display_name ?? id, description: listed?.description ?? "", is_system_agent: listed?.is_system ?? false };
       if (request.writesEnabled) {
-        // Under a parent Core answers the specialist shapes (SubAgentConfigResponse has parent_ids and require_approval).
         const { icon_color: _color, additional_context: _context, mention_type_keys: _mentions, ...rest } = state.configs[id] as Record<string, unknown>;
-        state.configs[id] = { ...rest, require_approval: false, parent_ids: [...ids as string[]] } as never;
+        state.configs[id] = { ...rest, parent_ids: [...ids as string[]] } as never;
         state.parents.set(id, parent);
         if (!state.subs.some(agent => agent.id === id)) state.subs.push(row);
       }

@@ -6,6 +6,8 @@ Emit one JSON object inside `<map>...</map>`. To revise a saved map, read it wit
 
 ## Geographic payload
 
+Omit both `center` and `zoom` by default, including when asked to fit the data. The viewer fits the saved geography to each screen. Set a fixed camera only when the user requests a specific view. Keep the title short and omit subtitles that repeat the title, layer or legend.
+
 Required: `schema_version:2`, named `datasets`, and a nonempty `layers` array. Optional title/subtitle, basemap (`overview`, `light`, `streets`), center `{lat,lng}`, zoom (overview -2–6, detailed -2–18), sources, frames, initial_frame_id. Authored center and requested viewer-state latitude must be -85–85, matching the existing camera-control contract; source point and geometry latitude remains -90–90. Camera requests outside the supported range are refused, never clamped. The legacy `map.set_view` operation retains its existing detailed zoom range 0–18; `map.set_state` uses the versioned range above.
 
 For `map.set_state`, layers, filters, frame, selections, drilldown and basemap must match the requested declarative state exactly. Latitude, longitude and zoom are native navigation targets. Receipts report the actual observed camera, which can differ because of native viewport constraints or pixel quantization; never substitute requested coordinates or hide differences with a tolerance.

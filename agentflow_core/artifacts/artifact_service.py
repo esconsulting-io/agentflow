@@ -11,6 +11,7 @@ from typing import Any, Literal, overload
 
 from agentflow_core.approval_config import validate_approval_timeout_seconds
 from agentflow_core.artifacts.artifact_store import ArtifactStore
+from agentflow_core.artifacts.custom_renderer import CUSTOM_ARTIFACT_DRAFT_TYPE
 from agentflow_core.artifacts.defaults import (
     artifact_server_managed_state_keys,
 )
@@ -89,6 +90,7 @@ def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) 
 ARTIFACT_WRITE_ACCESS_LEVEL = "editor"
 _SERVER_MANAGED_STATE_KEYS = frozenset(
     {
+        "display_mode",
         "failure_reason",
         "progress_phase",
         "status_label",
@@ -200,6 +202,25 @@ class ArtifactService(ArtifactWriter):
             return None, [], None
 
         _reject_server_managed_user_state(artifact.artifact_type, state)
+
+        if artifact.artifact_type == CUSTOM_ARTIFACT_DRAFT_TYPE and "discarded" in state:
+            if state.get("discarded") is not True or len(state) != 1 or artifact.state.get("saved"):
+                raise ArtifactContentConflict("Only an open artifact draft can be discarded.")
+            (
+                updated,
+                _,
+                matched,
+                events,
+                marker,
+            ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+                artifact_id,
+                {"discarded": True, "discarded_at": datetime.now(timezone.utc).isoformat()},
+                {"saved": artifact.state.get("saved"), "discarded": artifact.state.get("discarded")},
+                expected_content=artifact.content,
+            )
+            if not matched:
+                raise ArtifactContentConflict("The artifact draft changed before discard.")
+            return updated, events, marker
 
         if artifact.artifact_type == "html_canvas" and "html_chart_export" in state:
             capture = state["html_chart_export"]

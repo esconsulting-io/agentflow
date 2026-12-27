@@ -8,7 +8,7 @@ Preserve supplied facts, units, labels and dates. Do not invent missing values, 
 
 ## Complete authoring contract
 
-Required `words`: nonempty array of objects with required nonempty string `text`; optional finite positive numeric `weight`, string `color`, string `category`. Optional top-level string `title`, string `description`, boolean `showLegend` (default true), and `colorScheme` exactly `blue|rainbow|sentiment|category` (default blue). Omitted weights use the existing equal-weight presentation; do not infer frequencies from arbitrary prose. Colors/categories are presentation supplied by the author, not evidence of sentiment analysis.
+Required `words`: nonempty array of objects with required nonempty string `text`; optional finite positive numeric `weight`, string `color`, string `category`. Optional top-level string `title`, string `description`, boolean `showLegend` (default true), and `colorScheme` exactly `blue|rainbow|sentiment|category` (default rainbow, weight legend available for blue only). Omitted weights use the existing equal-weight presentation; do not infer frequencies from arbitrary prose. Colors/categories are presentation supplied by the author, not evidence of sentiment analysis.
 
 ## JSON body quoting
 

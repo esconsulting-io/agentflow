@@ -12247,6 +12247,80 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-entity-brief",
+      "name": "Account or opportunity brief",
+      "kind": "table",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/renderers.ts"
+      ],
+      "facts": {
+        "task": "review-evidence"
+      },
+      "modes": [
+        {
+          "id": "saved",
+          "name": "Read indicators and evidence",
+          "facts": {
+            "displays": "indicator-value-source"
+          }
+        },
+        {
+          "id": "search",
+          "name": "Search evidence",
+          "facts": {
+            "filters": "indicator-value-source"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-data-dictionary",
+      "name": "Data dictionary",
+      "kind": "table",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/renderers.ts"
+      ],
+      "facts": {
+        "task": "read-field-definitions"
+      },
+      "modes": [
+        {
+          "id": "saved",
+          "name": "Read fields and definitions",
+          "facts": {
+            "displays": "field-type-and-definition"
+          }
+        },
+        {
+          "id": "search",
+          "name": "Search fields",
+          "facts": {
+            "filters": "name-type-definition"
+          }
+        },
+        {
+          "id": "sort",
+          "name": "Sort fields",
+          "facts": {
+            "ordering": "field-or-type"
+          }
+        },
+        {
+          "id": "empty",
+          "name": "See an empty dictionary",
+          "facts": {
+            "displays": "empty-state"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-conversation-timeline",
       "name": "Conversation messages",
       "kind": "collection",
@@ -12390,13 +12464,36 @@
         "src/components/chat/ChatWorkspace.vue",
         "src/components/chat/ChatSurface.vue",
         "src/components/chat/LiveChatSurface.vue",
-        "src/lib/live-chat-workspace-view.ts"
+        "src/lib/live-chat-workspace-view.ts",
+        "src/artifacts/ResourceDraft.vue"
       ],
       "facts": {
         "task": "review-artifact",
         "opens": "artifact-result"
       },
       "modes": [
+        {
+          "id": "agent-draft",
+          "name": "Review and edit an agent definition",
+          "facts": {
+            "displays": "agent-settings-and-resources",
+            "saves": "reviewed-revision"
+          }
+        },
+        {
+          "id": "create-agent",
+          "name": "Create the reviewed agent",
+          "facts": {
+            "creates": "agent-from-draft"
+          }
+        },
+        {
+          "id": "discard-agent-draft",
+          "name": "Confirm discarding an agent draft",
+          "facts": {
+            "resolves": "discarded"
+          }
+        },
         {
           "id": "split",
           "name": "Read an artifact beside the conversation",

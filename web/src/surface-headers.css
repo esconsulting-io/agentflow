@@ -4,7 +4,7 @@
     min-inline-size: 0;
   }
 
-  &,
+  &:not(acorn-panel[data-acorn-chat-artifact] > acorn-stack),
   & acorn-breadcrumb > nav > ol {
     flex-wrap: nowrap;
   }
@@ -43,6 +43,20 @@ acorn-heading:has(> :is([data-acorn-dialog-title], [data-acorn-confirmation-dial
 
   &:has(> [data-acorn-heading-icon]:not([hidden])):not(:has(> span:not([data-acorn-heading-icon]))) {
     display: block;
+
+    acorn-panel[data-acorn-chat-artifact] > [slot="header"]:has(acorn-badge) & {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+
+      @media (max-width: 30rem) {
+        & > [data-acorn-heading-icon] {
+          display: none;
+        }
+      }
+    }
 
     & > [data-acorn-heading-icon] {
       display: inline-block;

@@ -71,7 +71,7 @@ from agentflow_core.first_party.model_council.panel_artifacts import (
     update_model_panel_artifact,
 )
 from agentflow_core.first_party.model_council.personas import (
-    CAST_ASSEMBLED_TEMPLATE,
+    ASSEMBLED_STATUS,
     CASTING_STATUS,
     COMPLETE_STATUS,
     COUNCIL_CANCELLED_STATUS,
@@ -1048,7 +1048,7 @@ async def run_panel_deliberation(
         conversation_id=conversation_id,
         content=content,
         phase="cast_assembled",
-        status_label=CAST_ASSEMBLED_TEMPLATE.format(names=", ".join(member["name"] for member in cast)),
+        status_label=ASSEMBLED_STATUS,
         progress_phase="cast_assembled",
         stream_status="in_progress",
     ):
