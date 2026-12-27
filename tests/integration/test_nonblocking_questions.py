@@ -205,7 +205,7 @@ def _messages_text(llm_call: dict[str, Any]) -> str:
 
 async def _process_follow_up_job(question_chat: SimpleNamespace, request_id: str) -> None:
     """Drain the committed outbox row and run the batch job it created, as the workers do."""
-    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.agent_jobs import process_action_follow_up_job
     from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     async with tenant_context(question_chat.tenant):
@@ -217,7 +217,7 @@ async def _process_follow_up_job(question_chat: SimpleNamespace, request_id: str
     payload = _request_payload_from_job({}, metadata)
     payload["operation"] = metadata["operation"]
     async with tenant_context(question_chat.tenant):
-        await process_artifact_goal_follow_up_job(
+        await process_action_follow_up_job(
             job_id,
             request_payload=payload,
             tenant_id=question_chat.tenant,

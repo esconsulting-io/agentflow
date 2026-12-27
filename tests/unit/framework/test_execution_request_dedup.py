@@ -1108,47 +1108,6 @@ async def test_chat_duplicate_request_returns_409_without_releasing(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
-    from agentflow_core.app import agent_start_service as exec_mod
-
-    fake_agent = _FakeAgent()
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-    persisted_user_parts: list[dict[str, Any]] = []
-    title_requests: list[tuple[str, str]] = []
-
-    async def _capture_user_message(**kwargs):
-        persisted_user_parts.append(kwargs)
-        return 0, None
-
-    def _capture_title_request(conversation_id: str, message: str, *, user_seq: int, budget_context):
-        _ = budget_context
-        title_requests.append((conversation_id, message))
-
-        async def _noop_title():
-            return None
-
-        return _noop_title()
-
-    monkeypatch.setattr(prep_mod, "reserve_seq_and_persist_user_message", _capture_user_message)
-    monkeypatch.setattr(exec_mod, "generate_title_background", _capture_title_request)
-
-    response = await agent_chat_execution.start_agent_chat(
-        _build_request(exec_mod, message="/goal Ship the onboarding flow"),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    assert persisted_user_parts[0]["content"] == "/goal Ship the onboarding flow"
-
-    turn_input = persisted_user_parts[0]["turn_input"]["content"]
-    assert "/goal Ship the onboarding flow" in turn_input
-    assert title_requests == [("conv-lock", "/goal Ship the onboarding flow")]
-
-
-@pytest.mark.asyncio
 async def test_chat_passes_raw_user_prompt_to_guardrail_enforcement(monkeypatch):
     from agentflow_core.app import agent_start_service as exec_mod
 
@@ -5928,47 +5887,3 @@ async def test_slot_error_behind_a_duplicate_refusal_is_logged(monkeypatch, capl
 
     assert excinfo.value.status_code == 409
     assert "no slots" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_active_goal_read_runs_inside_the_preparation_gather(monkeypatch):
-    """The goal read must overlap the gather, not queue up behind it.
-
-    ``prepare_active_goal`` needs only the conversation row and
-    its id, both already in hand before the gather starts, so running it after
-    the gather added a full DB round trip to the serial part of the TTFT path.
-    Here the seq reservation -- an ordinary gather member -- blocks until the
-    goal read has started: serial ordering deadlocks it, concurrent ordering
-    does not.
-    """
-    from agentflow_core.app import agent_start_service as exec_mod
-
-    fake_agent = _FakeAgent()
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
-
-    goal_started = asyncio.Event()
-    waited = False
-
-    async def _goal(*_args, **_kwargs):
-        goal_started.set()
-        return prep_mod.PreparedActiveGoal(snapshot=None, duration_ms=None)
-
-    async def _user_profile():
-        nonlocal waited
-        waited = True
-        await asyncio.wait_for(goal_started.wait(), timeout=2)
-
-    monkeypatch.setattr(prep_mod, "prepare_active_goal", _goal)
-    monkeypatch.setattr(prep_mod, "fetch_user_profile", _user_profile)
-
-    response = await agent_chat_execution.start_agent_chat(
-        _build_request(exec_mod, message="Summarize my tasks."),
-        delivery=det_mod.agent_turn_http_response,
-        id="AnyAgent",
-        current_user=TEST_USER,
-        credentials=None,
-    )
-
-    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    assert goal_started.is_set()
-    assert waited is True

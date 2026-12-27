@@ -262,7 +262,7 @@ class ToolDetail(_ToolFields):
     timeline_source: str | None
     show_in_timeline: bool
     show_in_panel: bool
-    runtime_visibility: Literal["always", "goal_mode", "direct_only"]
+    runtime_visibility: Literal["always", "direct_only"]
     execution_timeout: float | None
     auth: Literal["user", "service", "internal"] | None
     supports_async: bool

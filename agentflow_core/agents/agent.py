@@ -70,7 +70,6 @@ from agentflow_core.context.tool_context import (
     get_skills,
     get_tools,
     get_user_id,
-    is_goal_mode_active,
     set_runtime_resources,
 )
 from agentflow_core.conversation_management.conversation_service import ConversationService
@@ -159,7 +158,6 @@ from agentflow_core.tools.registry import tool_registry
 from agentflow_core.tools.run_tool_catalog import run_tool_names
 from agentflow_core.tools.tool import (
     TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
-    TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
     Tool,
 )
 from agentflow_core.tools.tool_manager import ToolManager
@@ -614,7 +612,7 @@ class Agent(
         return self.tool_manager.list_tools(format="objects")
 
     async def list_skills(self) -> list[Skill]:
-        """Explicit skills and the skills this agent's tools, artifacts and goal include."""
+        """Explicit skills and the skills this agent's tools, and artifacts include."""
         if not self._db_agent_id:
             return []
         return await list_runtime_skills(
@@ -622,7 +620,6 @@ class Agent(
             agent_id=self._db_agent_id,
             scope=get_skills(),
             tool_names=get_tools(),
-            goal_mode_active=is_goal_mode_active(),
         )
 
     async def list_artifacts(self) -> list[Artifact]:
@@ -675,7 +672,6 @@ class Agent(
                 skill_scope=request_context.skills,
                 artifact_scope=request_context.artifacts,
                 tool_names=tool_names,
-                goal_mode_active=request_context.goal_mode_active,
                 omit_unavailable_producers=omit_unavailable_producers,
             )
         set_runtime_resources(resources)
@@ -873,7 +869,6 @@ class Agent(
 
         eval_environment = request_context.eval_environment if request_context is not None else None
         permitted = eval_environment_available_tools(eval_environment) if eval_environment is not None else None
-        goal_mode_active = request_context is not None and request_context.goal_mode_active
         # A catalog read with no request context has no resolved memory consent, so memory is off, as for runs.
         memory_enabled = request_context is not None and request_context.memory_enabled
         automated_run = request_context is not None and request_context.automated
@@ -938,11 +933,6 @@ class Agent(
             ):
                 continue
             if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY:
-                continue
-            if (
-                not goal_mode_active
-                and getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE
-            ):
                 continue
             if automated_run and getattr(tool, "automated_runs", True) is False:
                 continue

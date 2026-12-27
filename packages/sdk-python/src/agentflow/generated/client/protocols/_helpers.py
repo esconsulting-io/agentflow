@@ -360,7 +360,6 @@ class ConversationsStreamConversationUpdatesApiV1ConversationsConversationIdStre
         conversation_id: str,
         poll_interval: float = 0.5,
         cursor: str | None | UNSET = UNSET,
-        watch_goal: bool = False,
         Last_Event_ID: str | None | UNSET = UNSET,
         stream_options: StreamOptions | None = None,
         options: RequestOptions | None = None,
@@ -369,7 +368,7 @@ class ConversationsStreamConversationUpdatesApiV1ConversationsConversationIdStre
         return open_events(
             self._core,
             _plans.STREAM_4,
-            (conversation_id, poll_interval, cursor, watch_goal, Last_Event_ID),
+            (conversation_id, poll_interval, cursor, Last_Event_ID),
             stream_options=stream_options,
             options=options,
         )

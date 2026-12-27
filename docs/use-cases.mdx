@@ -99,23 +99,20 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  Start["Trigger (Chat, API, or Scheduled Job)"] --> Goal["Conversation Goal (Evidence-Backed Criteria)"]
-  Goal --> BG["Background Sub-Agent (blocking=False)"]
-  Goal --> Wait["Durable Wait (delay / wait_until / wait_for_any)"]
+  Start["Trigger (Chat, API, or Scheduled Job)"] --> BG["Background Sub-Agent (blocking=False)"]
+  BG --> Wait["Wait for an external event"]
   Ext["External System"] -->|"POST /api/v1/delegation-events/deliver"| Wait
-  BG --> Resume["Worker Resumes Goal Turn"]
+  BG --> Resume["Worker resumes delegated task"]
   Wait --> Resume
   Resume --> Callback["Signed Webhook (callback_url)"]
 ```
 
 | Primitive | Role in this workflow |
 |---|---|
-| **Goals with evidence-backed criteria** | Track multi-turn objectives durably across pauses, check-ins, and worker restarts until verifiable completion criteria are satisfied. |
-| **Durable wait primitives** | Built-in goal wait tools (`delay`, `wait_until`, `wait_for_any`) pause cleanly for durations (seconds to days), RFC3339 timestamps, or typed external workflow events discovered via `search_workflow_events`. |
 | **Background non-blocking sub-agents** | Tools and sub-agents declared with `supports_async=True` run asynchronously when called with `blocking=False`, returning a task handle immediately while workers execute and wake the parent conversation upon completion. |
 | **Delegation events & completion callbacks** | External services deliver structured events via `POST /api/v1/delegation-events/deliver` (and inspect or cancel bindings), while chat requests can specify a signed `callback_url` to receive run-completion webhooks (encrypted with `ENCRYPTION_KEY`). |
 
-**Start building:** [Goals and async execution](/concepts/goals-and-async), [Batch processing](/concepts/batch-processing), [Streaming](/concepts/streaming).
+**Start building:** [Async execution](/concepts/async-execution), [Batch processing](/concepts/batch-processing), [Streaming](/concepts/streaming).
 
 ---
 

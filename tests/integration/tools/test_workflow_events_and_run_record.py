@@ -20,7 +20,6 @@ import uuid
 import pytest
 
 from agentflow_core.app.endpoints.chat_replay import _workflow_run_record_payload
-from agentflow_core.bundled.tools.goals import primitives
 from agentflow_core.bundled.tools.workflows import events as workflow_events
 from agentflow_core.bundled.tools.workflows.events import search_workflow_events
 from agentflow_core.context.tool_context import clear_context, get_user_id
@@ -28,13 +27,9 @@ from agentflow_core.conversation_management.conversation_service import Conversa
 from agentflow_core.database.base import ConversationPartData
 from agentflow_core.database.connection import get_database, tenant_context
 from agentflow_core.database.migration_models import ArtifactInstance, ArtifactModel
-from agentflow_core.exceptions import ToolError
 from agentflow_core.execution.runtime_context import RuntimeContext
 from agentflow_core.models.executable import EventType
 from agentflow_core.plugins.workflow_events import (
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
 from agentflow_core.tools.runtime_context import build_tool_runtime_context
@@ -217,12 +212,6 @@ class _CatalogProvider:
         self.reads.append(tool_name)
         return json.loads(json.dumps(self.response))
 
-    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-        raise AssertionError("catalog reads never start waits")
-
-    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-        raise AssertionError("catalog reads never cancel waits")
-
 
 @pytest.fixture
 def catalog_provider(monkeypatch: pytest.MonkeyPatch):
@@ -245,52 +234,6 @@ async def _search(**arguments: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_search_workflow_events_serves_automations_and_goal_waits_from_one_catalog(catalog_provider) -> None:
-    automation = await _search(surface="automation")
-    assert automation["event_ids"] == ["contoso.field_changed", "mail.email_received"]
-    [field_changed, email] = automation["events"]
-    assert [field["id"] for field in field_changed["filter_fields"]] == ["object_type", "field", "to"]
-    assert field_changed["filter_fields"][0] == {
-        "id": "object_type",
-        "label": "Record type",
-        "type": "string",
-        "operators": ["eq"],
-        "allowed_values": ["opportunities", "accounts", "contacts"],
-        "required": True,
-    }
-    assert field_changed["example"]["filters"][2] == {"field": "to", "operator": "eq", "value": "closedwon"}
-    assert email["filter_fields"][0]["default"] == "me"
-    assert email["example"]["event_id"] == "mail.email_received"
-    assert "default_filter" not in email
-    assert "required field" in automation["filter_contract"]
-
-    goal_wait = await _search(surface="goal_wait")
-    assert goal_wait["event_ids"] == ["contoso.field_changed", "mail.email_received", "mail.goal_only_ping"]
-    goal_email = goal_wait["events"][1]
-    assert [field["id"] for field in goal_email["filter_fields"]] == ["threadId", "direction"]
-    # A default filter with template placeholders is never offered to the model.
-    assert "default_filter" not in goal_email
-    assert "example" not in goal_email
-    assert "template placeholders are rejected" in goal_wait["filter_contract"]
-
-    # One provider read serves both surfaces within the cache window.
-    assert catalog_provider.reads == ["search_workflow_events"]
-
-
-@pytest.mark.asyncio
-async def test_automation_requires_a_ready_example_without_hiding_goal_waits(catalog_provider) -> None:
-    partial = json.loads(json.dumps(_CATALOG))
-    del partial["journeyEventCatalog"]["sources"][0]["events"][0]["automationExample"]
-    catalog_provider.response = partial
-
-    automation = await _search(surface="automation")
-    assert automation["event_ids"] == ["mail.email_received"]
-    assert [event["event_id"] for event in automation["events"]] == ["mail.email_received"]
-    goal_wait = await _search(surface="goal_wait")
-    assert goal_wait["event_ids"] == ["contoso.field_changed", "mail.email_received", "mail.goal_only_ping"]
-
-
-@pytest.mark.asyncio
 async def test_search_workflow_events_query_and_exact_event(catalog_provider) -> None:
     by_query = await _search(surface="automation", query="when a deal stage changes")
     assert [event["event_id"] for event in by_query["events"]] == ["contoso.field_changed"]
@@ -299,8 +242,8 @@ async def test_search_workflow_events_query_and_exact_event(catalog_provider) ->
     assert nothing["events"] == []
     assert nothing["event_ids"] == ["contoso.field_changed", "mail.email_received"]
 
-    exact = await _search(surface="goal_wait", event_id="mail.goal_only_ping")
-    assert [event["event_id"] for event in exact["events"]] == ["mail.goal_only_ping"]
+    exact = await _search(surface="automation", event_id="mail.email_received")
+    assert [event["event_id"] for event in exact["events"]] == ["mail.email_received"]
 
     unknown = _tool_error(await _search_events(surface="automation", event_id="mail.goal_only_ping"))
     assert unknown["error_type"] == "WORKFLOW_EVENT_NOT_FOUND"
@@ -349,24 +292,6 @@ async def test_event_catalog_cache_does_not_cross_caller_identity(catalog_provid
     second = await _search(surface="automation")
     assert second["events"][0]["label"] == "Second user's catalog"
     assert len(catalog_provider.reads) == 2
-
-
-@pytest.mark.asyncio
-async def test_goal_wait_filters_are_validated_against_the_goal_wait_surface(catalog_provider) -> None:
-    def event_wait(field: str, value: str) -> dict[str, Any]:
-        return {
-            "waitType": "event",
-            "source": "mail",
-            "eventType": "email_received",
-            "eventFilter": {"filters": [{"field": field, "operator": "eq", "value": value}]},
-        }
-
-    await primitives._validate_event_wait_fields(event_wait("threadId", "thread-1"), tool_name="wait_until")
-    # `mailbox` is an automation filter field, not a goal wait field.
-    with pytest.raises(ToolError, match="Use only filter_fields: direction, threadId"):
-        await primitives._validate_event_wait_fields(event_wait("mailbox", "me"), tool_name="wait_until")
-    with pytest.raises(ToolError, match="must be one of INBOUND, OUTBOUND"):
-        await primitives._validate_event_wait_fields(event_wait("direction", "SIDEWAYS"), tool_name="wait_until")
 
 
 # --- CORE-A2: tool calls and created artifacts in the workflow run response -----------------------------------------

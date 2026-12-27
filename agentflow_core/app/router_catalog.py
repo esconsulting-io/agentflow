@@ -57,7 +57,6 @@ from agentflow_core.app.endpoints.execution import (
     router as execution_router,
 )
 from agentflow_core.app.endpoints.files import router as files_router
-from agentflow_core.app.endpoints.goal_continuations import router as goal_continuations_internal_router
 from agentflow_core.app.endpoints.guardrails import router as guardrails_router
 from agentflow_core.app.endpoints.icons import router as icons_router
 from agentflow_core.app.endpoints.integration_action_completion import router as integration_action_completion_router
@@ -198,7 +197,6 @@ V1_ROUTERS = (
 INTERNAL_ROUTERS = (
     outbox_operations_router,
     tenant_provisioning_internal_router,
-    goal_continuations_internal_router,
     internal_execution_router,
     llm_internal_router,
     scheduled_jobs_internal_router,

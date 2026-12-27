@@ -503,7 +503,6 @@ class BackgroundChildren:
         background_task_id: str | None = None,
         skills: list[str] | None = None,
         artifacts: list[str] | None = None,
-        goal_mode_active: bool = False,
     ) -> ToolRuntimeContext:
         """A real tool runtime for ``agent`` in this conversation (or as overridden).
 
@@ -516,7 +515,6 @@ class BackgroundChildren:
             background_task_id=background_task_id,
             skills=skills,
             artifacts=artifacts,
-            goal_mode_active=goal_mode_active,
         )
         # Direct tool calls still run inside a root invocation, just as the agent's tool loop does.
         invocation_id = "orch_test_root" if parent_call_id is None else parent_call_id

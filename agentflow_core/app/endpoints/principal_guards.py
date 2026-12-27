@@ -21,7 +21,6 @@ MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE = "agentflow:prompt-blocks:system"
 MACHINE_EVAL_CHAT_SCOPE = "agentflow:evals:chat"
 MACHINE_EVAL_AGENTS_SCOPE = "agentflow:evals:agents"
 MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
-MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:request"
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_SCHEDULED_JOBS_SCOPE = "agentflow:scheduled-jobs"
 MACHINE_TENANT_ADMIN_SCOPE = TENANT_ADMIN_SCOPE

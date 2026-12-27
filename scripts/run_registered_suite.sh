@@ -105,12 +105,7 @@ suite_files() { # <suite-id>: sets files=(...)
         tests/integration/test_conversation_part_durability.py \
         tests/api/test_conversation_access_control.py \
         tests/integration/test_managed_conversation_grant_reconciliation.py \
-        tests/component/endpoints/test_admin_scoped_conversation_partition.py \
-        tests/integration/test_goal_summary.py \
-        tests/integration/test_goal_criteria_batching.py \
-        tests/integration/test_internal_eval_goal_turn_persistence.py \
-        tests/component/goals/test_real_world_goal_wait_resume_flow.py \
-        tests/integration/test_goal_continuation_attribution.py
+        tests/component/endpoints/test_admin_scoped_conversation_partition.py
       )
       ;;
     control-batches)

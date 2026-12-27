@@ -128,9 +128,6 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `DOCUMENT_PARSER_WALL_SECONDS` | int | `120` |  | Wall-clock limit in seconds for each native document parser run; a smaller per-call limit takes precedence. |
 | `ENCRYPTION_KEY` | SecretStr \| None | `None` |  | Platform master key (64 hex characters, 32 bytes) for tenant secrets saved through the API; validated at startup when set and required in production-like environments. Code reads it through config.master_key.master_key_bytes(). |
 | `ENVIRONMENT` | str | `'dev'` |  | Deployment environment name (e.g. dev, prod); used in S3 bucket, secret and Redis key names and to select environment-specific policy. |
-| `GOAL_BACKGROUND_JOB_MAX_ATTEMPTS` | int | `3` |  | Maximum attempts for a goal background job. |
-| `GOAL_MAX_BACKGROUND_TURNS_PER_DAY` | int | `20` |  | Maximum unattended goal turns per day. |
-| `GOAL_MAX_BACKGROUND_TURNS_TOTAL` | int | `200` |  | Maximum unattended turns over a goal lifetime. |
 | `GUNICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count is 1. |
 | `HTML_CANVAS_IMAGE_HOSTS` | tuple[str, ...] | `()` |  | Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving user-controlled content. |
 | `INTERIM_WAKE_CONCURRENCY` | int | `8` |  | Per-process limit on concurrently executing agent-message wakes, taken after the durable wake is admitted. |
@@ -237,13 +234,6 @@ Read once when `agentflow_core.config.settings` (or `config.tenant_database`) is
 | `DEFAULT_EXECUTOR_MAX_WORKERS` | positive int | `"32"` |  | The asyncio default executor (asyncio.to_thread, run_in_executor(None, ...)), set at startup instead of the implicit min(32, cpu + 4). |
 | `EVALUATION_CANDIDATE_CONCURRENCY_LIMIT` | positive int | `"8"` |  | Candidate executions at once per tenant per process, shared in fair turns by all of its evaluation runs. Provider calls also obey LLM_CONCURRENCY_LIMIT and user, tenant and run budget admission. |
 | `EVALUATION_JUDGE_CONCURRENCY_LIMIT` | positive int | `"4"` |  | Judge executions at once per tenant per process, shared in fair turns by all of its evaluation runs; also bounds each run's scoring handoff queue. |
-| `GOAL_ATTENTION_NUDGE_AFTER_SECONDS` | int (>= 1) | `GOAL_CONTINUATION_STALE_AFTER_SECONDS` |  |  |
-| `GOAL_ATTENTION_REMINDER_AFTER_SECONDS` | int (>= 1) | `2 * 24 * 60 * 60` |  |  |
-| `GOAL_CONTINUATION_RECONCILE_LIMIT` | int (>= 1) | `25` |  |  |
-| `GOAL_CONTINUATION_STALE_AFTER_SECONDS` | int (>= 1) | `7 * 24 * 60 * 60` |  |  |
-| `GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS` | int (>= 1) | `3 * 24 * 60 * 60` |  |  |
-| `GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS` | int (>= 0) | `300` |  |  |
-| `GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS` | positive int | `"3600"` |  |  |
 | `GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS` | positive int | `"120"` |  |  |
 | `GUARDRAIL_LLM_TIMEOUT_SECONDS` | positive int | `"15"` |  | Framework code names no model: every LLM call resolves its model through the tenant model waterfall (explicit choice -> tenant Default model -> cheapest enabled model with the call's capabilities). Temperature has no default: an unset temperature is omitted so the provider default applies. |
 | `HISTORY_COMPACTION_THRESHOLD_PCT` | float (> 0.0, <= 100.0) | `90.0` |  | Compaction threshold as a percentage of the model's context window. Before every model request the exact outbound payload (system prompt, history and tool schemas) plus the reserved output is measured against this share of the window; over it, everything before the current user turn is folded into one handoff summary. |

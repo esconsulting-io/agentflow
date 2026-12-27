@@ -1,6 +1,5 @@
 import pytest
 
-from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
 from agentflow_core.tool_catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     KB_CAPABILITY_TOOL_NAMES,
@@ -44,7 +43,6 @@ def test_new_agent_defaults_leave_requirements_to_agent_configuration() -> None:
     assert is_default_for_new_agent("update_artifact") is True
     assert is_default_for_new_agent("retrieval") is False
     assert is_default_for_new_agent("read_kb_document") is False
-    assert all(not is_default_for_new_agent(name) for name in GOAL_STATE_TOOL_NAMES)
     assert "recommended" not in TOOL_SOURCE_VALUES
 
 

@@ -201,26 +201,6 @@ async def test_tool_absent_from_environment_runs_live_implementation():
     assert events[1].content == "live"
 
 
-async def test_goal_state_tool_executes_real_implementation_in_environment_eval():
-    called = False
-
-    async def live_delay() -> dict[str, bool]:
-        nonlocal called
-        called = True
-        return {"waiting": True}
-
-    tool = Tool(name="delay", description="test", func=live_delay)
-    events = await _events(
-        tool,
-        context=RuntimeContext(memory_enabled=True, eval_environment="generic"),
-        conversation_id="environment-goal-delay",
-        input={},
-    )
-
-    assert called is True
-    assert events[1].content == {"waiting": True}
-
-
 async def test_argument_mismatch_and_exhaustion_fail_closed():
     environment_context = RuntimeContext(memory_enabled=True, eval_environment="demo")
 

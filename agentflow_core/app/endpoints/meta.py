@@ -19,7 +19,6 @@ from agentflow_core.app.middleware.auth import get_current_user
 from agentflow_core.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.execution.scoped_runtime import merge_runtime_effective_model_policy
-from agentflow_core.goals.feature_policy import is_goal_feature_enabled
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.llm.helper_models import AgentFlowLLMHelper
 from agentflow_core.llm.model_registry import (
@@ -51,16 +50,11 @@ logger = get_logger()
 router = APIRouter(tags=["meta"])
 
 
-class GoalFeatures(BaseModel):
-    enabled: bool
-
-
 class HTMLCanvasFeatures(BaseModel):
     image_hosts: list[str]
 
 
 class ProductFeatures(BaseModel):
-    goals: GoalFeatures
     html_canvas: HTMLCanvasFeatures
 
 
@@ -71,9 +65,6 @@ class ProductFeatures(BaseModel):
 )
 async def get_product_features(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
     return {
-        "goals": {
-            "enabled": is_goal_feature_enabled(current_user.tenant_name),
-        },
         "html_canvas": {
             "image_hosts": list(HTML_CANVAS_IMAGE_HOSTS),
         },

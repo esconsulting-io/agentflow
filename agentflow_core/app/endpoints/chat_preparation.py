@@ -33,7 +33,7 @@ from agentflow_core.app.endpoints.chat_message_persistence import (
     _build_persisted_turn_input,
     reserve_seq_and_persist_user_message,
 )
-from agentflow_core.app.endpoints.chat_preparation_progress import PreparationProgress, _emit_preparation_timing
+from agentflow_core.app.endpoints.chat_preparation_progress import PreparationProgress
 from agentflow_core.app.endpoints.context_loading_warnings import ContextLoadingWarning, ContextLoadingWarningSource
 from agentflow_core.app.endpoints.shared import (
     BaseAgentRequest,
@@ -51,7 +51,6 @@ from agentflow_core.context.entity_resolvers import (
     resolve_entities,
 )
 from agentflow_core.context.tool_context import (
-    bind_goal_mode_active,
     ensure_request_cache,
     get_knowledge_base_scope,
     get_tools,
@@ -87,13 +86,6 @@ from agentflow_core.execution.request_preparation import (
 from agentflow_core.execution.runtime_context import RuntimeContext, StoredSystemPrompt
 from agentflow_core.execution_contract import NON_INTERACTIVE_ORIGIN_TYPES
 from agentflow_core.file_inputs.user_content import build_user_content
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
-from agentflow_core.goals.models import GOAL_ACTIVE_STATUSES, GoalSnapshot
-from agentflow_core.goals.turn_context import (
-    GOAL_MODE_PROMPT_BLOCK_NAME,
-    add_goal_prompt_blocks,
-)
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.knowledge.tool_access import validate_retrieval_tool_access
 from agentflow_core.llm.tenant_resolution import resolve_vision_model
@@ -579,88 +571,6 @@ def _resolve_automated_turn(automated: bool | None, origin_type: str | None) -> 
     return origin_type in _MEMORY_SUPPRESSED_BY_DEFAULT_ORIGIN_TYPES
 
 
-def _conversation_has_agent_active_goal(conversation: ConversationData) -> bool:
-    metadata = getattr(conversation, "metadata", None)
-    if not isinstance(metadata, dict):
-        return False
-    goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
-    status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
-    return isinstance(goal_id, str) and bool(goal_id) and isinstance(status, str) and status in GOAL_ACTIVE_STATUSES
-
-
-async def _enter_goal_mode_for_turn(
-    request_context: RuntimeContext,
-    *,
-    conversation_id: str,
-) -> GoalSnapshot | None:
-    """Turn on goal mode for this turn when the conversation has an active goal.
-
-    The only block built here is the static goal-mode guidance, which renders in
-    the session region of the system prefix and is byte-identical on every
-    request while the goal is active. Durable state reaches the model entirely
-    through the conversation's persisted ``<goal_transition>`` events, so this
-    also reconciles those events against the goal before the turn is assembled,
-    repairing a transition whose best-effort write was lost.
-    """
-    snapshot = await GoalService.get_active_goal(conversation_id)
-    if snapshot is None:
-        return None
-    assert snapshot.goal is not None
-
-    await GoalService.reconcile_goal_state_event(snapshot)
-    add_goal_prompt_blocks(request_context, snapshot=snapshot)
-    return snapshot
-
-
-async def refresh_goal_mode_for_turn(
-    request_context: RuntimeContext,
-    *,
-    conversation_id: str,
-) -> GoalSnapshot | None:
-    """Re-resolve goal mode after acquiring the conversation serializer.
-
-    The goal can start or end between the first read and the serializer, so
-    goal mode is torn down and re-entered rather than patched.
-    """
-    _exit_goal_mode(request_context)
-    return await _enter_goal_mode_for_turn(
-        request_context,
-        conversation_id=conversation_id,
-    )
-
-
-def _exit_goal_mode(request_context: RuntimeContext) -> None:
-    request_context.replace_runtime_prompt_blocks(
-        {
-            name: content
-            for name, content in request_context.runtime_prompt_blocks.items()
-            if name != GOAL_MODE_PROMPT_BLOCK_NAME
-        }
-    )
-    request_context.goal_mode_active = False
-
-
-class PreparedActiveGoal(NamedTuple):
-    snapshot: GoalSnapshot | None
-    duration_ms: float | None
-
-
-async def prepare_active_goal(
-    conversation: ConversationData,
-    *,
-    conversation_id: str,
-    surface: str,
-) -> PreparedActiveGoal:
-    """Prepare the goal snapshot that controls tool visibility."""
-    if not _conversation_has_agent_active_goal(conversation):
-        return PreparedActiveGoal(snapshot=None, duration_ms=None)
-    started_at = time.perf_counter()
-    snapshot = await GoalService.get_active_goal(conversation_id)
-    duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
-    _emit_preparation_timing("active_goal", duration_ms, surface=surface)
-    return PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
-
-
 class ChatRunPreparation(NamedTuple):
     agent_input: Any
     capability_query: str
@@ -986,7 +896,6 @@ async def prepare_agent_chat_run(
     allowed_kb_ids: Any,
     conversation: ConversationData,
     conversation_id: str,
-    prepared_active_goal: PreparedActiveGoal | None,
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
@@ -1019,7 +928,6 @@ async def prepare_agent_chat_run(
         allowed_kb_ids=allowed_kb_ids,
         conversation=conversation,
         conversation_id=conversation_id,
-        prepared_active_goal=prepared_active_goal,
         message_id=message_id,
         is_new_conversation=is_new_conversation,
         origin_type=origin_type,
@@ -1051,7 +959,6 @@ class _ChatPreparation:
     allowed_kb_ids: Any
     conversation: ConversationData
     conversation_id: str
-    prepared_active_goal: PreparedActiveGoal | None
     message_id: str
     is_new_conversation: bool
     origin_type: str
@@ -1149,26 +1056,8 @@ class _ChatPreparation:
 
         self.seq_reservation_task = self.progress.create_task("seq_reservation", _reserve_input_seq())
 
-        preflight_active_goal = self.prepared_active_goal
-
-        async def _resolve_active_goal() -> PreparedActiveGoal:
-            """The goal read takes only ``conversation`` and ``conversation_id``.
-
-            Both are already in hand, so this depends on nothing the gather
-            produces and belongs inside it rather than after it. A caller that
-            already resolved the goal during preflight short-circuits with no I/O.
-            """
-            if preflight_active_goal is not None:
-                return preflight_active_goal
-            return await prepare_active_goal(
-                self.conversation,
-                conversation_id=self.conversation_id,
-                surface=self.gather_label,
-            )
-
         # Emits its own timing, so it is not wrapped in ``create_preparation_task``;
         # like the recall tasks its result is read back from the handle.
-        self.active_goal_task = asyncio.create_task(_resolve_active_goal(), name=f"{self.gather_label}_active_goal")
 
     def _start_history_and_attachments(self) -> None:
         async def _auto_skip_pending_questions() -> None:
@@ -1312,7 +1201,6 @@ class _ChatPreparation:
                 for task in (self.archival_recall_task, self.conversation_recall_task, self.user_profile_task)
                 if task is not None
             ),
-            self.active_goal_task,
         ]
 
     def _start_prompt_reads(self) -> None:
@@ -1349,14 +1237,12 @@ class _ChatPreparation:
             system_blocks.append(self.authoring_block)
 
         async def _load_stored_system_prompt() -> tuple[str, StoredSystemPrompt | None, str, str]:
-            """The root scope's request digest and stored prompt; the digest needs this turn's goal state."""
-            goal_mode_active = (await self.active_goal_task).snapshot is not None
+            """The root scope's request digest and stored prompt."""
             request_scope = request_scope_digest(
                 knowledge_bases=self.request.knowledge_bases,
                 skills=self.request.skills,
                 artifacts=self.request.artifacts,
                 bound_tools=get_tools(),
-                goal_mode_active=goal_mode_active,
                 system_prompt_blocks=[block.model_dump(mode="json") for block in system_blocks],
             )
             withdrawal_revision = await core_memory_withdrawal_revision(
@@ -1387,15 +1273,9 @@ class _ChatPreparation:
 
         async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[PromptBlockDefinition]]:
             loaded_prompt_configs, loaded_db_prompt_blocks = await self.prompt_state_task
-            # Goal mode adds the goal skill and its dependencies to the catalog blocks, and artifact-gated blocks
-            # (available_skills, available_artifacts) read this run's resource composition; bind both here, in the
-            # task that builds the blocks, from the same goal read the system-prompt scope uses.
-            goal_mode_active = (await self.active_goal_task).snapshot is not None
-            bind_goal_mode_active(goal_mode_active)
             catalog_context = RuntimeContext(
                 skills=self.request.skills,
                 artifacts=self.request.artifacts,
-                goal_mode_active=goal_mode_active,
                 memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
                 chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
                 eval_environment=self.eval_environment,
@@ -1680,13 +1560,6 @@ class _ChatPreparation:
             registered_prompt_groups,
         )
         self.request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
-        self.prepared_active_goal = self.active_goal_task.result()
-        if self.prepared_active_goal.duration_ms is not None:
-            self.progress.timings["active_goal"] = self.prepared_active_goal.duration_ms
-        active_goal_snapshot = self.prepared_active_goal.snapshot
-        if active_goal_snapshot is not None:
-            add_goal_prompt_blocks(self.request_context, snapshot=active_goal_snapshot)
-        self.request_context.goal_mode_active = active_goal_snapshot is not None
         self.persisted_turn_input = _build_persisted_turn_input(
             self.agent_input,
             request_context=self.request_context,

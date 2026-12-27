@@ -7,7 +7,6 @@ from agentflow_core.models.system_events import (
     SYSTEM_EVENT_REGISTRY,
     SYSTEM_EVENT_VERSION,
     OpenArtifactSystemEventAction,
-    OpenConversationGoalSystemEventAction,
     OpenWikiPageSystemEventAction,
     SystemEventInternalActionType,
     SystemEventKind,
@@ -56,17 +55,6 @@ def test_registry_rejects_reserved_metadata_and_disallowed_internal_actions() ->
             trigger_display="Updated Wiki page projects/acme.md",
             body="Updated Wiki page projects/acme.md",
             metadata={"show_in_history": False},
-        )
-
-    with pytest.raises(ValueError, match="open_conversation_goal is not allowed"):
-        build_system_event(
-            kind=SystemEventKind.WIKI_UPDATE,
-            trigger_display="Updated Wiki page projects/acme.md",
-            body="Updated Wiki page projects/acme.md",
-            internal_action=OpenConversationGoalSystemEventAction(
-                label="Open goal",
-                conversation_id=f"conv_{uuid4().hex}",
-            ),
         )
 
 
@@ -121,9 +109,9 @@ def test_timeline_projection_rejects_actions_not_owned_by_the_event_type() -> No
             "trigger_type": "chat_configuration_changed",
             "trigger_display": "Model changed",
             "internal_action": {
-                "type": "open_conversation_goal",
-                "label": "Open goal",
-                "conversation_id": f"conv_{uuid4().hex}",
+                "type": "open_wiki_page",
+                "label": "Open Wiki page",
+                "path": "projects/acme.md",
             },
         }
     )
@@ -135,9 +123,6 @@ def test_timeline_projection_rejects_actions_not_owned_by_the_event_type() -> No
 def test_registry_declares_exact_internal_action_ownership() -> None:
     assert SYSTEM_EVENT_REGISTRY[SystemEventKind.ARTIFACT_ACTION].allowed_internal_actions == frozenset(
         {SystemEventInternalActionType.OPEN_ARTIFACT}
-    )
-    assert SYSTEM_EVENT_REGISTRY[SystemEventKind.GOAL_COMPLETED].allowed_internal_actions == frozenset(
-        {SystemEventInternalActionType.OPEN_CONVERSATION_GOAL}
     )
     assert SYSTEM_EVENT_REGISTRY[SystemEventKind.WIKI_UPDATE].allowed_internal_actions == frozenset(
         {SystemEventInternalActionType.OPEN_WIKI_PAGE}
@@ -155,8 +140,6 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "artifact_validation",
         "assigned_tool_unavailable",
         "chat_configuration_changed",
-        "goal_completed",
-        "goal_transition",
         "history_compaction",
         "integration_connected",
         "model_fallback",
@@ -165,18 +148,3 @@ def test_registered_trigger_vocabulary_is_explicit_for_spa_parity() -> None:
         "user_cancellation",
         "wiki_update",
     }
-
-
-def test_goal_events_split_history_from_the_customer_timeline() -> None:
-    """Goal state is model history; the completion card is the customer timeline.
-
-    Both used to be true of ``goal_completed``, which meant completing a goal
-    replayed the completion twice — once as the card and once as the transition
-    that carries the final state.
-    """
-    transition = SYSTEM_EVENT_REGISTRY[SystemEventKind.GOAL_TRANSITION]
-    completed = SYSTEM_EVENT_REGISTRY[SystemEventKind.GOAL_COMPLETED]
-
-    assert (transition.show_in_history, transition.show_in_timeline) == (True, False)
-    assert (completed.show_in_history, completed.show_in_timeline) == (False, True)
-    assert transition.block_name == "goal_transition"

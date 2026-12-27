@@ -232,7 +232,7 @@ async def enqueue_run_completion_callback(
 
     # Validated only once a callback is known to be registered, not on the way
     # in. ``conversation_runs.message_id`` is legitimately null for runs the
-    # framework starts itself (goal follow-ups and the like), and those never
+    # framework starts itself (background follow-ups and the like), and those never
     # register a callback — checking earlier would reject a perfectly normal
     # run. Once we are about to deliver, though, it is load-bearing: receivers
     # correlate the callback back to whatever they parked using this value, so

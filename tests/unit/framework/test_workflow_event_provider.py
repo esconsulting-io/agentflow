@@ -7,21 +7,12 @@ from agentflow_core.plugins.workflow_events import (
     DuplicateWorkflowEventProviderError,
     WorkflowEventProviderRegistry,
     WorkflowEventProviderUnavailableError,
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
 )
 
 
 class _Provider:
     async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
         return {"journeyEventCatalog": {"sources": [], "tool_name": tool_name}}
-
-    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-        return WorkflowEventWaitHandle(workflow_id=request.continuation_id, workflow_run_id=request.idempotency_key)
-
-    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-        return None
 
 
 def test_registry_exposes_one_provider_and_rejects_any_second_registration() -> None:

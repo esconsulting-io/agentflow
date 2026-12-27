@@ -188,8 +188,6 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     assert not_found["error_message"].startswith("Skill 'html_canvas' not found in this agent's catalog. Available: ")
     assert "html-canvas" in not_found["error_message"]
     assert not_found["error_message"].endswith("Use an exact <name> from <available_skills>.")
-    available = not_found["error_message"].split("Available: ")[1].split(". Use an exact")[0].split(", ")
-    assert "goal-management" not in available
     for near_miss in ("canvas", "HTML-Canvas", skill.id):
         near = _error(await _call(harness, cues, ToolUse("load_skill", {"skill_name": near_miss})), "SKILL_NOT_FOUND")
         assert near["error_message"].startswith(f"Skill '{near_miss}' not found in this agent's catalog.")
@@ -200,14 +198,6 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     assert missing_file["error_message"] == (
         "File 'nope.md' not found in skill 'motion-html-canvas'. Files: animation-patterns.md, frame-contract.md. "
         "Use one of these paths or action='list'; omit file_path to read the skill body."
-    )
-    # The goal playbook joins a run's catalog only in goal mode; outside it the name is simply not in the catalog.
-    goal_outside_goal_mode = _error(
-        await _call(harness, cues, ToolUse("load_skill", {"skill_name": "goal-management"})),
-        "SKILL_NOT_FOUND",
-    )
-    assert goal_outside_goal_mode["error_message"].startswith(
-        "Skill 'goal-management' not found in this agent's catalog. Available: "
     )
     stray_query = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas", "query": "x"})),
@@ -546,17 +536,13 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     db = await get_database()
     canvas = await get_skill_by_id(db, uuid.UUID(skill_id_for("html-canvas")), include_unavailable=False)
     assert canvas is not None
-    goals = await get_skill_by_id(db, uuid.UUID(skill_id_for("goal-management")), include_unavailable=False)
-    assert goals is not None
     (report_id,) = (await harness.execute("SELECT id FROM artifacts WHERE name = 'report'")).scalars().all()
     loaders = (
         frozenset({"load_skill", "load_artifact_spec", "read_artifact", "update_artifact"}) | canvas.required_tools
     )
 
-    def load_skill(name: str, *, goal_mode_active: bool = False) -> Callable[[], Awaitable[ToolOutcome]]:
-        return lambda: harness.run_tool(
-            "load_skill", {"skill_name": name}, harness.runtime(goal_mode_active=goal_mode_active)
-        )
+    def load_skill(name: str) -> Callable[[], Awaitable[ToolOutcome]]:
+        return lambda: harness.run_tool("load_skill", {"skill_name": name}, harness.runtime())
 
     added = _hq_principal(
         harness, [{"resource_type": "skill", "resource_id": "hq-skill", "binding_action": "add", "enabled": True}]
@@ -595,10 +581,4 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     assert denied_artifact["error_message"].startswith("Artifact type 'report' is not in this agent's catalog.")
     assert report_body not in denied_artifact["error_message"]
 
-    with_goal_tools = loaders | goals.required_tools
-    assert (
-        (await _as(harness, added, with_goal_tools, load_skill("goal-management", goal_mode_active=True)))
-        .ok()
-        .startswith(goals.body)
-    )
     harness.assert_clean()

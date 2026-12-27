@@ -616,8 +616,6 @@ class _ChatExecution:
             memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
             chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
         )
-        # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
-        # Continuations wait for the serialized goal snapshot below.
         if (
             self.requested_conversation_id is None
             and origin_id is None
@@ -625,12 +623,10 @@ class _ChatExecution:
         ):
             step_at = time.perf_counter()
             await _prepare_tool_preflight(
-                None,
                 state=self.tool_preflight,
                 tool_catalog=self.agent,
                 request=self.request,
                 current_user=self.current_user,
-                surface="chat",
             )
             self.stamp_preflight("tool_preflight", step_at)
 
@@ -700,8 +696,6 @@ class _ChatExecution:
         )
 
     async def _complete_preflight(self) -> None:
-        # Only tool-control requests need goal visibility before stream acceptance.
-        # Ordinary turns keep the goal read on the detached preparation path.
         step_at = time.perf_counter()
         await complete_tool_preflight_and_origin_sync(
             self.conversation,
@@ -709,7 +703,6 @@ class _ChatExecution:
             tool_catalog=self.agent,
             request=self.request,
             current_user=self.current_user,
-            surface="chat",
             origin_sync_pending=self.origin_sync_pending,
             access_grants=self.access_grants,
             context_refs=self.context_refs,
@@ -797,7 +790,6 @@ class _ChatExecution:
                 allowed_kb_ids=background_allowed_kb_ids,
                 conversation=turn_conversation,
                 conversation_id=self.conversation_id,
-                prepared_active_goal=self.tool_preflight.prepared_active_goal,
                 message_id=self.message_id,
                 is_new_conversation=self.is_new_conversation,
                 origin_type=self.origin_type,
@@ -1191,7 +1183,6 @@ class _ChatExecution:
                 allowed_kb_ids=self.allowed_kb_ids,
                 conversation=turn_conversation,
                 conversation_id=self.conversation_id,
-                prepared_active_goal=self.tool_preflight.prepared_active_goal,
                 message_id=self.message_id,
                 is_new_conversation=self.is_new_conversation,
                 origin_type=self.origin_type,

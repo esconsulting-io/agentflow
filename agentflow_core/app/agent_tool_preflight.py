@@ -5,12 +5,10 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from agentflow_core.app.api_errors import ApiError
-from agentflow_core.app.endpoints.chat_preparation import PreparedActiveGoal, prepare_active_goal
 from agentflow_core.app.endpoints.shared import BaseAgentRequest
 from agentflow_core.approval_config import ApprovalConfig
 from agentflow_core.approvals.tool_pre_authorization import effective_pre_authorized_tools
 from agentflow_core.context.tool_context import set_tool_approval_policies, set_tools
-from agentflow_core.database.base import ConversationData
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.execution.runtime_context import RuntimeContext
 from agentflow_core.identity.principal import AuthenticatedPrincipal
@@ -252,29 +250,17 @@ class _ToolPreflightState:
     memory_enabled: bool
     chat_search_enabled: bool = False
     approval_policy_context: str | dict[str, list[str]] | None = None
-    prepared_active_goal: PreparedActiveGoal | None = None
 
 
 async def _prepare_tool_preflight(
-    conversation: ConversationData | None,
     *,
     state: _ToolPreflightState,
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
-    surface: str,
 ) -> None:
     """Resolve tool controls against the runtime visibility for this turn."""
-    if conversation is None:
-        state.prepared_active_goal = PreparedActiveGoal(snapshot=None, duration_ms=None)
-    else:
-        state.prepared_active_goal = await prepare_active_goal(
-            conversation,
-            conversation_id=conversation.id,
-            surface=surface,
-        )
     request_context = RuntimeContext(
-        goal_mode_active=state.prepared_active_goal.snapshot is not None,
         artifacts=request.artifacts,
         memory_enabled=state.memory_enabled,
         chat_search_enabled=state.chat_search_enabled,
@@ -294,19 +280,16 @@ def _tool_preflight_before_conversation_create(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
-    surface: str,
 ) -> Callable[[], Awaitable[None]] | None:
     if not _request_needs_tool_validation(request):
         return None
 
     async def prepare() -> None:
         await _prepare_tool_preflight(
-            None,
             state=state,
             tool_catalog=tool_catalog,
             request=request,
             current_user=current_user,
-            surface=surface,
         )
 
     return prepare

@@ -7,30 +7,12 @@ from typing import Any
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 
-# Goals are implemented by the backend and SDKs but intentionally deferred from
-# public docs while the goal UX and terminology settle. They remain present in
-# the canonical Core OpenAPI contract (contracts/openapi/agentflow.openapi.json),
-# so docs audits and generators filter them out via public_spec().
-DEFERRED_CORE_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("GET", "/api/v1/conversations/{conversation_id}/goal"),
-        ("GET", "/api/v1/conversations/{conversation_id}/goal/events"),
-        ("PATCH", "/api/v1/conversations/{conversation_id}/goal"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/archive"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/cancel"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/check-now"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/pause"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/reopen"),
-        ("POST", "/api/v1/conversations/{conversation_id}/goal/resume"),
-    }
-)
 
 # An audited OpenAPI snapshot can come from a composed deployment with customer
 # extensions. These routes are registered by customer extensions or internal
 # evaluation helpers, not AgentFlow core, so they must not leak into the core
 # docs or generated operation pages.
-EXCLUDED_OPERATIONS: frozenset[tuple[str, str]] = DEFERRED_CORE_OPERATIONS | frozenset(
+EXCLUDED_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/api/v1/activity/timeline"),
         ("POST", "/api/v1/artifacts/{artifact_id}/automation"),
@@ -58,8 +40,6 @@ EXCLUDED_OPERATIONS: frozenset[tuple[str, str]] = DEFERRED_CORE_OPERATIONS | fro
         ("PATCH", "/api/v1/tasks/{task_uuid}"),
         ("POST", "/api/v1/tasks/{task_uuid}/toggle"),
         ("DELETE", "/api/v1/tasks/{task_uuid}"),
-        ("POST", "/internal/evals/{id}/goal-turn"),
-        ("POST", "/internal/goals/continuations/{continuation_id}/request"),
     }
 )
 

@@ -269,32 +269,6 @@ async def test_evaluation_run_job_without_run_id_is_rejected_at_enqueue(batch_jo
 
 
 @pytest.mark.asyncio
-async def test_failed_goal_wake_requeues_once_for_same_actor_and_fences_previous_claim(batch_job_id: str) -> None:
-    metadata = JobMetadata(
-        operation="goal_progress_follow_up",
-        idempotency_key=batch_job_id,
-        config={"reason_key": "deadline_overdue"},
-    )
-
-    async def enqueue(actor: str = _TEST_USER_ID):
-        return await create_job(batch_job_id, actor, [], metadata, retry_failed=True)
-
-    assert await enqueue() is None
-    original = await mark_processing(batch_job_id)
-    assert original and await mark_failed(original, "wake interrupted")
-    with pytest.raises(ValueError, match="different ownership"):
-        await enqueue("another-editor")
-    outcomes = await asyncio.gather(enqueue(), enqueue())
-    assert [row["status"] for row in outcomes if row is not None] == ["queued"]
-    assert outcomes.count(None) == 1
-    retry = await mark_processing(batch_job_id)
-    assert retry and retry.generation > original.generation
-    assert not await mark_completed(original)
-    assert await mark_completed(retry)
-    assert (await enqueue())["status"] == "completed"
-
-
-@pytest.mark.asyncio
 async def test_concurrent_workers_can_claim_a_queued_job_only_once(batch_job_id: str) -> None:
     """Two replicas racing on one queued row cannot both obtain processing ownership."""
     await _create_job(batch_job_id)

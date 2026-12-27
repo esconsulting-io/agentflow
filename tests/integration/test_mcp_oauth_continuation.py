@@ -134,7 +134,6 @@ async def test_owned_oauth_continuation_is_exact_and_never_restored_from_payload
             replace(runtime, conversation=replace(runtime.conversation, conversation_id="wrong-conversation")),
             replace(runtime, execution=replace(runtime.execution, root_call_id="wrong-root")),
             replace(runtime, client=replace(runtime.client, automated=True)),
-            replace(runtime, client=replace(runtime.client, goal_unattended=True)),
             replace(runtime, oauth_continuation_authority=replace(authority, server_id=str(uuid4()))),
             replace(runtime, oauth_continuation_authority=replace(authority, grant_id=str(uuid4()))),
         ]

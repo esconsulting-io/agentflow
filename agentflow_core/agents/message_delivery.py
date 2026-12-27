@@ -97,7 +97,7 @@ async def _check_agent_message_source(
 async def process_agent_message_job(
     *, job_id: str, request: AgentMessageDelivery, tenant_id: str, user_id: str
 ) -> None:
-    """Wake the addressed root after foreground work finishes, without switching its agent or its Goals."""
+    """Wake the addressed root after foreground work finishes, without switching its agent."""
 
     async def work(ownership: BatchJobOwnership) -> str:
         async def prepare_run_kwargs() -> dict[str, RuntimeContext]:

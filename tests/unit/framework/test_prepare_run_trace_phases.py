@@ -178,7 +178,7 @@ async def test_prepare_run_resolves_the_tool_catalog_once(prepared_agent, monkey
 
 
 async def test_preparing_runs_does_not_pin_shared_context_to_the_first_policy(prepared_agent, monkeypatch):
-    request_context = RuntimeContext(memory_enabled=False, eval_environment="fixtures", goal_mode_active=True)
+    request_context = RuntimeContext(memory_enabled=False, eval_environment="fixtures")
     resolved = []
 
     def tools(_selected_tools, *, request_context):
@@ -193,7 +193,7 @@ async def test_preparing_runs_does_not_pin_shared_context_to_the_first_policy(pr
     for item in resolved:
         assert item is not request_context
         assert item.memory_policy.include_user_core is False and item.memory_policy.include_agent_core is False
-        assert item.eval_environment == "fixtures" and item.goal_mode_active is True
+        assert item.eval_environment == "fixtures"
 
 
 async def test_prompt_guardrail_failure_keeps_its_trace_phase(prepared_agent, monkeypatch):

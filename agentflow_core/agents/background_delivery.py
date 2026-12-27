@@ -5,9 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from agentflow_core.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-from agentflow_core.agents.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
-from agentflow_core.agents.goal_turn_contract import enforce_goal_turn_contract
-from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
+from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from agentflow_core.batch.background_follow_up import (
     background_completion_prompt,
     background_follow_up_seed_part_id,
@@ -69,7 +67,6 @@ async def deliver_background_completion(
         return "skipped"
     await _persist_completion_receipt(ownership, request)
     request_context = RuntimeContext.from_payload(request.request_context)
-    goal_context: GoalFollowUpContext | None = None
 
     async def prepare_prompt() -> str:
         config = await _validate_completion_source(ownership, request)
@@ -84,26 +81,12 @@ async def deliver_background_completion(
         )
 
     async def prepare_run_kwargs() -> dict[str, Any]:
-        nonlocal goal_context
-        goal_context = await load_goal_follow_up_context(
-            conversation_id=request.conversation_id, request_context=request_context, run_user_id=request.user_id
-        )
-        if goal_context is not None:
-            run_context = goal_context.request_context
-        else:
-            run_context = request_context.copy()
-            capabilities = await load_follow_up_memory_capabilities(request.conversation_id, request.user_id)
-            run_context.memory_enabled = capabilities["memory_enabled"]
-            run_context.chat_search_enabled = capabilities["chat_search_enabled"]
-            run_context.memory_policy = None
+        run_context = request_context.copy()
+        capabilities = await load_follow_up_memory_capabilities(request.conversation_id, request.user_id)
+        run_context.memory_enabled = capabilities["memory_enabled"]
+        run_context.chat_search_enabled = capabilities["chat_search_enabled"]
+        run_context.memory_policy = None
         return {"request_context": run_context}
-
-    async def enforce_goal_turn(follow_up: AgentFollowUpResult) -> None:
-        # Goal enforcement writes against this root turn, so it runs under its lease.
-        if goal_context is None:
-            return
-        root_call_id = require_trimmed_str(follow_up.root_call_id, "follow-up root_call_id")
-        await enforce_goal_turn_contract(goal_context.snapshot.goal.id, root_call_id)
 
     # mark_processing supplies the UUID token and incremented generation. Receipt
     # identity survives retries; each actual claimed attempt owns a distinct run.
@@ -125,7 +108,6 @@ async def deliver_background_completion(
         background=True,
         prepare_prompt=prepare_prompt,
         receipt=True,
-        after_turn=enforce_goal_turn,
     )
     if follow_up.error is not None:
         error_message = follow_up.error.get("error_message")

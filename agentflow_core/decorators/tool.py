@@ -160,7 +160,7 @@ def tool(
             Requires ``auth="service"`` or ``auth="internal"``.
         async_execution: ``worker`` dispatches background calls through the batch worker. ``native`` uses the
             callable's own durable asynchronous transport; blocking defaults to false and is passed in runtime.
-        runtime_visibility: Whether the tool is always visible, goal-mode only, or direct-run only.
+        runtime_visibility: Whether the tool is always visible, or direct-run only.
         concurrency: Bounded operations share root and tenant capacity. Coordination is reserved for tools
             waiting on or controlling user/parent/child/event work; they must not occupy their children's capacity.
         parallel_safe: The implementation may overlap other explicitly safe operations in the same root.

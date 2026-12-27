@@ -2,7 +2,7 @@
 Available skills block — XML catalog of skills the agent can invoke.
 
 Lists the run's resource-graph composition: the agent's independently selected
-skills plus the skills its tools, artifacts and active goal include, narrowed
+skills plus the skills its tools, artifacts and dependencies include, narrowed
 by the per-call ``get_skills()`` scope and the caller's runtime policy (both applied
 by ``list_runtime_skills``). A skill is listed only when every tool it requires is
 callable in this run.
@@ -15,7 +15,6 @@ from agentflow_core.context.tool_context import (
     get_runtime_resources,
     get_skills,
     get_tools,
-    is_goal_mode_active,
 )
 from agentflow_core.prompts.block_registry import prompt_block
 from agentflow_core.prompts.catalog_block import (
@@ -44,8 +43,7 @@ def _bound_skill_names() -> str:
 
 def _skills_scope_key() -> str:
     return (
-        f"{_skills_resource_scope_key()}|{_artifact_scope_key()}|{_load_skill_scope_key()}"
-        f"|goal={is_goal_mode_active()}|bound={_bound_skill_names()}"
+        f"{_skills_resource_scope_key()}|{_artifact_scope_key()}|{_load_skill_scope_key()}|bound={_bound_skill_names()}"
     )
 
 
@@ -67,7 +65,6 @@ async def render() -> str:
             db=db,
             agent_id=agent_id,
             scope=scope,
-            goal_mode_active=is_goal_mode_active(),
             tool_names=available_tool_names,
         )
         if available_tool_names is None:

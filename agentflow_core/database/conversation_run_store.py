@@ -12,12 +12,11 @@ from sqlalchemy import Select, desc, exists, func, or_, select, text, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentflow_core.database._postgresql_helpers import RECOVERABLE_FOREGROUND_STEP_SQL, _escape_like_pattern
+from agentflow_core.database._postgresql_helpers import RECOVERABLE_FOREGROUND_STEP_SQL
 from agentflow_core.database.base import (
     CONVERSATION_RUN_TERMINAL_STATUSES,
     ConversationRunData,
     ConversationRunStatus,
-    GoalBackgroundTurnCountsData,
 )
 from agentflow_core.database.child_notice_receipts import consume_receipts_in_session
 from agentflow_core.database.conversation_pages import ConversationPagePosition
@@ -631,47 +630,4 @@ class ConversationRunStore:
                 return int((await scoped.execute(stmt)).scalar_one())
         except SQLAlchemyError as e:
             e.add_note(f"Failed to count conversation runs for {conversation_id}")
-            raise
-
-    async def count_goal_background_turns(
-        self,
-        conversation_id: str,
-        *,
-        since: datetime,
-        exclude_root_call_id: str,
-        exclude_seed_part_id: str | None = None,
-        session: AsyncSession | None = None,
-    ) -> GoalBackgroundTurnCountsData:
-        """Count prior hidden goal runs for both budget windows in one query."""
-        goal_root_call = or_(
-            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_start_')}%", escape="\\"),
-            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_progress_')}%", escape="\\"),
-            ConversationRun.root_call_id.like(f"{_escape_like_pattern('goal_wake_')}%", escape="\\"),
-        )
-        logical_turn = func.coalesce(ConversationRun.message_id, ConversationRun.root_call_id)
-        try:
-            async with session_scope(self.db, session) as scoped:
-                stmt = (
-                    select(
-                        func.count(func.distinct(logical_turn))
-                        .filter(ConversationRun.started_at >= since)
-                        .label("daily_count"),
-                        func.count(func.distinct(logical_turn)).label("total_count"),
-                    )
-                    .select_from(ConversationRun)
-                    .where(
-                        ConversationRun.conversation_id == conversation_id,
-                        goal_root_call,
-                        ConversationRun.root_call_id != exclude_root_call_id,
-                    )
-                )
-                if exclude_seed_part_id is not None:
-                    stmt = stmt.where(ConversationRun.message_id.is_distinct_from(exclude_seed_part_id))
-                row = (await scoped.execute(stmt)).one()
-                return GoalBackgroundTurnCountsData(
-                    daily_count=int(row.daily_count),
-                    total_count=int(row.total_count),
-                )
-        except SQLAlchemyError as e:
-            e.add_note(f"Failed to count goal background turns (conversation_id={conversation_id})")
             raise

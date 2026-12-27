@@ -10,7 +10,7 @@ import re
 from typing import Any
 from urllib.request import urlopen
 
-from public_operation_policy import DEFERRED_CORE_OPERATIONS, EXCLUDED_OPERATIONS, public_spec
+from public_operation_policy import EXCLUDED_OPERATIONS, public_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
@@ -99,7 +99,7 @@ def main() -> None:
         # (e.g. goals) remain in the raw spec while staying filtered out of docs.
         _fail(
             "published OpenAPI contains excluded extension or internal operations",
-            (set(raw_published_operations) & EXCLUDED_OPERATIONS) - DEFERRED_CORE_OPERATIONS,
+            set(raw_published_operations) & EXCLUDED_OPERATIONS,
         )
         published_operations = _operations(public_spec(published))
     else:

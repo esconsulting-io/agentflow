@@ -23,7 +23,6 @@ from agentflow_core.utils.json_types import JsonObject
 HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
 HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
-HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
 HANDLER_QUESTION_ANSWER_FOLLOW_UP = "question_answer_follow_up"
 HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP = "integration_connected_follow_up"
 HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
@@ -88,7 +87,6 @@ def protected_outbox_target(handler_name: str, payload: JsonObject) -> WriterInt
 __all__ = [
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_CLEANUP_DELETED_CONVERSATIONS",
-    "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
     "HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP",
     "HANDLER_QUESTION_ANSWER_FOLLOW_UP",
     "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",

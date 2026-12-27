@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 
-from agentflow_core.agents.goal_background_run_guard import ensure_goal_background_run_slot
+from agentflow_core.agents.background_run_guard import ensure_background_run_slot
 from agentflow_core.agents.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from agentflow_core.batch.job_store import create_job
 from agentflow_core.chat_runs.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
@@ -101,7 +101,7 @@ async def trigger_integration_connected_follow_up(
         await settle_conversation_run(run_id=run_id, status="completed")
         return None
     with _running_follow_ups.running((get_current_tenant(), request_id)) as stop:
-        await ensure_goal_background_run_slot(conversation_id=conversation_id, root_call_id=root_id)
+        await ensure_background_run_slot(conversation_id=conversation_id, root_call_id=root_id)
 
         async def prepare_prompt() -> str | None:
             return await _completion_prompt(conversation_id=conversation_id, request_id=request_id)

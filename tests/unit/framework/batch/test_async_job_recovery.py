@@ -142,7 +142,7 @@ def test_owned_execution_part_ids_cover_only_background_jobs_with_a_call_in_the_
     candidates = [
         candidate("a", "tool_async", call),
         candidate("b", "sub_agent_async", {"tool_call_id": "call-2", "conversation_id": "conv-1"}),
-        candidate("c", "goal_timer", call),
+        candidate("c", "question_answer_follow_up", call),
         candidate("d", "tool_async", {"tool_call_id": "call-3"}),
     ]
 

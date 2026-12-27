@@ -12,6 +12,16 @@ from typing import Literal, overload
 from agentflow.generated import models
 
 from ..._operations import (
+    OPERATION_384,
+    OPERATION_385,
+    OPERATION_386,
+    OPERATION_387,
+    OPERATION_388,
+    OPERATION_389,
+    OPERATION_390,
+    OPERATION_391,
+    OPERATION_392,
+    OPERATION_393,
     OPERATION_394,
     OPERATION_395,
     OPERATION_396,
@@ -20,19 +30,9 @@ from ..._operations import (
     OPERATION_399,
     OPERATION_400,
     OPERATION_401,
-    OPERATION_402,
-    OPERATION_403,
-    OPERATION_404,
-    OPERATION_405,
-    OPERATION_406,
-    OPERATION_407,
     OPERATION_408,
     OPERATION_409,
     OPERATION_410,
-    OPERATION_411,
-    OPERATION_418,
-    OPERATION_419,
-    OPERATION_420,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -97,7 +97,7 @@ class LlmResource:
         Call POST /api/v1/llm/autocomplete.
         """
         return self._core.execute(
-            OPERATION_394,
+            OPERATION_384,
             (),
             body=body,
             media_type=media_type,
@@ -146,7 +146,7 @@ class LlmResource:
         Call POST /api/v1/llm/chat.
         """
         return self._core.execute(
-            OPERATION_395,
+            OPERATION_385,
             (),
             body=body,
             media_type=media_type,
@@ -164,7 +164,7 @@ class LlmResource:
         Call GET /api/v1/llm/config.
         """
         return self._core.execute(
-            OPERATION_396,
+            OPERATION_386,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -182,7 +182,7 @@ class LlmResource:
         Call POST /api/v1/llm/config.
         """
         return self._core.execute(
-            OPERATION_397,
+            OPERATION_387,
             (),
             body=body,
             media_type=media_type,
@@ -202,7 +202,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/availability.
         """
         return self._core.execute(
-            OPERATION_398,
+            OPERATION_388,
             (),
             body=body,
             media_type=media_type,
@@ -222,7 +222,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/council-default.
         """
         return self._core.execute(
-            OPERATION_399,
+            OPERATION_389,
             (),
             body=body,
             media_type=media_type,
@@ -242,7 +242,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/decision-default.
         """
         return self._core.execute(
-            OPERATION_400,
+            OPERATION_390,
             (),
             body=body,
             media_type=media_type,
@@ -262,7 +262,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/default-model.
         """
         return self._core.execute(
-            OPERATION_401,
+            OPERATION_391,
             (),
             body=body,
             media_type=media_type,
@@ -282,7 +282,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/embedding-availability.
         """
         return self._core.execute(
-            OPERATION_402,
+            OPERATION_392,
             (),
             body=body,
             media_type=media_type,
@@ -302,7 +302,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/helper-models.
         """
         return self._core.execute(
-            OPERATION_403,
+            OPERATION_393,
             (),
             body=body,
             media_type=media_type,
@@ -322,7 +322,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/image-generation-default.
         """
         return self._core.execute(
-            OPERATION_404,
+            OPERATION_394,
             (),
             body=body,
             media_type=media_type,
@@ -342,7 +342,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/mode.
         """
         return self._core.execute(
-            OPERATION_405,
+            OPERATION_395,
             (),
             body=body,
             media_type=media_type,
@@ -364,7 +364,7 @@ class LlmResource:
         Call GET /api/v1/llm/config/model-options.
         """
         return self._core.execute(
-            OPERATION_406,
+            OPERATION_396,
             (refresh, category),
             options=options,
             response_media_type=response_media_type,
@@ -382,7 +382,7 @@ class LlmResource:
         Call POST /api/v1/llm/config/model-options/discover.
         """
         return self._core.execute(
-            OPERATION_407,
+            OPERATION_397,
             (),
             body=body,
             media_type=media_type,
@@ -400,7 +400,7 @@ class LlmResource:
         Call GET /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute(
-            OPERATION_408,
+            OPERATION_398,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -418,7 +418,7 @@ class LlmResource:
         Call PUT /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute(
-            OPERATION_409,
+            OPERATION_399,
             (),
             body=body,
             media_type=media_type,
@@ -438,7 +438,7 @@ class LlmResource:
         Call POST /api/v1/llm/config/test-key.
         """
         return self._core.execute(
-            OPERATION_410,
+            OPERATION_400,
             (),
             body=body,
             media_type=media_type,
@@ -457,7 +457,7 @@ class LlmResource:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return self._core.execute(
-            OPERATION_411,
+            OPERATION_401,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -475,7 +475,7 @@ class LlmResource:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return self._core.execute(
-            OPERATION_418,
+            OPERATION_408,
             (),
             body=body,
             media_type=media_type,
@@ -493,7 +493,7 @@ class LlmResource:
         Call GET /api/v1/llm/model-access.
         """
         return self._core.execute(
-            OPERATION_419,
+            OPERATION_409,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -511,7 +511,7 @@ class LlmResource:
         Call POST /api/v1/llm/recommend.
         """
         return self._core.execute(
-            OPERATION_420,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -540,7 +540,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/autocomplete.
         """
         return self._core.execute(
-            OPERATION_394,
+            OPERATION_384,
             (),
             body=body,
             media_type=media_type,
@@ -589,7 +589,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/chat.
         """
         return self._core.execute(
-            OPERATION_395,
+            OPERATION_385,
             (),
             body=body,
             media_type=media_type,
@@ -607,7 +607,7 @@ class LlmWithResponse:
         Call GET /api/v1/llm/config.
         """
         return self._core.execute(
-            OPERATION_396,
+            OPERATION_386,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -625,7 +625,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/config.
         """
         return self._core.execute(
-            OPERATION_397,
+            OPERATION_387,
             (),
             body=body,
             media_type=media_type,
@@ -645,7 +645,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/availability.
         """
         return self._core.execute(
-            OPERATION_398,
+            OPERATION_388,
             (),
             body=body,
             media_type=media_type,
@@ -665,7 +665,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/council-default.
         """
         return self._core.execute(
-            OPERATION_399,
+            OPERATION_389,
             (),
             body=body,
             media_type=media_type,
@@ -685,7 +685,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/decision-default.
         """
         return self._core.execute(
-            OPERATION_400,
+            OPERATION_390,
             (),
             body=body,
             media_type=media_type,
@@ -705,7 +705,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/default-model.
         """
         return self._core.execute(
-            OPERATION_401,
+            OPERATION_391,
             (),
             body=body,
             media_type=media_type,
@@ -727,7 +727,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/embedding-availability.
         """
         return self._core.execute(
-            OPERATION_402,
+            OPERATION_392,
             (),
             body=body,
             media_type=media_type,
@@ -747,7 +747,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/helper-models.
         """
         return self._core.execute(
-            OPERATION_403,
+            OPERATION_393,
             (),
             body=body,
             media_type=media_type,
@@ -769,7 +769,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/image-generation-default.
         """
         return self._core.execute(
-            OPERATION_404,
+            OPERATION_394,
             (),
             body=body,
             media_type=media_type,
@@ -789,7 +789,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/mode.
         """
         return self._core.execute(
-            OPERATION_405,
+            OPERATION_395,
             (),
             body=body,
             media_type=media_type,
@@ -811,7 +811,7 @@ class LlmWithResponse:
         Call GET /api/v1/llm/config/model-options.
         """
         return self._core.execute(
-            OPERATION_406,
+            OPERATION_396,
             (refresh, category),
             options=options,
             response_media_type=response_media_type,
@@ -831,7 +831,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/config/model-options/discover.
         """
         return self._core.execute(
-            OPERATION_407,
+            OPERATION_397,
             (),
             body=body,
             media_type=media_type,
@@ -849,7 +849,7 @@ class LlmWithResponse:
         Call GET /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute(
-            OPERATION_408,
+            OPERATION_398,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -867,7 +867,7 @@ class LlmWithResponse:
         Call PUT /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute(
-            OPERATION_409,
+            OPERATION_399,
             (),
             body=body,
             media_type=media_type,
@@ -887,7 +887,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return self._core.execute(
-            OPERATION_410,
+            OPERATION_400,
             (),
             body=body,
             media_type=media_type,
@@ -906,7 +906,7 @@ class LlmWithResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return self._core.execute(
-            OPERATION_411,
+            OPERATION_401,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -924,7 +924,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return self._core.execute(
-            OPERATION_418,
+            OPERATION_408,
             (),
             body=body,
             media_type=media_type,
@@ -942,7 +942,7 @@ class LlmWithResponse:
         Call GET /api/v1/llm/model-access.
         """
         return self._core.execute(
-            OPERATION_419,
+            OPERATION_409,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -960,7 +960,7 @@ class LlmWithResponse:
         Call POST /api/v1/llm/recommend.
         """
         return self._core.execute(
-            OPERATION_420,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -989,7 +989,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/autocomplete.
         """
         return self._core.execute_raw(
-            OPERATION_394,
+            OPERATION_384,
             (),
             body=body,
             media_type=media_type,
@@ -1011,7 +1011,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/chat.
         """
         return self._core.execute_raw(
-            OPERATION_395,
+            OPERATION_385,
             (),
             body=body,
             media_type=media_type,
@@ -1029,7 +1029,7 @@ class LlmWithRawResponse:
         Call GET /api/v1/llm/config.
         """
         return self._core.execute_raw(
-            OPERATION_396,
+            OPERATION_386,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1047,7 +1047,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/config.
         """
         return self._core.execute_raw(
-            OPERATION_397,
+            OPERATION_387,
             (),
             body=body,
             media_type=media_type,
@@ -1067,7 +1067,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/availability.
         """
         return self._core.execute_raw(
-            OPERATION_398,
+            OPERATION_388,
             (),
             body=body,
             media_type=media_type,
@@ -1087,7 +1087,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/council-default.
         """
         return self._core.execute_raw(
-            OPERATION_399,
+            OPERATION_389,
             (),
             body=body,
             media_type=media_type,
@@ -1107,7 +1107,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/decision-default.
         """
         return self._core.execute_raw(
-            OPERATION_400,
+            OPERATION_390,
             (),
             body=body,
             media_type=media_type,
@@ -1127,7 +1127,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/default-model.
         """
         return self._core.execute_raw(
-            OPERATION_401,
+            OPERATION_391,
             (),
             body=body,
             media_type=media_type,
@@ -1147,7 +1147,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/embedding-availability.
         """
         return self._core.execute_raw(
-            OPERATION_402,
+            OPERATION_392,
             (),
             body=body,
             media_type=media_type,
@@ -1167,7 +1167,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/helper-models.
         """
         return self._core.execute_raw(
-            OPERATION_403,
+            OPERATION_393,
             (),
             body=body,
             media_type=media_type,
@@ -1187,7 +1187,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/image-generation-default.
         """
         return self._core.execute_raw(
-            OPERATION_404,
+            OPERATION_394,
             (),
             body=body,
             media_type=media_type,
@@ -1207,7 +1207,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/mode.
         """
         return self._core.execute_raw(
-            OPERATION_405,
+            OPERATION_395,
             (),
             body=body,
             media_type=media_type,
@@ -1229,7 +1229,7 @@ class LlmWithRawResponse:
         Call GET /api/v1/llm/config/model-options.
         """
         return self._core.execute_raw(
-            OPERATION_406,
+            OPERATION_396,
             (refresh, category),
             options=options,
             response_media_type=response_media_type,
@@ -1247,7 +1247,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/config/model-options/discover.
         """
         return self._core.execute_raw(
-            OPERATION_407,
+            OPERATION_397,
             (),
             body=body,
             media_type=media_type,
@@ -1265,7 +1265,7 @@ class LlmWithRawResponse:
         Call GET /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute_raw(
-            OPERATION_408,
+            OPERATION_398,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1283,7 +1283,7 @@ class LlmWithRawResponse:
         Call PUT /api/v1/llm/config/pdf-vision.
         """
         return self._core.execute_raw(
-            OPERATION_409,
+            OPERATION_399,
             (),
             body=body,
             media_type=media_type,
@@ -1303,7 +1303,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return self._core.execute_raw(
-            OPERATION_410,
+            OPERATION_400,
             (),
             body=body,
             media_type=media_type,
@@ -1322,7 +1322,7 @@ class LlmWithRawResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return self._core.execute_raw(
-            OPERATION_411,
+            OPERATION_401,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -1340,7 +1340,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return self._core.execute_raw(
-            OPERATION_418,
+            OPERATION_408,
             (),
             body=body,
             media_type=media_type,
@@ -1358,7 +1358,7 @@ class LlmWithRawResponse:
         Call GET /api/v1/llm/model-access.
         """
         return self._core.execute_raw(
-            OPERATION_419,
+            OPERATION_409,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1376,7 +1376,7 @@ class LlmWithRawResponse:
         Call POST /api/v1/llm/recommend.
         """
         return self._core.execute_raw(
-            OPERATION_420,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,
@@ -1405,7 +1405,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/autocomplete.
         """
         return self._core.stream(
-            OPERATION_394,
+            OPERATION_384,
             (),
             body=body,
             media_type=media_type,
@@ -1427,7 +1427,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/chat.
         """
         return self._core.stream(
-            OPERATION_395,
+            OPERATION_385,
             (),
             body=body,
             media_type=media_type,
@@ -1445,7 +1445,7 @@ class LlmWithStreamingResponse:
         Call GET /api/v1/llm/config.
         """
         return self._core.stream(
-            OPERATION_396,
+            OPERATION_386,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1463,7 +1463,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/config.
         """
         return self._core.stream(
-            OPERATION_397,
+            OPERATION_387,
             (),
             body=body,
             media_type=media_type,
@@ -1483,7 +1483,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/availability.
         """
         return self._core.stream(
-            OPERATION_398,
+            OPERATION_388,
             (),
             body=body,
             media_type=media_type,
@@ -1503,7 +1503,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/council-default.
         """
         return self._core.stream(
-            OPERATION_399,
+            OPERATION_389,
             (),
             body=body,
             media_type=media_type,
@@ -1523,7 +1523,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/decision-default.
         """
         return self._core.stream(
-            OPERATION_400,
+            OPERATION_390,
             (),
             body=body,
             media_type=media_type,
@@ -1543,7 +1543,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/default-model.
         """
         return self._core.stream(
-            OPERATION_401,
+            OPERATION_391,
             (),
             body=body,
             media_type=media_type,
@@ -1563,7 +1563,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/embedding-availability.
         """
         return self._core.stream(
-            OPERATION_402,
+            OPERATION_392,
             (),
             body=body,
             media_type=media_type,
@@ -1583,7 +1583,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/helper-models.
         """
         return self._core.stream(
-            OPERATION_403,
+            OPERATION_393,
             (),
             body=body,
             media_type=media_type,
@@ -1603,7 +1603,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/image-generation-default.
         """
         return self._core.stream(
-            OPERATION_404,
+            OPERATION_394,
             (),
             body=body,
             media_type=media_type,
@@ -1623,7 +1623,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/mode.
         """
         return self._core.stream(
-            OPERATION_405,
+            OPERATION_395,
             (),
             body=body,
             media_type=media_type,
@@ -1645,7 +1645,7 @@ class LlmWithStreamingResponse:
         Call GET /api/v1/llm/config/model-options.
         """
         return self._core.stream(
-            OPERATION_406,
+            OPERATION_396,
             (refresh, category),
             options=options,
             response_media_type=response_media_type,
@@ -1663,7 +1663,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/config/model-options/discover.
         """
         return self._core.stream(
-            OPERATION_407,
+            OPERATION_397,
             (),
             body=body,
             media_type=media_type,
@@ -1681,7 +1681,7 @@ class LlmWithStreamingResponse:
         Call GET /api/v1/llm/config/pdf-vision.
         """
         return self._core.stream(
-            OPERATION_408,
+            OPERATION_398,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1699,7 +1699,7 @@ class LlmWithStreamingResponse:
         Call PUT /api/v1/llm/config/pdf-vision.
         """
         return self._core.stream(
-            OPERATION_409,
+            OPERATION_399,
             (),
             body=body,
             media_type=media_type,
@@ -1719,7 +1719,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/config/test-key.
         """
         return self._core.stream(
-            OPERATION_410,
+            OPERATION_400,
             (),
             body=body,
             media_type=media_type,
@@ -1738,7 +1738,7 @@ class LlmWithStreamingResponse:
         Call DELETE /api/v1/llm/config/{config_uuid}.
         """
         return self._core.stream(
-            OPERATION_411,
+            OPERATION_401,
             (config_uuid,),
             options=options,
             response_media_type=response_media_type,
@@ -1756,7 +1756,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/follow-up-suggestions.
         """
         return self._core.stream(
-            OPERATION_418,
+            OPERATION_408,
             (),
             body=body,
             media_type=media_type,
@@ -1774,7 +1774,7 @@ class LlmWithStreamingResponse:
         Call GET /api/v1/llm/model-access.
         """
         return self._core.stream(
-            OPERATION_419,
+            OPERATION_409,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1792,7 +1792,7 @@ class LlmWithStreamingResponse:
         Call POST /api/v1/llm/recommend.
         """
         return self._core.stream(
-            OPERATION_420,
+            OPERATION_410,
             (),
             body=body,
             media_type=media_type,

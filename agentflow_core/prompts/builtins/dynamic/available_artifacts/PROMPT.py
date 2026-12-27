@@ -19,7 +19,6 @@ from agentflow_core.context.tool_context import (
     get_runtime_artifact_types,
     get_skills,
     get_tools,
-    is_goal_mode_active,
 )
 from agentflow_core.prompts.block_registry import prompt_block
 from agentflow_core.prompts.catalog_block import make_scope_key, render_catalog_block
@@ -33,7 +32,7 @@ _skill_scope_key = make_scope_key(get_skills)
 def _scope_key() -> str:
     bound = get_runtime_artifact_types()
     bound_key = "unbound" if bound is None else ",".join(sorted(bound))
-    return f"{_artifact_scope_key()}|{_skill_scope_key()}|goal={is_goal_mode_active()}|bound={bound_key}"
+    return f"{_artifact_scope_key()}|{_skill_scope_key()}|bound={bound_key}"
 
 
 @prompt_block(

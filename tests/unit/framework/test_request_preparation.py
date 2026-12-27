@@ -174,7 +174,7 @@ def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
         ],
         user_prompt_reminder_blocks=[
             "<company_context>MainAgent-only reminder</company_context>",
-            "<goal_mode>keep</goal_mode>",
+            "<session_guidance>keep</session_guidance>",
         ],
     )
 
@@ -184,7 +184,7 @@ def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
     assert context.context_blocks_injected == ["page"]
     assert context.prepared_runtime_prompt_block_names == []
     assert context.user_prompt_prefix_blocks == ["<request_hint>keep</request_hint>"]
-    assert context.user_prompt_reminder_blocks == ["<goal_mode>keep</goal_mode>"]
+    assert context.user_prompt_reminder_blocks == ["<session_guidance>keep</session_guidance>"]
 
 
 def test_runtime_context_serializes_tool_approval_policies():

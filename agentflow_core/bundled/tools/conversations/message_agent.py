@@ -51,7 +51,7 @@ AgentRecipient = Annotated[ParentRecipient | TaskRecipient | ConversationRecipie
         "Send an agent a message. recipient={type: parent} addresses the parent of this background task; "
         "recipient={type: task, task_id} addresses a background task you delegated (use its exact task_id, "
         "not its agent name); recipient={type: conversation, conversation_id} queues an update to the agent "
-        "serving a chat you can edit. Works independently of Goals. "
+        "serving a chat you can edit. "
         "Messages are asynchronous by default: send once and continue the conversation. "
         "For a task recipient, set blocking=true to receive the child's actual reply in this tool result. "
         "Parent and conversation recipients accept asynchronous updates only. "

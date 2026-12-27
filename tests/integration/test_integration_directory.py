@@ -120,7 +120,7 @@ async def directory_world(processing_tenant, monkeypatch):
                 sys.modules.pop(name)
 
 
-def runtime(directory_world, *, turn="offer-root", automated=False, interactive_client=True, goal_unattended=False):
+def runtime(directory_world, *, turn="offer-root", automated=False, interactive_client=True):
     return build_tool_runtime_context(
         call_id=turn + "-call",
         root_call_id=turn,
@@ -132,7 +132,6 @@ def runtime(directory_world, *, turn="offer-root", automated=False, interactive_
             memory_enabled=True,
             interactive_client=interactive_client and not automated,
             automated=automated,
-            goal_unattended=goal_unattended,
         ),
     )
 
@@ -358,7 +357,7 @@ async def test_offer_is_durable_deduplicated_and_unauthorized_dismissal_cannot_c
 
 
 @pytest.mark.protected_behavior("security-0343")
-@pytest.mark.parametrize("unattended", ["no_interactive_client", "automated", "goal_unattended"])
+@pytest.mark.parametrize("unattended", ["no_interactive_client", "automated"])
 async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(directory_world, unattended):
     first = await offer_integrations(
         principal=directory_world.principal,
@@ -386,7 +385,6 @@ async def test_proactive_limit_and_unattended_gate_persist_no_extra_card(directo
                 turn="scheduled-root",
                 interactive_client=unattended != "no_interactive_client",
                 automated=unattended == "automated",
-                goal_unattended=unattended == "goal_unattended",
             ),
             entry_ids=["mcp:linear"],
             topic="issues",

@@ -35,7 +35,6 @@ from agentflow_core.agents.conversation_system_prompts import (
     record_system_prompt_use,
     store_conversation_system_prompt,
 )
-from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
 from agentflow_core.app import agent_chat_execution, agent_lab_promotion
 from agentflow_core.app.endpoints import shared as shared_endpoints
 from agentflow_core.app.endpoints.shared import BaseAgentRequest
@@ -59,10 +58,6 @@ from agentflow_core.evals.context import EvalChatContext
 from agentflow_core.evals.evaluation_lab import EvaluationRunApplyEvidence, EvaluationRunCandidateScore
 from agentflow_core.execution import request_preparation
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext, StoredSystemPrompt
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals import GOAL_SKILL_NAME
-from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from agentflow_core.goals.models import GoalCreate
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.llm.reasoning import ReasoningConfig
 from agentflow_core.memory import memory_service, prompt_memory
@@ -197,22 +192,8 @@ class _Conversation:
     async def remember(self, fact: str, principal: AuthenticatedPrincipal | None = None) -> None:
         await memory_service.create_memory((principal or self.principal).user_id, fact)
 
-    async def start_goal(self, conversation_id: str) -> None:
-        await GoalService.create_goal(
-            GoalCreate(
-                conversation_id=conversation_id,
-                objective="Confirm the renewal call with Priya",
-                created_by_user_id=self.principal.user_id,
-                actor_type="user",
-                actor_id=self.principal.user_id,
-                metadata={
-                    GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(self.principal.runtime_budget_context)
-                },
-            )
-        )
-
     async def wake(self, conversation_id: str, request_context: RuntimeContext) -> None:
-        """Run one hidden root turn as unattended goal and follow-up wakes do: a bare runtime context."""
+        """Run one hidden root turn as follow-up wakes do: a bare runtime context."""
         outer_tenant = get_current_tenant()
         tenant = os.environ["TENANT"]
         clear_context()
@@ -227,13 +208,13 @@ class _Conversation:
                 root_call_id = f"agent_{uuid4().hex[:10]}"
                 await ConversationService.add_user_message_part(
                     conversation_id=conversation_id,
-                    content="Goal check-in",
+                    content="Check-in",
                     seq=seq,
                     part_id=message_id,
                     root_call_id=root_call_id,
                 )
                 async for _event in agent.run(
-                    input="Goal check-in",
+                    input="Check-in",
                     stream=False,
                     verbose=False,
                     call_id=root_call_id,
@@ -730,52 +711,18 @@ async def test_each_participant_of_a_shared_conversation_has_their_own_system_pr
     assert len(await _stored_prompts(conversation_id)) == 4
 
 
-async def test_goal_mode_guidance_rides_each_goal_turn_and_leaves_with_the_goal(conversation: _Conversation) -> None:
-    """Fails when a goal started after a conversation's first turn never reaches the model (its guidance on the turn,
-    the goal skill in the turn's listing), when an unattended goal wake misses the guidance, or when either outlives
-    the goal: after it ends the conversation's original stored prompt is sent again."""
-    llm = conversation.llm
-    conversation_id = await conversation.send("Turn one.")
-    root_system = _system(llm.root_calls[0])
-    assert "<goal_mode>" not in root_system
-    assert f"<name>{GOAL_SKILL_NAME}</name>" not in root_system
-
-    await conversation.start_goal(conversation_id)
-    await conversation.send("Turn two.", conversation_id)
-    turn_two = llm.root_calls[1]
-    goal_system = _system(turn_two)
-    assert f"<name>{GOAL_SKILL_NAME}</name>" in goal_system
-    assert "<goal_mode>" not in goal_system
-    assert "<goal_mode>" in _newest_user_text(turn_two)
-
-    follow_up = await load_goal_follow_up_context(conversation_id=conversation_id)
-    assert follow_up is not None
-    await conversation.wake(conversation_id, follow_up.request_context)
-    wake_call = llm.root_calls[2]
-    assert "<goal_mode>" in _newest_user_text(wake_call)
-    assert "<goal_mode>" not in _system(wake_call)
-
-    await GoalService.cancel_conversation_goal(conversation_id, user_id=conversation.principal.user_id)
-    await conversation.send("Turn four.", conversation_id)
-    turn_four = llm.root_calls[-1]
-    assert _system(turn_four) == root_system
-    assert "<goal_mode>" not in _newest_user_text(turn_four)
-
-
 async def test_a_conversation_without_a_stored_prompt_stores_one_on_its_next_request_not_on_a_wake(
     conversation: _Conversation,
 ) -> None:
     """Fails when a conversation that predates stored prompts stores the identity-less system prompt of an unattended
-    goal wake, or keeps rendering its system prompt live instead of storing the one its next request sends."""
+    background wake, or keeps rendering its system prompt live instead of storing the one its next request sends."""
     llm = conversation.llm
     conversation.set_company("Initech")
     conversation_id = await conversation.send("Turn one.")
     await _delete_stored_prompts(conversation_id)
-    await conversation.start_goal(conversation_id)
-
-    follow_up = await load_goal_follow_up_context(conversation_id=conversation_id)
-    assert follow_up is not None
-    await conversation.wake(conversation_id, follow_up.request_context)
+    await conversation.wake(
+        conversation_id, RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
+    )
     assert "<current_user>" not in _system(llm.root_calls[1])
     assert await _stored_prompts(conversation_id) == {}
 

@@ -33,7 +33,6 @@ from agentflow_core.app.endpoints.conversation_cursor import (
     encode_message_seq_cursor,
     message_seq_cursor_context,
 )
-from agentflow_core.app.endpoints.conversation_goals import router as conversation_goals_router
 from agentflow_core.app.endpoints.conversation_inspection import router as conversation_inspection_router
 from agentflow_core.app.endpoints.conversation_list_filters import (
     conversation_context_ref_filter,
@@ -941,9 +940,6 @@ async def select_compare_variant(
         discarded_root_call_ids=discarded,
         parts_replaced=parts_replaced,
     )
-
-
-router.include_router(conversation_goals_router)
 
 
 @router.get("/{conversation_id}/cached-results/{cache_id}", response_model=ConversationCachedResultResponse)

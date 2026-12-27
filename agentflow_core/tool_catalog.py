@@ -4,7 +4,6 @@ from collections.abc import Mapping, Sequence
 from typing import Literal, Protocol, cast
 
 from agentflow_core.connections.requirements import Connection
-from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
 from agentflow_core.utils.startup_slot import StartupSlot
 
 KB_CAPABILITY_TOOL_NAMES = ("retrieval", "read_kb_document", "view_file")
@@ -125,15 +124,11 @@ TOOL_COMPANIONS: dict[str, tuple[str, ...]] = {
     "planning": ("read_artifact", "update_artifact"),
     "retrieval": ("read_kb_document",),
 }
-# Event discovery is a shared read-only capability, not goal state. Goal waits
-# include it at runtime; other workflows can assign it independently.
-GOAL_RUNTIME_TOOL_NAMES = (GOAL_STATE_TOOL_NAMES - {"start_goal", "reopen_goal"}) | {"search_workflow_events"}
 RUN_RESOURCE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "retrieval": ("Run knowledge bases",),
     "read_kb_document": ("Run knowledge bases",),
-    SKILL_LOADER_TOOL_NAME: ("Run skills", "Active goal"),
+    SKILL_LOADER_TOOL_NAME: ("Run skills",),
     ARTIFACT_LOADER_TOOL_NAME: ("Run artifacts",),
-    **dict.fromkeys(GOAL_RUNTIME_TOOL_NAMES, ("Active goal",)),
 }
 
 SUB_AGENT_CONTROL_TOOL_NAMES = (

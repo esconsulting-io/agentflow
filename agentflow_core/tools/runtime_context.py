@@ -73,7 +73,6 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
                     if isinstance(policies, Mapping)
                     else policies
                 ),
-                goal_mode_active=runtime.client.goal_mode_active,
             ),
             budget_context_scope(runtime.budget_context),
             eval_environment_scope(runtime.client.eval_environment),

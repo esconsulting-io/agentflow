@@ -284,32 +284,6 @@ def _import_with_env(code: str, **values: str | None) -> subprocess.CompletedPro
 @pytest.mark.parametrize(
     "value, expected",
     [
-        (None, "contoso=True fabrikam=True"),
-        ("contoso", "contoso=True fabrikam=False"),
-        ("contoso,fabrikam", "contoso=True fabrikam=True"),
-        ("", None),
-        ("contoso, fabrikam", None),
-        ("contoso,,fabrikam", None),
-        ("contoso,contoso", None),
-    ],
-)
-def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value, expected):
-    result = _import_with_env(
-        "from framework.goals.feature_policy import is_goal_feature_enabled as on; "
-        'print(f\'contoso={on("contoso")} fabrikam={on("fabrikam")}\')',
-        GOAL_FEATURE_TENANT_ALLOWLIST=value,
-    )
-    if expected is None:
-        assert result.returncode != 0
-        assert "GOAL_FEATURE_TENANT_ALLOWLIST" in result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.strip().splitlines()[-1] == expected
-
-
-@pytest.mark.parametrize(
-    "value, expected",
-    [
         (None, "[]"),
         ("", "[]"),
         ("contoso,fabrikam-2", "['contoso', 'fabrikam-2']"),
@@ -650,12 +624,6 @@ def test_user_budget_default_preserves_policy_cap_and_explicit_disable(value, en
     actual_enabled, cap = json.loads(result.stdout.strip().splitlines()[-1])
     assert actual_enabled is enabled
     assert (Decimal(cap) if cap is not None else None) == (Decimal("17.5") if enabled else None)
-
-
-def test_zero_goal_job_retry_budget_refuses_startup_before_a_failed_wake_is_stranded():
-    result = _import_with_env("import config.settings", GOAL_BACKGROUND_JOB_MAX_ATTEMPTS="0")
-    assert result.returncode != 0
-    assert "GOAL_BACKGROUND_JOB_MAX_ATTEMPTS must be a positive integer" in result.stderr
 
 
 @pytest.mark.parametrize("value", ["0", "-1"])

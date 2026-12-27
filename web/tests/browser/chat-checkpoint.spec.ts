@@ -35,10 +35,6 @@ const persisted = [
   ['run stop', 'user_cancellation', 'User cancelled conversation run', 'Response stopped.'],
   ['call stop', 'user_cancellation', 'User cancelled execution', 'Execution stopped.'],
   ['conversation-wide stop', 'user_cancellation', 'User cancelled executions for this conversation', 'All executions for this conversation stopped.'],
-  ['goal started', 'goal_started', 'Goal started', 'Goal started.'],
-  ['goal continued', 'goal_progress', 'Continuing goal', 'Continuing goal.'],
-  ['goal completed', 'goal_completed', 'Goal completed in 4 minutes', 'Goal completed in 4 minutes.'],
-  ['goal woke', 'goal_wake', 'Vendor agreement approved', 'Vendor agreement approved'],
   ['artifact sent', 'artifact_action', 'Draft email sent', 'Draft email sent'],
   ['artifact follow-up', 'artifact_action_follow_up', 'Draft email: sent', 'Draft email: sent'],
   ['Wiki created', 'wiki_update', 'Created Wiki page projects/kickoff.md', 'Created Wiki page projects/kickoff.md'],
@@ -67,12 +63,11 @@ test('legacy cancellation renders a checkpoint and hidden context stays out of t
   wire.messages.get(savedChatId)!.push(
     { id: 'legacy-stop', type: 'event', role: 'event', content: '<audit>Internal cancellation log</audit>', metadata: { kind: 'user_cancellation' } },
     event('hidden-summary', 'artifact_summary', 'Internal artifact prompt', { show_in_timeline: false }),
-    event('hidden-goal', 'goal_transition', 'Internal goal journal', { show_in_timeline: false }),
     event('hidden-seed', 'background_follow_up', 'Internal wake instructions', { fully_hidden: true }),
   );
   await open();
   await expect(eventRow(page, 'Stopped by user.')).toBeVisible();
-  await expect(transcript(page)).not.toContainText(/Internal cancellation log|Internal artifact prompt|Internal goal journal|Internal wake instructions/);
+  await expect(transcript(page)).not.toContainText(/Internal cancellation log|Internal artifact prompt|Internal wake instructions/);
   await expect(eventRow(page, 'Stopped by user.').locator('time')).toHaveCount(0);
 });
 
@@ -109,7 +104,7 @@ test('compaction keeps both summaries independent and earlier messages readable 
 test('a read-only checkpoint opens a safe source and leaves an invalid source passive', async ({ page, wire, open }) => {
   Object.assign(wire.conversations.get(savedChatId)!, { access_level: 'viewer' });
   wire.messages.get(savedChatId)!.push(
-    event('source-safe', 'goal_wake', 'Vendor agreement approved', { trigger_link: { url: 'https://example.com/agreement' } }),
+    event('source-safe', 'background_completion', 'Vendor agreement approved', { trigger_link: { url: 'https://example.com/agreement' } }),
     event('source-invalid', 'future_event', 'Other update', { trigger_link: { url: 'data:text/plain,untrusted', label: 'Open source' } }),
   );
   await open();
@@ -121,23 +116,6 @@ test('a read-only checkpoint opens a safe source and leaves an invalid source pa
   await expect(eventRow(page, 'Other update')).toBeVisible();
 });
 
-for (const [status, label] of [
-  ['waiting', 'Goal is waiting.'],
-  ['blocked', 'Goal is blocked.'],
-  ['paused', 'Goal is paused.'],
-] as const) {
-  test(`the live goal checkpoint reflects ${status} and disappears when work resumes`, async ({ page, wire, open }) => {
-    const saved = wire.conversations.get(savedChatId)!;
-    Object.assign(saved, { has_active_goal: true, active_goal_id: 'delivery-goal', active_goal_status: status });
-    await open();
-    await expect(eventRow(page, label)).toBeVisible();
-    await expect(transcript(page).getByRole('listitem').last()).toContainText(label);
-    saved.active_goal_status = 'in_progress';
-    await page.reload();
-    await expect(page.getByText('My saved answer', { exact: true })).toBeVisible();
-    await expect(eventRow(page, label)).toHaveCount(0);
-  });
-}
 
 test('one submitted model checkpoint stays attached to the affected turn', async ({ page, wire, open }) => {
   const standard = modelInfo('standard-model', { name: 'Standard model' });
@@ -333,53 +311,6 @@ test('a Wiki checkpoint opens the encoded page through the existing route', asyn
   await wiki.close();
 });
 
-test('a completed goal checkpoint recovers its authorized details after a read failure', async ({ page, wire, open }) => {
-  wire.messages.get(savedChatId)!.push(event('evt-delivery-complete', 'goal_completed', 'Goal completed in 4 minutes', {
-    internal_action: { type: 'open_conversation_goal', label: 'Open goal', conversation_id: savedChatId },
-  }));
-  const fetch = wire.fetcher;
-  let goalReads = 0;
-  let releaseFirstRead!: () => void;
-  const firstRead = new Promise<void>(resolve => { releaseFirstRead = resolve; });
-  wire.fetcher = async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname.endsWith('/conversations/' + savedChatId + '/goal')) {
-      goalReads++;
-      if (goalReads === 1) await firstRead;
-      if (goalReads <= 2) return Response.json({ detail: 'Goal temporarily unavailable' }, { status: 503 });
-      return Response.json({
-        conversation_id: savedChatId,
-        goal: { id: 'delivery-goal', conversation_id: savedChatId, objective: 'Prepare the delivery handoff',
-          status: 'completed', autonomy: 'supervised', version: 4, created_at: '2026-11-24T17:31:00Z',
-          updated_at: '2026-11-24T17:35:00Z', current_summary: 'The checklist was delivered.', elapsed_seconds: 240,
-          is_overdue: false, is_active: false, is_paused: false, is_archived: false },
-        timeline_total: 0, criteria: [], continuations: [], timeline: [],
-      });
-    }
-    return fetch(input, init);
-  };
-  await open();
-  const goal = eventRow(page, 'Goal completed in 4 minutes.').getByRole('button', { name: 'Goal completed in 4 minutes. - Open goal', exact: true });
-  await goal.press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Goal details', exact: true });
-  try {
-    const loading = dialog.getByRole('status').filter({ hasText: 'Loading goal details…' });
-    await expect(loading.locator('acorn-loading-indicator')).toBeVisible();
-  } finally {
-    releaseFirstRead();
-  }
-  const alert = dialog.locator('acorn-inline-alert');
-  await expect(alert.getByRole('alert')).toHaveText('Couldn’t load goal details.');
-  expect(goalReads).toBe(2);
-  await alert.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
-  await expect(page.getByRole('heading', { name: 'Prepare the delivery handoff', exact: true })).toBeVisible();
-  await expect(page.getByText('The checklist was delivered.', { exact: true })).toBeVisible();
-  await expect(alert).toHaveCount(0);
-  expect(goalReads).toBe(3);
-  await page.keyboard.press('Escape');
-  await expect(goal).toBeFocused();
-});
-
 test('a confirmed Stop shows one checkpoint when the service has no saved marker', async ({ page, wire, open }) => {
   wire.hold(true);
   await open();
@@ -406,35 +337,13 @@ test('a failed Stop does not announce a response stop', async ({ page, wire, ope
   await expect(eventRow(page, 'Response stopped.')).toHaveCount(0);
 });
 
-for (const [kind, requirement] of [
-  ['needs_review', 'review'], ['needs_reply', 'reply'], ['needs_approval', 'approval'],
-] as const) {
-  test(`a waiting goal tells the reader it needs their ${requirement}`, async ({ page, wire, open }) => {
-    Object.assign(wire.conversations.get(savedChatId)!, {
-      has_active_goal: true, active_goal_id: 'goal-procurement', active_goal_status: 'waiting',
-    });
-    wire.markers.set('goal-marker', {
-      id: 'goal-marker', conversation_id: savedChatId, user_id: null, kind, state: 'active',
-      source_type: 'goal', source_id: 'goal-procurement', value: {},
-      created_at: new Date(now).toISOString(), updated_at: new Date(now).toISOString(), resolved_at: null,
-    });
-    const label = `Goal is waiting for your ${requirement}.`;
-    await open();
-    await expect(transcript(page).getByRole('listitem').last()).toContainText(label);
-    wire.messages.get(savedChatId)!.push(event('goal-waiting', 'goal_waiting', label));
-    await page.reload();
-    await waitForChatComposer(page);
-    await expect(eventRow(page, label)).toHaveCount(1);
-  });
-}
-
 test('a background checkpoint stays unique across stream updates and reload', async ({ page, wire, open }) => {
   const saved = wire.conversations.get(savedChatId)!;
   saved.has_active_generation = true;
   const follower = wire.followSaved(savedChatId);
   await open();
   await expect.poll(follower.connected).toBe(1);
-  const update = event('vendor-update', 'goal_wake', 'Vendor agreement approved');
+  const update = event('vendor-update', 'background_completion', 'Vendor agreement approved');
   wire.messages.get(savedChatId)!.push(update);
   follower.publish();
   const row = eventRow(page, 'Vendor agreement approved');
@@ -446,22 +355,6 @@ test('a background checkpoint stays unique across stream updates and reload', as
   await expect(row).toHaveCount(1);
   await page.reload();
   await expect(row).toHaveCount(1);
-});
-
-test('an inaccessible goal checkpoint keeps its details out of the conversation', async ({ page, wire, open }) => {
-  wire.messages.get(savedChatId)!.push(event('goal-unavailable', 'goal_completed', 'Goal completed', {
-    internal_action: { type: 'open_conversation_goal', label: 'Open goal', conversation_id: savedChatId },
-  }));
-  wire.failures.set(`GET /api/v1/conversations/${savedChatId}/goal`, 404);
-  await open();
-  const trigger = eventRow(page, 'Goal completed.').getByRole('button', { name: 'Goal completed. - Open goal', exact: true });
-  await trigger.press('Enter');
-  const dialog = page.getByRole('dialog', { name: 'Goal details', exact: true });
-  await expect(dialog.getByText('Goal details are unavailable.', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Try again' })).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Close goal details', exact: true }).click();
-  await expect(trigger).toBeFocused();
-  await expect(transcript(page)).toContainText('My saved answer');
 });
 
 test('a changed agent is marked before its first message while the response is streaming', async ({ page, wire, open }) => {

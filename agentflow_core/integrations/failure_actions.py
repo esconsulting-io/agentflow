@@ -167,7 +167,7 @@ async def integration_action_for_failure(error: ToolError, *, runtime: ToolRunti
                     if error.error_type in {"MCP_OUTPUT_SCHEMA_INVALID", "MCP_OUTPUT_SCHEMA_MISSING"}
                     else "transport",
                 )
-    if not runtime.client.interactive or runtime.client.automated or runtime.client.goal_unattended:
+    if not runtime.client.interactive or runtime.client.automated:
         return None
     offer = await offer_integrations(
         principal=principal,

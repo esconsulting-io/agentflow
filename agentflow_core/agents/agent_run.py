@@ -852,7 +852,7 @@ class _RunPreparation:
             # Resolve the catalog once. ``prepare_request_context`` returns a
             # copy of this runtime context and only rewrites prompt-block state;
             # the two fields the runtime tool filter reads --
-            # ``eval_environment`` and ``goal_mode_active`` -- round-trip through
+            # ``eval_environment`` -- round-trip through
             # ``RuntimeContext.copy()`` unchanged, so re-resolving afterwards
             # reproduced this exact list over the full catalog every turn.
             turn_tools = await self.agent.resolve_turn_tools(

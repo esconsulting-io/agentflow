@@ -229,10 +229,6 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "funder_policy_changes": Keep(reason="Funder cap/policy change log: one row per change; audit evidence."),
     # migrations/versions/0225_funder_ledger_cutover.py:1
     "funder_rebuild_runs": Keep(reason="One row per funder ledger rebuild; retains the aggregate used to publish."),
-    "goal_continuations": Cascade(parent="goal_runs"),
-    "goal_criteria": Cascade(parent="goal_runs"),
-    "goal_events": Cascade(parent="goal_runs"),  # journal of one goal; ends with the goal
-    "goal_runs": Cascade(parent="conversations"),
     "guardrails": Bounded(by="guardrail catalog entries (system seeded + workspace authored)"),
     # framework/database/sql_managed_schema.py (no runtime writer)
     "historical_exposure_exclusions": Keep(reason="Operator-approved exposure exclusions; financial audit evidence."),

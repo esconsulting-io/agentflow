@@ -11,7 +11,6 @@ reader: it splits the string at that offset and caches the agent-static prefix
 across users. Every dispatch path strips the sidecar before the provider call.
 """
 
-from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -21,9 +20,6 @@ from agentflow_core.agents.sub_agent import SubAgent
 from agentflow_core.context.message_roles import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from agentflow_core.execution_contract import ExecutionType
-from agentflow_core.goals.models import GoalRunData, GoalSnapshot
-from agentflow_core.goals.outbound_actions import GOAL_AUTONOMY_METADATA_KEY
-from agentflow_core.goals.turn_context import add_goal_prompt_blocks, build_goal_mode_prompt
 from agentflow_core.llm._prompt_cache import (
     _HISTORY_ANTHROPIC_CACHE_TTL_ENV,
     _STATIC_ANTHROPIC_CACHE_TTL_ENV,
@@ -39,7 +35,6 @@ from agentflow_core.llm._prompt_cache import (
 from agentflow_core.llm.litellm_service import _strip_runtime_context_marker
 from agentflow_core.llm.platform_models import platform_models
 from agentflow_core.llm.providers import responses
-from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 
 pytestmark = pytest.mark.usefixtures("short_anthropic_prompt_cache_ttl")
 
@@ -772,89 +767,3 @@ def test_build_system_messages_omits_sidecar_for_single_segment():
 # start and end inside a conversation, so the guidance cannot live there; on the
 # turn it is persisted into replay input, so a rebuild renders the same bytes.
 # ---------------------------------------------------------------------------
-
-
-def _goal_snapshot(autonomy: str | None = None) -> GoalSnapshot:
-    moment = datetime(2026, 6, 18, 12, 0, 0)
-    return GoalSnapshot(
-        goal=GoalRunData(
-            id="goal_1",
-            conversation_id="conv_1",
-            objective="Book a meeting with Contact A",
-            status="in_progress",
-            version=2,
-            created_at=moment,
-            updated_at=moment,
-            extra_metadata={} if autonomy is None else {GOAL_AUTONOMY_METADATA_KEY: autonomy},
-        )
-    )
-
-
-def _goal_mode_request_context(snapshot: GoalSnapshot | None) -> RuntimeContext:
-    """The request context of a conversation with (or without) a goal."""
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada",
-        runtime_prompt_blocks={
-            "available_artifacts": "<available_artifacts>Artifacts</available_artifacts>",
-            "available_knowledge_bases": "<available_knowledge_bases>Ada KB</available_knowledge_bases>",
-            "user_memory": "<user_memory>Ada memory</user_memory>",
-        },
-    )
-    if snapshot is not None:
-        add_goal_prompt_blocks(request_context, snapshot=snapshot)
-    return request_context
-
-
-def test_goal_mode_never_changes_the_system_message():
-    """Fails when starting a goal, or changing its autonomy, changes any byte of the system message."""
-    without_goal = _PromptHost()._build_system_messages(request_context=_goal_mode_request_context(None))[0]
-    for snapshot in (_goal_snapshot(), _goal_snapshot(autonomy="autonomous")):
-        with_goal = _PromptHost()._build_system_messages(request_context=_goal_mode_request_context(snapshot))[0]
-        assert with_goal == without_goal
-        assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in with_goal["content"]
-
-
-def test_goal_mode_guidance_rides_the_persisted_user_turn_and_follows_autonomy():
-    """Fails when an active goal's guidance is missing from the turn's persisted user-turn context, or when it does
-    not follow the goal's autonomy."""
-    host = _PromptHost()
-    supervised = host._build_persisted_runtime_user_context_blocks(_goal_mode_request_context(_goal_snapshot()))
-    autonomous = host._build_persisted_runtime_user_context_blocks(
-        _goal_mode_request_context(_goal_snapshot(autonomy="autonomous"))
-    )
-
-    assert [part.text for part in supervised] == [build_goal_mode_prompt("supervised")]
-    assert [part.text for part in autonomous] == [build_goal_mode_prompt("autonomous")]
-    assert "The user pre-approved direct outbound actions" in autonomous[0].text
-    assert host._build_persisted_runtime_user_context_blocks(_goal_mode_request_context(None)) == []
-
-
-def test_delegated_sub_agent_gets_the_goal_mode_guidance_on_its_brief():
-    """A sub-agent holding goal tools must still be taught the goal contract, on its brief and not its system message.
-
-    Chat preparation records its prepared-block ledger before the goal block is
-    written, so ``for_child_agent`` does not strip the guidance.
-    """
-    parent = RuntimeContext(
-        memory_enabled=True,
-        agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_name="Ada",
-        runtime_prompt_blocks={"company_context": "<company_context>Acme</company_context>"},
-    )
-    parent.set_prepared_runtime_prompt_block_names(["company_context"])
-    add_goal_prompt_blocks(parent, snapshot=_goal_snapshot())
-
-    child = parent.for_child_agent()
-
-    assert child.agent_invocation_mode is AgentInvocationMode.DELEGATED
-    # The parent-owned block is stripped; the goal contract is not.
-    assert list(child.runtime_prompt_blocks) == [GOAL_MODE_PROMPT_BLOCK_NAME]
-    host = _PromptHost()
-    assert [part.text for part in host._build_persisted_runtime_user_context_blocks(child)] == [
-        build_goal_mode_prompt("supervised")
-    ]
-    msg = host._build_system_messages(request_context=child)[0]
-    assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" not in msg["content"]
-    assert "<current_user>" not in msg["content"]

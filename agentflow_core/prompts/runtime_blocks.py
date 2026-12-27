@@ -20,7 +20,6 @@ from agentflow_core.prompts.metadata_overrides import (
     effective_prompt_block_override,
     prompt_block_available,
 )
-from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from agentflow_core.utils.prompt_errors import PromptBlockContractError
 
 if TYPE_CHECKING:
@@ -34,18 +33,12 @@ logger = get_logger()
 # key here is persisted into the durable turn input, so the live turn and its
 # later replay render the same bytes; a runtime block that cannot be persisted
 # does not belong here, because the next rebuild of that turn would drop it.
-# Catalog state (such as the wiki listing) renders in the cached system prefix,
-# and goal state reaches the model as persisted ``<goal_transition>``
-# conversation events (framework/goals/transition_events.py). ``local_date`` is the
-# user's calendar date when the turn was sent; ``response_preferences_override`` is
-# the turn's own response preference override; ``goal_mode`` is the goal-mode
-# guidance on every turn made while a goal is active.
+# Catalog state (such as the wiki listing) renders in the cached system prefix.
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
     "page",
     "selection",
     "local_date",
     "response_preferences_override",
-    GOAL_MODE_PROMPT_BLOCK_NAME,
 )
 
 # When a saved composition supplies the ordering, configured blocks sort by
@@ -395,8 +388,7 @@ def build_user_turn_input_with_runtime_context(
     rather than a gap: anything rendered into the reminder lane is absent from
     this replay input, so the live request and its own rebuild render different
     bytes and the prompt-cache prefix breaks on the next request. Content that
-    must survive the rebuild belongs in a durable conversation event (goal-mode
-    guidance and the periodic goal re-anchor are written that way).
+    must survive the rebuild belongs in a durable conversation event.
     """
     return compose_user_content_with_runtime_context(
         content,

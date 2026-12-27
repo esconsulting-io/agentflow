@@ -1,1 +1,1 @@
-"""Workflow tools shared by automations and goals."""
+"""Workflow tools for automations."""

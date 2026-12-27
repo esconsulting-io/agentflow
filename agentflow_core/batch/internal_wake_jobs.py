@@ -1,6 +1,6 @@
 """One lifecycle for durable internal jobs that wake a root agent.
 
-Background completion, child-message, goal and artifact/question
+Background completion, child-message, and artifact/question
 follow-ups share claim, cancellation, heartbeat, bounded execution and terminal
 classification. Deferral never consumes retry attempts.
 """

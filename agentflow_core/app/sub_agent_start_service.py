@@ -299,20 +299,16 @@ class _SubAgentRun:
             memory_enabled=self.user_settings["capabilities"]["memoryEnabled"],
             chat_search_enabled=self.user_settings["capabilities"]["chatSearchEnabled"],
         )
-        # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
-        # Continuations wait for the serialized goal snapshot below.
         if (
             self.requested_conversation_id is None
             and self.origin_id is None
             and _request_needs_tool_validation(self.request)
         ):
             await _prepare_tool_preflight(
-                None,
                 state=self.tool_preflight,
                 tool_catalog=self.sub_agent,
                 request=self.request,
                 current_user=self.current_user,
-                surface="direct_sub_agent",
             )
 
         self.origin_sync_pending = False
@@ -333,7 +329,6 @@ class _SubAgentRun:
                     tool_catalog=self.sub_agent,
                     request=self.request,
                     current_user=self.current_user,
-                    surface="direct_sub_agent",
                 ),
             )
             self.origin_sync_pending = _stage_existing_origin_sync(
@@ -395,7 +390,6 @@ class _SubAgentRun:
             tool_catalog=self.sub_agent,
             request=self.request,
             current_user=self.current_user,
-            surface="direct_sub_agent",
             origin_sync_pending=self.origin_sync_pending,
             access_grants=self.access_grants,
             context_refs=self.context_refs,
@@ -490,7 +484,6 @@ class _SubAgentRun:
                 allowed_kb_ids=self.allowed_kb_ids,
                 conversation=self.conversation,
                 conversation_id=self.conversation_id,
-                prepared_active_goal=self.tool_preflight.prepared_active_goal,
                 message_id=self.message_id,
                 is_new_conversation=self.is_new_conversation,
                 origin_type=self.origin_type,

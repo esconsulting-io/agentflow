@@ -13,13 +13,12 @@ import pytest
 import sqlalchemy as sa
 
 from agentflow_core import conversation_part_store
-from agentflow_core.agents import background_delivery
 from agentflow_core.batch import async_job_recovery, background_follow_up, background_follow_up_jobs, job_store
 from agentflow_core.context.tool_context import clear_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.base import ConversationPartData
 from agentflow_core.database.child_notice_receipts import unconsumed_receipt_seqs
-from agentflow_core.database.connection import get_current_tenant, get_database, set_current_tenant
+from agentflow_core.database.connection import get_database, set_current_tenant
 from agentflow_core.database.conversation_call_store import ConversationCallStore
 from agentflow_core.database.outbox_contract import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from agentflow_core.execution.runtime_partition import bound_scope_partition
@@ -305,57 +304,3 @@ async def test_seed_persisted_on_main_reruns_until_it_has_a_completed_answer(com
     await drain_background_tasks(timeout=30)
     assert (await job_store.get_status(job_id))["status"] == "completed"
     assert len(state.provider_calls) == int(not answered)
-
-
-@pytest.fixture
-async def goal_runtime_catalog(processing_tool_catalog):
-    """An active-goal run requires the catalog's goal tools and the ``goal-management`` skill."""
-    from agentflow_core.bootstrap.tenant_bootstrap import _sync_resource_catalog
-
-    await _sync_resource_catalog(await get_database(), get_current_tenant())
-
-
-async def test_goal_enforcement_runs_under_the_root_turn(completion_intent, goal_runtime_catalog, monkeypatch):
-    """Fails if the active goal's contract enforcement runs after the root turn is released."""
-    from agentflow_core.agents import goal_turn_contract
-    from agentflow_core.database.job_control.root_turn_authority import current_root_turn
-    from agentflow_core.goal_runs.goal_service import GoalService
-    from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-    from agentflow_core.goals.models import GoalCreate
-    from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
-
-    state = completion_intent
-    budget = BudgetContext(
-        provider="default",
-        funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=uuid4().hex),
-    )
-    with bound_scope_partition(state.partition):
-        goal = await GoalService.create_goal(
-            GoalCreate(
-                conversation_id=state.cid,
-                objective="Report the supported finding",
-                created_by_user_id=state.owner,
-                actor_type="user",
-                actor_id=state.owner,
-                metadata={GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(budget)},
-            )
-        )
-    observed: list[tuple[str, str | None]] = []
-    real_enforce = goal_turn_contract.enforce_goal_turn_contract
-
-    # Pass-through observer: the real enforcement runs unchanged.
-    async def observe_enforce(goal_id, root_call_id):
-        lease = current_root_turn()
-        observed.append(("enforce", lease.authority.conversation_id if lease is not None else None))
-        return await real_enforce(goal_id, root_call_id)
-
-    monkeypatch.setattr(background_delivery, "enforce_goal_turn_contract", observe_enforce)
-
-    await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, state.payload, apply_inline=False)
-    assert await cold_poll(state) == 1
-    await drain_background_tasks(timeout=30)
-
-    job_id = background_follow_up_jobs.background_follow_up_job_id(state.source_id)
-    assert (await job_store.get_status(job_id))["status"] == "completed"
-    assert observed == [("enforce", state.cid)]
-    assert goal.goal.conversation_id == state.cid

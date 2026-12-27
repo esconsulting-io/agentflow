@@ -72,13 +72,8 @@ export interface ConversationInfo extends ExtensibleRecord {
   last_read_at: Date | null;
   last_message_at: Date | null;
   has_active_generation: boolean;
-  has_active_goal: boolean;
-  active_goal_id: string | null;
-  active_goal_status: GoalRunStatus | null;
-  active_goal_version: number | null;
   attention_status: string | null;
   access_level: string | null;
-  active_goal_attention_since?: string | null;
 }
 
 export interface ConversationMetadata extends ConversationInfo {
@@ -161,18 +156,8 @@ export interface ConversationMarker extends ExtensibleRecord {
   resolved_at: Date | null;
 }
 
-export const GOAL_RUN_STATUSES = [
-  "in_progress",
-  "waiting",
-  "blocked",
-  "paused",
-  "completed",
-  "cancelled",
-] as const;
 
-export type GoalRunStatus = (typeof GOAL_RUN_STATUSES)[number];
-
-export const GOAL_ATTENTION_KINDS = ["needs_approval", "needs_reply", "needs_review"] as const;
+export const ATTENTION_KINDS = ["needs_approval", "needs_reply", "needs_review"] as const;
 
 export interface ConversationDiagnostics extends ExtensibleRecord {
   conversation_id: string;
@@ -234,13 +219,6 @@ export function parseMessage(value: unknown): Message {
 
 export function parseConversationInfo(value: unknown): ConversationInfo {
   const raw = asRecord(value, "ConversationInfo");
-  const attentionSince = raw["active_goal_attention_since"];
-  if (
-    attentionSince !== undefined &&
-    attentionSince !== null &&
-    (typeof attentionSince !== "string" || !Number.isFinite(Date.parse(attentionSince)))
-  )
-    throw new TypeError("active_goal_attention_since must be a timestamp or null");
   return {
     ...raw,
     id: requireString(raw, "id"),
@@ -266,17 +244,9 @@ export function parseConversationInfo(value: unknown): ConversationInfo {
     last_read_at: dateOrNull(raw["last_read_at"]),
     last_message_at: dateOrNull(raw["last_message_at"]),
     has_active_generation: booleanDefault(raw["has_active_generation"], false),
-    has_active_goal: booleanDefault(raw["has_active_goal"], false),
-    active_goal_id: optionalString(raw["active_goal_id"]),
-    active_goal_status:
-      raw["active_goal_status"] === null || raw["active_goal_status"] === undefined
-        ? null
-        : requireEnumField(raw, "active_goal_status", GOAL_RUN_STATUSES),
-    active_goal_version: optionalNumber(raw["active_goal_version"]),
     attention_status: optionalString(raw["attention_status"]),
     access_level: optionalString(raw["access_level"]),
 
-    ...(attentionSince !== undefined ? { active_goal_attention_since: attentionSince } : {}),
   };
 }
 
@@ -356,7 +326,7 @@ export function parseConversationMarker(value: unknown): ConversationMarker {
     id: requireString(raw, "id"),
     conversation_id: requireString(raw, "conversation_id"),
     user_id: nullableStringField(raw, "user_id"),
-    kind: requireEnumField(raw, "kind", GOAL_ATTENTION_KINDS),
+    kind: requireEnumField(raw, "kind", ATTENTION_KINDS),
     state: requireEnumField(raw, "state", ["active", "resolved"] as const),
     source_type: nullableEnumField(raw, "source_type", [
       "approval_request",

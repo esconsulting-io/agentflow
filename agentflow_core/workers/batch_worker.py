@@ -14,7 +14,6 @@ from agentflow_core.agents.foreground_continuations import foreground_continuati
 from agentflow_core.agents.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
 from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-    GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
 from agentflow_core.attachments.slide_deck_jobs import process_slide_deck_job
 from agentflow_core.batch import system_kb_reindex_job
@@ -62,14 +61,13 @@ from agentflow_core.workers import (  # noqa: F401 - register outbox handlers
     agent_lab_recommendation_jobs,
     outbox_handlers,
 )
-from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job, process_async_job
+from agentflow_core.workers.agent_jobs import process_action_follow_up_job, process_async_job
 from agentflow_core.workers.agent_lab_dispatch_jobs import lab_lane_job_processor
 from agentflow_core.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     get_batch_job_background_capacity,
     job_capacity_context,
 )
-from agentflow_core.workers.goal_wait_setup import process_goal_wait_setup_job
 
 logger = get_logger()
 _metrics = MetricsClient.get()
@@ -78,7 +76,6 @@ _DISPATCH_FAILURE_ERRORS = (AgentRegistryUnavailable, ConnectionError, ProviderB
 _ROOT_FOLLOW_UP_OPERATIONS = frozenset(
     {
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
         QUESTION_ANSWER_FOLLOW_UP_OPERATION,
         INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION,
     }
@@ -99,7 +96,6 @@ _BACKGROUND_OPERATIONS = (
             "agent_lab_lane",
             "foreground_approval",
             "foreground_continuation",
-            "goal_wait_setup",
             "evaluation_run",
             "decision",
             "slack_turn",
@@ -355,7 +351,7 @@ class BatchJobWorker:
         self._reap_finished_tasks()
 
     async def poll(self) -> None:
-        """Recover stale jobs, poll submitted provider batches, process pending jobs, and reconcile goals."""
+        """Recover stale jobs, poll submitted provider batches, process pending jobs."""
         tags = [f"tenant:{self.tenant}"]
         _metrics.increment("worker.batch.poll", tags=tags)
         self._capacity_deferred_during_poll = False
@@ -488,10 +484,6 @@ class BatchJobWorker:
             return lambda: process_agent_lab_lane_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
             )
-        if operation == "goal_wait_setup":
-            return lambda: process_goal_wait_setup_job(
-                job_id=job_id, request_payload=request_payload, tenant_id=self.tenant, user_id=user_id
-            )
         if operation == "foreground_approval":
             processor = foreground_approval_processor()
             return lambda: processor(
@@ -538,7 +530,7 @@ class BatchJobWorker:
                 tenant_id=self.tenant,
                 user_id=user_id,
             )
-        return lambda: process_artifact_goal_follow_up_job(
+        return lambda: process_action_follow_up_job(
             job_id=job_id,
             request_payload=operation_request_payload,
             tenant_id=self.tenant,

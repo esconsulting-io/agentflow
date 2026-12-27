@@ -12,7 +12,6 @@ from agentflow_core.agents.agent_factory import AgentFactory
 from agentflow_core.agents.response_write_fences import bind_response_root, standalone_conversation_writer
 from agentflow_core.agents.tool_executor import ToolExecutor
 from agentflow_core.bootstrap.tenant_tools import create_tenant_tool_state
-from agentflow_core.catalog.agent_tool_assignment_service import AgentToolAuthorityError, require_active_run_tools
 from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
 from agentflow_core.catalog_authoring.content_catalog_store import ContentCatalogStore
 from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run
@@ -27,8 +26,6 @@ from agentflow_core.conversation_management.conversation_service import Conversa
 from agentflow_core.database.connection import get_current_tenant, get_database
 from agentflow_core.database.migration_models import Agent, ArtifactModel, Attachment, SkillFile, SkillModel
 from agentflow_core.execution.runtime_context import RuntimeContext
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.models import GoalCreate
 from agentflow_core.models.executable import ExecutionContext, reserve_owned_seq_block
 from agentflow_core.tools.discovery import import_tool_modules
 from tests.fixtures.agent_assignments import replace_agent_tools
@@ -340,169 +337,6 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
         assert "Evidence" not in denied
     finally:
         await ConversationService.delete_conversation(foreign_conversation.id)
-
-
-async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(custom_agent, monkeypatch):
-    db, agent, conversation_id, user_id = custom_agent
-    monkeypatch.setattr(
-        "agentflow_core.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({get_current_tenant()})
-    )
-    snapshot = await GoalService.create_goal(
-        GoalCreate(
-            conversation_id=conversation_id,
-            objective="Verify runtime tool attachment",
-            created_by_user_id=user_id,
-            actor_type="user",
-            actor_id=user_id,
-        )
-    )
-    prepared = await agent.with_runtime_tool_catalog()
-    context = RuntimeContext(memory_enabled=True, goal_mode_active=True)
-    names = prepared.resolve_selected_tool_names(None, request_context=context)
-    assert "load_skill" in names
-    from agentflow_core.runtime_resources.skills import list_runtime_skills
-
-    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
-    loaded = await dispatch(
-        prepared, conversation_id, user_id, "load_skill", {"skill_name": "goal-management"}, context
-    )
-    from agentflow_core.skills.defaults import skill_id_for
-    from agentflow_core.skills.skill import get_skill_by_id
-
-    goal_skill = await get_skill_by_id(db, UUID(skill_id_for("goal-management")), include_unavailable=False)
-    assert goal_skill is not None
-    assert json.loads(loaded) == await skill_body_with_files(db, goal_skill)
-    assert [
-        skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True)
-    ] == ["goal-management"]
-    with pytest.raises(ValueError, match="scope excludes"):
-        await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True, scope=[])
-    async with db.async_session_factory() as session:
-        assert (
-            await session.scalar(
-                text("SELECT count(*) FROM agent_skills WHERE agent_id = :id"), {"id": agent._db_agent_id}
-            )
-            == 0
-        )
-    # Old installations may retain a saved goal skill. It still cannot enter
-    # an ordinary run's catalog after the default policy changes.
-    from agentflow_core.skills.defaults import skill_id_for
-
-    async with db.async_session_factory() as session:
-        await AgentCatalogStore(db).replace_agent_assignments_in_session(
-            session, agent._db_agent_id, skill_ids=[skill_id_for("goal-management")]
-        )
-        await session.commit()
-    assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
-    assert "update_goal_journal" in names
-    assert "update_goal_journal" not in agent.list_tools()
-    assert "update_goal_journal" not in prepared.resolve_selected_tool_names(
-        None, request_context=RuntimeContext(memory_enabled=True)
-    )
-    with pytest.raises(ValueError, match="excluded by selected_tools"):
-        prepared.resolve_selected_tool_names([], request_context=context)
-    result = await dispatch(
-        prepared,
-        conversation_id,
-        user_id,
-        "update_goal_journal",
-        {"summary": "Record verified progress", "journal": "Verified automatic tool availability."},
-        context,
-    )
-    assert '"result": "journal_updated"' in result
-    refreshed = await GoalService.get_goal(snapshot.goal.id)
-    assert refreshed.goal.extra_metadata["goal_journal"] == "Verified automatic tool availability."
-    async with db.async_session_factory() as session:
-        count = await session.scalar(
-            text(
-                "SELECT count(*) FROM agent_tools at JOIN tools t ON t.id = at.tool_id WHERE at.agent_id = :id "
-                "AND t.name = 'update_goal_journal' AND at.archived_at IS NULL"
-            ),
-            {"id": agent._db_agent_id},
-        )
-    assert count == 0
-    expected = {"update_goal_journal": prepared._run_tool_fingerprints["update_goal_journal"]}
-    await require_active_run_tools(db, agent._db_agent_id, expected)
-    async with db.async_session_factory() as session:
-        original_config = await session.scalar(
-            text("SELECT configuration FROM tools WHERE name = 'update_goal_journal'")
-        )
-        await session.execute(
-            text(
-                "UPDATE tools SET configuration = configuration || CAST(:patch AS jsonb) "
-                "WHERE name = 'update_goal_journal'"
-            ),
-            {"patch": json.dumps({"require_approval": True})},
-        )
-        await session.commit()
-    try:
-        with pytest.raises(AgentToolAuthorityError, match="update_goal_journal"):
-            await require_active_run_tools(db, agent._db_agent_id, expected)
-    finally:
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE tools SET configuration = CAST(:config AS jsonb) WHERE name = 'update_goal_journal'"),
-                {"config": json.dumps(original_config)},
-            )
-            await session.commit()
-    try:
-        async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET available = false WHERE name = 'update_goal_journal'"))
-            await session.commit()
-        with pytest.raises(AgentToolAuthorityError, match="update_goal_journal"):
-            await dispatch(
-                prepared,
-                conversation_id,
-                user_id,
-                "update_goal_journal",
-                {"summary": "Must be rejected", "journal": "Must be rejected."},
-                context,
-            )
-    finally:
-        async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET available = true WHERE name = 'update_goal_journal'"))
-            await session.commit()
-
-
-async def test_event_discovery_is_assignable_without_enabling_goal_state(custom_agent, monkeypatch):
-    from agentflow_core.tools.tool_service import ToolService
-
-    db, agent, _conversation_id, _user_id = custom_agent
-    monkeypatch.setattr(
-        "agentflow_core.goals.feature_policy.GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"other-tenant"})
-    )
-    rows = await ToolService.list_tools_by_names(["search_workflow_events"])
-    await replace_agent_tools(db, agent._db_agent_id, [row.id for row in rows])
-    assigned = await AgentFactory.create_from_db(agent._db_agent_id)
-    prepared = await assigned.with_runtime_tool_catalog()
-    names = prepared.resolve_selected_tool_names(None, request_context=RuntimeContext(memory_enabled=True))
-    assert "search_workflow_events" in names
-    assert {"start_goal", "update_goal", "wait_until"}.isdisjoint(names)
-
-    await replace_agent_tools(db, agent._db_agent_id, [])
-    unassigned = await AgentFactory.create_from_db(agent._db_agent_id)
-    prepared = await unassigned.with_runtime_tool_catalog()
-    assert "search_workflow_events" not in prepared.resolve_selected_tool_names(
-        None, request_context=RuntimeContext(memory_enabled=True)
-    )
-    assert "search_workflow_events" in prepared.resolve_selected_tool_names(
-        None, request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True)
-    )
-
-
-async def test_assigned_goal_tools_cannot_be_filtered_out_of_an_active_goal_run(custom_agent):
-    from agentflow_core.tool_catalog import GOAL_RUNTIME_TOOL_NAMES
-    from agentflow_core.tools.tool_service import ToolService
-
-    db, agent, _conversation_id, _user_id = custom_agent
-    rows = await ToolService.list_tools_by_names(sorted(GOAL_RUNTIME_TOOL_NAMES))
-    await replace_agent_tools(db, agent._db_agent_id, [row.id for row in rows])
-    assigned = await AgentFactory.create_from_db(agent._db_agent_id)
-    prepared = await assigned.with_runtime_tool_catalog()
-    with pytest.raises(ValueError, match="excluded by selected_tools"):
-        prepared.resolve_selected_tool_names(
-            [], request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True)
-        )
 
 
 async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choices(custom_agent):
@@ -984,7 +818,7 @@ async def test_independent_resources_reject_tool_scopes_missing_prerequisites(cu
     )
 
 
-@pytest.mark.parametrize("required_tool", ["retrieval", "ask_question", "update_goal_journal"])
+@pytest.mark.parametrize("required_tool", ["retrieval", "ask_question"])
 async def test_runtime_gates_hide_passive_skills_without_changing_assignments(custom_agent, required_tool):
     from agentflow_core.execution.runtime_context import AgentInvocationMode
     from agentflow_core.runtime_resources.composition import runtime_resource_catalog

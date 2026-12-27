@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 import re
 from typing import Annotated, Any, Literal, cast
@@ -36,10 +35,6 @@ from agentflow_core.app.schemas.conversation_stream import (
     ConversationMetadataResponse,
     ConversationRunResponse,
 )
-from agentflow_core.app.schemas.goals import (
-    GoalOverviewResponse,
-    goal_overview_response,
-)
 from agentflow_core.artifacts.artifact_service import ArtifactService
 from agentflow_core.context.child_notice import CHILD_NOTICE_RESULT_KEY
 from agentflow_core.context.saved_agent_definition import SavedAgentDefinition
@@ -49,7 +44,6 @@ from agentflow_core.conversation_scope import (
     UnrecordedConversationCreationScope,
     creation_scope_attribution,
 )
-from agentflow_core.database import clock as database_clock
 from agentflow_core.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
@@ -68,19 +62,9 @@ from agentflow_core.database.base import (
 )
 from agentflow_core.database.child_notice_receipts import CHILD_NOTICE_RECEIPT_KEY
 from agentflow_core.database.conversation_title_store import validate_title_metadata
-from agentflow_core.database.goal_vocabulary import GoalRunStatus
 from agentflow_core.database.response_write_fences import public_writer_metadata
 from agentflow_core.datasets import DatasetColumn
 from agentflow_core.error_codes import ErrorCode
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
-from agentflow_core.goals.metadata import (
-    GOAL_METADATA_ACTIVE_ID_KEY,
-    GOAL_METADATA_ACTIVE_STATUS_KEY,
-    GOAL_METADATA_ACTIVE_VERSION_KEY,
-    validate_goal_metadata_update,
-)
-from agentflow_core.goals.models import GOAL_OPEN_STATUSES, GoalSnapshot
 from agentflow_core.guardrails.review import (
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
@@ -193,7 +177,6 @@ class ConversationCreateRequest(BaseModel):
             else _validate_json_object(v, info.field_name, ORIGIN_METADATA_MAX_BYTES)
         )
         if info.field_name == "metadata":
-            validate_goal_metadata_update(value)
             validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
@@ -282,8 +265,7 @@ class ConversationUpdateRequest(BaseModel):
 
     @field_validator("metadata")
     @classmethod
-    def _reject_goal_summary_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        validate_goal_metadata_update(value)
+    def _reject_reserved_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         validate_title_metadata(value)
         if contains_agent_lab_metadata(value):
             raise ValueError("Agent Lab metadata keys are reserved for Agent Lab endpoints")
@@ -563,11 +545,6 @@ class ConversationSummary(BaseModel):
     message_count: int | None = None
     feedback_summary: dict[str, bool] = Field(default_factory=lambda: {"positive": False, "negative": False})
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
-    active_goal_attention_since: str | None
-    has_active_goal: bool = False
-    active_goal_id: str | None = None
-    active_goal_status: GoalRunStatus | None = None
-    active_goal_version: int | None = None
     access_level: Literal["owner", "editor", "viewer"] | None = None
 
 
@@ -654,44 +631,6 @@ def _attention_status_from_active_markers(markers: list[ConversationMarkerData])
     return next((kind for kind in CONVERSATION_ATTENTION_PRIORITIES if kind in active_kinds), None)
 
 
-async def goal_overview_for_snapshot(
-    *,
-    conversation_id: str,
-    snapshot: GoalSnapshot | None,
-    user_id: str,
-) -> GoalOverviewResponse:
-    if snapshot is None:
-        return goal_overview_response(
-            conversation_id=conversation_id,
-            snapshot=None,
-            reference_time=None,
-            timeline_total=0,
-        )
-
-    events, continuations, raw_marker, reference_time = await asyncio.gather(
-        GoalService.list_recent_events(snapshot.goal.id, limit=20),
-        GoalService.list_continuations(snapshot.goal.id, limit=20),
-        ConversationService.get_marker(goal_attention_marker_id(snapshot.goal.id)),
-        database_clock.utc_now(),
-    )
-    timeline_total = events[-1].sequence
-    marker = visible_goal_attention_marker(
-        raw_marker,
-        conversation_id=conversation_id,
-        goal_id=snapshot.goal.id,
-        user_id=user_id,
-    )
-    return goal_overview_response(
-        conversation_id=conversation_id,
-        snapshot=snapshot,
-        reference_time=reference_time,
-        timeline_total=timeline_total,
-        events=events,
-        continuations=continuations,
-        attention_marker=marker,
-    )
-
-
 # ---------------------------------------------------------------------------
 # UI View Builder
 # ---------------------------------------------------------------------------
@@ -736,26 +675,6 @@ async def _timeline_approval_states(
     return await ArtifactService.list_approval_timeline_states(conversation_id)
 
 
-def _goal_summary(metadata: Mapping[str, Any]) -> dict[str, Any]:
-    goal_id = metadata.get(GOAL_METADATA_ACTIVE_ID_KEY)
-    status = metadata.get(GOAL_METADATA_ACTIVE_STATUS_KEY)
-    version = metadata.get(GOAL_METADATA_ACTIVE_VERSION_KEY)
-
-    active_goal_id = goal_id if isinstance(goal_id, str) and goal_id else None
-    active_goal_status = (
-        cast(GoalRunStatus, status) if isinstance(status, str) and status in GOAL_OPEN_STATUSES else None
-    )
-    active_goal_version = version if isinstance(version, int) and not isinstance(version, bool) else None
-    has_active_goal = active_goal_id is not None and active_goal_status is not None
-
-    return {
-        "has_active_goal": has_active_goal,
-        "active_goal_id": active_goal_id if has_active_goal else None,
-        "active_goal_status": active_goal_status if has_active_goal else None,
-        "active_goal_version": active_goal_version if has_active_goal else None,
-    }
-
-
 def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
     """Return the shared conversation metadata shape used by timeline and stream snapshots."""
     conversation_id = getattr(conversation, "id", None) or getattr(conversation, "conversation_id", None)
@@ -781,12 +700,6 @@ def _conversation_metadata_payload(conversation: Any) -> dict[str, Any]:
         "latest_run_status": getattr(conversation, "latest_run_status", None),
         "message_count": getattr(conversation, "message_count", None),
         "attention_status": getattr(conversation, "attention_status", None),
-        "active_goal_attention_since": (
-            as_utc_aware(conversation.active_goal_attention_since).isoformat()
-            if conversation.active_goal_attention_since is not None
-            else None
-        ),
-        **_goal_summary(metadata),
         "access_level": getattr(conversation, "access_level", None),
     }
 

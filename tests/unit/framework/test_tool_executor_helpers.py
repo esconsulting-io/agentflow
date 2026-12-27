@@ -2125,7 +2125,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
         ],
         user_prompt_reminder_blocks=[
             "<archival_memory>Only the parent agent may use this memory.</archival_memory>",
-            "<goal_mode>keep me</goal_mode>",
+            "<session_guidance>keep me</session_guidance>",
         ],
     )
     batch = _ToolCallBatch(
@@ -2160,7 +2160,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
     background_context = RuntimeContext.from_payload(background_config["request_context"])
     assert background_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert background_context.archival_recall_items == []
-    assert background_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+    assert background_context.user_prompt_reminder_blocks == ["<session_guidance>keep me</session_guidance>"]
 
     async for _event in make_runner():
         pass
@@ -2171,7 +2171,7 @@ async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking
     blocking_context = sub_agent.run_kwargs["request_context"]
     assert blocking_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
     assert blocking_context.archival_recall_items == []
-    assert blocking_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+    assert blocking_context.user_prompt_reminder_blocks == ["<session_guidance>keep me</session_guidance>"]
     assert request_context.archival_recall_items[0]["content"] == "Only the parent agent may use this memory."
 
 

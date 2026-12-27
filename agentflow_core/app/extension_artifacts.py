@@ -2,7 +2,6 @@
 
 from agentflow_core.app.endpoints.artifact_action_helpers import (
     RequireArtifact,
-    queue_goal_progress_for_artifact_state_actions,
     require_artifact,
 )
 from agentflow_core.app.endpoints.artifact_response import (
@@ -31,7 +30,6 @@ __all__ = [
     "discard_reviewed_artifact",
     "execute_artifact_tool_mutation",
     "optional_exact_tool_result_string",
-    "queue_goal_progress_for_artifact_state_actions",
     "require_artifact",
     "require_artifact_tool_action_config",
     "require_discardable_artifact_tool_action_config",

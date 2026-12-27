@@ -1103,11 +1103,8 @@ class PromptMixin:
         compact ``<sent_at/>`` anchor the history rebuilder will emit on the
         next request, so prompt-cache writes from this turn can be read by the
         replayed turn. Page / selection context still applies to the user turn
-        because it is persisted and replayed. Nothing goal-shaped rides here:
-        goal state is persisted ``<goal_transition>`` history and the static
-        goal-mode guidance renders in the session region of the system prefix,
-        because anything injected on the live turn and not persisted into turn
-        input is dropped by the next rebuild of that same turn. The wiki listing
+        because it is persisted and replayed.
+        The wiki listing
         is not here either: it changes only when the wiki does, so it renders in
         the cached tenant-static segment of the system prefix instead.
 

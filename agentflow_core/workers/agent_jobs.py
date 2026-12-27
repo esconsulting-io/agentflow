@@ -13,17 +13,11 @@ from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
 from agentflow_core.agent_request_options import validate_selected_tools
 from agentflow_core.agents import (
     artifact_follow_up,
-    goal_background_run_guard,
-    goal_continuation_runner,
-    goal_progress_follow_up,
-    goal_start_follow_up,
 )
 from agentflow_core.agents.agent_factory import AgentFactory
 from agentflow_core.agents.background_delivery import process_background_follow_up_job
+from agentflow_core.agents.background_run_guard import BackgroundRunInFlightError
 from agentflow_core.agents.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION, process_child_message_wake_job
-from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
-from agentflow_core.agents.goal_check_now_jobs import GOAL_CHECK_NOW_REASON_KEY, USER_CHECK_NOW_SEED_NOTE
-import agentflow_core.agents.goal_wake as goal_wake
 from agentflow_core.agents.integration_connected_follow_up import trigger_integration_connected_follow_up
 from agentflow_core.agents.message_delivery import AgentMessageDelivery, process_agent_message_job
 from agentflow_core.agents.question_answer_follow_up import (
@@ -34,7 +28,6 @@ from agentflow_core.approval_config import ApprovalConfig
 from agentflow_core.artifacts.follow_up import (
     ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
     ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-    GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
 )
 from agentflow_core.batch import internal_wake_jobs
 from agentflow_core.batch.async_job_payloads import (
@@ -48,27 +41,17 @@ from agentflow_core.batch.async_job_payloads import (
     _require_async_tool_policy,
     _runtime_context_payload,
 )
-from agentflow_core.batch.checkpoint_results import _single_result
-from agentflow_core.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION, goal_progress_follow_up_call_id
 from agentflow_core.batch.job_store import (
-    RetryProcessingOutcome,
     get_status,
-    mark_completed,
-    mark_failed,
-    mark_processing,
-    retry_processing_job,
-    save_results,
 )
-from agentflow_core.batch.payloads import AsyncJobTarget, GoalProgressPayload, GoalVersionPayload
+from agentflow_core.batch.payloads import AsyncJobTarget
 from agentflow_core.batch.subtree_cancellation_job import process_subtree_cancellation_job
-from agentflow_core.config.settings import settings
 from agentflow_core.context.tool_context import (
     apply_tool_approval_policy,
     build_internal_proxy_principal,
     clear_context,
     set_full_context,
 )
-from agentflow_core.conversation_access import verify_conversation_access
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.base import ConversationData
 from agentflow_core.database.connection import (
@@ -76,14 +59,13 @@ from agentflow_core.database.connection import (
     validate_tenant_name,
 )
 from agentflow_core.database.job_control.job_claim import (
-    BatchJobClaimLost,
     BatchJobOwnership,
 )
 from agentflow_core.database.job_control.job_identity import (
     BACKGROUND_FOLLOW_UP_OPERATION,
     SUBTREE_CANCELLATION_OPERATION,
 )
-from agentflow_core.evals.context import job_setup_scope, optional_eval_environment_scope
+from agentflow_core.evals.context import job_setup_scope
 from agentflow_core.execution.background_errors import BackgroundTurnDeferred
 from agentflow_core.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
@@ -97,8 +79,6 @@ from agentflow_core.execution.tool_runtime import ToolRuntimeSnapshot
 from agentflow_core.execution_contract import (
     ExecutionType,
 )
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.wake_types import WakeReason
 from agentflow_core.integrations.action_completion import INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.observability.metrics import safe_increment
@@ -108,7 +88,6 @@ from agentflow_core.utils.validation import require_trimmed_str
 from agentflow_core.workers.background_execution import process_sub_agent_job, process_tool_job
 
 logger = get_logger()
-_GOAL_CHECK_NOW_DEFER_SECONDS = 10.0
 
 
 def _get_async_job_agent_registry() -> Any:
@@ -198,19 +177,7 @@ async def _load_async_job_parent_agent(agent_id: str) -> Any:
 async def _dispatch_internal_async_operation(
     operation: str, *, job_id: str, request_payload: dict[str, Any], tenant_id: str, user_id: str
 ) -> bool:
-    """Run an internal goal, message-wake or subtree-cancellation job; ``False`` for tool and sub-agent jobs."""
-    if operation == "goal_check_now":
-        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal check-now job")
-        goal_payload = GoalVersionPayload.from_request(request_payload)
-        with runtime_model_policy_overlay_scope(overlay):
-            await process_goal_check_now_job(
-                tenant_id=tenant_id,
-                user_id=user_id,
-                job_id=job_id,
-                goal_id=goal_payload.goal_id,
-                expected_goal_version=goal_payload.goal_version,
-            )
-        return True
+    """Run an internal message-wake or subtree-cancellation job; ``False`` for tool and sub-agent jobs."""
     if operation == "agent_message_wake":
         overlay = require_runtime_model_policy_overlay(request_payload, owner="agent message job")
         request = AgentMessageDelivery.model_validate(
@@ -240,63 +207,6 @@ async def _dispatch_internal_async_operation(
             tenant_id=tenant_id,
             user_id=user_id,
         )
-        return True
-    if operation == "goal_continuation_follow_up":
-        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal continuation job")
-        with runtime_model_policy_overlay_scope(overlay):
-            await process_goal_continuation_follow_up_job(
-                tenant_id=tenant_id,
-                job_id=job_id,
-                continuation_id=require_trimmed_str(request_payload.get("continuation_id"), "continuation_id"),
-                idempotency_key=require_trimmed_str(request_payload.get("idempotency_key"), "idempotency_key"),
-                user_id=user_id,
-            )
-        return True
-    if operation == GOAL_PROGRESS_FOLLOW_UP_OPERATION:
-        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal progress job")
-        progress_payload = GoalProgressPayload.from_request(request_payload)
-        with runtime_model_policy_overlay_scope(overlay):
-            await process_goal_progress_follow_up_job(
-                tenant_id=tenant_id,
-                job_id=job_id,
-                goal_id=progress_payload.goal_id,
-                goal_version=progress_payload.goal_version,
-                reason_key=progress_payload.reason_key,
-                user_id=user_id,
-                eval_environment=progress_payload.eval_environment,
-                wake_reason=progress_payload.wake_reason,
-                wake_payload=progress_payload.wake_payload,
-            )
-        return True
-    if operation == "goal_start_follow_up":
-        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal start job")
-        with runtime_model_policy_overlay_scope(overlay):
-            await process_goal_start_follow_up_job(
-                tenant_id=tenant_id,
-                job_id=job_id,
-                goal_id=require_trimmed_str(request_payload.get("goal_id"), "goal_id"),
-                conversation_run_id=require_trimmed_str(
-                    request_payload.get("conversation_run_id"),
-                    "conversation_run_id",
-                ),
-                root_call_id=require_trimmed_str(request_payload.get("root_call_id"), "root_call_id"),
-                user_id=user_id,
-            )
-        return True
-    if operation == "goal_timer":
-        overlay = require_runtime_model_policy_overlay(request_payload, owner="goal timer job")
-        wake_payload = request_payload.get("wake_payload")
-        if not isinstance(wake_payload, dict):
-            raise ValueError("wake_payload must be a JSON object")
-        with runtime_model_policy_overlay_scope(overlay):
-            await process_goal_timer_job(
-                job_id=job_id,
-                goal_id=require_trimmed_str(request_payload.get("goal_id"), "goal_id"),
-                continuation_id=require_trimmed_str(request_payload.get("continuation_id"), "continuation_id"),
-                branch_id=require_trimmed_str(request_payload.get("branch_id"), "branch_id"),
-                wake_reason=require_trimmed_str(request_payload.get("wake_reason"), "wake_reason"),
-                wake_payload=wake_payload,
-            )
         return True
     return False
 
@@ -516,11 +426,6 @@ async def process_async_job(
         CHILD_MESSAGE_WAKE_OPERATION,
         "agent_message_wake",
         SUBTREE_CANCELLATION_OPERATION,
-        "goal_check_now",
-        "goal_continuation_follow_up",
-        GOAL_PROGRESS_FOLLOW_UP_OPERATION,
-        "goal_start_follow_up",
-        "goal_timer",
     }:
         _require_async_job_internal_auth_marker(request_payload)
     else:
@@ -621,278 +526,14 @@ async def process_async_job(
         clear_context()
 
 
-async def process_goal_check_now_job(
-    *,
-    job_id: str,
-    goal_id: str,
-    expected_goal_version: int,
-    user_id: str,
-    tenant_id: str,
-) -> None:
-    """Run goal-check-now through the shared cancellable internal-wake lifecycle."""
-
-    async def work(_ownership: BatchJobOwnership) -> str:
-        try:
-            snapshot = await GoalService.get_goal(goal_id)
-            if snapshot is None:
-                raise ValueError(f"Goal {goal_id} not found for check-now reassessment")
-
-            if snapshot.goal.version == expected_goal_version:
-                await goal_background_run_guard.ensure_goal_background_run_slot(
-                    conversation_id=snapshot.goal.conversation_id,
-                    root_call_id=goal_progress_follow_up_call_id(
-                        goal_id,
-                        expected_goal_version,
-                        reason_key=GOAL_CHECK_NOW_REASON_KEY,
-                    ),
-                )
-                await goal_progress_follow_up.run_goal_progress_follow_up(
-                    snapshot,
-                    reason_key=GOAL_CHECK_NOW_REASON_KEY,
-                    seed_note=USER_CHECK_NOW_SEED_NOTE,
-                    allow_waiting_start=True,
-                    expected_start_version=expected_goal_version,
-                )
-            return "completed"
-        except GoalBackgroundRunInFlightError as exc:
-            raise BackgroundTurnDeferred(str(exc)) from exc
-
-    await internal_wake_jobs.run_internal_wake_job(
-        job_id=job_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        role="goal-check-now",
-        work=work,
-        defer_seconds=_GOAL_CHECK_NOW_DEFER_SECONDS,
-        max_attempts=1,
-    )
-
-
-async def process_goal_continuation_follow_up_job(
-    *,
-    job_id: str,
-    continuation_id: str,
-    idempotency_key: str,
-    user_id: str,
-    tenant_id: str,
-) -> None:
-    """Run goal-continuation through the shared cancellable internal-wake lifecycle."""
-
-    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
-        try:
-            record = await GoalService.get_continuation_request_record(
-                continuation_id,
-                idempotency_key=idempotency_key,
-            )
-            _validate_goal_continuation_job_owner(record, user_id)
-            logger.info(
-                "Goal continuation follow-up job started",
-                event="goal_continuation_follow_up_job_started",
-                data={
-                    "job_id": job_id,
-                    "continuation_id": continuation_id,
-                    "idempotency_key": idempotency_key,
-                    "goal_id": record.snapshot.goal.id,
-                    "conversation_id": record.snapshot.goal.conversation_id,
-                },
-            )
-            handled_snapshot = await goal_continuation_runner.run_goal_wake_follow_up(record)
-            return {
-                "status": "completed",
-                "continuation_id": continuation_id,
-                "goal_id": record.snapshot.goal.id,
-                "goal_status": (
-                    handled_snapshot.goal.status if handled_snapshot is not None else record.snapshot.goal.status
-                ),
-            }
-        except GoalBackgroundRunInFlightError as exc:
-            raise BackgroundTurnDeferred(str(exc)) from exc
-
-    await internal_wake_jobs.run_internal_wake_job(
-        job_id=job_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        role="goal-continuation",
-        work=work,
-        defer_seconds=30,
-        max_attempts=1,
-    )
-
-
-async def process_goal_progress_follow_up_job(
-    *,
-    job_id: str,
-    goal_id: str,
-    goal_version: int,
-    reason_key: str,
-    user_id: str,
-    tenant_id: str,
-    eval_environment: str | None = None,
-    wake_reason: str | None = None,
-    wake_payload: dict[str, Any] | None = None,
-) -> None:
-    """Run a goal progress reassessment through the shared internal-wake lifecycle."""
-
-    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
-        try:
-            snapshot = await GoalService.get_goal(goal_id)
-            if snapshot is None:
-                raise ValueError(f"Goal {goal_id} not found for progress follow-up")
-            if not await verify_conversation_access(
-                snapshot.goal.conversation_id,
-                user_id,
-                required_access_level="editor",
-            ):
-                raise PermissionError("Goal progress follow-up run user no longer has conversation edit access")
-
-            with optional_eval_environment_scope(eval_environment):
-                handled_snapshot = await goal_progress_follow_up.run_goal_progress_follow_up(
-                    snapshot,
-                    reason_key=reason_key,
-                    allow_waiting_start=wake_reason is not None,
-                    run_user_id=user_id,
-                    wake_reason=wake_reason,
-                    wake_payload=wake_payload,
-                )
-            if handled_snapshot is None:
-                raise RuntimeError("Goal progress follow-up did not persist a resulting goal snapshot")
-            return {
-                "status": "completed",
-                "goal_id": goal_id,
-                "goal_status": handled_snapshot.goal.status,
-                "enqueued_goal_version": goal_version,
-                "completed_goal_version": handled_snapshot.goal.version,
-            }
-        except GoalBackgroundRunInFlightError as exc:
-            raise BackgroundTurnDeferred(str(exc)) from exc
-
-    await internal_wake_jobs.run_internal_wake_job(
-        job_id=job_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        role="goal-progress",
-        work=work,
-        defer_seconds=30,
-        max_attempts=1,
-    )
-
-
-async def process_goal_start_follow_up_job(
-    *, job_id: str, goal_id: str, conversation_run_id: str, root_call_id: str, user_id: str, tenant_id: str
-) -> None:
-    """Run goal-start through the shared cancellable internal-wake lifecycle."""
-
-    async def work(_ownership: BatchJobOwnership) -> dict[str, Any]:
-        try:
-            snapshot = await GoalService.get_goal(goal_id)
-            if snapshot is None:
-                raise ValueError(f"Goal {goal_id} not found for start follow-up")
-            if snapshot.goal.created_by_user_id is not None and snapshot.goal.created_by_user_id != user_id:
-                raise ValueError("Goal start follow-up job user does not match the goal owner")
-
-            handled_snapshot = await goal_start_follow_up.run_goal_start_follow_up(
-                snapshot,
-                conversation_run_id=conversation_run_id,
-                root_call_id=root_call_id,
-            )
-            return {
-                "status": "completed",
-                "goal_id": goal_id,
-                "goal_status": handled_snapshot.goal.status if handled_snapshot is not None else snapshot.goal.status,
-            }
-        except GoalBackgroundRunInFlightError as exc:
-            raise BackgroundTurnDeferred(str(exc)) from exc
-
-    await internal_wake_jobs.run_internal_wake_job(
-        job_id=job_id,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        role="goal-start",
-        work=work,
-        defer_seconds=30,
-        max_attempts=1,
-    )
-
-
-async def process_goal_timer_job(
-    *, job_id: str, goal_id: str, continuation_id: str, branch_id: str, wake_reason: str, wake_payload: dict[str, Any]
-) -> goal_wake.WakeResult | None:
-    """Convert a due goal timer into a durable wake."""
-    ownership = await mark_processing(job_id)
-    if ownership is None:
-        return None
-    try:
-        reason = WakeReason(wake_reason)
-        if reason not in {WakeReason.TIMER_FIRED, WakeReason.SYSTEM_RECHECK}:
-            raise ValueError(f"Goal timer cannot dispatch {reason.value}")
-        result = await goal_wake.wake_goal(
-            goal_id,
-            reason=reason,
-            payload=wake_payload,
-            continuation_id=continuation_id,
-            branch_id=branch_id if reason is WakeReason.TIMER_FIRED else None,
-        )
-        await save_results(
-            ownership,
-            _single_result(True, {"status": "completed", "continuation_id": continuation_id}),
-        )
-        await mark_completed(ownership)
-        return result
-    except BatchJobClaimLost:
-        return None
-    except Exception as exc:  # noqa: BLE001 - delayed wake jobs must persist retry or terminal failure.
-        retry_outcome = await retry_processing_job(
-            ownership,
-            str(exc),
-            max_attempts=settings.GOAL_BACKGROUND_JOB_MAX_ATTEMPTS,
-            retry_backoff_seconds=30,
-        )
-        if retry_outcome is RetryProcessingOutcome.REQUEUED:
-            logger.warning(
-                "Goal timer job failed and was requeued",
-                event="goal_timer_job_requeued",
-                data={"job_id": job_id, "continuation_id": continuation_id, "error_type": type(exc).__name__},
-                exc_info=True,
-            )
-            return None
-        if retry_outcome is RetryProcessingOutcome.CLAIM_LOST:
-            return None
-        with contextlib.suppress(Exception):
-            await save_results(
-                ownership,
-                _single_result(
-                    False,
-                    {
-                        "error_message": str(exc),
-                        "error_type": type(exc).__name__,
-                        "continuation_id": continuation_id,
-                    },
-                ),
-            )
-        logger.error(
-            "Goal timer job failed",
-            event="goal_timer_job_failed",
-            data={"job_id": job_id, "continuation_id": continuation_id, "error_type": type(exc).__name__},
-            exc_info=True,
-        )
-        await mark_failed(ownership, str(exc))
-        return None
-
-
-def _validate_goal_continuation_job_owner(record: Any, user_id: str) -> None:
-    goal_owner_user_id = record.snapshot.goal.created_by_user_id
-    if goal_owner_user_id is not None and goal_owner_user_id != user_id:
-        raise ValueError("Goal continuation follow-up job user does not match the goal owner")
-
-
-async def process_artifact_goal_follow_up_job(
+async def process_action_follow_up_job(
     job_id: str,
     *,
     request_payload: dict[str, Any],
     tenant_id: str | None,
     user_id: str | None,
 ) -> None:
-    """Run a persisted hidden root follow-up (artifact action, goal progress, or question answer)."""
+    """Run a persisted hidden root follow-up (artifact action or question answer)."""
 
     model_policy_overlay = require_runtime_model_policy_overlay(
         request_payload,
@@ -942,22 +583,6 @@ async def process_artifact_goal_follow_up_job(
                         seed_part_id=require_trimmed_str(request_payload.get("seed_part_id"), "seed_part_id"),
                         knowledge_base_scope=knowledge_base_scope,
                     )
-            elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
-                raw_knowledge_base_scope = request_payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-                knowledge_base_scope = (
-                    KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-                    if raw_knowledge_base_scope is not None
-                    else None
-                )
-                with runtime_model_policy_overlay_scope(model_policy_overlay):
-                    await artifact_follow_up.trigger_goal_progress_after_artifact_action(
-                        conversation_id=require_trimmed_str(request_payload.get("conversation_id"), "conversation_id"),
-                        artifact_action_part_id=require_trimmed_str(
-                            request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY),
-                            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
-                        ),
-                        knowledge_base_scope=knowledge_base_scope,
-                    )
             elif operation == INTEGRATION_CONNECTED_FOLLOW_UP_OPERATION:
                 with runtime_model_policy_overlay_scope(model_policy_overlay):
                     await trigger_integration_connected_follow_up(
@@ -973,7 +598,7 @@ async def process_artifact_goal_follow_up_job(
             else:
                 raise ValueError(f"Unsupported root follow-up operation {operation!r}")
             return "completed"
-        except GoalBackgroundRunInFlightError as exc:
+        except BackgroundRunInFlightError as exc:
             raise BackgroundTurnDeferred(str(exc)) from exc
         finally:
             clear_context()
@@ -982,7 +607,7 @@ async def process_artifact_goal_follow_up_job(
         job_id=job_id,
         tenant_id=resolved_tenant_id,
         user_id=resolved_user_id,
-        role="artifact_goal",
+        role="artifact_action",
         work=work,
         defer_seconds=30,
         max_attempts=1,
@@ -991,9 +616,5 @@ async def process_artifact_goal_follow_up_job(
 
 __all__ = [
     "process_async_job",
-    "process_goal_check_now_job",
-    "process_goal_continuation_follow_up_job",
-    "process_goal_start_follow_up_job",
-    "process_goal_timer_job",
-    "process_artifact_goal_follow_up_job",
+    "process_action_follow_up_job",
 ]

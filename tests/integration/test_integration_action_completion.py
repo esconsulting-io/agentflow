@@ -197,7 +197,7 @@ async def test_cross_member_and_wrong_agent_cannot_resolve_card(card):
 
 async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog(card, monkeypatch):
     from agentflow_core.agents.agent_factory import AgentFactory
-    from agentflow_core.agents.goal_background_run_guard import GoalBackgroundRunInFlightError
+    from agentflow_core.agents.background_run_guard import BackgroundRunInFlightError
     from agentflow_core.chat_runs.agent_chat_runtime import settle_conversation_run, start_conversation_run
     from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
     from agentflow_core.llm.tenant_resolution import ResolvedTenantModel
@@ -250,7 +250,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
         execution_kind="foreground",
     )
     assert (await _complete(card)).status == "continuing"
-    with pytest.raises(GoalBackgroundRunInFlightError):
+    with pytest.raises(BackgroundRunInFlightError):
         await trigger_integration_connected_follow_up(conversation_id=card.conversation_id, request_id=card.request_id)
     assert not llm.calls_made
     await settle_conversation_run(run_id=active_run, status="completed")
@@ -261,7 +261,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
     monkeypatch.setattr(AgentFactory, "create_from_db", fresh_factory)
     from agentflow_core.integrations.action_completion import integration_follow_up_call_id
     from agentflow_core.outbox_service import drain_outbox
-    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.agent_jobs import process_action_follow_up_job
     from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     await drain_outbox()
@@ -274,7 +274,7 @@ async def test_completion_during_active_turn_waits_then_reloads_new_tool_catalog
         ).one()
     payload = _request_payload_from_job({}, job.metadata)
     payload["operation"] = job.metadata["operation"]
-    await process_artifact_goal_follow_up_job(
+    await process_action_follow_up_job(
         job_id, request_payload=payload, tenant_id=card.tenant, user_id=job.created_by_user_id
     )
     async with card.db.async_session_factory() as session:

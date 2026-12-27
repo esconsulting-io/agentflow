@@ -11,7 +11,7 @@ import uuid
 from pydantic import Field
 
 from agentflow_core import tool
-from agentflow_core.context.tool_context import get_artifacts, get_skills, get_tools, is_goal_mode_active
+from agentflow_core.context.tool_context import get_artifacts, get_skills, get_tools
 from agentflow_core.database.connection import get_database
 from agentflow_core.database.proposed_assignments import active_proposed_setup
 from agentflow_core.exceptions import ToolError
@@ -198,7 +198,6 @@ async def load_skill(
         db=db,
         agent_id=agent_id,
         scope=get_skills(),
-        goal_mode_active=is_goal_mode_active(),
         tool_names=available_tool_names,
     )
     available_skills = filter_skills_for_runtime(bound_skills, available_tool_names)

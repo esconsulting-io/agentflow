@@ -8,7 +8,6 @@ import json
 from typing import Any
 
 ARTIFACT_ACTION_FOLLOW_UP_OPERATION = "artifact_action_follow_up"
-GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION = "goal_progress_after_artifact_action"
 ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY = "artifact_action_part_id"
 
 
@@ -44,13 +43,7 @@ def artifact_action_follow_up_call_id(*, artifact_id: str, action_name: str, eve
 def artifact_action_follow_up_job_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
     """Deterministic batch job id for one artifact action follow-up."""
     digest = _artifact_action_event_digest(artifact_id=artifact_id, action_name=action_name, event_id=event_id)
-    return f"artifact_goal_follow_up_{digest}"
-
-
-def goal_progress_after_artifact_action_job_id(*, conversation_id: str, artifact_action_part_id: str) -> str:
-    """Deterministic batch job id for resuming goal progress after an artifact action."""
-    digest = hashlib.sha256(f"{conversation_id}|{artifact_action_part_id}".encode()).hexdigest()
-    return f"artifact_goal_progress_{digest[:32]}"
+    return f"artifact_action_follow_up_{digest}"
 
 
 def artifact_action_follow_up_display(*, label: str, action_name: str) -> str:
@@ -83,10 +76,7 @@ def build_artifact_action_follow_up_prompt(
         f"{summary_json}\n\n"
         "Respond naturally to the user's action. If this was a selection, continue "
         "from the selected option. Do not mention internal IDs unless they are useful "
-        "to the user. If an active goal is present and this action changes real-world "
-        "state, continue from the goal context. When success depends on another "
-        "person, system, or time window, request a durable goal continuation instead "
-        "of asking the user what to do next."
+        "to the user."
     )
 
 
@@ -94,11 +84,9 @@ __all__ = [
     "ARTIFACT_ACTION_FOLLOW_UP_OPERATION",
     "ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY",
     "ArtifactActionFollowUp",
-    "GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION",
     "artifact_action_follow_up_call_id",
     "artifact_action_follow_up_display",
     "artifact_action_follow_up_job_id",
     "artifact_action_follow_up_part_id",
     "build_artifact_action_follow_up_prompt",
-    "goal_progress_after_artifact_action_job_id",
 ]

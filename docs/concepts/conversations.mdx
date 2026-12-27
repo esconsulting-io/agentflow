@@ -146,7 +146,7 @@ When a turn produces parallel response variants (up to 4 registered response roo
 
 ## Async run completion callbacks
 
-For fire-and-forget non-streaming chats (`"stream": false`), pass `callback_url` and `callback_secret` on `POST /api/v1/agents/{agent_id}/chat`. AgentFlow commits the run and encrypts the destination secret in PostgreSQL before returning HTTP `202`, then delivers an HMAC-signed terminal webhook (`completed`, `failed`, or `cancelled`) through the durable persistence outbox. See [Goals and Async Execution](/concepts/goals-and-async#async-run-completion-callbacks) for the full durability and signature-verification contract.
+For fire-and-forget non-streaming chats (`"stream": false`), pass `callback_url` and `callback_secret` on `POST /api/v1/agents/{agent_id}/chat`. AgentFlow commits the run and encrypts the destination secret in PostgreSQL before returning HTTP `202`, then delivers an HMAC-signed terminal webhook (`completed`, `failed`, or `cancelled`) through the durable persistence outbox. See [Async Execution](/concepts/async-execution#async-run-completion-callbacks) for the full durability and signature-verification contract.
 
 ## Sharing and access grants
 
@@ -201,7 +201,7 @@ Every assistant turn records a compact token summary broken down into **10 canon
 | `prompt_blocks` | Prompt blocks | Composed prompt builder blocks |
 | `session_context` | Session context | Session-scoped identity and workspace context |
 | `request_context` | Request context | Per-request parameters, timezone, and runtime bindings |
-| `turn_context` | Turn context | Turn-specific state such as active goals or reminders |
+| `turn_context` | Turn context | Turn-specific state such as reminders |
 | `system_reminders` | System reminders | Injected framework guidance and policy reminders |
 | `system_events` | System events | Durable system events replayed into history |
 | `knowledge_files` | Knowledge & files | Knowledge references and inlined attachments |

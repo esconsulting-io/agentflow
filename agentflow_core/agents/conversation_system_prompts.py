@@ -58,15 +58,13 @@ def request_scope_digest(
     skills: list[str] | None,
     artifacts: list[str] | None,
     bound_tools: frozenset[str] | None,
-    goal_mode_active: bool,
     system_prompt_blocks: list[JsonObject],
 ) -> str:
     """Fingerprint of everything a request selects that its system prompt renders.
 
     The KB, skill and artifact listings, the tool-gated guidance and the caller's system-placed prompt blocks all
     follow these inputs: the request's KB, skill and artifact selection, its bound tools (``None`` when the request
-    binds the agent's full catalog), whether a goal is
-    active (goal mode adds the goal skill and tools) and its system-placed blocks.
+    binds the agent's full catalog), and its system-placed blocks.
     A request that changes any of them gets a system prompt of its own; requests that repeat them share one.
     ``None`` (the agent's defaults) and an empty list are distinct selections.
     """
@@ -75,7 +73,6 @@ def request_scope_digest(
         "skills": skills,
         "artifacts": artifacts,
         "bound_tools": None if bound_tools is None else sorted(bound_tools),
-        "goal_mode_active": goal_mode_active,
         "system_prompt_blocks": system_prompt_blocks,
     }
     if (setup_sha256 := proposed_setup_sha256()) is not None:

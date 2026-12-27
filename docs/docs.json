@@ -82,7 +82,7 @@
               "concepts/attachments-and-vision",
               "concepts/conversations",
               "concepts/streaming",
-              "concepts/goals-and-async",
+              "concepts/async-execution",
               "concepts/memory",
               "concepts/wiki",
               "concepts/hydration-retention",

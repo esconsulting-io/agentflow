@@ -32,9 +32,6 @@ from agentflow_core.extensions import (
     SharedIntegrationGrantResult,
     SharedIntegrationProviderUnavailableError,
     WorkflowEventProviderUnavailableError,
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
     read_settings,
     register_api_router,
     register_catalog_exposure_policy,
@@ -169,12 +166,6 @@ class _SharedIntegrationProvider:
 class _WorkflowEventProvider:
     async def fetch_event_catalog(self, *, tool_name: str) -> dict[str, object]:
         return {"tool_name": tool_name}
-
-    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-        return WorkflowEventWaitHandle(workflow_id=request.continuation_id, workflow_run_id=request.idempotency_key)
-
-    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-        return None
 
 
 class _NamedClientSingleton(BaseClientSingleton[str]):
@@ -855,7 +846,7 @@ def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path:
     monkeypatch.syspath_prepend(str(tmp_path))
 
     try:
-        with pytest.raises(ExtensionLoadError, match="supports api_version=2"):
+        with pytest.raises(ExtensionLoadError, match="supports api_version=3"):
             load_extensions(["future_extension"], registry=ExtensionRegistry())
         with pytest.raises(ExtensionLoadError, match="content_root does not exist"):
             load_extensions(["missing_content"], registry=ExtensionRegistry())

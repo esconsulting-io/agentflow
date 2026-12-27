@@ -24,25 +24,18 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from agentflow_core.artifacts.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from agentflow_core.database.outbox_contract import (
-    HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-)
 from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from agentflow_core.execution_contract import HANDLER_RECORD_AGENT_REASONING_SEGMENT, HANDLER_RECORD_AGENT_TEXT_SEGMENT
-from agentflow_core.outbox_service import get_registered_handlers
 from agentflow_core.plugins.contracts import ScopeRef
 from agentflow_core.plugins.knowledge_scope import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from agentflow_core.workers.outbox_handlers import (
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
-    _goal_progress_after_artifact_action,
     _outbox_aware_datetime,
     _record_agent_text_segment,
     _record_llm_usage,
     _validate_artifact_action_user,
-    register_default_outbox_handlers,
 )
 
 
@@ -124,24 +117,6 @@ def _wrap_asyncpg(asyncpg_exc: Exception, *, constraint_name: str | None = None)
 def test_agent_segment_handler_names_keep_persisted_outbox_contract() -> None:
     assert HANDLER_RECORD_AGENT_TEXT_SEGMENT == "record_text_segment"
     assert HANDLER_RECORD_AGENT_REASONING_SEGMENT == "record_reasoning_segment"
-
-
-def test_artifact_goal_handler_names_are_registered() -> None:
-    from agentflow_core.artifacts.follow_up import (
-        ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-        GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
-    )
-
-    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP == "artifact_action_follow_up"
-    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION == "goal_progress_after_artifact_action"
-    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP == ARTIFACT_ACTION_FOLLOW_UP_OPERATION
-    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
-
-    register_default_outbox_handlers()
-    registered = get_registered_handlers()
-
-    assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
-    assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
 
 
 @pytest.mark.asyncio
@@ -230,82 +205,6 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         runtime_scope_snapshot=scope_snapshot,
         session=_SESSION,
     )
-
-
-@pytest.mark.asyncio
-async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypatch) -> None:
-    from agentflow_core.batch import artifact_follow_up as follow_up
-    from agentflow_core.budget.providers import tenant_budget_context
-
-    enqueue_goal_progress = AsyncMock()
-    monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
-    access_checks = _artifact_action_database(monkeypatch, has_access=True)
-
-    knowledge_base_scope = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
-        )
-    )
-    budget_context = tenant_budget_context("tenant")
-    scope_snapshot = RuntimeScopeSnapshot(
-        runtime_provider="bridge",
-        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
-        runtime_effective_config={},
-        runtime_context={},
-    )
-
-    await _goal_progress_after_artifact_action(
-        {
-            "conversation_id": "conv_1",
-            "user_id": "auth0|user_1",
-            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
-            "knowledge_base_scope": knowledge_base_scope.to_payload(),
-            "model_policy_overlay": None,
-            "budget_context": budget_context.model_dump(mode="json", by_alias=True),
-            "runtime_scope_snapshot": scope_snapshot.to_payload(),
-        },
-        session=_SESSION,
-    )
-
-    assert access_checks == [
-        {
-            "conversation_id": "conv_1",
-            "user_id": "auth0|user_1",
-            "required_access_level": ARTIFACT_WRITE_ACCESS_LEVEL,
-            "session": _SESSION,
-        }
-    ]
-    enqueue_goal_progress.assert_awaited_once_with(
-        conversation_id="conv_1",
-        user_id="auth0|user_1",
-        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
-        knowledge_base_scope=knowledge_base_scope,
-        model_policy_overlay=None,
-        budget_context=budget_context,
-        runtime_scope_snapshot=scope_snapshot,
-        session=_SESSION,
-    )
-
-
-@pytest.mark.asyncio
-async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user(monkeypatch) -> None:
-    from agentflow_core.batch import artifact_follow_up as follow_up
-
-    enqueue_goal_progress = AsyncMock()
-    monkeypatch.setattr(follow_up, "enqueue_goal_progress_after_artifact_action_job", enqueue_goal_progress)
-    _artifact_action_database(monkeypatch, has_access=False)
-
-    with pytest.raises(PermissionError, match="cannot access the conversation"):
-        await _goal_progress_after_artifact_action(
-            {
-                "conversation_id": "conv_1",
-                "user_id": "auth0|user_2",
-                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
-            },
-            session=_SESSION,
-        )
-
-    enqueue_goal_progress.assert_not_awaited()
 
 
 @pytest.mark.asyncio

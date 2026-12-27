@@ -66,7 +66,6 @@ from agentflow_core.execution.trace_phases import TracePhase, queue_trace_phase_
 from agentflow_core.execution_contract import (
     ExecutionType,
 )
-from agentflow_core.goals.outbound_actions import enforce_unattended_goal_outbound_policy
 from agentflow_core.installation.tool_runtime_policy import require_tool_runtime_enabled
 from agentflow_core.integrations.dependency_metadata import (
     ToolIntegrationDependency,
@@ -141,16 +140,14 @@ from agentflow_core.tools.type_hints import _resolve_tool_type_hints
 from agentflow_core.utils.serialization import safe_json_serialize
 
 logger = get_logger()
-ToolRuntimeVisibility = Literal["always", "goal_mode", "direct_only"]
+ToolRuntimeVisibility = Literal["always", "direct_only"]
 ToolResultCacheMode = Literal["never", "threshold", "always"]
 ToolConcurrencyMode = Literal["bounded", "coordination"]
 TOOL_RUNTIME_VISIBILITY_ALWAYS = "always"
-TOOL_RUNTIME_VISIBILITY_GOAL_MODE = "goal_mode"
 TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY = "direct_only"
 TOOL_RUNTIME_VISIBILITY_VALUES = frozenset(
     {
         TOOL_RUNTIME_VISIBILITY_ALWAYS,
-        TOOL_RUNTIME_VISIBILITY_GOAL_MODE,
         TOOL_RUNTIME_VISIBILITY_DIRECT_ONLY,
     }
 )
@@ -1833,14 +1830,6 @@ class _ToolInvocation:
                 is_retryable=False,
                 error_type="TOOL_UNAVAILABLE_IN_AUTOMATED_RUN",
             )
-
-        enforce_unattended_goal_outbound_policy(
-            tool_name=self.tool.name,
-            tool_args=self.validated_args,
-            goal_mode_active=self.runtime.client.goal_mode_active,
-            goal_unattended=self.runtime.client.goal_unattended,
-            goal_autonomy_value=self.runtime.client.goal_autonomy,
-        )
 
         # Optional pre-approval gate (e.g. Linear OAuth) and approval preview. Runs under a
         # short runtime bind, then exits before any approval wait.

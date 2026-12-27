@@ -71,7 +71,7 @@ async def _require_interactive_caller(
     root_call_id = runtime.execution.root_call_id
     user_id = runtime.identity.user_id
     if (
-        (runtime.client.automated or runtime.client.goal_unattended)
+        (runtime.client.automated)
         and principal.principal_kind == "human"
         and user_id == principal.user_id
         and conversation_id is not None
@@ -86,7 +86,6 @@ async def _require_interactive_caller(
     if (
         not runtime.client.interactive
         or runtime.client.automated
-        or runtime.client.goal_unattended
         or principal.principal_kind != "human"
         or user_id is None
         or user_id != principal.user_id

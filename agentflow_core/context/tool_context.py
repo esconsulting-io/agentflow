@@ -46,7 +46,6 @@ class _RequestBindings(Protocol):
     automated: bool
     origin_type: str | None
     interactive_client: bool | None
-    goal_mode_active: bool
     knowledge_bases: list[str] | None
     knowledge_base_scope: KnowledgeBaseScopeProjection | None
     skills: list[str] | None
@@ -257,7 +256,6 @@ _REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope_authority"
 _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
 _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
-_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY = "goal_mode_active"
 
 
 def _set_request_cache_value(key: str, value: Any) -> None:
@@ -411,7 +409,6 @@ _TOOL_RUNTIME_SCOPE_KEYS = (
     _REQUEST_CACHE_SKILLS_KEY,
     _REQUEST_CACHE_ARTIFACTS_KEY,
     _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY,
-    _REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY,
 )
 
 
@@ -423,18 +420,15 @@ def bind_tool_runtime_scopes(
     skills: list[str] | None,
     artifacts: list[str] | None,
     tool_approval_policies: str | dict[str, Any] | None,
-    goal_mode_active: bool,
 ) -> Iterator[None]:
-    """Bind one tool call's resource allowlists, approval policies and goal mode, then restore the previous values.
+    """Bind one tool call's resource allowlists, approval policies, then restore the previous values.
 
     Values pass the same validation as their setters; ``None`` leaves a scope unset for the call. They are written
     into the request cache in place (one is created when the call has none), so request-scoped state that services
     memoize in that cache during the call stays shared with the request.
     """
 
-    scoped: dict[str, Any] = {
-        _REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY: _validate_context_bool(goal_mode_active, "goal_mode_active")
-    }
+    scoped: dict[str, Any] = {}
     for key, ids, field_name in (
         (_REQUEST_CACHE_KNOWLEDGE_BASES_KEY, knowledge_bases, "knowledge_base_ids"),
         (_REQUEST_CACHE_SKILLS_KEY, skills, "skill_ids"),
@@ -497,22 +491,10 @@ def bind_client_capabilities_from_request_context(request_context: _RequestBindi
     )
 
 
-def is_goal_mode_active() -> bool:
-    """Return the goal scope bound by the executing agent, never catalog state."""
-    cache = current_request_cache.get()
-    return cache is not None and cache.get(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY) is True
-
-
-def bind_goal_mode_active(goal_mode_active: bool) -> None:
-    """Bind whether this run executes in goal mode."""
-    _set_request_cache_value(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY, goal_mode_active)
-
-
 def bind_resource_scopes_from_request_context(request_context: _RequestBindings | None) -> None:
-    """Bind the run's goal mode and resource allowlists, including those a background job carried."""
+    """Bind the run's resource allowlists, including those a background job carried."""
     if request_context is None:
         return
-    bind_goal_mode_active(request_context.goal_mode_active)
     set_knowledge_bases(request_context.knowledge_bases)
     set_knowledge_base_scope(request_context.knowledge_base_scope)
     set_skills(request_context.skills)

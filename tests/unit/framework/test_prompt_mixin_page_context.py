@@ -157,30 +157,6 @@ def test_session_context_block_excludes_page_runtime_block():
     assert "dashboard" not in result
 
 
-def test_no_goal_state_block_is_routed_to_any_agent_runtime_context():
-    """Replaces the delegated-agent ``active_goal`` routing contract.
-
-    Goal state is persisted as ``<goal_transition>`` conversation events that
-    every agent reads from history, so no goal block may be routed into the
-    request-scoped runtime context of a root agent or a delegated one.
-    """
-    assert "active_goal" not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        runtime_prompt_blocks={
-            "active_goal": "<active_goal_context>{}</active_goal_context>",
-        },
-    )
-    sub_agent_host = _MixinHost()
-    sub_agent_host.name = "ResearchAgent"
-    main_agent_host = _MixinHost()
-    main_agent_host.name = MAIN_AGENT_NAME
-
-    assert sub_agent_host._build_persisted_runtime_user_context_blocks(request_context) == []
-    assert main_agent_host._build_persisted_runtime_user_context_blocks(request_context) == []
-
-
 def test_session_context_block_escapes_user_controlled_identity_fields():
     host = _MixinHost()
     request_context = RuntimeContext(
@@ -721,7 +697,7 @@ async def test_prepare_request_context_uses_context_scoped_for_child_agent():
         user_prompt_reminder_blocks=[
             "<background_delegation>MainAgent-only reminder</background_delegation>",
             "<archival_memory>stale rendered memory</archival_memory>",
-            "<goal_mode>keep me</goal_mode>",
+            "<session_guidance>keep me</session_guidance>",
         ],
         archival_recall_items=[
             {
@@ -746,7 +722,7 @@ async def test_prepare_request_context_uses_context_scoped_for_child_agent():
     assert prepared.context_blocks_injected == ["page"]
     assert prepared.prepared_runtime_prompt_block_names == []
     assert prepared.user_prompt_prefix_blocks == ["<request_hint>keep me</request_hint>"]
-    assert prepared.user_prompt_reminder_blocks[:-1] == ["<goal_mode>keep me</goal_mode>"]
+    assert prepared.user_prompt_reminder_blocks[:-1] == ["<session_guidance>keep me</session_guidance>"]
     prefix = f"<archival_memory>\n{_ARCHIVAL_DISCLOSURE}\n\n"
     block = prepared.user_prompt_reminder_blocks[-1]
     assert block.startswith(prefix) and block.endswith("\n</archival_memory>")
@@ -769,7 +745,7 @@ async def test_prepare_request_context_preserves_delegated_child_memory():
             memory_policy=MemoryPolicy(),
             user_prompt_reminder_blocks=[
                 "<past_conversations>child-agent conversation</past_conversations>",
-                "<goal_mode>keep me</goal_mode>",
+                "<session_guidance>keep me</session_guidance>",
             ],
             archival_recall_items=[
                 {
@@ -788,7 +764,7 @@ async def test_prepare_request_context_preserves_delegated_child_memory():
     assert prepared.archival_recall_items[0]["content"] == "Child-agent archival memory."
     assert prepared.user_prompt_reminder_blocks[:-1] == [
         "<past_conversations>child-agent conversation</past_conversations>",
-        "<goal_mode>keep me</goal_mode>",
+        "<session_guidance>keep me</session_guidance>",
     ]
     prefix = f"<archival_memory>\n{_ARCHIVAL_DISCLOSURE}\n\n"
     block = prepared.user_prompt_reminder_blocks[-1]
@@ -1224,38 +1200,6 @@ def test_inject_runtime_context_puts_page_in_latest_user_message():
     assert "what's on this page?" in user_content
     assert "<turn_context>" in user_content
     assert "<page_context>home</page_context>" in user_content
-
-
-def test_goal_state_never_reaches_the_trailing_request_context_message():
-    """Replaces the main-agent ``active_goal`` trailing-message contract.
-
-    The trailing ``<request_context>`` message is hoisted into the provider's
-    cached ``system[]`` array, so anything goal-shaped riding there changed the
-    cached prefix whenever the goal moved. Goal state is now persisted events.
-    """
-    host = _MixinHost()
-    host.name = MAIN_AGENT_NAME
-    messages = [
-        {"role": "system", "content": "stable system prefix"},
-        {"role": "user", "content": "continue"},
-    ]
-    request_context = RuntimeContext(
-        memory_enabled=True,
-        memory_policy=MemoryPolicy(),
-        runtime_prompt_blocks={
-            "active_goal": '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
-        },
-    )
-
-    updated = host._inject_runtime_context_into_messages(
-        messages=messages,
-        request_context=request_context,
-    )
-
-    assert [message["role"] for message in updated] == ["system", "user"]
-    assert updated[0]["content"] == "stable system prefix"
-    assert updated[1]["content"] == "continue"
-    assert all("goal_1" not in str(message["content"]) for message in updated)
 
 
 def test_inject_runtime_context_never_appends_a_trailing_request_scoped_message():

@@ -17,7 +17,6 @@ from agentflow_core.database.base import (
     ConversationPartFeedback,
     ConversationRunStatus,
 )
-from agentflow_core.database.goal_vocabulary import GoalRunStatus
 
 CONVERSATION_LAST_MESSAGE_AT_DESCRIPTION = (
     "Bumped only by user-visible parts so the SPA's unread blue-dot ignores "
@@ -49,11 +48,6 @@ class ConversationMetadataResponse(BaseModel):
     latest_run_status: ConversationRunStatus | None = None
     message_count: int | None = None
     attention_status: Literal["needs_approval", "needs_reply", "needs_review"] | None = None
-    active_goal_attention_since: str | None
-    has_active_goal: bool = False
-    active_goal_id: str | None = None
-    active_goal_status: GoalRunStatus | None = None
-    active_goal_version: int | None = None
     access_level: Literal["owner", "editor", "viewer"] | None = None
 
 

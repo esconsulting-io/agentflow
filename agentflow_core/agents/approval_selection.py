@@ -29,7 +29,6 @@ def require_selected_foreground_approval_tools(
         skills=request_context.skills,
         artifacts=request_context.artifacts,
         tool_approval_policies=request_context.tool_approval_policies,
-        goal_mode_active=request_context.goal_mode_active,
     ):
         for name in selected_tools:
             tool = manager.get_tool(name)

@@ -8,7 +8,7 @@ export type ToolCatalogSource = "system" | "custom";
 
 export type ToolAuthMode = "user" | "service" | "internal";
 
-export type ToolRuntimeVisibility = "always" | "goal_mode" | "direct_only";
+export type ToolRuntimeVisibility = "always" | "direct_only";
 
 export interface ToolAgentRef {
   id: string;
@@ -96,7 +96,7 @@ export const TOOL_CATALOG_SOURCES = ["system", "custom"] as const;
 
 export const TOOL_AUTH_MODES = ["user", "service", "internal"] as const;
 
-export const TOOL_RUNTIME_VISIBILITIES = ["always", "goal_mode", "direct_only"] as const;
+export const TOOL_RUNTIME_VISIBILITIES = ["always", "direct_only"] as const;
 
 export function toolSummaryFields(raw: Record<string, unknown>): ToolSummary {
   return {

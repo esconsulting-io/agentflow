@@ -14,17 +14,17 @@ from agentflow.generated import models
 from pydantic import AwareDatetime
 
 from ..._operations import (
+    OPERATION_536,
+    OPERATION_537,
+    OPERATION_538,
+    OPERATION_539,
+    OPERATION_540,
+    OPERATION_541,
+    OPERATION_542,
+    OPERATION_543,
+    OPERATION_544,
+    OPERATION_545,
     OPERATION_546,
-    OPERATION_547,
-    OPERATION_548,
-    OPERATION_549,
-    OPERATION_550,
-    OPERATION_551,
-    OPERATION_552,
-    OPERATION_553,
-    OPERATION_554,
-    OPERATION_555,
-    OPERATION_556,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -79,7 +79,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_546,
+                OPERATION_536,
                 (source,),
                 options=options,
                 response_media_type=response_media_type,
@@ -98,7 +98,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_547,
+                OPERATION_537,
                 (path, expected_updated_at),
                 options=options,
             )
@@ -116,7 +116,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_548,
+                OPERATION_538,
                 (path,),
                 options=options,
                 response_media_type=response_media_type,
@@ -136,7 +136,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_549,
+                OPERATION_539,
                 (),
                 body=body,
                 media_type=media_type,
@@ -158,7 +158,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_550,
+                OPERATION_540,
                 (),
                 body=body,
                 media_type=media_type,
@@ -181,7 +181,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_551,
+                OPERATION_541,
                 (path, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -203,7 +203,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_552,
+                OPERATION_542,
                 (query, directory, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -223,7 +223,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_553,
+                OPERATION_543,
                 (cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -244,7 +244,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_554,
+                OPERATION_544,
                 (directory, cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -263,7 +263,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_555,
+                OPERATION_545,
                 (version_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -284,7 +284,7 @@ class AsyncWikiResource:
         """
         return (
             await self._core.execute(
-                OPERATION_556,
+                OPERATION_546,
                 (version_id,),
                 body=body,
                 media_type=media_type,
@@ -313,7 +313,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/citation.
         """
         return await self._core.execute(
-            OPERATION_546,
+            OPERATION_536,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -330,7 +330,7 @@ class AsyncWikiWithResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return await self._core.execute(
-            OPERATION_547,
+            OPERATION_537,
             (path, expected_updated_at),
             options=options,
         )
@@ -346,7 +346,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/page.
         """
         return await self._core.execute(
-            OPERATION_548,
+            OPERATION_538,
             (path,),
             options=options,
             response_media_type=response_media_type,
@@ -364,7 +364,7 @@ class AsyncWikiWithResponse:
         Call PUT /api/v1/wiki/page.
         """
         return await self._core.execute(
-            OPERATION_549,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -384,7 +384,7 @@ class AsyncWikiWithResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return await self._core.execute(
-            OPERATION_550,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -405,7 +405,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return await self._core.execute(
-            OPERATION_551,
+            OPERATION_541,
             (path, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -425,7 +425,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/search.
         """
         return await self._core.execute(
-            OPERATION_552,
+            OPERATION_542,
             (query, directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -443,7 +443,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/trash.
         """
         return await self._core.execute(
-            OPERATION_553,
+            OPERATION_543,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -462,7 +462,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/tree.
         """
         return await self._core.execute(
-            OPERATION_554,
+            OPERATION_544,
             (directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -479,7 +479,7 @@ class AsyncWikiWithResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return await self._core.execute(
-            OPERATION_555,
+            OPERATION_545,
             (version_id,),
             options=options,
             response_media_type=response_media_type,
@@ -500,7 +500,7 @@ class AsyncWikiWithResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return await self._core.execute(
-            OPERATION_556,
+            OPERATION_546,
             (version_id,),
             body=body,
             media_type=media_type,
@@ -528,7 +528,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/citation.
         """
         return await self._core.execute_raw(
-            OPERATION_546,
+            OPERATION_536,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -545,7 +545,7 @@ class AsyncWikiWithRawResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return await self._core.execute_raw(
-            OPERATION_547,
+            OPERATION_537,
             (path, expected_updated_at),
             options=options,
         )
@@ -561,7 +561,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/page.
         """
         return await self._core.execute_raw(
-            OPERATION_548,
+            OPERATION_538,
             (path,),
             options=options,
             response_media_type=response_media_type,
@@ -579,7 +579,7 @@ class AsyncWikiWithRawResponse:
         Call PUT /api/v1/wiki/page.
         """
         return await self._core.execute_raw(
-            OPERATION_549,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -599,7 +599,7 @@ class AsyncWikiWithRawResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return await self._core.execute_raw(
-            OPERATION_550,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -620,7 +620,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_551,
+            OPERATION_541,
             (path, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -640,7 +640,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/search.
         """
         return await self._core.execute_raw(
-            OPERATION_552,
+            OPERATION_542,
             (query, directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -658,7 +658,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/trash.
         """
         return await self._core.execute_raw(
-            OPERATION_553,
+            OPERATION_543,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -677,7 +677,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/tree.
         """
         return await self._core.execute_raw(
-            OPERATION_554,
+            OPERATION_544,
             (directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -694,7 +694,7 @@ class AsyncWikiWithRawResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_555,
+            OPERATION_545,
             (version_id,),
             options=options,
             response_media_type=response_media_type,
@@ -713,7 +713,7 @@ class AsyncWikiWithRawResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_556,
+            OPERATION_546,
             (version_id,),
             body=body,
             media_type=media_type,
@@ -741,7 +741,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/citation.
         """
         return self._core.stream(
-            OPERATION_546,
+            OPERATION_536,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -758,7 +758,7 @@ class AsyncWikiWithStreamingResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_547,
+            OPERATION_537,
             (path, expected_updated_at),
             options=options,
         )
@@ -774,7 +774,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_548,
+            OPERATION_538,
             (path,),
             options=options,
             response_media_type=response_media_type,
@@ -792,7 +792,7 @@ class AsyncWikiWithStreamingResponse:
         Call PUT /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_549,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -812,7 +812,7 @@ class AsyncWikiWithStreamingResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return self._core.stream(
-            OPERATION_550,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -833,7 +833,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return self._core.stream(
-            OPERATION_551,
+            OPERATION_541,
             (path, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -853,7 +853,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/search.
         """
         return self._core.stream(
-            OPERATION_552,
+            OPERATION_542,
             (query, directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -871,7 +871,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/trash.
         """
         return self._core.stream(
-            OPERATION_553,
+            OPERATION_543,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -890,7 +890,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/tree.
         """
         return self._core.stream(
-            OPERATION_554,
+            OPERATION_544,
             (directory, cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -907,7 +907,7 @@ class AsyncWikiWithStreamingResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return self._core.stream(
-            OPERATION_555,
+            OPERATION_545,
             (version_id,),
             options=options,
             response_media_type=response_media_type,
@@ -926,7 +926,7 @@ class AsyncWikiWithStreamingResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return self._core.stream(
-            OPERATION_556,
+            OPERATION_546,
             (version_id,),
             body=body,
             media_type=media_type,

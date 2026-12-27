@@ -134,14 +134,11 @@ async def enqueue_background_follow_up_job(
     else:
         raise ValueError("Background completion requires a tool_async or sub_agent_async child")
     context = snapshot.to_request_context()
+    if operation == "sub_agent_async":
+        context.tool_approval_policies = None
     context.agent_invocation_mode = AgentInvocationMode.DIRECT
     # The root agent resolves its own policy, and the follow-up turn re-reads the user's memory switch when it runs.
     context.memory_policy = None
-    if context.goal_mode_active:
-        context.tool_approval_policies = None
-    context.goal_mode_active = False
-    context.goal_unattended = False
-    context.goal_autonomy = None
     request = BackgroundFollowUpPayload(
         agent_id=row["agent_id"],
         conversation_id=completion.conversation_id,

@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_351,
-    OPERATION_352,
-    OPERATION_353,
-    OPERATION_354,
-    OPERATION_355,
+    OPERATION_341,
+    OPERATION_342,
+    OPERATION_343,
+    OPERATION_344,
+    OPERATION_345,
 )
 from ..._runtime.client.client import ClientCore
 from ...bodies import MultipartBody
@@ -66,7 +66,7 @@ class IconsResource:
         Call GET /api/v1/icons.
         """
         return self._core.execute(
-            OPERATION_351,
+            OPERATION_341,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class IconsResource:
         Call POST /api/v1/icons.
         """
         return self._core.execute(
-            OPERATION_352,
+            OPERATION_342,
             (),
             body=body,
             media_type=media_type,
@@ -102,7 +102,7 @@ class IconsResource:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return self._core.execute(
-            OPERATION_353,
+            OPERATION_343,
             (asset_id,),
             options=options,
         ).data
@@ -120,7 +120,7 @@ class IconsResource:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return self._core.execute(
-            OPERATION_354,
+            OPERATION_344,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -139,7 +139,7 @@ class IconsResource:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return self._core.execute(
-            OPERATION_355,
+            OPERATION_345,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,
@@ -164,7 +164,7 @@ class IconsWithResponse:
         Call GET /api/v1/icons.
         """
         return self._core.execute(
-            OPERATION_351,
+            OPERATION_341,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -182,7 +182,7 @@ class IconsWithResponse:
         Call POST /api/v1/icons.
         """
         return self._core.execute(
-            OPERATION_352,
+            OPERATION_342,
             (),
             body=body,
             media_type=media_type,
@@ -200,7 +200,7 @@ class IconsWithResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return self._core.execute(
-            OPERATION_353,
+            OPERATION_343,
             (asset_id,),
             options=options,
         )
@@ -218,7 +218,7 @@ class IconsWithResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return self._core.execute(
-            OPERATION_354,
+            OPERATION_344,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -237,7 +237,7 @@ class IconsWithResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return self._core.execute(
-            OPERATION_355,
+            OPERATION_345,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,
@@ -262,7 +262,7 @@ class IconsWithRawResponse:
         Call GET /api/v1/icons.
         """
         return self._core.execute_raw(
-            OPERATION_351,
+            OPERATION_341,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -280,7 +280,7 @@ class IconsWithRawResponse:
         Call POST /api/v1/icons.
         """
         return self._core.execute_raw(
-            OPERATION_352,
+            OPERATION_342,
             (),
             body=body,
             media_type=media_type,
@@ -298,7 +298,7 @@ class IconsWithRawResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return self._core.execute_raw(
-            OPERATION_353,
+            OPERATION_343,
             (asset_id,),
             options=options,
         )
@@ -316,7 +316,7 @@ class IconsWithRawResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return self._core.execute_raw(
-            OPERATION_354,
+            OPERATION_344,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -335,7 +335,7 @@ class IconsWithRawResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return self._core.execute_raw(
-            OPERATION_355,
+            OPERATION_345,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,
@@ -360,7 +360,7 @@ class IconsWithStreamingResponse:
         Call GET /api/v1/icons.
         """
         return self._core.stream(
-            OPERATION_351,
+            OPERATION_341,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -378,7 +378,7 @@ class IconsWithStreamingResponse:
         Call POST /api/v1/icons.
         """
         return self._core.stream(
-            OPERATION_352,
+            OPERATION_342,
             (),
             body=body,
             media_type=media_type,
@@ -396,7 +396,7 @@ class IconsWithStreamingResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return self._core.stream(
-            OPERATION_353,
+            OPERATION_343,
             (asset_id,),
             options=options,
         )
@@ -414,7 +414,7 @@ class IconsWithStreamingResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return self._core.stream(
-            OPERATION_354,
+            OPERATION_344,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -433,7 +433,7 @@ class IconsWithStreamingResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return self._core.stream(
-            OPERATION_355,
+            OPERATION_345,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,

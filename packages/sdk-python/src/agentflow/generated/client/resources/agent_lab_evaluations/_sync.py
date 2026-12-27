@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_87, OPERATION_88, OPERATION_89, OPERATION_325
+from ..._operations import OPERATION_87, OPERATION_88, OPERATION_89, OPERATION_315
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -123,7 +123,7 @@ class AgentLabEvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return self._core.execute(
-            OPERATION_325,
+            OPERATION_315,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,
@@ -223,7 +223,7 @@ class AgentLabEvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return self._core.execute(
-            OPERATION_325,
+            OPERATION_315,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,
@@ -315,7 +315,7 @@ class AgentLabEvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return self._core.execute_raw(
-            OPERATION_325,
+            OPERATION_315,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,
@@ -407,7 +407,7 @@ class AgentLabEvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/attempts/{attempt_id}/lab.
         """
         return self._core.stream(
-            OPERATION_325,
+            OPERATION_315,
             (run_id, attempt_id),
             options=options,
             response_media_type=response_media_type,

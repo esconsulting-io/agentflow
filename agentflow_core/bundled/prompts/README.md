@@ -58,7 +58,6 @@ prompts/
   dynamic/
     company_context/PROMPT.py  # async builder, no numeric prefix
     user_memory/PROMPT.py
-    goal_guidance/PROMPT.py
     ...
     _template/PROMPT.py         # copy-starter
   README.md                     # this file

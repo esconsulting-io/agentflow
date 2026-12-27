@@ -20,7 +20,6 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     # Bounded oldest-first polling; each healthy funder is checked once/hour.
     # Checkpointed recovery resumes on the next minute, not the next hour.
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "goal_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "prompt_composition", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},

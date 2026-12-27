@@ -11,8 +11,6 @@ def run_tool_names(context: RuntimeContext | None) -> set[str]:
     if context is None:
         return set()
     labels = set()
-    if context.goal_mode_active:
-        labels.add("Active goal")
     if context.knowledge_bases:
         labels.add("Run knowledge bases")
     if context.skills:

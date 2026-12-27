@@ -3,7 +3,6 @@ import type * as Core from "@es-agentflow/sdk";
 export const minimalCoreResponses = {
   "memoryPolicy": {},
   "conversation": {
-    "active_goal_attention_since": null,
     "created_at": "2026-12-16T00:00:00Z",
     "id": "90000000-0000-4000-8000-000000000001",
     "is_active": false,

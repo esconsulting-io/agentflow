@@ -166,34 +166,7 @@ DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SEC
 DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS", "120")
 
 
-def _goal_feature_tenant_allowlist_env() -> frozenset[str] | None:
-    """Read the tenants allowed to use goals; ``None`` (unset) means every tenant may use them."""
-    name = "GOAL_FEATURE_TENANT_ALLOWLIST"
-    raw = os.getenv(name)
-    if raw is None:
-        return None
-    tenants = raw.split(",")
-    if any(not tenant or tenant != tenant.strip() for tenant in tenants):
-        raise ValueError(f"{name} must be a comma-separated list of exact tenant names when set")
-    if len(set(tenants)) != len(tenants):
-        raise ValueError(f"{name} cannot contain duplicate tenant names")
-    return frozenset(tenants)
-
-
-GOAL_FEATURE_TENANT_ALLOWLIST = _goal_feature_tenant_allowlist_env()
-GOAL_CONTINUATION_STALE_AFTER_SECONDS = _int_env("GOAL_CONTINUATION_STALE_AFTER_SECONDS", 7 * 24 * 60 * 60, ge=1)
-GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS = _int_env("GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS", 300, ge=0)
-GOAL_CONTINUATION_RECONCILE_LIMIT = _int_env("GOAL_CONTINUATION_RECONCILE_LIMIT", 25, ge=1)
-GOAL_ATTENTION_NUDGE_AFTER_SECONDS = _int_env(
-    "GOAL_ATTENTION_NUDGE_AFTER_SECONDS", GOAL_CONTINUATION_STALE_AFTER_SECONDS, ge=1
-)
-GOAL_ATTENTION_REMINDER_AFTER_SECONDS = _int_env("GOAL_ATTENTION_REMINDER_AFTER_SECONDS", 2 * 24 * 60 * 60, ge=1)
-GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS = _int_env("GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS", 3 * 24 * 60 * 60, ge=1)
 ASYNC_STALE_RECOVERY_MAX_ATTEMPTS = _positive_int_env("ASYNC_STALE_RECOVERY_MAX_ATTEMPTS", "3")
-GOAL_BACKGROUND_JOB_MAX_ATTEMPTS = _positive_int_env("GOAL_BACKGROUND_JOB_MAX_ATTEMPTS", "3")
-GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS = _positive_int_env("GOAL_UNDECLARED_TURN_DEFAULT_WAIT_SECONDS", "3600")
-GOAL_MAX_BACKGROUND_TURNS_PER_DAY = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_PER_DAY", "20")
-GOAL_MAX_BACKGROUND_TURNS_TOTAL = _positive_int_env("GOAL_MAX_BACKGROUND_TURNS_TOTAL", "200")
 
 
 # ============ CONCURRENCY DEFAULTS ============
@@ -776,15 +749,6 @@ class Settings(AuthSettings):
     )
     TOOL_CONCURRENCY_WAIT_SECONDS: int = Field(
         default=TOOL_CONCURRENCY_WAIT_SECONDS, gt=0, description="Maximum seconds waiting for shared tool capacity."
-    )
-    GOAL_BACKGROUND_JOB_MAX_ATTEMPTS: int = Field(
-        default=GOAL_BACKGROUND_JOB_MAX_ATTEMPTS, gt=0, description="Maximum attempts for a goal background job."
-    )
-    GOAL_MAX_BACKGROUND_TURNS_PER_DAY: int = Field(
-        default=GOAL_MAX_BACKGROUND_TURNS_PER_DAY, gt=0, description="Maximum unattended goal turns per day."
-    )
-    GOAL_MAX_BACKGROUND_TURNS_TOTAL: int = Field(
-        default=GOAL_MAX_BACKGROUND_TURNS_TOTAL, gt=0, description="Maximum unattended turns over a goal lifetime."
     )
     MAX_SSE_CONNECTIONS_FLEET: int = Field(
         default=MAX_SSE_CONNECTIONS_FLEET,

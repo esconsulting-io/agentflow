@@ -92,56 +92,6 @@ GetConversationDatasetApiV1ConversationsConversationIdDatasetsCacheIdGetResponse
 ) = models.ConversationDatasetResponse
 
 
-GetConversationGoalOverviewApiV1ConversationsConversationIdGoalGetResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-UpdateConversationGoalApiV1ConversationsConversationIdGoalPatchResponse: TypeAlias = (
-    models.GoalOverviewResponse
-)
-
-
-StartConversationGoalApiV1ConversationsConversationIdGoalPostResponse: TypeAlias = (
-    models.GoalOverviewResponse
-)
-
-
-ArchiveConversationGoalApiV1ConversationsConversationIdGoalArchivePostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-CancelConversationGoalApiV1ConversationsConversationIdGoalCancelPostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-CheckConversationGoalNowApiV1ConversationsConversationIdGoalCheckNowPostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-GetConversationGoalEventsApiV1ConversationsConversationIdGoalEventsGetResponse: (
-    TypeAlias
-) = models.GoalEventsResponse
-
-
-PauseConversationGoalApiV1ConversationsConversationIdGoalPausePostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-ReopenConversationGoalApiV1ConversationsConversationIdGoalReopenPostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
-ResumeConversationGoalApiV1ConversationsConversationIdGoalResumePostResponse: (
-    TypeAlias
-) = models.GoalOverviewResponse
-
-
 ListConversationGrantsApiV1ConversationsConversationIdGrantsGetResponse: TypeAlias = (
     models.ConversationGrantListResponse
 )

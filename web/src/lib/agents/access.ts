@@ -7,7 +7,7 @@
 //                   token grants, the way Core reads it (./grant.ts). Core still decides every
 //                   request: this only keeps the page from offering what Core would refuse, and
 //                   only when the token is known not to carry the permission.
-//   knowledgeBases  Neither Core (`GET /features` reports `goals` only) nor the SDK has a Knowledge
+//   knowledgeBases  Neither Core nor the SDK has a Knowledge
 //                   Bases flag. It is this app's own runtime configuration and hides UI only.
 //   owner, inherited, unrelated, system, main
 //                   come from the catalog read (./catalog.ts), which this module does not change.

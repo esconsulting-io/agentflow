@@ -65,7 +65,6 @@ CHAT_ONLY_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/conversations/{conversation_id}/runs"),
         ("GET", "/conversations/{conversation_id}/runs/{run_id}"),
         ("GET", "/conversations/{conversation_id}/runs/{run_id}/events"),
-        ("GET", "/conversations/{conversation_id}/goal"),
         ("GET", "/conversations/{conversation_id}/grants"),
         ("GET", "/conversations/{conversation_id}/markers"),
         ("GET", "/conversations/{conversation_id}/context-usage/{call_id}"),

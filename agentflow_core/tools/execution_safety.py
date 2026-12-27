@@ -22,7 +22,7 @@ After the mark, every write or egress call in an attended run:
   pre-authorizations cannot waive it. Only an approved call runs, once.
 
 Calls whose arguments the user gave or reviewed directly (a direct tool run, an artifact action) are not gated.
-Unattended runs (automations, unattended goals) are not gated here; delegation grants with bound targets govern
+Unattended runs are not gated here; delegation grants with bound targets govern
 them. Every confirmation outcome and refusal is written to ``admin_audit_events``.
 """
 
@@ -387,7 +387,7 @@ def target_is_bound(value: str, bound_text: str) -> bool:
 
 
 def _is_attended(runtime: ToolRuntimeContext) -> bool:
-    return not runtime.client.automated and not runtime.client.goal_unattended
+    return not runtime.client.automated
 
 
 async def require_execution_safety(

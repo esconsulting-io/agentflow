@@ -12,7 +12,6 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from agentflow_core.agents import background_delivery
 from agentflow_core.agents.artifact_follow_up import trigger_artifact_action_follow_up
 from agentflow_core.batch import background_follow_up_jobs, job_store
 from agentflow_core.bootstrap.tenant_tools import tenant_tools
@@ -115,14 +114,6 @@ async def test_background_completion_follow_up_uses_the_users_current_memory_swi
     snapshot (memory on) after the user turned memory off, treats an evaluation conversation's memory as on, or drops
     memory although the user's switch is on."""
     state = completion_intent
-    resolve_goal = background_delivery.load_goal_follow_up_context
-
-    async def resolve_goal_as_actor(**kwargs):
-        # A shared conversation's goal creator may differ from this completion's actor. Consent follows the actor.
-        assert kwargs["run_user_id"] == state.owner
-        return await resolve_goal(**kwargs)
-
-    monkeypatch.setattr(background_delivery, "load_goal_follow_up_context", resolve_goal_as_actor)
     child_config = (await job_store.get_status(state.source_id))["metadata"]["config"]
     assert child_config["request_context"]["memory_enabled"] is True
     await _assign_recall_memory(state.agent_id)

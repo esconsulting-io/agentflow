@@ -31,7 +31,7 @@ def _generic_reference_guidance() -> EvalEnvironmentReferenceGuidance:
 def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
     """Return the immutable built-in contributions every `EvalEnvironmentRegistry` starts with.
 
-    `generic` holds wiki pages, memories, knowledge bases, web research, calculator and goal-turn fixtures for the
+    `generic` holds wiki pages, memories, knowledge bases, web research, calculator and tool fixtures for the
     bundled agents and tools, and refuses unmocked calls outside its live tools. `demo` is a one-page smoke environment
     that leaves every unmocked call live. Product environments are contributed by extensions.
     """
@@ -64,10 +64,6 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
             name="generic",
             environment_root=environment_root / "generic",
             datasets=(
-                EvalEnvironmentDataset(id="goal_behavior", scenario_file=dataset_root / "goal_behavior.json"),
-                EvalEnvironmentDataset(
-                    id="goal_unattended_self_test", scenario_file=dataset_root / "goal_unattended_self_test.json"
-                ),
                 EvalEnvironmentDataset(id="harness_scorecard", scenario_file=dataset_root / "harness_scorecard.json"),
                 EvalEnvironmentDataset(id="memory_shorthand", scenario_file=dataset_root / "memory_shorthand.json"),
             ),

@@ -99,15 +99,9 @@ if TYPE_CHECKING:
     from agentflow_core.extensions.setup import AgentFlowAPI
     from agentflow_core.extensions.workflow_events import (
         DuplicateWorkflowEventProviderError,
-        DurableWorkflowEventProvider,
-        GoalWorkflowPrimitiveType,
         WorkflowEventProvider,
         WorkflowEventProviderError,
         WorkflowEventProviderUnavailableError,
-        WorkflowEventWaitCancellation,
-        WorkflowEventWaitHandle,
-        WorkflowEventWaitRequest,
-        durable_workflow_event_provider,
         register_workflow_event_provider,
     )
     from agentflow_core.integration_subject import SharedIntegrationSubject
@@ -367,15 +361,9 @@ __all__ = [
     "register_request_user_profile_provider",
     # Workflow events
     "DuplicateWorkflowEventProviderError",
-    "GoalWorkflowPrimitiveType",
     "WorkflowEventProvider",
-    "DurableWorkflowEventProvider",
-    "durable_workflow_event_provider",
     "WorkflowEventProviderError",
     "WorkflowEventProviderUnavailableError",
-    "WorkflowEventWaitCancellation",
-    "WorkflowEventWaitHandle",
-    "WorkflowEventWaitRequest",
     "register_workflow_event_provider",
     # Delegated executions
     "DelegatedExecutionTarget",
@@ -503,15 +491,9 @@ _EXPORT_MODULES: dict[str, str] = {
     **dict.fromkeys(
         [
             "DuplicateWorkflowEventProviderError",
-            "DurableWorkflowEventProvider",
-            "GoalWorkflowPrimitiveType",
             "WorkflowEventProvider",
             "WorkflowEventProviderError",
             "WorkflowEventProviderUnavailableError",
-            "WorkflowEventWaitCancellation",
-            "WorkflowEventWaitHandle",
-            "WorkflowEventWaitRequest",
-            "durable_workflow_event_provider",
             "register_workflow_event_provider",
         ],
         "agentflow_core.extensions.workflow_events",

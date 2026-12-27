@@ -1,0 +1,82 @@
+---
+title: "Async execution"
+description: "Delegate background tasks and receive run completion notifications."
+---
+
+## Background sub-agent delegation and delegation events
+
+When a parent agent delegates heavy or multi-step work to a sub-agent in non-blocking mode (`blocking=False`), AgentFlow enqueues a `sub_agent_async` (or `tool_async`) job on the tenant batch worker.
+
+- Each reclaimed background sub-agent reloads only its own scoped transcript under a new processing claim, preserves its persisted model-round budget, and never silently replays an uncertain tool call.
+- When the background child finishes or sends a parent message, the outbox schedules a durable follow-up wake (`background_completion_follow_up` or `child_message_wake`) whose receipt stays in `unconsumed_receipt_seqs` until a root turn consumes it successfully.
+
+### Parking on external events with `wait_for_event`
+
+A delegated sub-agent can call `wait_for_event(binding_id=..., timeout_seconds=...)` to park cleanly while waiting for an external system (such as a webhook, CI job, or third-party approval service) to report back:
+
+- **`timeout_seconds`**: Strict integer from **`1` to `86400`** (1 second to 24 hours).
+- While parked, the worker releases its execution slot and saves the exact model-round budget and invocation binding in PostgreSQL.
+- When the event arrives (or the deadline expires), the worker resumes that exact delegated invocation.
+
+### External delegation event API
+
+External orchestrators and webhooks interact with parked delegations through three strict endpoints:
+
+| Endpoint | Purpose | Request fields |
+|---|---|---|
+| `POST /api/v1/delegation-events/deliver` | Deliver one immutable external event to a parked delegation target | `delivery_id`, `event`, `target` (`binding_id`, `task_id`, `type`) |
+| `POST /api/v1/delegation-events/inspect` | Inspect a saved delegation target's current status without arming, dispatching, or resuming it | `binding_id`, `task_id`, `type` |
+| `POST /api/v1/delegation-events/cancel` | Cancel the owned delegated invocation (including retained completed or failed targets) | `binding_id`, `task_id`, `type` |
+
+```bash
+curl -X POST "https://api.example.com/api/v1/delegation-events/deliver" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "delivery_id": "evt_01JXYZ987654321",
+    "target": {
+      "type": "sub_agent",
+      "task_id": "task_abc123",
+      "binding_id": "bind_456def"
+    },
+    "event": {
+      "status": "approved",
+      "reference": "PO-2026-104"
+    }
+  }'
+```
+
+<Note>
+Acceptance of `POST /api/v1/delegation-events/deliver` confirms that the immutable delivery was persisted; it does not mean the resumed sub-agent has already finished its next turn. Reuse the same `delivery_id` for idempotent retries.
+</Note>
+
+## Async run completion callbacks
+
+When your backend triggers a non-streaming agent run (`"stream": false`) and does not want to hold an HTTP connection open or poll continuously, register a completion callback on `POST /api/v1/agents/{agent_id}/chat`:
+
+```bash
+curl -X POST "https://api.example.com/api/v1/agents/$AGENT_ID/chat" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message": "Generate the monthly operations digest.",
+    "message_id": "msg_2026_04_ops_digest",
+    "stream": false,
+    "callback_url": "https://webhooks.example.com/agentflow/runs",
+    "callback_secret": "replace-with-at-least-32-random-characters"
+  }'
+```
+
+### Durability and `202 Accepted` contract
+
+1. **HTTP `202` means committed in PostgreSQL.** AgentFlow creates the conversation run and persists the encrypted `callback_secret` (authenticated against `run_id`) in `conversation_run_callbacks` *before* returning `202` and before starting execution. If registration fails, the API returns `503` rather than falling back to in-memory delivery.
+2. **Atomic outbox enqueue.** When the run transitions to `completed`, `failed`, or `cancelled` (including via orphan takeover or the bulk orphan reaper), a PostgreSQL trigger atomically inserts a `deliver_run_callback` job into `persistence_outbox` inside the same transaction.
+3. **At-least-once signed delivery.** Delivery workers POST the canonical JSON payload (identifiers and terminal status, without conversation body text) with an HMAC signature computed using your `callback_secret`. Retries send the exact same signed bytes.
+4. **Receiver best practices:**
+   - Use a public HTTPS endpoint (private/loopback targets and unsafe redirects are rejected) and a secret of at least 32 characters.
+   - Verify the HMAC signature over the raw request body using constant-time comparison before parsing.
+   - Deduplicate deliveries by `run_id`, then fetch the final conversation or run details with `GET /api/v1/conversations/{conversation_id}/runs/{run_id}` (or the timeline endpoint).
+
+<Warning>
+Never treat a callback notification as proof of authorization or read sensitive content directly from an unverified webhook body. Always verify the HMAC signature and read authoritative run outputs through the authenticated AgentFlow API.
+</Warning>

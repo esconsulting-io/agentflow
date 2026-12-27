@@ -61,7 +61,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
     from agentflow_core.oauth import protocol as oauth_protocol
     from agentflow_core.scripts.sync_system_catalog import register_runtime_catalog_modules
     from agentflow_core.utils.encryption import get_encryption_service
-    from agentflow_core.workers.agent_jobs import process_artifact_goal_follow_up_job
+    from agentflow_core.workers.agent_jobs import process_action_follow_up_job
     from agentflow_core.workers.batch_worker import _request_payload_from_job
 
     monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
@@ -384,7 +384,7 @@ async def test_real_agent_resumes_after_owned_integration_add_and_reads_document
         )
     payload = _request_payload_from_job({}, job["metadata"])
     payload["operation"] = "integration_connected_follow_up"
-    await process_artifact_goal_follow_up_job(
+    await process_action_follow_up_job(
         job_id, request_payload=payload, tenant_id=processing_tenant, user_id=job["created_by_user_id"]
     )
     async with db.async_session_factory() as session:

@@ -18,7 +18,6 @@ async def list_runtime_skills(
     db: PostgreSQLSessionPool,
     agent_id: str,
     scope: list[str] | None = None,
-    goal_mode_active: bool = False,
     tool_names: frozenset[str] | None = None,
 ) -> list[Skill]:
     """Return the skills this run may see: its bound composition, or one composed from the agent's resource roots.
@@ -39,7 +38,6 @@ async def list_runtime_skills(
                 artifact_scope=get_artifacts(),
                 tool_names=tool_names,
                 omit_unavailable_producers=tool_names is None,
-                goal_mode_active=goal_mode_active,
             )
         ).skills
     principal = get_auth_principal()

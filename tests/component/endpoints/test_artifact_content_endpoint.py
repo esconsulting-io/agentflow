@@ -8,17 +8,13 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy.exc import SQLAlchemyError
 
-from agentflow_core.agents import artifact_follow_up as follow_up
 from agentflow_core.app.api_errors import ApiError, api_error_handler
 from agentflow_core.app.endpoints import (
-    artifact_action_helpers,
     artifacts,
 )
 from agentflow_core.database.base import ArtifactContentConflict, ArtifactData
 from agentflow_core.exceptions import OptimisticLockError
-from agentflow_core.goals.models import GoalRunData, GoalSnapshot
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -275,9 +271,6 @@ def test_update_artifact_state_uses_user_state_service():
                 )
             ),
         ) as update_mock,
-        patch.object(
-            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
-        ) as queue_goal_progress_mock,
     ):
         response = client.patch(
             "/artifacts/art_state_sent/state",
@@ -291,126 +284,6 @@ def test_update_artifact_state_uses_user_state_service():
         artifact_id="art_state_sent",
         state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
         user_id=canonical_test_user_id("auth0|user_123"),
-    )
-    queue_goal_progress_mock.assert_awaited_once_with(
-        conversation_id="conv_123",
-        user_id=canonical_test_user_id("auth0|user_123"),
-        artifact_action_part_id="ctx_action_art_state_sent_sent",
-        model_policy_overlay=None,
-        budget_context=_test_user().runtime_budget_context,
-    )
-
-
-async def test_artifact_action_resumes_waiting_goal_progress():
-    now = datetime(2026, 7, 26, 12, 0, 0)
-    waiting_snapshot = GoalSnapshot(
-        goal=GoalRunData(
-            id="goal_1",
-            conversation_id="conv_123",
-            objective="Send the customer a launch update",
-            status="waiting",
-            version=4,
-            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_email_1"}},
-            created_by_user_id=canonical_test_user_id("auth0|user_123"),
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-    updated = _artifact(
-        artifact_id="art_email_1",
-        content={"to": "customer@example.com", "subject": "Launch update", "body": "We are live."},
-        state={"sent": True, "sent_at": "2026-07-26T12:05:00Z"},
-    )
-    run_goal_progress = AsyncMock(return_value=waiting_snapshot)
-
-    async def enqueue_and_run(
-        *, conversation_id, user_id, artifact_action_part_id, model_policy_overlay, budget_context
-    ):
-        assert user_id == canonical_test_user_id("auth0|user_123")
-        assert model_policy_overlay is None
-        assert budget_context == _test_user().runtime_budget_context
-        await follow_up.trigger_goal_progress_after_artifact_action(
-            conversation_id=conversation_id,
-            artifact_action_part_id=artifact_action_part_id,
-        )
-
-    app = _build_test_app(_test_user)
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_for_user_with_action_events",
-            new=AsyncMock(
-                return_value=(
-                    *_artifact_action_result(updated, "ctx_action_art_email_1_sent"),
-                    SimpleNamespace(id="cm_review_1", state="resolved"),
-                )
-            ),
-        ),
-        patch.object(
-            artifact_action_helpers,
-            "queue_goal_progress_after_artifact_action",
-            new=AsyncMock(side_effect=enqueue_and_run),
-        ) as queue_goal_progress,
-        patch.object(follow_up.GoalService, "get_active_goal", new=AsyncMock(return_value=waiting_snapshot)),
-        patch.object(follow_up, "run_goal_progress_follow_up", run_goal_progress),
-    ):
-        response = TestClient(app).patch(
-            "/artifacts/art_email_1/state",
-            json={"state": {"sent": True, "sent_at": "2026-07-26T12:05:00Z"}},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["resolved_review_marker_id"] == "cm_review_1"
-    queue_goal_progress.assert_awaited_once()
-    run_goal_progress.assert_awaited_once_with(
-        waiting_snapshot,
-        reason_key="artifact_action:ctx_action_art_email_1_sent",
-        allow_waiting_start=True,
-        fallback_knowledge_base_scope=None,
-    )
-
-
-def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    updated = _artifact(
-        artifact_id="art_state_sent",
-        content={"subject": "Hello"},
-        state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_for_user_with_action_events",
-            new=AsyncMock(return_value=(*_artifact_action_result(updated, "ctx_action_art_state_sent_sent"), None)),
-        ) as update_mock,
-        patch.object(
-            artifact_action_helpers,
-            "queue_goal_progress_after_artifact_action",
-            new=AsyncMock(side_effect=SQLAlchemyError("outbox unavailable")),
-        ) as queue_goal_progress_mock,
-        patch.object(artifact_action_helpers, "safe_increment") as safe_increment_mock,
-    ):
-        response = client.patch(
-            "/artifacts/art_state_sent/state",
-            json={"state": {"sent": True, "sent_at": "2026-03-29T12:00:00Z"}},
-        )
-
-    assert response.status_code == 200
-    assert response.json()["state"] == {"sent": True, "sent_at": "2026-03-29T12:00:00Z"}
-    update_mock.assert_awaited_once()
-    queue_goal_progress_mock.assert_awaited_once_with(
-        conversation_id="conv_123",
-        user_id=canonical_test_user_id("auth0|user_123"),
-        artifact_action_part_id="ctx_action_art_state_sent_sent",
-        model_policy_overlay=None,
-        budget_context=_test_user().runtime_budget_context,
-    )
-    safe_increment_mock.assert_called_once_with(
-        "artifact.goal_progress.enqueue_failed",
-        tags=["source:state_patch"],
     )
 
 
@@ -489,164 +362,6 @@ def test_update_artifact_state_rejects_multibyte_payload_over_byte_limit():
 
     assert response.status_code == 413
     update_mock.assert_not_awaited()
-
-
-def test_update_artifact_state_no_action_events_does_not_queue_goal_progress():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    updated = _artifact(
-        artifact_id="art_state_sent",
-        content={"subject": "Hello"},
-        state={"reviewed": True},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "update_artifact_state_for_user_with_action_events",
-            new=AsyncMock(return_value=(*_artifact_action_result(updated), None)),
-        ),
-        patch.object(
-            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
-        ) as queue_goal_progress_mock,
-    ):
-        response = client.patch(
-            "/artifacts/art_state_sent/state",
-            json={"state": {"reviewed": True}},
-        )
-
-    assert response.status_code == 200
-    queue_goal_progress_mock.assert_not_awaited()
-
-
-def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    artifact = _artifact(
-        artifact_id="art_choice",
-        artifact_type="choice_card",
-        content={"title": "Pick one"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "lookup_artifact",
-            new=AsyncMock(return_value=_choice_artifact_spec()),
-        ) as lookup_artifact_mock,
-        patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
-        patch.object(artifacts, "get_event_action_triggers_follow_up", return_value=False),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=AsyncMock(return_value=("ctx_action_art_choice_choice_selected_evt_1", True)),
-        ) as write_action_mock,
-        patch.object(
-            artifact_action_helpers,
-            "queue_goal_progress_after_artifact_action",
-            new=AsyncMock(side_effect=SQLAlchemyError("outbox unavailable")),
-        ) as queue_goal_progress_mock,
-        patch.object(artifact_action_helpers, "safe_increment") as safe_increment_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_choice/action",
-            json={
-                "actionName": "choice_selected",
-                "eventId": "evt_1",
-                "summary": {"choice": "A"},
-            },
-        )
-
-    assert response.status_code == 200
-    assert lookup_artifact_mock.await_args.args[1] == "choice_card"
-    assert lookup_artifact_mock.await_args.kwargs == {
-        "include_unavailable": True,
-        "include_archived": True,
-    }
-    projection = write_action_mock.await_args.kwargs["review_marker_projection"]
-    assert projection.artifact_type == "choice_card"
-    assert projection.catalog_updated_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
-    payload = response.json()
-    assert payload["part_id"] == "ctx_action_art_choice_choice_selected_evt_1"
-    assert payload["triggers_follow_up"] is False
-    write_action_mock.assert_awaited_once()
-    queue_goal_progress_mock.assert_awaited_once_with(
-        conversation_id="conv_123",
-        user_id=canonical_test_user_id("auth0|user_123"),
-        artifact_action_part_id="ctx_action_art_choice_choice_selected_evt_1",
-        model_policy_overlay=None,
-        budget_context=_test_user().runtime_budget_context,
-    )
-    safe_increment_mock.assert_called_once_with(
-        "artifact.goal_progress.enqueue_failed",
-        tags=["source:event_action"],
-    )
-
-
-def test_record_artifact_action_duplicate_event_id_does_not_queue_goal_progress():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    artifact = _artifact(
-        artifact_id="art_choice",
-        artifact_type="choice_card",
-        content={"title": "Pick one"},
-    )
-
-    with (
-        patch.object(
-            artifacts.ArtifactService,
-            "get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-        patch.object(
-            artifacts,
-            "require_conversation_access",
-            new=AsyncMock(return_value=None),
-        ),
-        patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(
-            artifacts,
-            "lookup_artifact",
-            new=AsyncMock(return_value=_choice_artifact_spec()),
-        ),
-        patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
-        patch.object(artifacts, "get_event_action_triggers_follow_up", return_value=False),
-        patch.object(
-            artifacts,
-            "write_artifact_action_part",
-            new=AsyncMock(return_value=("ctx_action_art_choice_choice_selected_evt_1", False)),
-        ) as write_action_mock,
-        patch.object(
-            artifact_action_helpers, "queue_goal_progress_after_artifact_action", new_callable=AsyncMock
-        ) as queue_goal_progress_mock,
-    ):
-        response = client.post(
-            "/artifacts/art_choice/action",
-            json={
-                "actionName": "choice_selected",
-                "eventId": "evt_1",
-                "summary": {"choice": "A"},
-            },
-        )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["part_id"] == "ctx_action_art_choice_choice_selected_evt_1"
-    assert payload["triggers_follow_up"] is False
-    assert "follow_up_part_id" not in payload
-    write_action_mock.assert_awaited_once()
-    queue_goal_progress_mock.assert_not_awaited()
 
 
 def test_record_artifact_action_duplicate_preserves_follow_up_identity():

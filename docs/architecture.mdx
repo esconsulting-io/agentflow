@@ -30,7 +30,7 @@ graph TB
     Prompt["Prompt Builder + Context Surfaces + Hydration Retention"]
     Loop["Agent Turn Loop & ToolExecutor"]
     Safety["Guardrails, Human Approvals & Cooperative Cancellation"]
-    Async["Goals, Durable Waits & Background Sub-Agents"]
+    Async["Background Sub-Agents"]
     SSE["SSE Streaming & Persistence Outbox"]
   end
 
@@ -61,7 +61,7 @@ graph TB
 | How are system prompts and hidden runtime context assembled? | [Prompt system](/concepts/prompt-system), [Context blocks](/concepts/context-blocks), [Hydration retention](/concepts/hydration-retention) |
 | How does sandboxed JS/TS and Python execution stay isolated? | [Sandbox execution](/concepts/sandbox-execution), [Toolkits](/concepts/toolkits) |
 | How are prompts, outputs, and risky tool calls controlled? | [Guardrails](/concepts/guardrails), [Approvals](/concepts/approvals), [Approval workflows](/guides/approval-workflows) |
-| How do clients survive disconnects or cancel in-flight runs? | [Streaming](/concepts/streaming), [Goals and async](/concepts/goals-and-async) |
+| How do clients survive disconnects or cancel in-flight runs? | [Streaming](/concepts/streaming), [Async](/concepts/async-execution) |
 | How do tenants, scopes, and worker modes run in production? | [Multi-tenancy](/guides/multi-tenancy), [Scopes and access](/guides/scopes-and-access), [Deployment](/guides/deployment) |
 
 ---
@@ -259,7 +259,7 @@ The same Docker image runs every service role via `WORKER_MODE`:
 | `WORKER_MODE` | Serves HTTP/SSE | Runs durable worker loops | Intended deployment |
 |---|---|---|---|
 | `web` | Yes | No | Scaled API replicas behind a load balancer |
-| `worker` | Probes only | Yes | Dedicated background worker service (outbox, batches, evals, goals, scheduled jobs, cleanup) |
+| `worker` | Probes only | Yes | Dedicated background worker service (outbox, batches, evals, scheduled jobs, cleanup) |
 | `both` | Yes | Yes | Single-replica development or intentionally combined small deployments |
 
 In non-local environments, omitting `WORKER_MODE` fails startup so scaled API replicas can never accidentally multiply background pollers.

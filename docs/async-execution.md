@@ -1,6 +1,4 @@
-# Background execution and goals
-
-A conversation goal records what the user wants to achieve. A job records a unit of work that a worker can claim. A root turn holds the authority to write a response into a conversation. These records have different lifetimes. For example, a goal can wait for the user after its current turn finishes.
+# Background execution
 
 ## Worker ownership
 
@@ -9,47 +7,9 @@ A conversation goal records what the user wants to achieve. A job records a unit
 | Completion batches | Tenant batch worker and batch processor | The worker claims the job. Durable item results determine which work has already finished. |
 | Provider batches | Batch worker submission and provider polling | Submitted jobs retain provider identity. Polling observes the provider outcome before settling items. |
 | Background tool and sub-agent calls | Batch worker and async processor | The generation on the processing lease fences the worker. A job that writes to a conversation must also hold the applicable response authority. |
-| Goal continuations and artifact follow-ups | Goal service and batch worker | The persisted goal and continuation determine eligibility. Starting a follow-up requires conversation turn ownership. |
+| Artifact follow-ups | Batch worker | Starting a follow-up requires conversation turn ownership. |
 | KB maintenance, evaluations, Lab recommendations and channel turns | Operation-specific handlers dispatched by the batch worker | Handlers own their operation payloads. A successful queue claim alone does not establish successful execution. |
 | Periodic maintenance and reporting | Scheduled job worker | Lanes select eligible job types. Extensions can contribute scheduled job types and handlers. |
-
-The seven goal and interaction dispatch kinds — `goal_check_now`, `goal_start_follow_up`, `goal_continuation_follow_up`, `goal_progress_follow_up`, `artifact_action_follow_up`, `goal_progress_after_artifact_action` and `question_answer_follow_up` — use the same [internal-wake lifecycle](../framework/batch/internal_wake_jobs.py) as completion and child-message wakes. Domain handlers keep their eligibility, actor, saved-input and result checks. The shared lifecycle owns the processing claim, distributed cancellation registration, renewable 90-second lease, 900-second execution bound, outcome persistence and deregistration. A hidden turn still needs its own conversation root-turn authority; a scheduling claim alone cannot write a root response.
-
-Goal and interaction dispatches preserve their existing terminal policy for an ordinary failure: one attempt, with no newly introduced automatic paid replay. Busy check-now work defers for 10 seconds; the other six kinds defer for 30 seconds. Busy ownership, unavailable cancellation state and failed cancellation registration defer without consuming failed attempts. Completion and child-message wakes retain their existing three-attempt failure budget, 30-second failure backoff and two-second contention delay. A lost claim stops that worker without overwriting the new owner's outcome. Goal timers retain their separate timer-scheduling lifecycle.
-
-Goal state and its model-facing event commit together; [goal transition durability](goal-transition-durability.md) describes legacy repair and its limits.
-
-Internal timer-only waits (`delay`, timed `wait_until`, and `wait_for_any` with only timer/date branches) commit their continuation, every timer job, waiting checkpoint and transcript transitions together. A failed setup leaves the prior goal unchanged; retries reuse the committed continuation and branch jobs. External-event and mixed waits use a durable setup job only when their installed provider explicitly qualifies request-based recovery and cancellation; [external wait setup](goal-external-wait-setup.md) describes the provider contract, an example versioned host protocol and rollout. Other providers retain their existing saga and its unknown-acceptance limitation. The PostgreSQL rollback and idempotent-retry scenarios live in `tests/integration/test_atomic_goal_timer_wait.py`; the internal-eval goal-turn test exercises the real timer wake and resumed turn.
-
-The executable operation inventory is maintained in [the batch worker](../framework/workers/batch_worker.py). Periodic scheduling uses [the scheduled job specifications](../framework/workers/scheduled_job_handlers.py). Inspect those sources when introducing an operation or diagnosing an unhandled job type.
-
-## Goal lifecycle
-
-The active states are `in_progress`, `waiting` and `blocked`. A checkpoint can move an active goal between those states or close it. Pausing preserves the goal for explicit resumption. Completion requires the recorded criteria and evidence to satisfy the goal contract.
-
-```mermaid
-stateDiagram-v2
-    [*] --> Active
-    state Active {
-        [*] --> in_progress
-        state waiting
-        state blocked
-    }
-    Active --> Active: continue, ask user, wait or block
-    Active --> paused: pause
-    paused --> in_progress: resume
-    Active --> completed: complete with evidence
-    Active --> cancelled: cancel
-    paused --> cancelled: cancel
-    completed --> [*]
-    cancelled --> [*]
-```
-
-A waiting goal can carry a delay, a time to wake, a set of events to wait for, or a system recheck. Its wake-up can trigger work. The worker still checks the current durable state. Terminal goals reject subsequent checkpoints. The [goal model](../framework/goals/models.py) defines checkpoint outcomes, and the [goal service](../framework/goal_runs/goal_service.py) applies user and agent transitions.
-
-The tenant scheduler claims the `goal_reconciliation` job once per minute. Its execution record includes sweep counts or the failure that stopped the sweep. Eligible goals are reconsidered on the next occurrence. Adjust its cadence through scheduled-job administration.
-
-Worker replacement and repeated execution require both a job ownership check and a conversation write fence when a job publishes a response. The concrete crash and cancellation cases are documented in [processing ownership](processing-ownership.md) and [root-turn ownership](root-turn-ownership.md).
 
 ## Detached caller completion
 
@@ -121,7 +81,7 @@ repeating a read can still incur its normal provider costs.
 
 Crash-recovery classification includes both the public async-task family and
 every operation in the shared internal-wake lease family. In particular,
-artifact-action, artifact-goal-progress, question-answer and Lab-lane wakes must
+artifact-action, question-answer and Lab-lane wakes must
 not fall through to generic batch requeue merely because they have specialized
 dispatchers. Their 90-second leases retain the existing bounded async
 `failed_attempts` recovery and exhaustion behavior. Public task access and worker
@@ -142,38 +102,13 @@ payload/JobSpec registry.
 
 Goal check-now and progress jobs also share strict `GoalVersionPayload` and
 `GoalProgressPayload` fragments at enqueue and dequeue. Versions are positive
-integers, never booleans; goal/reason identities are exact nonempty strings.
+integers, never booleans; reason identities are exact nonempty strings.
 Progress wake reason and object payload must appear together, and the reason
 must belong to the existing progress-wake family. A continuation-only wake is
 refused before job admission, rather than creating a durable job the worker
 cannot execute. Optional eval/wake fields retain their existing omission and
 wire shapes. Authorization, scope and funding snapshots remain under their
 existing owners; fragment extraction does not erase or reinterpret them.
-
-When a goal turn ends without a declared next step, the recheck continuation, delayed job, and waiting checkpoint commit together. Its deadline comes from PostgreSQL. Cancellation before commit rolls back all three, so retrying the same turn can schedule the recheck.
-
-### External wait setup cancellation
-
-External and mixed waits span provider acceptance, local workflow linkage, optional timers and the waiting checkpoint.
-Before checkpointing starts, cancellation compensates a known setup: local continuation eligibility closes first,
-then the known unlinked provider instance is cancelled. Cleanup has one five-second total deadline and drains despite
-another caller cancellation. A spent local-close deadline does not start another provider request. Cleanup failure
-logs only the continuation/run identities and error type; the original setup failure or cancellation remains visible.
-A remote cancellation timeout does not prove that the remote workflow stopped. If local storage is unavailable, the
-continuation may remain active and requires reconciliation rather than a false claim of successful cleanup.
-
-Once checkpointing has started, its commit may already be durable. Caller cancellation preserves that uncertain wait,
-as it does when retrying an already-linked wait; it is not evidence to withdraw accepted work. Retrying a committed
-wait reuses its continuation and provider instance. A successfully closed failed setup refuses the same idempotency
-key before another provider call.
-
-This is bounded compensation, not a complete external-workflow journal. Cancellation before continuation creation
-returns, hard-crash windows, and remote acceptance without a returned handle remain separate saga recovery work.
-The existing provider idempotency identity and stored evidence are retained; no exactly-once remote effect or mixed
-fleet qualification is inferred. The PostgreSQL cases in `test_goal_external_wait_setup.py` use a harmless local
-workflow provider, including repeated cancellation, remote and local cleanup timeout, and cancellation after a real
-wait checkpoint commit.
-
 
 ### Sequential foreground approval handoff
 

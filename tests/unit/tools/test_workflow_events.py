@@ -8,9 +8,6 @@ import pytest
 from agentflow_core.bundled.tools.workflows import events
 from agentflow_core.context.tool_context import clear_context
 from agentflow_core.plugins.workflow_events import (
-    WorkflowEventWaitCancellation,
-    WorkflowEventWaitHandle,
-    WorkflowEventWaitRequest,
     workflow_event_provider_registry,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -27,12 +24,6 @@ class _Provider:
         self.started.set()
         await self.release.wait()
         return {"journeyEventCatalog": {"sources": []}}
-
-    async def start_external_wait(self, request: WorkflowEventWaitRequest) -> WorkflowEventWaitHandle:
-        raise AssertionError("catalog reads never start waits")
-
-    async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None:
-        raise AssertionError("catalog reads never cancel waits")
 
 
 @pytest.fixture
@@ -55,11 +46,7 @@ async def test_catalog_reads_single_flight_and_expire(event_provider, monkeypatc
     clock = [100.0]
     monkeypatch.setattr(events, "monotonic", lambda: clock[0])
     pending = [
-        asyncio.create_task(
-            events.load_workflow_event_catalog(
-                "automation" if index % 2 else "goal_wait", tool_name="search_workflow_events"
-            )
-        )
+        asyncio.create_task(events.load_workflow_event_catalog("automation", tool_name="search_workflow_events"))
         for index in range(readers)
     ]
     await event_provider.started.wait()
@@ -68,7 +55,7 @@ async def test_catalog_reads_single_flight_and_expire(event_provider, monkeypatc
     assert event_provider.reads == 1
 
     clock[0] += 60
-    assert await events.load_workflow_event_catalog("goal_wait", tool_name="wait_until") == {
+    assert await events.load_workflow_event_catalog("automation", tool_name="search_workflow_events") == {
         "event_ids": [],
         "events": [],
     }

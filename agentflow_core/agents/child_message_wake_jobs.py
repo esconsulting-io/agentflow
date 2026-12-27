@@ -14,7 +14,6 @@ from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.agents.delegated_parent import ManagerDelivery, deliver_to_delegated_manager
-from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
 from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from agentflow_core.batch.background_follow_up import owned_background_source
 from agentflow_core.batch.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
@@ -340,18 +339,10 @@ async def wake_parent_with_child_message(
     agent_message_chain_id: str | None = None
 
     async def prepare_run_kwargs() -> dict[str, Any]:
-        # An active goal's context carries the child's KB authority as its fallback.
-        goal_context = await load_goal_follow_up_context(
-            conversation_id=conversation_id, fallback_knowledge_base_scope=knowledge_base_scope, run_user_id=user_id
-        )
-        request_context = (
-            goal_context.request_context
-            if goal_context is not None
-            else RuntimeContext(
-                agent_invocation_mode=AgentInvocationMode.DIRECT,
-                knowledge_base_scope=knowledge_base_scope,
-                **await load_follow_up_memory_capabilities(conversation_id, user_id),
-            )
+        request_context = RuntimeContext(
+            agent_invocation_mode=AgentInvocationMode.DIRECT,
+            knowledge_base_scope=knowledge_base_scope,
+            **await load_follow_up_memory_capabilities(conversation_id, user_id),
         )
         request_context.agent_message_chain_id = agent_message_chain_id
         # The woken parent keeps its full toolset so it can answer.

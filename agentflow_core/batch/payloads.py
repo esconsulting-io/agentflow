@@ -1,11 +1,9 @@
 """Strict shared fragments of durable async-job payloads."""
 
-from collections.abc import Mapping
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
-from agentflow_core.goals.wake_types import PROGRESS_WAKE_REASONS, WakeReason
 from agentflow_core.utils.validation import is_exact_str
 
 
@@ -41,33 +39,3 @@ def _exact_job_text(value: str) -> str:
 
 
 JobText = Annotated[str, AfterValidator(_exact_job_text)]
-
-
-class GoalVersionPayload(BaseModel):
-    """A routing fragment; unrelated saved authorization fields remain with their owners."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    goal_id: JobText
-    goal_version: int = Field(gt=0)
-
-    @classmethod
-    def from_request(cls, payload: Mapping[str, Any]) -> Self:
-        return cls.model_validate({name: payload[name] for name in cls.model_fields if name in payload})
-
-
-class GoalProgressPayload(GoalVersionPayload):
-    reason_key: JobText
-    eval_environment: JobText | None = None
-    wake_reason: JobText | None = None
-    wake_payload: dict[str, Any] | None = None
-
-    @model_validator(mode="after")
-    def progress_wake(self) -> Self:
-        if (self.wake_reason is None) != (self.wake_payload is None):
-            raise ValueError("wake_reason and wake_payload must be provided together")
-        if self.wake_reason is not None:
-            reason = WakeReason(self.wake_reason)
-            if reason not in PROGRESS_WAKE_REASONS:
-                raise ValueError(f"Goal progress job cannot dispatch {reason.value}")
-        return self

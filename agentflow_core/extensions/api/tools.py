@@ -14,7 +14,6 @@ from agentflow_core.context.tool_context import (
 from agentflow_core.datasets import CACHE_ID_TOKEN
 from agentflow_core.decorators import tool
 from agentflow_core.exceptions import FrameworkError, ToolError
-from agentflow_core.goals import GOAL_STATE_TOOL_NAMES
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.models.approval_models import RequiredApproval
 from agentflow_core.observability.usage_context import get_agent_id
@@ -47,7 +46,6 @@ __all__ = [
     "AwaitableToolStream",
     "BaseClientSingleton",
     "CACHE_ID_TOKEN",
-    "GOAL_STATE_TOOL_NAMES",
     "FrameworkError",
     "RequiredApproval",
     "TTL_COMMS",

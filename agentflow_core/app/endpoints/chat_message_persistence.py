@@ -285,7 +285,7 @@ def _build_persisted_turn_input(
     The user-facing transcript remains the raw user message. Replay-safe
     runtime context, such as page and selection, is persisted so future history
     rebuilds can show the model the same user-turn context. Controller-owned
-    state, such as active goals, stays out of replay and is reloaded fresh.
+    state stays out of replay and is reloaded fresh.
     """
     merged_prompt_groups = (
         merge_prompt_block_groups(runtime_prompt_groups, registered_prompt_groups)

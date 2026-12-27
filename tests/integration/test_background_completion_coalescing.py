@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import timedelta
 import os
 import re
 from types import SimpleNamespace
@@ -657,75 +656,3 @@ async def test_a_yield_does_not_save_for_a_stopped_run_or_a_lost_lease(completio
     with bound_scope_partition(state.partition):
         parts = await ConversationService.get_conversation_parts(state.cid, root_call_id=turn.root_call_id)
     assert sorted(part.part_type for part in parts) == ["agent_text", "tool_request", "user"]
-
-
-async def test_a_yielded_logical_goal_turn_retries_with_a_new_run_and_one_budget_entry(completion_intent):
-    """A foreground interruption must not strand the immutable run or replay an already-completed seed."""
-    from agentflow_core.utils.datetime_utils import utc_now_aware
-    from tests.integration.tools.background_children import count_database_statements
-
-    state = completion_intent
-    await assign_calculator(state.agent_id)
-    state.calculator_calls = {1}
-    foreground = []
-
-    async def admit_human():
-        foreground.append(await start_foreground_run(state, "goal_interruption"))
-
-    state.on_call[1] = admit_human
-    logical_root = f"goal_progress_{uuid4().hex}"
-    seed = f"msg_goal_{uuid4().hex}"
-
-    async def attempt():
-        with bound_scope_partition(state.partition):
-            return await trigger_agent_follow_up(
-                conversation_id=state.cid,
-                prompt="Continue this logical goal.",
-                seed_part_id=seed,
-                trigger_type="goal_progress",
-                trigger_display="Continuing goal",
-                call_id_prefix="goal_progress",
-                root_call_id=logical_root,
-                run_user_id=state.owner,
-                background=True,
-                run_on_incomplete_duplicate_seed=True,
-            )
-
-    with pytest.raises(BackgroundTurnDeferred):
-        await attempt()
-    first = await ConversationService.get_run_by_root_call_id(logical_root)
-    assert first is not None and first.status == "cancelled"
-    assert len(state.provider_calls) == 1
-    cutoff = utc_now_aware() - timedelta(hours=24)
-    async with count_database_statements() as before_statements:
-        before = await ConversationService.count_goal_background_turns(
-            state.cid, since=cutoff, exclude_root_call_id="other"
-        )
-    assert before["total_count"] == before["daily_count"] == 1
-
-    await ConversationService.finalize_run(foreground[0], status="completed")
-    state.on_call.clear()
-    result = await attempt()
-    assert not result.failed and not result.skipped
-    assert result.root_call_id != logical_root
-    second = await ConversationService.get_run_by_root_call_id(result.root_call_id)
-    assert second is not None and second.status == "completed" and second.message_id == seed
-    assert (await ConversationService.get_run(first.id)).status == "cancelled"
-    assert len(state.provider_calls) == 2
-
-    repeated = await attempt()
-    assert repeated.skipped and repeated.root_call_id == result.root_call_id
-    assert len(state.provider_calls) == 2
-    async with count_database_statements() as after_statements:
-        after = await ConversationService.count_goal_background_turns(
-            state.cid, since=cutoff, exclude_root_call_id="other"
-        )
-    assert after["total_count"] == after["daily_count"] == 1
-    assert len(before_statements) == len(after_statements) == 1
-    excluded = await ConversationService.count_goal_background_turns(
-        state.cid, since=cutoff, exclude_root_call_id=logical_root, exclude_seed_part_id=seed
-    )
-    assert excluded["total_count"] == 0
-    with bound_scope_partition(state.partition):
-        parts = await ConversationService.get_conversation_parts(state.cid)
-    assert len([part for part in parts if part.id == seed]) == 1

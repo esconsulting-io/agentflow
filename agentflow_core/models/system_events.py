@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, ValidationInfo, field_validator
 
 from agentflow_core.context.system_context import system_event_block
-from agentflow_core.goals.transition_events import GOAL_TRANSITION_BLOCK_NAME
 from agentflow_core.utils.validation import is_exact_str
 
 SYSTEM_EVENT_VERSION = 1
@@ -21,8 +20,6 @@ class SystemEventKind(StrEnum):
     ARTIFACT_SUMMARY = "artifact_summary"
     ARTIFACT_VALIDATION = "artifact_validation"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
-    GOAL_COMPLETED = "goal_completed"
-    GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION_CONTEXT = "history_compaction_context"
     HISTORY_COMPACTION_VISIBLE = "history_compaction_visible"
     ASSIGNED_TOOL_UNAVAILABLE = "assigned_tool_unavailable"
@@ -39,8 +36,6 @@ class SystemEventTriggerType(StrEnum):
     ARTIFACT_SUMMARY = "artifact_summary"
     ARTIFACT_VALIDATION = "artifact_validation"
     CHAT_CONFIGURATION_CHANGED = "chat_configuration_changed"
-    GOAL_COMPLETED = "goal_completed"
-    GOAL_TRANSITION = "goal_transition"
     HISTORY_COMPACTION = "history_compaction"
     ASSIGNED_TOOL_UNAVAILABLE = "assigned_tool_unavailable"
     MODEL_FALLBACK = "model_fallback"
@@ -58,7 +53,6 @@ class SystemEventTimelinePosition(StrEnum):
 
 class SystemEventInternalActionType(StrEnum):
     OPEN_ARTIFACT = "open_artifact"
-    OPEN_CONVERSATION_GOAL = "open_conversation_goal"
     OPEN_WIKI_PAGE = "open_wiki_page"
 
 
@@ -88,18 +82,6 @@ class OpenArtifactSystemEventAction(_ExactInternalAction):
         return value
 
 
-class OpenConversationGoalSystemEventAction(_ExactInternalAction):
-    type: Literal["open_conversation_goal"] = "open_conversation_goal"
-    conversation_id: str
-
-    @field_validator("conversation_id")
-    @classmethod
-    def validate_conversation_id(cls, value: str) -> str:
-        if not is_exact_str(value):
-            raise ValueError("conversation_id must be a non-empty exact string")
-        return value
-
-
 class OpenWikiPageSystemEventAction(_ExactInternalAction):
     type: Literal["open_wiki_page"] = "open_wiki_page"
     path: str
@@ -113,7 +95,7 @@ class OpenWikiPageSystemEventAction(_ExactInternalAction):
 
 
 SystemEventInternalAction = Annotated[
-    OpenArtifactSystemEventAction | OpenConversationGoalSystemEventAction | OpenWikiPageSystemEventAction,
+    OpenArtifactSystemEventAction | OpenWikiPageSystemEventAction,
     Field(discriminator="type"),
 ]
 
@@ -191,10 +173,6 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         timeline_position=SystemEventTimelinePosition.BEFORE_TURN_USER,
         timeline_string_fields=_CHAT_CONFIGURATION_TIMELINE_FIELDS,
     ),
-    # The completion card is the customer-facing timeline entry. It is kept out
-    # of model history because the goal-transition event written by the same
-    # checkpoint already carries completion plus the full final goal state;
-    # replaying both would say the same thing twice in a row.
     SystemEventKind.ASSIGNED_TOOL_UNAVAILABLE: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.ASSIGNED_TOOL_UNAVAILABLE,
         block_name="assigned_tool_unavailable",
@@ -216,22 +194,6 @@ SYSTEM_EVENT_REGISTRY: dict[SystemEventKind, SystemEventDefinition] = {
         show_in_history=False,
         timeline_string_fields=("effective_model", "setting"),
         required_timeline_fields=frozenset({"effective_model", "setting"}),
-    ),
-    SystemEventKind.GOAL_COMPLETED: SystemEventDefinition(
-        trigger_type=SystemEventTriggerType.GOAL_COMPLETED,
-        block_name="goal_completed",
-        show_in_timeline=True,
-        show_in_history=False,
-        allowed_internal_actions=frozenset({SystemEventInternalActionType.OPEN_CONVERSATION_GOAL}),
-    ),
-    # Goal state reaches the model only through these. They are history-only:
-    # the goal panel and the completion card already own the customer timeline,
-    # and every journal edit or armed wait would be timeline noise.
-    SystemEventKind.GOAL_TRANSITION: SystemEventDefinition(
-        trigger_type=SystemEventTriggerType.GOAL_TRANSITION,
-        block_name=GOAL_TRANSITION_BLOCK_NAME,
-        show_in_timeline=False,
-        show_in_history=True,
     ),
     SystemEventKind.HISTORY_COMPACTION_CONTEXT: SystemEventDefinition(
         trigger_type=SystemEventTriggerType.HISTORY_COMPACTION,

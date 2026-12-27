@@ -12,8 +12,7 @@ Capability-required tools are not listed here: the resource dependency graph
 (``framework/agent_tool_requirements.py``) grants baseline conversation,
 attachment and mention tools to every agent except those
 ``SYSTEM_AGENT_BASELINE_TOOL_EXCLUSIONS`` withholds, sub-agent controls to parents,
-``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers,
-and goal runtime tools to active goal runs.
+``message_agent`` to collaborating agents, KB/skill/artifact loaders to their consumers.
 """
 
 from agentflow_core.bundled.tools.dev_fixtures.sales_names import SALES_FIXTURE_TOOL_NAMES
@@ -70,9 +69,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "planning",
         "python_analysis",
         "read_settings",
-        "reopen_goal",
         "save_as_file",
-        "start_goal",
         "view_file",
         "write_file",
     },

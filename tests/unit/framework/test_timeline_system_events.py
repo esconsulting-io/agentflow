@@ -29,48 +29,6 @@ def _system_event_part(
     )
 
 
-def test_goal_completed_system_event_surfaces_as_chat_timeline_event() -> None:
-    messages = TimelineBuilder(
-        [
-            _system_event_part(
-                part_id="goal_completed_goal_1",
-                trigger_type="goal_completed",
-                trigger_display="Goal completed in 7 minutes",
-                extra_metadata={
-                    "system_event_version": 1,
-                    "internal_action": {
-                        "type": "open_conversation_goal",
-                        "label": "Open goal",
-                        "conversation_id": "conv_goal",
-                    },
-                },
-            )
-        ],
-        metrics=[],
-    ).build()
-
-    assert messages == [
-        {
-            "type": "event",
-            "id": "goal_completed_goal_1",
-            "role": "event",
-            "content": "Goal completed in 7 minutes",
-            "timestamp": 1782129600000,
-            "seq": 1,
-            "metadata": {
-                "trigger_type": "goal_completed",
-                "trigger_display": "Goal completed in 7 minutes",
-                "system_event_version": 1,
-                "internal_action": {
-                    "type": "open_conversation_goal",
-                    "label": "Open goal",
-                    "conversation_id": "conv_goal",
-                },
-            },
-        }
-    ]
-
-
 def test_chat_configuration_system_event_preserves_renderer_metadata() -> None:
     messages = TimelineBuilder(
         [

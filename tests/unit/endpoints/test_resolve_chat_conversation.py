@@ -62,7 +62,7 @@ async def test_origin_keyed_request_returns_the_staged_sync_flag(monkeypatch):
     that flag silently skips the origin sync for every origin-keyed turn."""
     existing = _origin_conversation("conv_1")
     find, get_or_create = _fake_origin_lookup(monkeypatch, existing=existing)
-    tool_preflight = SimpleNamespace(prepared_active_goal=object(), approval_policy_context=object())
+    tool_preflight = SimpleNamespace(approval_policy_context=object())
 
     result, origin_sync_pending = await execution._resolve_chat_conversation(
         **_kwargs(origin_id="origin_42", tool_preflight=tool_preflight)
@@ -74,7 +74,6 @@ async def test_origin_keyed_request_returns_the_staged_sync_flag(monkeypatch):
     assert find.await_args.kwargs["origin_id"] == "origin_42"
     get_or_create.assert_not_awaited()
     # Staging the sync discards preflight state so it is reloaded after serialization.
-    assert tool_preflight.prepared_active_goal is None
     assert tool_preflight.approval_policy_context is None
 
 

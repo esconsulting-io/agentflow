@@ -4,7 +4,7 @@ Three streaming-path handlers cover hot-path execution writes:
 ``complete_execution_part``, ``record_text_segment`` (writes
 ``agent_text``), and ``record_reasoning_segment`` (writes
 ``agent_reasoning``). ``record_llm_usage`` writes one row per LiteLLM call
-into ``llm_usage_events``. Artifact goal handlers enqueue deterministic
+into ``llm_usage_events``. Artifact action handlers enqueue deterministic
 batch jobs after a durable artifact action has already been recorded; the
 question-answer handler does the same after a non-blocking answer commits.
 
@@ -30,7 +30,7 @@ table has a partial unique index on ``(tenant_name, usage_event_key)``, so
 handler retries are at-most once per logical usage event without coupling the
 provider hot path to the tenant database transaction. Missing keys fail loudly
 because usage events without idempotency are accounting bugs.
-Artifact goal handlers carry deterministic job ids, seed ids, and root ids,
+Artifact action handlers carry deterministic job ids, seed ids, and root ids,
 so a retry after a process crash resumes the same logical follow-up instead
 of creating a second user-visible action. The outbox worker never runs the
 root-agent follow-up inline; the batch worker owns that long-running execution.
@@ -86,7 +86,6 @@ from agentflow_core.database.conversation_stream_notifications import notify_con
 from agentflow_core.database.outbox_contract import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_CLEANUP_DELETED_CONVERSATIONS,
-    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,
     HANDLER_QUESTION_ANSWER_FOLLOW_UP,
     HANDLER_RECORD_LLM_REQUEST_SNAPSHOT,
@@ -704,37 +703,6 @@ async def _artifact_action_follow_up(payload: dict[str, Any], *, session: AsyncS
     )
 
 
-async def _goal_progress_after_artifact_action(payload: dict[str, Any], *, session: AsyncSession) -> None:
-
-    user_id = require_trimmed_str(payload.get("user_id"), "user_id")
-    conversation_id = require_trimmed_str(payload.get("conversation_id"), "conversation_id")
-    artifact_action_part_id = require_trimmed_str(
-        payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
-    )
-    raw_knowledge_base_scope = payload.get(KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY)
-    knowledge_base_scope = (
-        KnowledgeBaseScopeProjection.from_payload(raw_knowledge_base_scope)
-        if raw_knowledge_base_scope is not None
-        else None
-    )
-    await _validate_artifact_action_user(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        artifact_action_part_id=artifact_action_part_id,
-        session=session,
-    )
-    await follow_up.enqueue_goal_progress_after_artifact_action_job(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        artifact_action_part_id=artifact_action_part_id,
-        knowledge_base_scope=knowledge_base_scope,
-        model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="goal-progress follow-up outbox"),
-        runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="goal-progress follow-up outbox"),
-        budget_context=require_runtime_budget_context(payload, owner="goal-progress follow-up outbox"),
-        session=session,
-    )
-
-
 async def _integration_connected_follow_up(payload: dict[str, Any], *, session: AsyncSession) -> None:
     await enqueue_integration_connected_follow_up(payload, session=session)
 
@@ -844,11 +812,6 @@ def register_default_outbox_handlers() -> None:
     )
     register_outbox_handler(
         HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up, retry_policy=OutboxRetryPolicy(8, True)
-    )
-    register_outbox_handler(
-        HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-        _goal_progress_after_artifact_action,
-        retry_policy=OutboxRetryPolicy(8, True),
     )
     register_outbox_handler(
         HANDLER_INTEGRATION_CONNECTED_FOLLOW_UP,

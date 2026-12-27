@@ -89,7 +89,6 @@ from agentflow_core.database.base import (
     ConversationMarkerData,
     ConversationPartData,
     ConversationRunData,
-    GoalBackgroundTurnCountsData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
     validate_conversation_origin_type_filter,
@@ -107,7 +106,6 @@ from agentflow_core.execution_contract import (
     EXECUTION_REQUEST_PART_TYPES,
     EXECUTION_RESPONSE_PART_TYPES,
 )
-from agentflow_core.goals.metadata import validate_goal_metadata_update
 from agentflow_core.knowledge.search_models import ConversationHistoryMessage
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.utils.datetime_utils import as_utc_aware, utc_now_aware
@@ -319,7 +317,6 @@ class ConversationService(ConversationHistoryReader):
             access_grants=build_access_grant_rows(conversation_id, access_grants),
             context_refs=build_context_ref_rows(conversation_id, context_refs),
         )
-        validate_goal_metadata_update(metadata)
         db = await get_database()
         return await ConversationStore(db).create_conversation(
             conversation, current_principal=get_auth_principal, session=session
@@ -426,7 +423,6 @@ class ConversationService(ConversationHistoryReader):
         than a read-modify-write, eliminating the extra round-trip and the race
         condition where concurrent callers could silently overwrite each other's keys.
         """
-        validate_goal_metadata_update(metadata)
 
         validate_title_metadata(metadata)
         db = await get_database()
@@ -1110,22 +1106,6 @@ class ConversationService(ConversationHistoryReader):
             ConversationService._validate_run_status(status)
         return await conversation_run_store(await get_database()).count_conversation_runs(
             conversation_id, status=status
-        )
-
-    @staticmethod
-    async def count_goal_background_turns(
-        conversation_id: str,
-        *,
-        since: datetime,
-        exclude_root_call_id: str,
-        exclude_seed_part_id: str | None = None,
-    ) -> GoalBackgroundTurnCountsData:
-        """Count prior hidden goal runs for rolling and lifetime budgets."""
-        return await conversation_run_store(await get_database()).count_goal_background_turns(
-            conversation_id,
-            since=since,
-            exclude_root_call_id=exclude_root_call_id,
-            exclude_seed_part_id=exclude_seed_part_id,
         )
 
     @staticmethod

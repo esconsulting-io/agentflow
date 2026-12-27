@@ -280,13 +280,3 @@ def pending_title_until(snapshot: JsonObject) -> float:
         return 0
     state = TitleState.model_validate(metadata[TITLE_STATE_KEY])
     return state.pending_until if state.pending_token is not None else 0
-
-
-def has_open_goal(snapshot: JsonObject) -> bool:
-    conversation = snapshot.get("conversation")
-    if not isinstance(conversation, dict):
-        return False
-    has_active_goal = conversation.get("has_active_goal")
-    if not isinstance(has_active_goal, bool):
-        return False
-    return has_active_goal

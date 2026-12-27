@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
 from httpx import ASGITransport, AsyncClient
 import pytest
 
 from agentflow_core.app.asgi import app
 from agentflow_core.app.middleware.auth import dependencies as auth_dependencies
-from agentflow_core.goals import feature_policy
 
 pytestmark = [pytest.mark.api]
 
@@ -19,8 +20,13 @@ _HEADER_TENANT = "identity_header_selected_tenant"
 def _dev_bypass(dev_auth_bypass, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_dependencies, "local_development_features_enabled", lambda: True)
     monkeypatch.setenv("DEV_TENANT_NAME", _DEV_TENANT)
-    # Goals report enabled only for the header-selected tenant, exposing which tenant the request bound.
-    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({_HEADER_TENANT}))
+
+
+@pytest.fixture
+def bound_tenant(monkeypatch):
+    bind = Mock(wraps=auth_dependencies._apply_tenant_context)
+    monkeypatch.setattr(auth_dependencies, "_apply_tenant_context", bind)
+    return bind
 
 
 async def _features(headers: dict[str, str]):
@@ -28,11 +34,11 @@ async def _features(headers: dict[str, str]):
         return await client.get("/api/v1/features", headers=headers)
 
 
-async def test_without_tenant_header_binds_dev_tenant():
+async def test_without_tenant_header_binds_dev_tenant(bound_tenant):
     response = await _features({})
 
     assert response.status_code == 200, response.text
-    assert response.json()["goals"] == {"enabled": False}
+    assert bound_tenant.call_args.args[0] == _DEV_TENANT
 
 
 @pytest.mark.parametrize(
@@ -44,11 +50,11 @@ async def test_without_tenant_header_binds_dev_tenant():
     ],
     ids=["agentflow-name", "snc-name", "both-names-same-value"],
 )
-async def test_tenant_header_selects_tenant_under_either_name(headers: dict[str, str]):
+async def test_tenant_header_selects_tenant_under_either_name(bound_tenant, headers: dict[str, str]):
     response = await _features(headers)
 
     assert response.status_code == 200, response.text
-    assert response.json()["goals"] == {"enabled": True}
+    assert bound_tenant.call_args.args[0] == _HEADER_TENANT
 
 
 @pytest.mark.parametrize(
@@ -81,7 +87,7 @@ async def test_conflicting_header_names_are_rejected(headers: dict[str, str], de
     ],
     ids=["agentflow-name", "snc-name", "both-names-same-value"],
 )
-async def test_user_id_header_is_accepted_under_either_name(headers: dict[str, str]):
+async def test_user_id_header_is_accepted_under_either_name(bound_tenant, headers: dict[str, str]):
     response = await _features(headers)
 
     assert response.status_code == 200, response.text

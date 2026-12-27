@@ -19,7 +19,6 @@ from agentflow_core.app.api_errors import ApiError, legacy_detail_message
 from agentflow_core.app.conversation_access import require_conversation_access
 from agentflow_core.app.endpoints.artifact_action_helpers import (
     RequireArtifact,
-    queue_goal_progress_for_artifact_state_actions,
 )
 from agentflow_core.app.endpoints.artifact_response import ArtifactResponse, artifact_to_response
 from agentflow_core.artifacts.action_specs import ArtifactToolActionConfig
@@ -316,13 +315,6 @@ async def discard_reviewed_artifact(
         )
     except Exception as exc:
         raise to_artifact_action_http_error(exc) from exc
-    await queue_goal_progress_for_artifact_state_actions(
-        conversation_id=completion.artifact.conversation_id,
-        action_events=completion.action_events,
-        current_user=current_user,
-        credentials=credentials,
-        source="discard_reviewed_artifact",
-    )
     return ArtifactReviewDiscardResponse(
         success=True,
         artifact_id=artifact_id,

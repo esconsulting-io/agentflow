@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_542, OPERATION_543, OPERATION_544, OPERATION_545
+from ..._operations import OPERATION_532, OPERATION_533, OPERATION_534, OPERATION_535
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -61,7 +61,7 @@ class AsyncTools1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_542,
+                OPERATION_532,
                 (tool_id, before_revision, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -81,7 +81,7 @@ class AsyncTools1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_543,
+                OPERATION_533,
                 (tool_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -101,7 +101,7 @@ class AsyncTools1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_544,
+                OPERATION_534,
                 (tool_id, revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -123,7 +123,7 @@ class AsyncTools1Resource:
         """
         return (
             await self._core.execute(
-                OPERATION_545,
+                OPERATION_535,
                 (tool_id, revision),
                 body=body,
                 media_type=media_type,
@@ -154,7 +154,7 @@ class AsyncTools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return await self._core.execute(
-            OPERATION_542,
+            OPERATION_532,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -172,7 +172,7 @@ class AsyncTools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return await self._core.execute(
-            OPERATION_543,
+            OPERATION_533,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -192,7 +192,7 @@ class AsyncTools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return await self._core.execute(
-            OPERATION_544,
+            OPERATION_534,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -214,7 +214,7 @@ class AsyncTools1WithResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return await self._core.execute(
-            OPERATION_545,
+            OPERATION_535,
             (tool_id, revision),
             body=body,
             media_type=media_type,
@@ -244,7 +244,7 @@ class AsyncTools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_542,
+            OPERATION_532,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -262,7 +262,7 @@ class AsyncTools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return await self._core.execute_raw(
-            OPERATION_543,
+            OPERATION_533,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -280,7 +280,7 @@ class AsyncTools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_544,
+            OPERATION_534,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -300,7 +300,7 @@ class AsyncTools1WithRawResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_545,
+            OPERATION_535,
             (tool_id, revision),
             body=body,
             media_type=media_type,
@@ -330,7 +330,7 @@ class AsyncTools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return self._core.stream(
-            OPERATION_542,
+            OPERATION_532,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -348,7 +348,7 @@ class AsyncTools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_543,
+            OPERATION_533,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -366,7 +366,7 @@ class AsyncTools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_544,
+            OPERATION_534,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -386,7 +386,7 @@ class AsyncTools1WithStreamingResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_545,
+            OPERATION_535,
             (tool_id, revision),
             body=body,
             media_type=media_type,

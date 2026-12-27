@@ -8,20 +8,12 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from starlette.requests import Request as StarletteRequest
 
-from agentflow_core.agents.goal_continuation_runner import (
-    goal_wake_follow_up_call_id,
-    run_goal_wake_follow_up,
-)
-from agentflow_core.agents.goal_start_follow_up import goal_start_follow_up_call_id
 from agentflow_core.app.agent_chat_execution import execute_agent_chat
 from agentflow_core.app.api_errors import ApiError
 from agentflow_core.app.authorization import authorize, machine_scope
-from agentflow_core.app.endpoints.conversation_goals import start_authorized_conversation_goal
-from agentflow_core.app.endpoints.conversation_principal import get_conversation_principal
 from agentflow_core.app.endpoints.detached_stream import agent_turn_http_response
 from agentflow_core.app.endpoints.eval_environment import validate_eval_environment_header
 from agentflow_core.app.endpoints.execution import internal_router
-from agentflow_core.app.endpoints.execution_principal import bind_selected_scope_partition
 from agentflow_core.app.endpoints.meta import CatalogModelResponse, tenant_model_payloads
 from agentflow_core.app.endpoints.principal_guards import (
     MACHINE_EVAL_AGENTS_SCOPE,
@@ -31,26 +23,15 @@ from agentflow_core.app.endpoints.principal_guards import (
 from agentflow_core.app.endpoints.shared import BaseAgentRequest, get_agent_registry
 from agentflow_core.app.middleware.auth import get_current_principal, security
 from agentflow_core.app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
-from agentflow_core.app.schemas.goals import GoalOverviewResponse, GoalStartRequest
-from agentflow_core.app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
-from agentflow_core.batch.goal_continuation_jobs import goal_continuation_follow_up_job_id
-from agentflow_core.batch.goal_timer_jobs import GOAL_TIMER_OPERATION, goal_timer_job_id
-from agentflow_core.batch.job_store import get_status
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.base import EXPERIMENT_ORIGIN_TYPE
-from agentflow_core.database.connection import require_resolved_tenant_name
 from agentflow_core.error_codes import ErrorCode
 from agentflow_core.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
-from agentflow_core.evals.context import EvalChatContext, eval_environment_scope
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.errors import GoalServiceError
-from agentflow_core.goals.wake_types import WakeReason
+from agentflow_core.evals.context import EvalChatContext
 from agentflow_core.identity.principal import AuthenticatedPrincipal
-from agentflow_core.job_control.job_metadata import parse_metadata_dict
 from agentflow_core.settings.tenant_config_store import get_agent_display_name_overrides
 from agentflow_core.streaming.run_contract import AGENT_CHAT_RESPONSES
 from agentflow_core.utils.display_name import resolve_agent_display_name
-from agentflow_core.workers.agent_jobs import process_goal_continuation_follow_up_job, process_goal_timer_job
 
 
 class EvalConversationRunContextResponse(BaseModel):
@@ -88,30 +69,6 @@ async def get_eval_conversation_run_context(
         conversation_id=run.conversation_id,
         status=run.status,
         guardrails=guardrails,
-    )
-
-
-@internal_router.post(
-    "/conversations/{conversation_id}/goal",
-    response_model=GoalOverviewResponse,
-    status_code=201,
-    dependencies=[Depends(bind_selected_scope_partition)],
-)
-async def seed_eval_goal(
-    http_request: StarletteRequest,
-    conversation_id: str,
-    payload: GoalStartRequest,
-    eval_environment: str = Header(alias="X-AgentFlow-Eval-Environment"),
-    current_principal: AuthenticatedPrincipal = authorize(
-        machine_scope(MACHINE_EVAL_CHAT_SCOPE),
-        detail="Eval-backed goal seed requires a machine eval principal.",
-        principal=Depends(get_conversation_principal),
-    ),
-) -> GoalOverviewResponse:
-    """Seed a durable goal for the internal unattended driver."""
-    validate_eval_environment_header(eval_environment)
-    return await start_authorized_conversation_goal(
-        http_request, payload, conversation_id, current_principal, eval_environment
     )
 
 
@@ -160,167 +117,6 @@ async def chat_with_agent_internal(
             experiment_id=await _internal_experiment_id(request.conversation_id, eval_principal),
         ),
         request_started_at=http_request.scope.get(REQUEST_RECEIVED_AT_SCOPE_KEY),
-    )
-
-
-@internal_router.post("/{agent_id}/goal-turn", response_model=EvalGoalTurnResponse)
-async def run_goal_turn_internal(
-    request: EvalGoalTurnRequest,
-    agent_id: str = Path(..., description="The root agent ID"),
-    current_principal: AuthenticatedPrincipal = authorize(
-        machine_scope(MACHINE_EVAL_CHAT_SCOPE),
-        detail="Internal eval goal turn endpoint requires a machine principal.",
-        principal=Depends(get_current_principal),
-    ),
-    eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
-) -> EvalGoalTurnResponse:
-    """Run one eval-environment-backed unattended goal turn through its production driver."""
-    eval_environment = validate_eval_environment_header(eval_environment)
-    if eval_environment is None:
-        raise ApiError(
-            400, ErrorCode.EVALUATION_ENVIRONMENT_REQUIRED, "Internal eval goal turns require an eval environment."
-        )
-
-    conversation = await ConversationService.get_conversation(request.conversation_id)
-    if conversation is None:
-        raise ApiError(404, ErrorCode.CONVERSATION_NOT_FOUND, f"Conversation {request.conversation_id} not found")
-    eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
-    if conversation.owner_user_id not in {current_principal.user_id, eval_principal.user_id}:
-        raise ApiError(
-            403,
-            ErrorCode.EVALUATION_CONVERSATION_OWNER_MISMATCH,
-            "Internal eval goal turn conversation owner mismatch.",
-        )
-    if conversation.agent_id != agent_id:
-        raise ApiError(409, ErrorCode.CONVERSATION_AGENT_MISMATCH, "Internal eval goal turn agent mismatch.")
-
-    try:
-        if request.trigger == "start":
-            result = await GoalService.get_latest_conversation_goal(conversation.id)
-            if result is None:
-                raise ApiError(
-                    409, ErrorCode.EVALUATION_SEEDED_GOAL_REQUIRED, "Conversation has no seeded goal turn to collect."
-                )
-            root_call_id = goal_start_follow_up_call_id(result.goal.id)
-            run = await ConversationService.get_run_by_root_call_id(root_call_id)
-            if run is None:
-                raise ApiError(
-                    409, ErrorCode.EVALUATION_GOAL_START_INCOMPLETE, "Seeded goal has no completed start driver run."
-                )
-            conversation_run_id = run.id
-        else:
-            snapshot = await GoalService.get_active_goal(conversation.id)
-            if snapshot is None:
-                raise ApiError(
-                    409, ErrorCode.EVALUATION_ACTIVE_GOAL_REQUIRED, "Conversation has no agent-active goal to continue."
-                )
-            active_continuations = [
-                continuation
-                for continuation in await GoalService.list_continuations(snapshot.goal.id, limit=20)
-                if continuation.status == "active"
-            ]
-            if len(active_continuations) != 1:
-                raise ApiError(
-                    409,
-                    ErrorCode.EVALUATION_CONTINUATION_COUNT_INVALID,
-                    "Continuation eval turns require exactly one active continuation.",
-                )
-            continuation = active_continuations[0]
-            if request.trigger == "continuation":
-                if continuation.workflow_run_id is None:
-                    raise ApiError(
-                        409,
-                        ErrorCode.EVALUATION_WORKFLOW_CONTINUATION_REQUIRED,
-                        "Continuation eval turns require an active workflow-backed continuation.",
-                    )
-                record = await GoalService.record_continuation_request(
-                    continuation.id,
-                    request.continuation.to_continuation_request(actor_id=continuation.workflow_run_id),
-                    goal_id=snapshot.goal.id,
-                    wake_reason=WakeReason.EVENT_FIRED,
-                )
-                root_call_id = goal_wake_follow_up_call_id(record)
-                with eval_environment_scope(eval_environment):
-                    result = await run_goal_wake_follow_up(record)
-            else:
-                timer_job_id = goal_timer_job_id(continuation.id, request.branch_id)
-                timer_job = await get_status(timer_job_id)
-                if timer_job is None:
-                    raise ApiError(
-                        409,
-                        ErrorCode.EVALUATION_CONTINUATION_TIMER_MISSING,
-                        "Active continuation has no matching persisted timer.",
-                    )
-                metadata = parse_metadata_dict(timer_job.get("metadata"))
-                config = metadata.get("config") if metadata is not None else None
-                if (
-                    metadata is None
-                    or timer_job["status"] != "queued"
-                    or metadata.get("operation") != GOAL_TIMER_OPERATION
-                    or not isinstance(config, dict)
-                    or config.get("goal_id") != snapshot.goal.id
-                    or config.get("continuation_id") != continuation.id
-                    or config.get("branch_id") != request.branch_id
-                    or not isinstance(config.get("wake_reason"), str)
-                    or not isinstance(config.get("wake_payload"), dict)
-                ):
-                    raise ApiError(
-                        409,
-                        ErrorCode.EVALUATION_CONTINUATION_TIMER_MISSING,
-                        "Active continuation has no matching persisted timer.",
-                    )
-                with eval_environment_scope(eval_environment):
-                    wake = await process_goal_timer_job(
-                        job_id=timer_job_id,
-                        goal_id=snapshot.goal.id,
-                        continuation_id=continuation.id,
-                        branch_id=request.branch_id,
-                        wake_reason=config["wake_reason"],
-                        wake_payload=config["wake_payload"],
-                    )
-                    if wake is None or wake.record is None:
-                        raise ApiError(
-                            409,
-                            ErrorCode.EVALUATION_GOAL_TIMER_UNAVAILABLE,
-                            "Goal timer is not due or was claimed concurrently.",
-                        )
-                    record = wake.record
-                    root_call_id = goal_wake_follow_up_call_id(record)
-                    await process_goal_continuation_follow_up_job(
-                        tenant_id=require_resolved_tenant_name(),
-                        job_id=goal_continuation_follow_up_job_id(
-                            continuation_id=record.continuation_id,
-                            idempotency_key=record.idempotency_key,
-                        ),
-                        continuation_id=record.continuation_id,
-                        idempotency_key=record.idempotency_key,
-                        user_id=(
-                            snapshot.goal.created_by_user_id or conversation.owner_user_id or current_principal.user_id
-                        ),
-                    )
-                result = await GoalService.get_goal(snapshot.goal.id)
-            run = await ConversationService.get_run_by_root_call_id(root_call_id)
-            if run is None:
-                raise RuntimeError("Goal continuation driver did not persist its conversation run.")
-            conversation_run_id = run.id
-    except GoalServiceError as exc:
-        raise ApiError(409, ErrorCode.EVALUATION_GOAL_TURN_CONFLICT, str(exc)) from exc
-
-    if result is None:
-        raise RuntimeError("Unattended goal driver did not return durable goal state.")
-
-    transcript = await ConversationService.get_conversation_parts(
-        conversation.id,
-        root_call_id=root_call_id,
-    )
-    continuations = await GoalService.list_continuations(result.goal.id, limit=20)
-    return EvalGoalTurnResponse(
-        conversation_id=conversation.id,
-        conversation_run_id=conversation_run_id,
-        root_call_id=root_call_id,
-        transcript=transcript,
-        goal=result,
-        continuations=continuations,
     )
 
 

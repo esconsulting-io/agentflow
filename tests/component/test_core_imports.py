@@ -93,7 +93,7 @@ def _registrations() -> None:
         )
 
     before = register("framework")
-    assert before[0]["probe"] is resolve and before[1] and "goal_reconciliation" in before[2]
+    assert before[0]["probe"] is resolve and before[1] and "usage_summary_daily" in before[2]
     assert register("agentflow_core") == before == register("framework")
 
 

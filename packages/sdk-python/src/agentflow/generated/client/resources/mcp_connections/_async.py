@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_421
+from ..._operations import OPERATION_411
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -51,7 +51,7 @@ class AsyncMcpConnectionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_421,
+                OPERATION_411,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -78,7 +78,7 @@ class AsyncMcpConnectionsWithResponse:
         Call GET /api/v1/mcp-connections.
         """
         return await self._core.execute(
-            OPERATION_421,
+            OPERATION_411,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -104,7 +104,7 @@ class AsyncMcpConnectionsWithRawResponse:
         Call GET /api/v1/mcp-connections.
         """
         return await self._core.execute_raw(
-            OPERATION_421,
+            OPERATION_411,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -130,7 +130,7 @@ class AsyncMcpConnectionsWithStreamingResponse:
         Call GET /api/v1/mcp-connections.
         """
         return self._core.stream(
-            OPERATION_421,
+            OPERATION_411,
             (limit,),
             options=options,
             response_media_type=response_media_type,

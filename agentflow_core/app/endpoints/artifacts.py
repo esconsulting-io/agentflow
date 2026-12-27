@@ -15,9 +15,7 @@ from agentflow_core.app.api_errors import ApiError, legacy_detail_message
 from agentflow_core.app.authorization import RESOURCE_ACCESS, authorize
 from agentflow_core.app.conversation_access import require_conversation_access
 from agentflow_core.app.endpoints.artifact_action_helpers import (
-    queue_goal_progress_for_artifact_state_actions,
     require_artifact,
-    try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
 )
 from agentflow_core.app.endpoints.artifact_action_routes import register_artifact_action_routes
 from agentflow_core.app.endpoints.artifact_response import (
@@ -358,10 +356,6 @@ async def update_artifact_state(
             f"Artifact state update cannot exceed {_MAX_ARTIFACT_STATE_UPDATE_BYTES} bytes",
         )
 
-    # Resolve every dependency needed by the post-commit goal wake before the
-    # atomic state/action-event write. Otherwise a transient scope-provider
-    # failure can strand a deterministic action event that a retry will not
-    # recreate.
     execution_user = await get_execution_principal(http_request, current_user)
     await set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
@@ -401,15 +395,6 @@ async def update_artifact_state(
 
     if not artifact:
         raise ApiError(404, ErrorCode.ARTIFACT_NOT_FOUND, f"Artifact {artifact_id} not found")
-
-    await queue_goal_progress_for_artifact_state_actions(
-        conversation_id=artifact.conversation_id,
-        action_events=action_events,
-        current_user=execution_user,
-        credentials=credentials,
-        source="state_patch",
-        context_already_prepared=True,
-    )
 
     return ArtifactStateUpdateResponse(
         **(await artifact_to_response(artifact)).model_dump(),
@@ -532,7 +517,7 @@ async def record_artifact_action(
     # Establish all context required by post-commit delivery before recording the
     # idempotent action. A stale/temporarily unavailable selected scope must not
     # leave a committed action whose deterministic replay can never enqueue its
-    # follow-up or goal progress.
+    # follow-up.
     execution_user = await get_execution_principal(http_request, current_user)
     await set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
@@ -598,16 +583,6 @@ async def record_artifact_action(
             follow_up_part_id=follow_up_part_id,
         )
 
-    if not triggers_follow_up:
-        await _try_queue_goal_progress_after_artifact_action(
-            conversation_id=artifact.conversation_id,
-            user_id=current_user.user_id,
-            artifact_action_part_id=part_id,
-            source="event_action",
-            knowledge_base_scope=knowledge_base_scope,
-            model_policy_overlay=model_policy_overlay,
-            budget_context=current_user.runtime_budget_context,
-        )
     return ArtifactActionResponse(
         ok=True,
         part_id=part_id,

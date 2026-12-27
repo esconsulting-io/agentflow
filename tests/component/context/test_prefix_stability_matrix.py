@@ -92,14 +92,6 @@ from agentflow_core.conversations.history_rebuilder import (
 )
 from agentflow_core.database.base import SYSTEM_EVENT_PART_TYPE, ConversationPartData
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from agentflow_core.goals.models import GoalRunData, GoalSnapshot
-from agentflow_core.goals.transition_events import (
-    GoalTransitionState,
-    goal_state_digest,
-    render_goal_state,
-    render_goal_transition,
-)
-from agentflow_core.goals.turn_context import add_goal_prompt_blocks
 from agentflow_core.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
@@ -111,13 +103,9 @@ from agentflow_core.llm.litellm_service import _strip_runtime_context_marker
 from agentflow_core.llm.memory_config import MemoryConfig
 from agentflow_core.llm.model_dispatch import _strip_internal_message_keys
 from agentflow_core.model_requests.message_seq import SEQ_KEY, strip_seq_keys
-from agentflow_core.models.system_events import SystemEventKind, build_system_event
 from agentflow_core.models.turn_budget import TurnBudget
-from agentflow_core.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from agentflow_core.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
-    build_user_turn_input_with_runtime_context,
-    extract_persisted_runtime_user_context_blocks,
     route_prompt_blocks,
 )
 from agentflow_core.slack.agent_bridge import build_runtime_request
@@ -951,144 +939,6 @@ def test_scenario_4_live_injection_keeps_the_user_turn_anchor_and_only_appends()
 
 
 _GOAL_ID = "goal_prefix_matrix"
-
-
-def _goal(status: str, summary: str | None) -> GoalRunData:
-    return GoalRunData(
-        id=_GOAL_ID,
-        conversation_id=_CONVERSATION_ID,
-        objective="Book a meeting with Contact A at Account 1",
-        status=status,
-        version=1,
-        current_summary=summary,
-        created_at=_TURN_ZERO,
-        updated_at=_TURN_ZERO,
-    )
-
-
-def _goal_transition_part(
-    *,
-    seq: int,
-    sequence: int,
-    started_at: datetime,
-    event_type: str,
-    before: tuple[str, str | None] | None,
-    after: tuple[str, str | None],
-) -> ConversationPartData:
-    """One persisted ``<goal_transition>`` event, rendered by the real renderer."""
-    previous_state_digest = (
-        goal_state_digest(render_goal_state(GoalTransitionState(snapshot=GoalSnapshot(goal=_goal(*before)))))
-        if before is not None
-        else None
-    )
-    rendered = render_goal_transition(
-        event_type=event_type,
-        previous_state_digest=previous_state_digest,
-        after=GoalTransitionState(snapshot=GoalSnapshot(goal=_goal(*after))),
-    )
-    assert rendered is not None
-    event = build_system_event(
-        kind=SystemEventKind.GOAL_TRANSITION,
-        trigger_display=rendered.trigger_display,
-        body=rendered.body,
-        attrs={"goal_id": _GOAL_ID, "transition": event_type},
-    )
-    return ConversationPartData(
-        id=f"goal_transition_{_GOAL_ID}_{sequence}",
-        conversation_id=_CONVERSATION_ID,
-        part_type=SYSTEM_EVENT_PART_TYPE,
-        seq=seq,
-        content=event.content,
-        extra_metadata=event.extra_metadata,
-        started_at=started_at,
-    )
-
-
-def _goal_mode_request_context() -> RuntimeContext:
-    request_context = RuntimeContext(memory_enabled=True, agent_invocation_mode=AgentInvocationMode.DIRECT)
-    add_goal_prompt_blocks(request_context, snapshot=GoalSnapshot(goal=_goal("in_progress", None)))
-    return request_context
-
-
-def _goal_mode_requests() -> list[list[dict[str, Any]]]:
-    """Three consecutive goal-mode turns: started, progressed, completed."""
-    host = _PromptHost()
-    user_texts = ["Book the meeting with Contact A.", "Any progress?", "Is it done?"]
-    agent_texts = ["Starting on it now.", "Still waiting on Contact A.", "Confirmed and complete."]
-    transitions = [
-        ("created", None, ("in_progress", None)),
-        ("checkpointed", ("in_progress", None), ("waiting", "Outreach sent; waiting on Contact A.")),
-        ("checkpointed", ("waiting", "Outreach sent; waiting on Contact A."), ("completed", "Meeting confirmed.")),
-    ]
-
-    requests: list[list[dict[str, Any]]] = []
-    committed: list[ConversationPartData] = []
-    seq = 0
-    for index, (user_text, agent_text, (event_type, before, after)) in enumerate(
-        zip(user_texts, agent_texts, transitions, strict=True)
-    ):
-        sent_at = _TURN_ZERO + timedelta(days=index)
-        request_context = _goal_mode_request_context()
-        requests.append(
-            _assemble(
-                host,
-                _rebuild(committed),
-                live=[_live_user_message(user_text, sent_at)],
-                request_context=request_context,
-            )
-        )
-        # Chat preparation persists the turn's user-turn context -- the goal-mode guidance included -- as its replay
-        # input.
-        turn_input = build_user_turn_input_with_runtime_context(
-            user_text,
-            prefixes=[],
-            context_blocks=extract_persisted_runtime_user_context_blocks(request_context),
-        )
-        seq += 1
-        committed.append(_user_part(seq=seq, started_at=sent_at, text=user_text, enriched_input=turn_input))
-        seq += 1
-        committed.append(_agent_part(seq=seq, text=agent_text, final=True))
-        seq += 1
-        committed.append(
-            _goal_transition_part(
-                seq=seq,
-                sequence=index + 1,
-                started_at=sent_at + timedelta(seconds=30),
-                event_type=event_type,
-                before=before,
-                after=after,
-            )
-        )
-    return requests
-
-
-def test_scenario_5_goal_mode_requests_are_strictly_append_only() -> None:
-    """Goal mode must cache like plain text: each request is a byte-identical prefix of the next.
-
-    Goal state rides persisted ``<goal_transition>`` events, and the goal-mode guidance rides each goal turn's
-    persisted user-turn context, so the live turn and its later replay render the same bytes.
-    """
-    digests = [_digest(messages) for messages in _goal_mode_requests()]
-    _assert_append_only("scenario_5_goal_mode", digests)
-    _assert_prefix_never_breaks_in_tools_or_system("scenario_5_goal_mode", digests)
-
-
-def test_scenario_5_goal_mode_guidance_rides_each_goal_turn_and_never_the_system_prompt() -> None:
-    """Fails when the goal-mode guidance reaches the stored system prompt or a trailing message, rides a reminder
-    (which the next rebuild drops), or is missing from a goal turn."""
-    request_context = _goal_mode_request_context()
-    assert request_context.user_prompt_reminder_blocks == []
-    assert GOAL_MODE_PROMPT_BLOCK_NAME in request_context.runtime_prompt_blocks
-
-    for messages in _goal_mode_requests():
-        assert [message["role"] for message in messages].count(MessageRole.SYSTEM) == 1
-        assert messages[0]["content"] == _STATIC_SYSTEM_PROMPT
-        assert f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>" in str(messages[-1]["content"])
-        for message in messages:
-            content = str(message.get("content"))
-            assert "<request_context>" not in content
-            assert "<active_goal_context>" not in content
-            assert "<system_reminders>" not in content
 
 
 # ---------------------------------------------------------------------------

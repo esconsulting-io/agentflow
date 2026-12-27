@@ -11,10 +11,6 @@ from uuid import UUID
 import pytest
 
 from agentflow_core.agent_registry_errors import AgentRegistryUnavailable
-from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
-from agentflow_core.batch.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
-from agentflow_core.batch.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
-from agentflow_core.batch.goal_timer_jobs import GOAL_TIMER_OPERATION
 from agentflow_core.batch.job_store import SubmittedProviderJobClaim
 from agentflow_core.batch.provider_batches import ProviderBatchError
 from agentflow_core.budget.providers import tenant_budget_context
@@ -63,8 +59,8 @@ def test_batch_worker_rejects_invalid_poll_intervals(monkeypatch, value: str):
 
 def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_closed() -> None:
     request_payload = _request_payload_from_job(
-        {"request_payload": {"operation": "goal_continuation_follow_up", "model_policy_overlay": None}},
-        {"operation": "goal_continuation_follow_up"},
+        {"request_payload": {"operation": "question_answer_follow_up", "model_policy_overlay": None}},
+        {"operation": "question_answer_follow_up"},
     )
 
     assert "model_policy_overlay" not in request_payload
@@ -79,9 +75,9 @@ def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_c
 def test_batch_worker_forwards_only_the_persisted_budget_snapshot() -> None:
     budget_context = tenant_budget_context("original-funder")
     payload = _request_payload_from_job(
-        {"request_payload": {"operation": "goal_check_now"}},
+        {"request_payload": {"operation": "question_answer_follow_up"}},
         {
-            "operation": "goal_check_now",
+            "operation": "question_answer_follow_up",
             "budget_context": budget_context.model_dump(mode="json", by_alias=True),
         },
     )
@@ -355,42 +351,6 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
     fail_queued_mock.assert_awaited_once_with(job_id="job_123", claim_generation=0, error="dispatch failed")
 
 
-async def test_batch_worker_dispatches_goal_continuation_from_metadata_config():
-    worker = BatchJobWorker(tenant="tenant_a")
-    request_payload = {
-        "background_auth_mode": "internal_proxy",
-        "conversation_id": "conv_1",
-        "continuation_id": "gcont_1",
-        "goal_id": "goal_1",
-        "idempotency_key": "wake_1",
-    }
-
-    with patch("agentflow_core.workers.batch_worker.process_async_job", new=AsyncMock()) as process_async_mock:
-        await worker._process_job(
-            {
-                "id": "job_goal_1",
-                "claim_generation": 0,
-                "created_by_user_id": "user_goal_owner",
-                "metadata": {
-                    "operation": GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
-                    "tenant_id": "tenant_a",
-                    "config": request_payload,
-                },
-            }
-        )
-        await worker._async_job_tasks["job_goal_1"]
-
-    process_async_mock.assert_awaited_once_with(
-        job_id="job_goal_1",
-        request_payload={
-            **request_payload,
-            "operation": GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
-        },
-        tenant_id="tenant_a",
-        user_id="user_goal_owner",
-    )
-
-
 async def test_batch_worker_logs_when_recovery_mark_failed_raises():
     worker = BatchJobWorker(tenant="tenant_a")
     with (
@@ -564,172 +524,6 @@ async def test_batch_worker_dispatches_kb_index_jobs_with_bounded_background_own
     )
     assert job_id in worker._async_job_tasks
     worker._reap_finished_tasks()
-
-
-async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor():
-    worker = BatchJobWorker(tenant="tenant_a")
-    job = {
-        "id": "goal_continuation_job_123",
-        "claim_generation": 0,
-        "created_by_user_id": "svc|workflow",
-        "request_payload": {
-            "conversation_id": "conv_1",
-            "continuation_id": "gcont_1",
-            "idempotency_key": "wake_1",
-        },
-        "metadata": {"operation": "goal_continuation_follow_up"},
-    }
-
-    with (
-        patch(
-            "agentflow_core.workers.batch_worker.process_async_job",
-            new=AsyncMock(return_value=None),
-        ) as process_async_mock,
-        patch(
-            "agentflow_core.workers.batch_worker.process_batch_job",
-            new=AsyncMock(return_value=None),
-        ) as process_batch_mock,
-    ):
-        await worker._process_job(job)
-        await asyncio.sleep(0)
-
-    process_async_mock.assert_awaited_once_with(
-        job_id="goal_continuation_job_123",
-        request_payload={
-            "conversation_id": "conv_1",
-            "continuation_id": "gcont_1",
-            "idempotency_key": "wake_1",
-            "operation": "goal_continuation_follow_up",
-        },
-        tenant_id="tenant_a",
-        user_id="svc|workflow",
-    )
-    process_batch_mock.assert_not_awaited()
-
-
-async def test_batch_worker_dispatches_goal_progress_jobs_to_async_processor():
-    worker = BatchJobWorker(tenant="tenant_a")
-    job = {
-        "id": "goal_progress_job_123",
-        "claim_generation": 0,
-        "created_by_user_id": "auth0|user_123",
-        "request_payload": {
-            "conversation_id": "conv_1",
-            "goal_id": "goal_1",
-            "goal_version": 4,
-            "reason_key": "resumed",
-        },
-        "metadata": {"operation": GOAL_PROGRESS_FOLLOW_UP_OPERATION},
-    }
-
-    with (
-        patch(
-            "agentflow_core.workers.batch_worker.process_async_job",
-            new=AsyncMock(return_value=None),
-        ) as process_async_mock,
-        patch(
-            "agentflow_core.workers.batch_worker.process_batch_job",
-            new=AsyncMock(return_value=None),
-        ) as process_batch_mock,
-    ):
-        await worker._process_job(job)
-        await asyncio.sleep(0)
-
-    process_async_mock.assert_awaited_once_with(
-        job_id="goal_progress_job_123",
-        request_payload={
-            "conversation_id": "conv_1",
-            "goal_id": "goal_1",
-            "goal_version": 4,
-            "reason_key": "resumed",
-            "operation": GOAL_PROGRESS_FOLLOW_UP_OPERATION,
-        },
-        tenant_id="tenant_a",
-        user_id="auth0|user_123",
-    )
-    process_batch_mock.assert_not_awaited()
-
-
-async def test_batch_worker_dispatches_goal_timers_to_async_processor():
-    worker = BatchJobWorker(tenant="tenant_a")
-    job = {
-        "id": "goal_timer_job_123",
-        "claim_generation": 0,
-        "created_by_user_id": "auth0|user_123",
-        "request_payload": {
-            "conversation_id": "conv_1",
-            "goal_id": "goal_1",
-            "continuation_id": "gcont_1",
-            "branch_id": "system_recheck",
-            "wake_reason": "system_recheck",
-            "wake_payload": {"purpose": "System re-check", "root_call_id": "root_1"},
-        },
-        "metadata": {"operation": GOAL_TIMER_OPERATION},
-    }
-
-    with (
-        patch(
-            "agentflow_core.workers.batch_worker.process_async_job",
-            new=AsyncMock(return_value=None),
-        ) as process_async_mock,
-        patch(
-            "agentflow_core.workers.batch_worker.process_batch_job",
-            new=AsyncMock(return_value=None),
-        ) as process_batch_mock,
-    ):
-        await worker._process_job(job)
-        await asyncio.sleep(0)
-
-    process_async_mock.assert_awaited_once_with(
-        job_id="goal_timer_job_123",
-        request_payload={
-            "conversation_id": "conv_1",
-            "goal_id": "goal_1",
-            "continuation_id": "gcont_1",
-            "branch_id": "system_recheck",
-            "wake_reason": "system_recheck",
-            "wake_payload": {"purpose": "System re-check", "root_call_id": "root_1"},
-            "operation": GOAL_TIMER_OPERATION,
-        },
-        tenant_id="tenant_a",
-        user_id="auth0|user_123",
-    )
-    process_batch_mock.assert_not_awaited()
-
-
-async def test_batch_worker_dispatches_artifact_goal_jobs_to_artifact_goal_processor():
-    worker = BatchJobWorker(tenant="tenant_a")
-    job = {
-        "id": "artifact_goal_job_123",
-        "claim_generation": 0,
-        "created_by_user_id": "auth0|user_123",
-        "request_payload": {"conversation_id": "conv_1"},
-        "metadata": {"operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION},
-    }
-
-    with (
-        patch(
-            "agentflow_core.workers.batch_worker.process_artifact_goal_follow_up_job",
-            new=AsyncMock(return_value=None),
-        ) as process_artifact_goal_mock,
-        patch(
-            "agentflow_core.workers.batch_worker.process_batch_job",
-            new=AsyncMock(return_value=None),
-        ) as process_batch_mock,
-    ):
-        await worker._process_job(job)
-        await asyncio.sleep(0)
-
-    process_artifact_goal_mock.assert_awaited_once_with(
-        job_id="artifact_goal_job_123",
-        request_payload={
-            "conversation_id": "conv_1",
-            "operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-        },
-        tenant_id="tenant_a",
-        user_id="auth0|user_123",
-    )
-    process_batch_mock.assert_not_awaited()
 
 
 async def test_batch_worker_marks_async_dispatch_failure_terminal():
@@ -939,63 +733,6 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
         "error": "invalid persisted payload",
         "failed_claim_generation": 7,
     }
-
-
-@pytest.mark.parametrize(
-    ("processor_name", "arguments"),
-    [
-        ("process_goal_check_now_job", {"job_id": "goal-preclaim", "goal_id": "goal_1", "expected_goal_version": 1}),
-        (
-            "process_goal_progress_follow_up_job",
-            {
-                "job_id": "goal-preclaim",
-                "goal_id": "goal_1",
-                "goal_version": 1,
-                "reason_key": "test",
-                "user_id": "user_1",
-            },
-        ),
-        (
-            "process_goal_continuation_follow_up_job",
-            {"job_id": "goal-preclaim", "continuation_id": "cont_1", "idempotency_key": "wake_1", "user_id": "user_1"},
-        ),
-        (
-            "process_goal_start_follow_up_job",
-            {
-                "job_id": "goal-preclaim",
-                "goal_id": "goal_1",
-                "conversation_run_id": "run_1",
-                "root_call_id": "root_1",
-                "user_id": "user_1",
-            },
-        ),
-    ],
-)
-async def test_goal_claim_failure_reaches_worker_and_terminalizes_exact_queued_generation(
-    monkeypatch, processor_name, arguments
-):
-    from agentflow_core.workers import agent_jobs as processor
-
-    failure = ValueError("invalid persisted claim configuration")
-    from agentflow_core.batch import internal_wake_jobs
-
-    arguments = {"user_id": "user_1", **arguments, "tenant_id": "tenant_a"}
-    monkeypatch.setattr(internal_wake_jobs, "mark_processing", AsyncMock(side_effect=failure))
-    terminalize = AsyncMock(return_value=True)
-    monkeypatch.setattr("agentflow_core.workers.batch_worker.fail_queued_job_if_generation", terminalize)
-    worker = BatchJobWorker(tenant="tenant_a")
-    await worker._run_background_job(
-        "goal-preclaim",
-        "goal_wake",
-        lambda: getattr(processor, processor_name)(**arguments),
-        7,
-        None,
-    )
-    terminalize.assert_awaited_once_with(
-        job_id="goal-preclaim",
-        claim_generation=7,
-        error="invalid persisted claim configuration",
-    )
 
 
 async def test_shutdown_deadline_keeps_claim_until_cancelled_producer_finishes(monkeypatch):

@@ -23,13 +23,6 @@ import pytest_asyncio
 from agentflow_core.artifacts.artifact_service import ArtifactService
 from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
 from agentflow_core.budget.providers import tenant_budget_context
-from agentflow_core.bundled.tools.goals.lifecycle import (
-    checkpoint_goal,
-    complete_goal,
-    start_goal,
-    update_goal_criteria,
-)
-from agentflow_core.bundled.tools.goals.primitives import wait_for_any
 from agentflow_core.bundled.tools.internal.planning import planning
 from agentflow_core.bundled.tools.internal.update_artifact import update_artifact
 from agentflow_core.bundled.tools.settings.edit_settings import edit_settings
@@ -39,8 +32,6 @@ from agentflow_core.conversation_management.conversation_service import Conversa
 from agentflow_core.database.connection import _tenant_database_registry, get_database, tenant_context
 from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from agentflow_core.execution.runtime_context import RuntimeContext
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals import feature_policy
 from agentflow_core.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from agentflow_core.models.executable import Event, EventType
 from agentflow_core.settings.settings_service import get_settings_service
@@ -84,7 +75,6 @@ class Tenant:
             cancellation_token=cancellation_token,
             request_context=RuntimeContext(
                 memory_enabled=True,
-                goal_mode_active=goal_mode,
                 budget_context=tenant_budget_context(self.name),
                 interactive_client=True,
             ),
@@ -151,7 +141,6 @@ async def typed_arguments_tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     await clone_migrated_tenant(name)
-    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({name}))
     try:
         async with tenant_context(name):
             db = await get_database()
@@ -200,130 +189,6 @@ async def test_approved_edit_settings_applies_the_change_set(typed_arguments_ten
         stored = await (await get_settings_service()).get_settings(typed_arguments_tenant.user_id)
     assert stored["personalization"]["nickname"] == "Uma"
     assert stored["appearance"]["chatBackgroundCss"] == "#0b1f3a"
-
-
-async def test_goal_tools_receive_their_criterion_and_evidence_models(typed_arguments_tenant: Tenant) -> None:
-    """Fails when update_goal_criteria, wait_for_any, checkpoint_goal or complete_goal receive dicts."""
-    conversation_id = await typed_arguments_tenant.create_conversation()
-    started = _result(
-        await typed_arguments_tenant.run(
-            start_goal.get(),
-            {"objective": "Confirm the ACME renewal terms.", "criteria": ["Renewal date confirmed"]},
-            typed_arguments_tenant.runtime(conversation_id),
-        )
-    )
-    goal_id = started["goal_id"]
-    async with tenant_context(typed_arguments_tenant.name):
-        snapshot = await GoalService.get_goal(goal_id)
-    assert snapshot is not None
-    [criterion] = snapshot.criteria
-
-    updated = _result(
-        await typed_arguments_tenant.run(
-            update_goal_criteria.get(),
-            {
-                "summary": "Renewal date work started and pricing is now tracked.",
-                "added_criteria": ["Pricing confirmed"],
-                "updates": [
-                    {"criterion_id": criterion.id, "status": "in_progress", "note": "Asked the account owner."}
-                ],
-            },
-            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
-        )
-    )
-    assert updated["criteria_count"] == 2
-    async with tenant_context(typed_arguments_tenant.name):
-        snapshot = await GoalService.get_goal(goal_id)
-    assert snapshot is not None
-    [pricing] = [item for item in snapshot.criteria if item.title == "Pricing confirmed"]
-
-    waiting = _result(
-        await typed_arguments_tenant.run(
-            wait_for_any.get(),
-            {
-                "purpose": "Wait for the account owner to reply, or check back tomorrow.",
-                "branches": [
-                    {"id": "quick_check", "wait_type": "timer", "duration_value": 2, "duration_unit": "hours"},
-                    {"id": "tomorrow", "wait_type": "timer", "duration_value": 1, "duration_unit": "days"},
-                ],
-            },
-            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
-        )
-    )
-    assert waiting["status"] == "waiting"
-    async with tenant_context(typed_arguments_tenant.name):
-        [continuation] = await GoalService.list_continuations(goal_id)
-    branches = continuation.extra_metadata["waitSignature"]["config"]["branches"]
-    assert [branch["id"] for branch in branches] == ["quick_check", "tomorrow"]
-
-    checkpointed = _result(
-        await typed_arguments_tenant.run(
-            checkpoint_goal.get(),
-            {
-                "outcome": "block",
-                "summary": "Blocked until the account owner replies.",
-                "status_message": "Waiting on the account owner to confirm the renewal date.",
-                "criterion_updates": [
-                    {
-                        "criterion_id": criterion.id,
-                        "status": "in_progress",
-                        "evidence": [
-                            {
-                                "source_type": "tool_result",
-                                "source_id": "call_crm_lookup",
-                                "summary": "CRM shows the renewal date is unconfirmed.",
-                            }
-                        ],
-                    }
-                ],
-                "evidence": [
-                    {"source_type": "tool_result", "source_id": "call_crm_lookup", "summary": "Owner not replied."}
-                ],
-            },
-            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
-        )
-    )
-    assert checkpointed["outcome"] == "block"
-
-    completed = _result(
-        await typed_arguments_tenant.run(
-            complete_goal.get(),
-            {
-                "summary": "Renewal terms confirmed by the account owner.",
-                "evidence": [
-                    {
-                        "source_type": "user_confirmation",
-                        "source_id": "msg_owner_reply",
-                        "summary": "Owner confirmed renewal on 2027-03-01 at list price.",
-                    }
-                ],
-                "criterion_updates": [
-                    {
-                        "criterion_id": criterion.id,
-                        "status": "satisfied",
-                        "evidence": [
-                            {
-                                "source_type": "user_confirmation",
-                                "source_id": "msg_owner_reply",
-                                "summary": "Owner confirmed the renewal date.",
-                            }
-                        ],
-                    },
-                    {"criterion_id": pricing.id, "status": "skipped", "note": "Pricing is unchanged at list."},
-                ],
-            },
-            typed_arguments_tenant.runtime(conversation_id, goal_mode=True),
-        )
-    )
-    assert completed["status"] == "completed"
-    async with tenant_context(typed_arguments_tenant.name):
-        final = await GoalService.get_goal(goal_id)
-    assert final is not None
-    assert {item.title: item.status for item in final.criteria} == {
-        "Renewal date confirmed": "satisfied",
-        "Pricing confirmed": "skipped",
-    }
-    assert [evidence.source_id for evidence in final.criteria[0].evidence] == ["call_crm_lookup", "msg_owner_reply"]
 
 
 async def test_plan_is_updated_through_ordinary_artifact_edits(typed_arguments_tenant: Tenant) -> None:

@@ -52,7 +52,6 @@ from agentflow_core.app.endpoints.chat_preparation import (
     ChatRunPreparation,
     admit_agent_chat_input,
     admit_failed_chat_turn_retry,
-    refresh_goal_mode_for_turn,
     validate_regenerate_target,
 )
 from agentflow_core.app.endpoints.chat_replay import (
@@ -1080,9 +1079,6 @@ def _stage_existing_origin_sync(
 ) -> bool:
     if resolve_result.was_created:
         return False
-    # A unique-key race may replace the fresh miss with an existing,
-    # goal-bearing row. Reload exact state after replay + serialization.
-    state.prepared_active_goal = None
     state.approval_policy_context = None
     return True
 
@@ -1094,20 +1090,17 @@ async def complete_tool_preflight_and_origin_sync(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
-    surface: str,
     origin_sync_pending: bool,
     access_grants: list[dict[str, Any]] | None,
     context_refs: list[dict[str, Any]] | None,
     managed_access_grant_sources: frozenset[str] | None,
 ) -> None:
-    if state.prepared_active_goal is None and _request_needs_tool_validation(request):
+    if _request_needs_tool_validation(request):
         await _prepare_tool_preflight(
-            conversation,
             state=state,
             tool_catalog=tool_catalog,
             request=request,
             current_user=current_user,
-            surface=surface,
         )
     if origin_sync_pending:
         await _sync_existing_origin_conversation(
@@ -1252,11 +1245,6 @@ async def _serialized_chat_run(
     """
     with bind_root_turn(turn_lease):
         async with contextlib.aclosing(event_generator) as guarded:
-            if request_context is not None and request_context.goal_mode_active:
-                await refresh_goal_mode_for_turn(
-                    request_context,
-                    conversation_id=conversation_id,
-                )
             async for event in guarded:
                 check_current_root_turn()
                 yield event
@@ -1536,7 +1524,6 @@ async def _resolve_chat_conversation(
                 tool_catalog=agent,
                 request=request,
                 current_user=current_user,
-                surface="chat",
             ),
         )
         return resolve_result, _stage_existing_origin_sync(resolve_result, state=tool_preflight)

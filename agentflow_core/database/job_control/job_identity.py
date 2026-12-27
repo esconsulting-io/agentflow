@@ -18,18 +18,12 @@ _INTERNAL_WAKE_OPERATIONS = frozenset(
         "child_message_wake",
         "agent_message_wake",
         SUBTREE_CANCELLATION_OPERATION,
-        "goal_progress_follow_up",
-        "goal_check_now",
-        "goal_continuation_follow_up",
-        "goal_start_follow_up",
         "artifact_action_follow_up",
-        "goal_progress_after_artifact_action",
         "question_answer_follow_up",
         "integration_connected_follow_up",
         "agent_lab_lane",
         "foreground_approval",
         "foreground_continuation",
-        "goal_wait_setup",
     }
 )
 

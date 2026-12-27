@@ -570,7 +570,6 @@ class ErrorCode(StrEnum):
     METHOD_NOT_ALLOWED = "method_not_allowed", "core", "The route does not accept this HTTP method."
     NOT_FOUND = "not_found", "core", "The requested resource does not exist or is not visible to the caller."
     PERMISSION_DENIED = "permission_denied", "core", "The caller is not allowed to perform this operation."
-    EVALUATION_ACTIVE_GOAL_REQUIRED = (auto(), "evals", "The conversation has no agent-active goal to continue.")
     EVALUATION_CANCEL_CONFLICT = (auto(), "evals", "The evaluation run cannot be cancelled in its current state.")
     EVALUATION_COMPARISON_INCOMPLETE = (auto(), "evals", "The comparison must finish before selecting a configuration.")
     EVALUATION_CONFIG_ANSWERS_INCOMPLETE = (auto(), "evals", "The selected configuration must complete every question.")
@@ -589,18 +588,6 @@ class ErrorCode(StrEnum):
         "The evaluation conversation belongs to a different owner.",
     )
     EVALUATION_ENVIRONMENT_INVALID = (auto(), "evals", "The selected evaluation environment is not registered.")
-    EVALUATION_ENVIRONMENT_REQUIRED = (
-        auto(),
-        "evals",
-        "An internal evaluation goal turn requires an evaluation environment.",
-    )
-    EVALUATION_GOAL_START_INCOMPLETE = (auto(), "evals", "The seeded goal has no completed start driver run.")
-    EVALUATION_GOAL_TIMER_UNAVAILABLE = (auto(), "evals", "The goal timer is not due or was claimed concurrently.")
-    EVALUATION_GOAL_TURN_CONFLICT = (
-        auto(),
-        "evals",
-        "The internal evaluation goal turn conflicts with the current goal state.",
-    )
     EVALUATION_JUDGE_ATTEMPT_NOT_FOUND = (auto(), "evals", "The requested evaluation judge attempt does not exist.")
     EVALUATION_JUDGE_IDENTITY_INVALID = (auto(), "evals", "The evaluation judge has an invalid persisted identity.")
     EVALUATION_JUDGE_MODEL_INVALID = (auto(), "evals", "The evaluation judge has an invalid configured model.")
@@ -640,7 +627,6 @@ class ErrorCode(StrEnum):
         "The selected answers do not match the saved agent configuration.",
     )
     EVALUATION_SAVED_CONFIG_MISSING = (auto(), "evals", "The evaluation run has no retained agent configuration.")
-    EVALUATION_SEEDED_GOAL_REQUIRED = (auto(), "evals", "The conversation has no seeded goal turn to collect.")
     EVALUATION_SKILL_PREVIEW_DRAFT_REQUIRED = (
         auto(),
         "evals",
@@ -1176,23 +1162,6 @@ class ErrorCode(StrEnum):
         "conversations",
         "Aggregate conversation counts do not support unread filtering.",
     )
-    GOAL_AGENT_REQUIRED = ("goal_agent_required", "conversations", "Starting a goal requires a conversation agent.")
-    GOAL_ALREADY_ACTIVE = ("goal_already_active", "conversations", "The conversation already has an active goal.")
-    GOAL_BLOCKED = ("goal_blocked", "conversations", "The goal needs a chat reply before it can be checked.")
-    GOAL_BUDGET_CONTEXT_UNAVAILABLE = (
-        "goal_budget_context_unavailable",
-        "conversations",
-        "The trusted budget context needed to run a goal is unavailable.",
-    )
-    GOAL_CHECK_ALREADY_QUEUED = auto(), "conversations", "An immediate check of the goal is already queued."
-    GOAL_FEATURE_DISABLED = ("goal_feature_disabled", "conversations", "Goals are disabled for the current tenant.")
-    GOAL_NOT_FOUND = ("goal_not_found", "conversations", "The requested conversation goal does not exist.")
-    GOAL_OPEN_NOT_FOUND = ("goal_open_not_found", "conversations", "The conversation has no open goal to check.")
-    GOAL_PAUSED = ("goal_paused", "conversations", "The goal must be resumed before it can be checked.")
-    GOAL_REQUEST_INVALID = auto(), "conversations", "The requested goal change violates a goal constraint."
-    GOAL_RUN_IN_FLIGHT = ("goal_run_in_flight", "conversations", "An agent is already working on the goal.")
-    GOAL_STATE_CONFLICT = auto(), "conversations", "The requested action conflicts with the current goal state."
-    GOAL_VERSION_CONFLICT = ("goal_version_conflict", "conversations", "The goal changed since it was read.")
 
     AGENT_LAB_ACCEPTED_EVALUATION_UNAVAILABLE = (
         auto(),
@@ -1768,7 +1737,6 @@ class ErrorCode(StrEnum):
     EXPERIMENT_CHAT_REQUIRED = (auto(), "agents", "The turn needs an experiment-owned conversation.")
     EXPORT_SHEET_UNSUPPORTED = (auto(), "artifacts", "Only spreadsheet CSV exports accept a sheet name.")
     EXTERNAL_PROVIDER_UNSUPPORTED = (auto(), "llm", "Manage external providers through integrations.")
-    GOAL_CALLBACK_UNAVAILABLE = (auto(), "agents", "The goal continuation could not be queued.")
     GUARDRAIL_ADMIN_REQUIRED = (auto(), "catalog", "Guardrail changes require admin access.")
     GUARDRAIL_DELETE_DENIED = (auto(), "catalog", "The caller cannot delete this guardrail.")
     HELPER_MODELS_INVALID = (auto(), "llm", "The helper model selection is invalid.")

@@ -580,7 +580,6 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         allowed_kb_ids=None,
         conversation=SimpleNamespace(agent_id=None, origin_type="agent_chat", origin_metadata={}, metadata={}),
         conversation_id="conv_prompt_ownership",
-        prepared_active_goal=SimpleNamespace(duration_ms=None, snapshot=None),
         message_id="message_prompt_ownership",
         is_new_conversation=True,
         origin_type="agent_chat",

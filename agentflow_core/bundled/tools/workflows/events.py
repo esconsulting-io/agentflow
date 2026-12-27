@@ -1,10 +1,4 @@
-"""The workflow event catalog shared by automations and goal waits.
-
-The installation's workflow-event provider owns the catalog (``journeyEventCatalog``). Automations start on the events
-that publish ``automationFilterFields`` (``surface="automation"``, with ``automationExample``); a goal waits for events
-on its wait surfaces (``surface="goal_wait"``, ``waitFilterFields``). ``search_workflow_events`` is the one
-model-facing read of it, and the goal wait tools validate their filters against the same parsed catalog.
-"""
+"""Event catalog for automation triggers."""
 
 from __future__ import annotations
 
@@ -25,14 +19,13 @@ from agentflow_core.exceptions import ToolError
 from agentflow_core.plugins.workflow_events import require_workflow_event_provider
 from agentflow_core.utils.validation import validate_exact_string
 
-WorkflowEventSurface = Literal["automation", "goal_wait"]
+WorkflowEventSurface = Literal["automation"]
 
 SEARCH_WORKFLOW_EVENTS_TOOL_NAME = "search_workflow_events"
 _CATALOG_TTL_SECONDS = 60
 _FILTER_FIELD_TYPES = frozenset({"string", "number", "boolean", "datetime"})
 _SURFACE_CATALOG_KEYS: dict[str, tuple[frozenset[str], str]] = {
     "automation": (frozenset({"entry_trigger"}), "automationFilterFields"),
-    "goal_wait": (frozenset({"wait_until", "wait_for_any"}), "waitFilterFields"),
 }
 _QUERY_STOPWORDS = frozenset({"a", "an", "and", "the", "on", "in", "of", "or", "to", "when", "for", "is", "my"})
 _FILTER_CONTRACTS: dict[str, str] = {
@@ -41,15 +34,6 @@ _FILTER_CONTRACTS: dict[str, str] = {
         '[{"field": <filter_fields.id>, "operator": <one of that field\'s operators>, "value": <value>}]}. '
         "Copy event_id and field ids exactly, use only the listed operators and allowed_values, and include every "
         "required field. Filter so the automation fires only on what the user asked for; `example` is a ready shape."
-    ),
-    "goal_wait": (
-        "event_filter must be a JSON object with filters or filterGroups and at least one rule: "
-        '{"field": "<filter_fields.id>", "operator": "eq", "value": "<value>"}. '
-        "Copy event_id and filter_fields.id exactly; do not split event_id into source/event_type and do "
-        "not translate labels into aliases such as meeting_id or snake_case variants. Filter values must be "
-        "literal — copy real ids from tool results (thread ids, record ids); template placeholders are rejected. "
-        "Use only the operators published for the chosen field. Use default_filter when it applies; "
-        "otherwise fill this shape from filter_fields."
     ),
 }
 
@@ -94,16 +78,6 @@ def _exact(value: Any, field_name: str, tool_name: str) -> str:
     return validate_exact_string(
         value, field_name=field_name, tool_name=tool_name, error_type="WORKFLOW_EVENT_CATALOG_INVALID"
     )
-
-
-def _contains_template_placeholder(value: Any) -> bool:
-    if isinstance(value, str):
-        return "{{" in value
-    if isinstance(value, list):
-        return any(_contains_template_placeholder(item) for item in value)
-    if isinstance(value, dict):
-        return any(_contains_template_placeholder(item) for item in value.values())
-    return False
 
 
 def _string_list(value: Any, field_name: str, tool_name: str) -> list[str]:
@@ -173,7 +147,7 @@ def parse_workflow_event_catalog(
                 raw_event.get(fields_key) is None or raw_event.get("automationExample") is None
             ):
                 # Automation support publishes both owner-scoped filter fields
-                # and a ready example. Goal waits have an independent surface.
+                # and a ready example.
                 continue
             source = _exact(raw_event.get("source"), "event.source", tool_name)
             event_type = _exact(raw_event.get("eventType"), "event.eventType", tool_name)
@@ -191,16 +165,11 @@ def parse_workflow_event_catalog(
                     for raw_field in _required_list(raw_event.get(fields_key), f"event.{fields_key}", tool_name)
                 ],
             }
-            if surface == "goal_wait":
-                default_filter = raw_event.get("defaultWaitFilter")
-                if default_filter is not None and not _contains_template_placeholder(default_filter):
-                    event["default_filter"] = default_filter
-            else:
-                example = raw_event.get("automationExample")
-                if example is not None:
-                    if not isinstance(example, dict):
-                        raise _catalog_error(tool_name, f"an invalid automationExample for {event_id}")
-                    event["example"] = example
+            example = raw_event.get("automationExample")
+            if example is not None:
+                if not isinstance(example, dict):
+                    raise _catalog_error(tool_name, f"an invalid automationExample for {event_id}")
+                event["example"] = example
             events.append(event)
     return {"event_ids": [event["event_id"] for event in events], "events": events}
 
@@ -288,7 +257,6 @@ SurfaceInput = Annotated[
     Field(
         description=(
             '"automation": events an automation can start on (create_automation / update_automation triggers). '
-            '"goal_wait": events a goal can wait for (wait_until / wait_for_any).'
         )
     ),
 ]
@@ -316,8 +284,8 @@ EventIdInput = Annotated[
     name=SEARCH_WORKFLOW_EVENTS_TOOL_NAME,
     label="Search Workflow Events",
     description=(
-        'List the events an automation can start on (surface="automation") or a goal can wait for '
-        '(surface="goal_wait"), with each event\'s filter fields: their ids, value types, operators, allowed '
+        'List the events an automation can start on (surface="automation")'
+        ", with each event's filter fields: their ids, value types, operators, allowed "
         'values and, for automations, a ready example. query matches names and descriptions ("deal stage", '
         '"email", "Slack mention"); event_id returns one exact event. Returns {surface, event_ids, events: '
         "[{event_id, label, description, object_types, filter_fields: [{id, label, type, operators, "
@@ -325,7 +293,7 @@ EventIdInput = Annotated[
         "an automation or wait fires only on what the user asked for. event_ids always lists every event on the "
         "surface, so a query with no match still shows what exists."
     ),
-    tags=["workflow", "automation", "goal", "event"],
+    tags=["workflow", "automation", "event"],
     group="Workflows",
     icon="agentic-playbook",
     progress_updates=(ProgressPhrase(phase="searching_events", status="Checking workflow events..."),),
@@ -335,7 +303,7 @@ async def search_workflow_events(
     query: QueryInput = None,
     event_id: EventIdInput = None,
 ) -> dict[str, Any]:
-    """Search the shared workflow event catalog for automations or goal waits."""
+    """Search the shared workflow event catalog for automations."""
     tool_name = SEARCH_WORKFLOW_EVENTS_TOOL_NAME
     if query is not None and event_id is not None:
         raise ToolError(

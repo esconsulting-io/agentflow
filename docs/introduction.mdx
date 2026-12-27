@@ -53,7 +53,7 @@ flowchart TB
   subgraph Engine["3. Orchestration Engine"]
     Root["Root Agent + Prompt Builder"]
     Spec["Specialist Sub-Agents & Model Council"]
-    Control["Guardrails, Approvals, Goals & Cancellation"]
+    Control["Guardrails, Approvals, & Cancellation"]
   end
 
   subgraph Caps["4. Capabilities"]
@@ -159,9 +159,6 @@ for await (const event of streamChatWithAgentApiV1AgentsAgentIdChatPost({
   </Card>
   <Card title="Knowledge Bases (RAG)" icon="book-open" href="/concepts/knowledge-bases">
     PGVector hybrid semantic and keyword search, URL crawling, document uploads, and citation locators.
-  </Card>
-  <Card title="Goals & Long-Running Work" icon="clock" href="/concepts/goals-and-async">
-    Multi-step goals with evidence-backed criteria, durable timers, external event waits, and background sub-agents.
   </Card>
   <Card title="Memory & Wiki" icon="brain" href="/concepts/memory">
     Core and archival user memory with sleep-time distillation, plus versioned personal Wiki notes.

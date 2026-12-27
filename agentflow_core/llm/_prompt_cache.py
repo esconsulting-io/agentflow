@@ -1027,7 +1027,7 @@ def _apply_anthropic_history_cache(
     gate, or history caching switched off -- the spare slot caches the
     per-conversation session tail of the system prompt instead
     (``_mark_system_session_tail``). That tail (user identity, memory, mention
-    types, goal guidance, response preferences, owner-scoped catalogs) is
+    types, response preferences, owner-scoped catalogs) is
     byte-stable for the whole conversation but sits after both static
     breakpoints, so without its own marker every request re-bills it as
     uncached input until the history gate opens.

@@ -25,7 +25,7 @@ from agentflow_core.utils.principal_ref import PrincipalRef
 import agentflow_core.workers.agent_jobs as processor_module
 from agentflow_core.workers.agent_jobs import (
     _load_async_job_parent_agent,
-    process_artifact_goal_follow_up_job,
+    process_action_follow_up_job,
     process_async_job,
 )
 from agentflow_core.workers.background_execution import _consume_background_runner_events
@@ -206,7 +206,7 @@ async def _heartbeat_until_stopped(**kwargs):
 
 
 @pytest.mark.usefixtures("internal_wake_backend")
-async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_up():
+async def test_process_action_follow_up_job_runs_artifact_action_follow_up():
     from agentflow_core.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 
     payload = {
@@ -240,14 +240,14 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
             "agentflow_core.agents.artifact_follow_up.trigger_artifact_action_follow_up", new=AsyncMock()
         ) as trigger_mock,
     ):
-        await process_artifact_goal_follow_up_job(
-            job_id="artifact_goal_job_123",
+        await process_action_follow_up_job(
+            job_id="artifact_action_job_123",
             request_payload=payload,
             tenant_id="tenant_a",
             user_id=_USER_123,
         )
 
-    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_123")
+    mark_processing_mock.assert_awaited_once_with("artifact_action_job_123")
     trigger_mock.assert_awaited_once_with(
         conversation_id="conv_1",
         artifact_id="art_1",
@@ -260,57 +260,12 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         seed_part_id="msg_art_art_1_email_sent_evt_1",
         knowledge_base_scope=None,
     )
-    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_123"))
+    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_action_job_123"))
     mark_failed_mock.assert_not_awaited()
 
 
 @pytest.mark.usefixtures("internal_wake_backend")
-async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up():
-    from agentflow_core.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
-
-    with (
-        patch(
-            "agentflow_core.batch.internal_wake_jobs.mark_processing",
-            new=AsyncMock(side_effect=make_batch_job_ownership),
-        ) as mark_processing_mock,
-        patch(
-            "agentflow_core.batch.internal_wake_jobs.mark_completed", new=AsyncMock(return_value=True)
-        ) as mark_completed_mock,
-        patch(
-            "agentflow_core.batch.internal_wake_jobs.mark_failed", new=AsyncMock(return_value=True)
-        ) as mark_failed_mock,
-        patch(
-            "agentflow_core.agents.artifact_follow_up.trigger_goal_progress_after_artifact_action",
-            new=AsyncMock(),
-        ) as trigger_mock,
-    ):
-        await process_artifact_goal_follow_up_job(
-            job_id="artifact_goal_job_456",
-            request_payload={
-                "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
-                "conversation_id": "conv_1",
-                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
-                "model_policy_overlay": None,
-                "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
-                "runtime_scope_snapshot": None,
-            },
-            tenant_id="tenant_a",
-            user_id=_USER_123,
-        )
-
-    mark_processing_mock.assert_awaited_once_with("artifact_goal_job_456")
-    trigger_mock.assert_awaited_once_with(
-        conversation_id="conv_1",
-        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
-        knowledge_base_scope=None,
-    )
-    mark_completed_mock.assert_awaited_once_with(make_batch_job_ownership("artifact_goal_job_456"))
-    mark_failed_mock.assert_not_awaited()
-
-
-@pytest.mark.usefixtures("internal_wake_backend")
-async def test_process_artifact_goal_follow_up_job_rejects_invalid_identity_before_claim():
-    from agentflow_core.artifacts.follow_up import GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION
+async def test_process_action_follow_up_job_rejects_invalid_identity_before_claim():
 
     with (
         patch(
@@ -325,10 +280,10 @@ async def test_process_artifact_goal_follow_up_job_rejects_invalid_identity_befo
         ) as mark_failed_mock,
         pytest.raises(ValueError, match="user_id"),
     ):
-        await process_artifact_goal_follow_up_job(
-            job_id="artifact_goal_job_bad",
+        await process_action_follow_up_job(
+            job_id="artifact_action_job_bad",
             request_payload={
-                "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+                "operation": "artifact_action_follow_up",
                 "conversation_id": "conv_1",
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "model_policy_overlay": None,
@@ -381,99 +336,6 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
     assert registry.agent_ids == ["agent_db_1"]
     create_agent_mock.assert_not_awaited()
     process_tool_job_mock.assert_awaited_once()
-
-
-@pytest.mark.parametrize("wake", [None, {"wake_reason": "orphaned_wait", "wake_payload": {"source": "sweep"}}])
-async def test_process_async_job_dispatches_goal_progress_payload(wake):
-    payload = {
-        "operation": "goal_progress_follow_up",
-        "background_auth_mode": "internal_proxy",
-        "conversation_id": "conv_1",
-        "goal_id": "goal_1",
-        "goal_version": 4,
-        "reason_key": "resumed",
-        "eval_environment": "generic",
-        **(wake or {}),
-    }
-
-    with (
-        patch("agentflow_core.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch(
-            "agentflow_core.workers.agent_jobs.ConversationService.get_conversation",
-            new=AsyncMock(
-                return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
-            ),
-        ),
-        patch("agentflow_core.workers.agent_jobs.set_full_context"),
-        patch("agentflow_core.workers.agent_jobs.clear_context"),
-        patch(
-            "agentflow_core.workers.agent_jobs.process_goal_progress_follow_up_job",
-            new=AsyncMock(),
-        ) as process_goal_progress_mock,
-    ):
-        await _process_unrestricted_async_job(
-            job_id="job_goal_progress_1",
-            request_payload=payload,
-            tenant_id="tenant_a",
-            user_id=_USER_123,
-        )
-
-    process_goal_progress_mock.assert_awaited_once_with(
-        tenant_id="tenant_a",
-        job_id="job_goal_progress_1",
-        goal_id="goal_1",
-        goal_version=4,
-        reason_key="resumed",
-        user_id=_USER_123,
-        eval_environment="generic",
-        wake_reason=wake["wake_reason"] if wake else None,
-        wake_payload=wake["wake_payload"] if wake else None,
-    )
-
-
-async def test_process_async_job_dispatches_goal_timer_wake():
-    wake_payload = {"purpose": "System re-check", "root_call_id": "root_1"}
-    payload = {
-        "operation": "goal_timer",
-        "background_auth_mode": "internal_proxy",
-        "conversation_id": "conv_1",
-        "goal_id": "goal_1",
-        "continuation_id": "gcont_1",
-        "branch_id": "system_recheck",
-        "wake_reason": "system_recheck",
-        "wake_payload": wake_payload,
-    }
-
-    with (
-        patch("agentflow_core.workers.agent_jobs.get_status", new=AsyncMock(return_value={"status": "queued"})),
-        patch(
-            "agentflow_core.workers.agent_jobs.ConversationService.get_conversation",
-            new=AsyncMock(
-                return_value=SimpleNamespace(agent_id="agent_db_1", scope_partition_key=None, creation_scope=None)
-            ),
-        ),
-        patch("agentflow_core.workers.agent_jobs.set_full_context"),
-        patch("agentflow_core.workers.agent_jobs.clear_context"),
-        patch(
-            "agentflow_core.workers.agent_jobs.process_goal_timer_job",
-            new=AsyncMock(),
-        ) as process_goal_timer,
-    ):
-        await _process_unrestricted_async_job(
-            job_id="job_system_recheck_1",
-            request_payload=payload,
-            tenant_id="tenant_a",
-            user_id=_USER_123,
-        )
-
-    process_goal_timer.assert_awaited_once_with(
-        job_id="job_system_recheck_1",
-        goal_id="goal_1",
-        continuation_id="gcont_1",
-        branch_id="system_recheck",
-        wake_reason="system_recheck",
-        wake_payload=wake_payload,
-    )
 
 
 async def test_process_async_job_preserves_empty_tool_assignment_snapshot():

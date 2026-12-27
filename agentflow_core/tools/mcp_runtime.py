@@ -232,10 +232,7 @@ async def resolve_mcp_server_credentials(
     continuation = runtime.oauth_continuation_authority
     has_continuation = continuation is not None and continuation.permits_context(runtime, server.id)
     if server.auth_type == "oauth" and (
-        runtime.client.automated
-        or runtime.client.goal_unattended
-        or supports_async
-        or (not runtime.client.interactive and not has_continuation)
+        runtime.client.automated or supports_async or (not runtime.client.interactive and not has_continuation)
     ):
         raise _McpAuthRequiredError(
             server=server,

@@ -9,13 +9,11 @@ from typing import TYPE_CHECKING, Any, cast as typing_cast
 from sqlalchemy import (
     CursorResult,
     Select,
-    and_,
     desc,
     exists,
     func,
     or_,
     select,
-    text,
     tuple_,
     update,
 )
@@ -24,9 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.database import row_mapping
 from agentflow_core.database.base import (
-    ATTENTION_REMINDERS_METADATA_KEY,
     CONVERSATION_ATTENTION_PRIORITIES,
-    GOAL_MARKER_SOURCE_TYPE,
     ConversationMarkerData,
 )
 from agentflow_core.database.conversation_pages import ConversationPagePosition
@@ -37,7 +33,6 @@ from agentflow_core.database.legacy_offset import with_legacy_offset
 from agentflow_core.database.migration_models import (
     ArtifactInstance,
     ConversationMarker,
-    GoalRun,
 )
 from agentflow_core.utils.datetime_utils import utc_now_aware
 from agentflow_core.utils.db_session import session_scope, write_scope
@@ -125,18 +120,6 @@ class ConversationMarkerStore:
         """Resolve a conversation marker."""
         now = utc_now_aware()
         async with write_scope(self.db, session) as scoped:
-            await scoped.execute(
-                select(GoalRun.id)
-                .join(
-                    ConversationMarker,
-                    and_(
-                        ConversationMarker.source_type == GOAL_MARKER_SOURCE_TYPE,
-                        ConversationMarker.source_id == GoalRun.id,
-                    ),
-                )
-                .where(ConversationMarker.id == marker_id)
-                .with_for_update(of=GoalRun)
-            )
             result = await scoped.execute(
                 select(ConversationMarker).where(ConversationMarker.id == marker_id).with_for_update()
             )
@@ -146,7 +129,6 @@ class ConversationMarkerStore:
             marker.state = "resolved"
             marker.updated_at = now
             marker.resolved_at = now
-            await self._clear_goal_attention_reminders_in_session(scoped, [marker])
         if session is None:
             await notify_conversation_stream_changed(marker.conversation_id)
         return row_mapping.conversation_marker_to_data(marker)
@@ -162,19 +144,6 @@ class ConversationMarkerStore:
         """Validate and resolve an attention-marker batch atomically."""
         now = utc_now_aware()
         async with write_scope(self.db, session) as scoped:
-            await scoped.execute(
-                select(GoalRun.id)
-                .join(
-                    ConversationMarker,
-                    and_(
-                        ConversationMarker.source_type == GOAL_MARKER_SOURCE_TYPE,
-                        ConversationMarker.source_id == GoalRun.id,
-                    ),
-                )
-                .where(ConversationMarker.id.in_(marker_ids))
-                .order_by(GoalRun.id)
-                .with_for_update(of=GoalRun)
-            )
             result = await scoped.execute(
                 select(ConversationMarker)
                 .where(ConversationMarker.id.in_(marker_ids))
@@ -195,38 +164,9 @@ class ConversationMarkerStore:
                 marker.state = "resolved"
                 marker.updated_at = now
                 marker.resolved_at = now
-            await self._clear_goal_attention_reminders_in_session(scoped, markers)
         if session is None:
             await notify_conversation_stream_changed(conversation_id)
         return [row_mapping.conversation_marker_to_data(marker) for marker in markers]
-
-    @staticmethod
-    async def _clear_goal_attention_reminders_in_session(
-        session: AsyncSession,
-        markers: Sequence[ConversationMarker],
-    ) -> None:
-        goal_ids: set[str] = set()
-        for marker in markers:
-            source_type = typing_cast(str, marker.source_type)
-            source_id = typing_cast(str | None, marker.source_id)
-            if source_type == GOAL_MARKER_SOURCE_TYPE and source_id is not None:
-                goal_ids.add(source_id)
-        if not goal_ids:
-            return
-        await session.execute(
-            text(
-                """
-                UPDATE goal_runs
-                SET extra_metadata = extra_metadata - CAST(:reminder_metadata_key AS text)
-                WHERE id = ANY(CAST(:goal_ids AS text[]))
-                  AND extra_metadata ? CAST(:reminder_metadata_key AS text)
-                """
-            ),
-            {
-                "goal_ids": list(goal_ids),
-                "reminder_metadata_key": ATTENTION_REMINDERS_METADATA_KEY,
-            },
-        )
 
     @staticmethod
     def _marker_attribute_filter_clauses(

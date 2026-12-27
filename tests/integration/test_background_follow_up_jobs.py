@@ -56,9 +56,6 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
     if operation == "sub_agent_async":
         runtime_payload.update(
             agent_invocation_mode="delegated",
-            goal_mode_active=True,
-            goal_unattended=True,
-            goal_autonomy="autonomous",
             tool_approval_policies={"never": ["send_email"]},
             prepared_runtime_prompt_block_names=["stale"],
             runtime_prompt_blocks={"stale": "stale background prompt"},
@@ -247,7 +244,6 @@ async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_
     assert (await get_status(rows[0]["id"]))["status"] == "completed"
     assert len(completion.runs) == 1
     assert completion.runs[0]["request_context"].skills == ["report"]
-    assert completion.runs[0]["request_context"].goal_mode_active is False
     assert completion.runs[0]["request_context"].tool_approval_policies is None
     assert "stale background prompt" not in str(completion.model.calls_made[0]["messages"])
     await enqueue_outbox(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, completion.payload, apply_inline=False)
@@ -415,10 +411,6 @@ async def test_retry_after_completed_root_output_reuses_seed_without_running_the
     assert first["status"] == "queued"
     assert first["run_after"] is not None
     assert job["id"] not in {pending["id"] for pending in await get_pending_jobs()}
-    monkeypatch.setattr(
-        "agentflow_core.agents.goal_follow_up_context.GoalService.get_active_goal",
-        AsyncMock(side_effect=RuntimeError("goal state unavailable after delivery")),
-    )
     await make_retry_due(completion, job)
     await deliver(completion, job)
     assert (await get_status(job["id"]))["status"] == "completed"
@@ -529,9 +521,7 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
     assert (await get_status(completion.child_id))["status"] == "completed"
 
 
-@pytest.mark.parametrize(
-    "failure", ["model", "timeout", "goal_unavailable", "invalid_payload", "parent_lease", "root_identity"]
-)
+@pytest.mark.parametrize("failure", ["model", "timeout", "invalid_payload", "parent_lease", "root_identity"])
 async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion, failure, monkeypatch):
     job = await make_delivery(completion)
     cancelled_models = []
@@ -563,11 +553,6 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
                 cancelled_models.append(True)
 
         completion.execution.hook = blocked_model
-    elif failure == "goal_unavailable":
-        monkeypatch.setattr(
-            "agentflow_core.agents.goal_follow_up_context.GoalService.get_active_goal",
-            AsyncMock(side_effect=RuntimeError("goal state unavailable")),
-        )
     elif failure == "invalid_payload":
         job["metadata"]["config"]["completion"]["success"] = "true"
     elif failure == "parent_lease":
@@ -598,8 +583,6 @@ async def test_exhausted_delivery_is_failed_and_child_stays_completed(completion
     elif failure == "timeout":
         assert status["error"] == "Background follow-up timed out"
         assert cancelled_models == [True, True, True]
-    elif failure == "goal_unavailable":
-        assert status["error"] == "goal state unavailable"
     elif failure == "invalid_payload":
         assert "success" in status["error"]
     elif failure == "parent_lease":

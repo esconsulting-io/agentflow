@@ -202,9 +202,6 @@ class TestAgentSelectedToolResolution:
             extension_contribution_registry.restore(snapshot)
         assert self.agent._resolve_selected_tool_definitions(None) == cached
 
-    def _register_goal_mode_tool(self) -> None:
-        self._register_tool("wait_until", "goal-tool-123", runtime_visibility="goal_mode")
-
     def _register_direct_only_tool(self) -> None:
         self._register_tool("direct_service_tool", "direct-tool-123", runtime_visibility="direct_only")
 
@@ -245,17 +242,6 @@ class TestAgentSelectedToolResolution:
 
         assert "mcp_private_records" not in self.agent._tool_names_from_definitions(filtered)
         assert self.agent._tool_names_from_definitions(filtered) == {
-            "search_web",
-            "send_slack_message",
-            "search_tasks",
-        }
-
-    def test_goal_mode_tools_hidden_without_goal_runtime_context(self):
-        self._register_goal_mode_tool()
-
-        tools = self.agent._resolve_selected_tool_definitions(None)
-
-        assert self.agent._tool_names_from_definitions(tools) == {
             "search_web",
             "send_slack_message",
             "search_tasks",
@@ -315,32 +301,12 @@ class TestAgentSelectedToolResolution:
         assert converted_tools[1] is converted_tools[0]
         assert len(responses._TOOLS_TO_RESPONSES_CACHE) == 1
 
-    def test_goal_mode_tool_filtering_returns_fresh_list_when_tool_is_hidden(self):
-        unfiltered_tools = self.agent.tool_definitions
-        self._register_goal_mode_tool()
-
-        filtered_tools = self.agent._resolve_selected_tool_definitions(None)
-
-        assert filtered_tools is not unfiltered_tools
-        assert "wait_until" not in self.agent._tool_names_from_definitions(filtered_tools)
-
-    def test_goal_mode_tools_visible_with_goal_runtime_context(self):
-        self._register_goal_mode_tool()
-
-        tools = self.agent._resolve_selected_tool_definitions(
-            None,
-            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
-        )
-
-        assert "wait_until" in self.agent._tool_names_from_definitions(tools)
-
-    @pytest.mark.parametrize("goal_mode_active", [False, True])
-    def test_direct_only_tools_are_hidden_from_model_in_all_runtime_modes(self, goal_mode_active: bool) -> None:
+    def test_direct_only_tools_are_hidden_from_model_in_all_runtime_modes(self: bool) -> None:
         self._register_direct_only_tool()
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=goal_mode_active),
+            request_context=RuntimeContext(memory_enabled=True),
         )
 
         assert "direct_service_tool" not in self.agent._tool_names_from_definitions(tools)
@@ -360,30 +326,6 @@ class TestAgentSelectedToolResolution:
         )
 
         assert selected == {"search_web", "ResearchAgent"}
-
-    def test_selected_goal_mode_tool_still_obeys_runtime_visibility(self):
-        self._register_goal_mode_tool()
-
-        hidden = self.agent._resolve_selected_tool_definitions(["wait_until"])
-        visible = self.agent._resolve_selected_tool_definitions(
-            ["wait_until"],
-            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
-        )
-
-        assert "wait_until" not in self.agent._tool_names_from_definitions(hidden)
-        assert "wait_until" in self.agent._tool_names_from_definitions(visible)
-
-    def test_resolves_selected_goal_mode_tool_with_goal_runtime_context(self):
-        self._register_goal_mode_tool()
-
-        hidden = self.agent.resolve_selected_tool_names(["wait_until"])
-        visible = self.agent.resolve_selected_tool_names(
-            ["wait_until"],
-            request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
-        )
-
-        assert hidden == set()
-        assert visible == {"wait_until"}
 
     def test_resolves_selected_tool_ids_to_runtime_names(self):
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "search_tasks"])
@@ -433,7 +375,7 @@ class TestAgentSelectedToolResolution:
             assert name not in self.agent.resolve_selected_tool_names(None)
             assert name not in self.agent.resolve_selected_tool_names(
                 None,
-                request_context=RuntimeContext(memory_enabled=True, goal_mode_active=True),
+                request_context=RuntimeContext(memory_enabled=True),
             )
         finally:
             set_auth_principal(None)

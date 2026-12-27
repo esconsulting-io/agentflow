@@ -521,7 +521,6 @@ async def open_conversation_stream(
     *,
     tenant_id: str | None,
     poll_interval: float,
-    watch_goal: bool,
     resume_cursor: str | None,
     resume_seq: int | None,
 ) -> AsyncGenerator[JsonObject, None]:
@@ -536,7 +535,6 @@ async def open_conversation_stream(
         user_id,
         tenant_id=tenant_id,
         poll_interval=poll_interval,
-        watch_goal=watch_goal,
         initial_snapshot=initial_snapshot,
         resume_cursor=resume_cursor,
         resume_seq=resume_seq,
@@ -549,7 +547,6 @@ async def _conversation_stream_events(
     *,
     tenant_id: str | None = None,
     poll_interval: float,
-    watch_goal: bool = False,
     initial_snapshot: dict[str, Any] | None = None,
     resume_cursor: str | None = None,
     resume_seq: int | None = None,
@@ -683,11 +680,6 @@ async def _conversation_stream_events(
             last_change_state_signature = change_state_signature
 
             if not snapshot["is_active"] and stream_projection.pending_title_until(snapshot) <= time.time():
-                if watch_goal and stream_projection.has_open_goal(snapshot):
-                    await _wait_for_conversation_stream_change(wake_cursor, poll_interval=poll_interval)
-                    snapshot = None
-                    continue
-
                 max_seq = snapshot["cursor"]["max_seq"]
                 # Suffix the complete-sentinel id so a reconnecting client's
                 # `Last-Event-ID` can disambiguate it from the
@@ -865,12 +857,6 @@ async def stream_conversation_updates(
         str | None,
         Header(alias="Last-Event-ID"),
     ] = None,
-    watch_goal: Annotated[
-        bool,
-        Query(
-            description="Keep the stream open while the conversation has an active goal, even when no run is active.",
-        ),
-    ] = False,
 ):
     """Stream durable conversation snapshots for refresh/reconnect recovery.
 
@@ -903,7 +889,6 @@ async def stream_conversation_updates(
             current_user.user_id,
             tenant_id=current_user.tenant_name,
             poll_interval=poll_interval,
-            watch_goal=watch_goal,
             resume_cursor=resume_cursor,
             resume_seq=resume_seq,
         )

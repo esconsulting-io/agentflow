@@ -14,9 +14,9 @@ import hashlib
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentflow_core.agents.goal_background_run_guard import (
-    GoalBackgroundRunInFlightError,
-    ensure_goal_background_run_slot,
+from agentflow_core.agents.background_run_guard import (
+    BackgroundRunInFlightError,
+    ensure_background_run_slot,
 )
 from agentflow_core.agents.nonblocking_questions import (
     QUESTION_ANSWER_FOLLOW_UP_TRIGGER_TYPE,
@@ -91,7 +91,7 @@ async def trigger_question_answer_follow_up(*, conversation_id: str, request_id:
     answer time, because that run takes the answer mid-turn). The follow-up turn
     settles that run under its root-turn lease; this function settles it only
     when no turn runs. Returns ``None`` when a turn already received the answer.
-    Raises ``GoalBackgroundRunInFlightError``, leaving the run open, while
+    Raises ``BackgroundRunInFlightError``, leaving the run open, while
     another root run is active so the batch worker retries after it ends; any
     other failure before the turn settles the run as failed before propagating.
     """
@@ -108,7 +108,7 @@ async def trigger_question_answer_follow_up(*, conversation_id: str, request_id:
     run_id = run.id if run is not None else None
     try:
         prompt = await _follow_up_prompt(conversation_id=conversation_id, request_id=request_id)
-    except GoalBackgroundRunInFlightError:
+    except BackgroundRunInFlightError:
         raise
     except Exception as exc:
         await settle_conversation_run(run_id=run_id, status="failed", error_info=error_payload_from_exception(exc))
@@ -150,7 +150,7 @@ async def fail_question_answer_follow_up_run(*, request_id: str, error: str) -> 
     await settle_conversation_run(
         run_id=run.id,
         status="failed",
-        error_info={"error_type": "GoalBackgroundRunInFlightError", "error_message": error},
+        error_info={"error_type": "BackgroundRunInFlightError", "error_message": error},
     )
 
 
@@ -170,7 +170,7 @@ async def _follow_up_prompt(*, conversation_id: str, request_id: str) -> str | N
             data={"request_id": request_id, "conversation_id": conversation_id},
         )
         return None
-    await ensure_goal_background_run_slot(
+    await ensure_background_run_slot(
         conversation_id=conversation_id, root_call_id=question_answer_follow_up_call_id(request_id)
     )
     # Self-contained because Responses API chaining may send only the latest

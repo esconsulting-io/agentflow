@@ -11,23 +11,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from agentflow_core.agents.goal_follow_up_context import load_goal_follow_up_context
-from agentflow_core.agents.root_agent_follow_up_service import trigger_agent_follow_up
 from agentflow_core.artifacts.artifact_service import ArtifactService
 from agentflow_core.bundled.agents.evaluation_judge_agent import EVALUATION_JUDGE_AGENT_NAME
 from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
 from agentflow_core.catalog_authoring.agent_catalog_store import attach_agent_resource_with_required_tools
-from agentflow_core.context.tool_context import clear_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
-from agentflow_core.database.connection import get_database, set_current_tenant
-from agentflow_core.goal_runs.goal_service import GoalService
-from agentflow_core.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
-from agentflow_core.goals.models import GoalCreate
+from agentflow_core.database.connection import get_database
 from agentflow_core.model_requests.response_formats import strict_json_schema
-from agentflow_core.plugins.budget_context import BudgetContext, BudgetSubject
-from agentflow_core.utils.async_tasks import drain_background_tasks
 from tests.fixtures.guardrail_chat import ChatHarness, GuardrailModel, provision_tenant, root_answers, system_agents
-from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.test_agent_definition_history import history_api  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
@@ -151,109 +142,6 @@ async def test_structured_output_without_an_authoring_catalog_or_with_an_explici
     assert selected_tools == {"load_artifact_spec"}
     for conversation_id in (judged, unassigned, selected):
         assert [content for content, _metadata in await root_answers(conversation_id)] == ['{"answer":"ok"}']
-
-
-@pytest.mark.parametrize(
-    ("artifact_type", "draft"),
-    [
-        ("draft_email", {"to": "dana@example.com", "subject": "Renewal", "body": "Can we meet Thursday?"}),
-        ("report", {"title": "Renewal", "content": "Dana's renewal is due Thursday."}),
-    ],
-)
-async def test_an_unattended_goal_turn_waits_only_on_a_draft_that_requires_review(
-    artifact_grant_tenant: str,
-    monkeypatch: pytest.MonkeyPatch,
-    artifact_type: str,
-    draft: dict[str, str],
-) -> None:
-    """Fails when a goal wake-up, which runs as the goal owner with the hidden seed as its message, cannot create a
-    draft through XML and arm wait_for_artifact_response on a review type, or when it can park the goal
-    waiting on a type that has no review and so never resolves."""
-    main, _research = await system_agents()
-    wait_results: list[str] = []
-
-    def wait_on_draft(_messages: Any) -> tuple[None, list[SimpleNamespace]]:
-        body = "".join(f"<{key}>{value}</{key}>" for key, value in draft.items())
-        xml = f"<{artifact_type}>{body}</{artifact_type}>"
-        call = SimpleNamespace(
-            id=f"call_{uuid4().hex}",
-            function=SimpleNamespace(
-                name="wait_for_artifact_response",
-                arguments=json.dumps({"content": xml, "summary": "Review and send the renewal email."}),
-            ),
-        )
-        return None, [call]
-
-    class _StepLLM(_ScriptedLLM):
-        def _get_intelligent_response(self, messages, tools):
-            if not any(_QUESTION in str(message.get("content")) for message in messages):
-                return "Renewals", None
-            self.tool_names.append({tool["function"]["name"] for tool in tools})
-            step = self.steps.pop(0)
-            return step(messages) if callable(step) else step
-
-    def finish(messages: Any) -> tuple[str, None]:
-        wait_results.append(str(next(m for m in reversed(messages) if m.get("role") == "tool")["content"]))
-        return "Drafted it.", None
-
-    llm = _StepLLM(wait_on_draft, finish)
-    harness = ChatHarness(monkeypatch, llm, GuardrailModel())
-    conversation_id = (
-        await ConversationService.create_conversation(owner_user_id=harness.user_id, agent_id=main.id)
-    ).id
-    snapshot = await GoalService.create_goal(
-        GoalCreate(
-            conversation_id=conversation_id,
-            objective="Book the renewal call with Dana",
-            created_by_user_id=harness.user_id,
-            actor_type="user",
-            actor_id=harness.user_id,
-            metadata={
-                GOAL_BUDGET_CONTEXT_METADATA_KEY: goal_budget_context_payload(
-                    BudgetContext(
-                        provider="default",
-                        funder_subject=BudgetSubject(
-                            provider="default", subject_type="tenant", subject_id=artifact_grant_tenant
-                        ),
-                    )
-                )
-            },
-        )
-    )
-    goal_context = await load_goal_follow_up_context(conversation_id=conversation_id, goal_id=snapshot.goal.id)
-    assert goal_context is not None and goal_context.request_context.goal_mode_active
-    clear_context()
-    set_full_context_fixture(None, artifact_grant_tenant, harness.user_id)
-    # clear_context() unbinds the routing tenant too; the batch worker running a goal wake keeps it bound.
-    set_current_tenant(artifact_grant_tenant)
-
-    result = await trigger_agent_follow_up(
-        conversation_id=conversation_id,
-        prompt=_QUESTION,
-        seed_part_id=f"seed_{uuid4().hex}",
-        trigger_type="goal_started",
-        trigger_display="Goal started",
-        call_id_prefix="goal_wake",
-        run_kwargs={"request_context": goal_context.request_context},
-        run_user_id=snapshot.goal.created_by_user_id,
-    )
-    await drain_background_tasks()
-
-    assert not result.failed, result.error
-    assert all("create_artifact" not in names and "wait_for_artifact_response" in names for names in llm.tool_names)
-    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    goal = await GoalService.get_active_goal(conversation_id)
-    assert goal is not None
-    if artifact_type == "draft_email":
-        (saved,) = artifacts
-        assert saved.id in wait_results[0]
-        assert goal.goal.status == "waiting"
-        assert goal.goal.extra_metadata["waiting_on_artifact"]["artifact_id"] == saved.id
-    else:
-        assert not artifacts
-        assert goal.goal.status != "waiting"
-        assert "waiting_on_artifact" not in goal.goal.extra_metadata
-        assert "Artifact type 'report' has no user review" in wait_results[0]
 
 
 async def test_unavailable_chart_withdraws_the_promise_and_publishes_only_the_replacement(

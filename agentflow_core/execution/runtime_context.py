@@ -14,7 +14,6 @@ from agentflow_core.database.base import PromptBlockDefinition
 from agentflow_core.evals.tool_behavior import EvaluationToolMock
 from agentflow_core.execution.mcp_runtime_cache import CacheKey, McpRuntimeCache
 from agentflow_core.execution_contract import ToolOperation
-from agentflow_core.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from agentflow_core.memory_policy import MemoryPolicy
 from agentflow_core.models.approval_models import ToolApprovalEvidence
 from agentflow_core.models.skill_preview import SkillPreviewDefinition
@@ -154,9 +153,6 @@ class RuntimeContext:
     # attempt's retained tool results). Root-turn only; deliberately not part of
     # the async-job payload, so no child or follow-up inherits it.
     recovered_user_message_seq: int | None = None
-    goal_mode_active: bool = False
-    goal_unattended: bool = False
-    goal_autonomy: GoalAutonomy | None = None
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
     budget_context: BudgetContext | None = None
     slide_context: AutomaticSlideContext | None = None
@@ -240,9 +236,6 @@ class RuntimeContext:
             type(self.recovered_user_message_seq) is not int or self.recovered_user_message_seq < 0
         ):
             raise ValueError("Runtime context field 'recovered_user_message_seq' must be a non-negative integer")
-        self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
-        self.goal_unattended = _bool_or_default(self.goal_unattended, "goal_unattended", default=False)
-        self.goal_autonomy = _optional_goal_autonomy(self.goal_autonomy)
         self.set_agent_response_preferences(self.agent_response_preferences)
         self.budget_context = _optional_budget_context(self.budget_context)
         if self.slide_context is not None:
@@ -346,17 +339,11 @@ class RuntimeContext:
                 row.model_dump(mode="json", include=_PROMPT_BLOCK_DEFINITION_FIELDS)
                 for row in context.db_prompt_block_rows
             ]
-        if context.goal_mode_active:
-            payload["goal_mode_active"] = True
         if context.slide_context is not None:
             payload["slide_context"] = context.slide_context.model_dump()
         if context.stores_system_prompt:
             payload["stores_system_prompt"] = True
         _set_optional(payload, "system_prompt_request_scope", context.system_prompt_request_scope)
-        if context.goal_unattended:
-            payload["goal_unattended"] = True
-        if context.goal_autonomy is not None:
-            payload["goal_autonomy"] = context.goal_autonomy
         if context.budget_context is not None:
             payload["budget_context"] = context.budget_context.model_dump(
                 mode="json",
@@ -680,12 +667,6 @@ def _optional_memory_policy(value: Any) -> MemoryPolicy | None:
     return MemoryPolicy.model_validate(value)
 
 
-def _optional_goal_autonomy(value: Any) -> GoalAutonomy | None:
-    if value is None:
-        return None
-    return validate_goal_autonomy(value, field_name="Runtime context field 'goal_autonomy'")
-
-
 def _optional_agent_invocation_mode(value: Any) -> AgentInvocationMode | None:
     if value is None:
         return None
@@ -965,9 +946,6 @@ class ToolClientContext:
     automated: bool = False
     origin_type: str | None = None
     agent_message_chain_id: str | None = None
-    goal_mode_active: bool = False
-    goal_unattended: bool = False
-    goal_autonomy: GoalAutonomy | None = None
     artifact_viewer_id: str | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     owner_pre_authorized_tools: tuple[str, ...] = ()

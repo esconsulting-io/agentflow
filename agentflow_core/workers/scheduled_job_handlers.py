@@ -47,7 +47,6 @@ from agentflow_core.database.connection import get_database, tenant_write_scope
 from agentflow_core.database.dml_result import affected_rows
 from agentflow_core.database.queue_claim import skip_locked_claim
 from agentflow_core.database.wiki_store import WIKI_PAGE_VERSION_RETENTION_DAYS, WikiStore
-from agentflow_core.goal_runs.goal_service import GoalService
 from agentflow_core.maintenance_progress import MaintenanceReconciliation
 from agentflow_core.memory import sleep_time
 from agentflow_core.memory.sleep_time import sleep_time_enabled
@@ -55,7 +54,6 @@ from agentflow_core.oauth import flow_states as oauth_flow_states
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.request_capture import BLOB_REAP_SLACK
 from agentflow_core.scoping.runtime_scope_policy_snapshot_service import RuntimeScopePolicySnapshotService
-from agentflow_core.workers import goal_continuation_reconciliation
 from agentflow_core.workers.funder_recovery_worker import register_funder_handlers
 from agentflow_core.workers.prompt_composition_service import handle_prompt_composition
 from agentflow_core.workers.provider_cost_reconciliation import (
@@ -479,21 +477,6 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
     return report.to_result()
 
 
-async def handle_goal_reconciliation(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
-    """Run one bounded sweep under the scheduler's tenant-scoped occurrence claim."""
-
-    repaired = await GoalService.repair_legacy_goal_transition_events()
-    result = await goal_continuation_reconciliation.reconcile_stale_goal_continuations()
-    return {
-        "scanned": result.scanned,
-        "closed": result.closed,
-        "reassessed": result.reassessed,
-        "orphaned_waits": result.orphaned_waits,
-        "overdue_deadlines": result.overdue_deadlines,
-        "repaired_legacy_transitions": repaired,
-    }
-
-
 def register_all_handlers() -> None:
     """Register the built-in, funder and extension scheduled job handlers with the scheduled job worker."""
 
@@ -501,7 +484,6 @@ def register_all_handlers() -> None:
     register_job_handler(CONVERSATION_TOPICS_JOB_TYPE, run_conversation_topics)
     register_funder_handlers()
     register_job_handler(PROVIDER_COST_JOB_TYPE, reconcile_daily_provider_costs)
-    register_job_handler("goal_reconciliation", handle_goal_reconciliation)
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("prompt_composition", handle_prompt_composition)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)

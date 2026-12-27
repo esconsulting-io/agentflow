@@ -44,7 +44,7 @@ def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
 async def test_renders_catalog_when_load_skill_bound() -> None:
     set_tools(["load_skill"])
 
-    async def _list_skills(*, db, agent_id, scope, goal_mode_active=False, tool_names=None):  # noqa: ARG001
+    async def _list_skills(*, db, agent_id, scope, tool_names=None):  # noqa: ARG001
         return [build_skill(id="s1", name="brand", description="Brand guidance.", body="Brand body.")]
 
     with (
@@ -209,7 +209,7 @@ async def test_available_skills_hides_skill_when_required_tool_is_deselected(mon
 
     assert [skill.name for skill in captured["skills"]] == ["general"]
     list_skills.assert_awaited_once_with(
-        db=ANY, agent_id="agent-main", scope=None, goal_mode_active=False, tool_names=frozenset({"load_skill"})
+        db=ANY, agent_id="agent-main", scope=None, tool_names=frozenset({"load_skill"})
     )
 
 
@@ -247,20 +247,7 @@ def test_scope_key_separates_tool_availability_states() -> None:
 
     assert enabled_key != filtered_key
     assert "|load_skill:available|" in filtered_key
-    assert filtered_key.endswith("|goal=False|bound=unbound")
+    assert filtered_key.endswith("|bound=unbound")
     assert "|load_skill:unavailable|" in disabled_key
-    assert disabled_key.endswith("|goal=False|bound=unbound")
+    assert disabled_key.endswith("|bound=unbound")
     assert enabled_key != disabled_key
-
-
-def test_scope_key_isolates_goal_catalog_from_ordinary_turns() -> None:
-    from agentflow_core.context.tool_context import bind_resource_scopes_from_request_context
-    from agentflow_core.execution.runtime_context import RuntimeContext
-
-    set_tools(["load_skill"])
-    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))
-    ordinary = available_skills_prompt._skills_scope_key()
-    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True, goal_mode_active=True))
-    assert available_skills_prompt._skills_scope_key() != ordinary
-    bind_resource_scopes_from_request_context(RuntimeContext(memory_enabled=True))
-    assert available_skills_prompt._skills_scope_key() == ordinary

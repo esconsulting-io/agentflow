@@ -33,7 +33,6 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
         ("POST", "/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run", "run_sub_agent", None),
         ("POST", "/api/v1/agents/{agent_id}/tools/{tool_id}/run", "run_tool", None),
         ("POST", "/internal/evals/{agent_id}/chat", "chat_with_agent_internal", None),
-        ("POST", "/internal/evals/{agent_id}/goal-turn", "run_goal_turn_internal", None),
     }
 )
 
@@ -165,3 +164,11 @@ def test_agent_execution_routes_match_frozen_set():
     missing = EXPECTED_AGENT_EXECUTION_ROUTES - actual
 
     assert not missing, f"agent-execution routes missing after split: {sorted(missing)}"
+
+
+def test_core_exposes_no_goal_control_or_wake_routes():
+    from agentflow_core.main import app
+
+    paths = app.openapi()["paths"]
+    assert "/api/v1/conversations" in paths
+    assert not [path for path in paths if set(path.split("/")) & {"goal", "goals", "goal-turn"}]

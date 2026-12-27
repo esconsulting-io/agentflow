@@ -198,7 +198,6 @@ CONVERSATION_GRANT_GRANTEE_ID_MAX_CHARS = 255
 CONVERSATION_GRANT_SOURCE_MAX_CHARS = 64
 
 CONVERSATION_MARKER_KINDS = frozenset(CONVERSATION_ATTENTION_PRIORITIES)
-GOAL_MARKER_SOURCE_TYPE = "goal"
 ATTENTION_REMINDERS_METADATA_KEY = "attention_reminders"
 ConversationMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
@@ -385,7 +384,6 @@ class ConversationData(BaseModel):
     has_negative_feedback: bool = False
     latest_run_status: ConversationRunStatus | None = None
     attention_status: ConversationAttentionStatus | None = None
-    active_goal_attention_since: datetime | None = None
     access_level: ConversationGrantAccessLevel | None = None
     access_grants: list["ConversationGrantData"] = Field(default_factory=list)
     context_refs: list["ConversationContextRefData"] = Field(default_factory=list)
@@ -487,13 +485,6 @@ class ConversationRunData(BaseModel):
     completed_at: datetime | None = None
     error_info: dict[str, Any] | None = None
     metadata: JsonObjectBag = Field(default_factory=dict)
-
-
-class GoalBackgroundTurnCountsData(TypedDict):
-    """Aggregate hidden goal-run counts for budget enforcement."""
-
-    daily_count: int
-    total_count: int
 
 
 class ConversationMarkerData(BaseModel):

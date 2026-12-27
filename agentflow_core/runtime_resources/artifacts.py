@@ -6,7 +6,6 @@ from agentflow_core.context.tool_context import (
     get_runtime_resources,
     get_skills,
     get_tools,
-    is_goal_mode_active,
 )
 from agentflow_core.execution.runtime_context import ToolRuntimeContext
 from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
@@ -32,7 +31,6 @@ async def list_runtime_artifacts(
             skill_scope=get_skills(),
             tool_names=tool_names,
             omit_unavailable_producers=tool_names is None,
-            goal_mode_active=is_goal_mode_active(),
             include_body=include_body,
         )
     ).artifacts

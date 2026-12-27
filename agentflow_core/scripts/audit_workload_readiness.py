@@ -36,7 +36,6 @@ _SCOPE_INDEPENDENT_BATCH_OPERATIONS = (
 )
 _SCOPE_OUTBOX_HANDLERS = (
     "artifact_action_follow_up",
-    "goal_progress_after_artifact_action",
     "question_answer_follow_up",
     "trigger_child_message_wake",
 )

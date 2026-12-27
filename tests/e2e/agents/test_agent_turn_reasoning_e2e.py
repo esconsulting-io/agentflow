@@ -370,22 +370,3 @@ async def test_system_agent_reasoning_is_editable_and_nothing_else_is(stack_clie
     agents = {row["name"]: row for row in (await stack_client.get("/agents")).json()}
     assert "reasoning" not in agents["MainAgent"]["llm_config"]
     assert "reasoning" not in agents["ResearchAgent"]["llm_config"]
-
-
-async def test_goal_start_follow_up_sends_the_catalog_effort(stack_client, main_id) -> None:
-    """Fails when the goal-start root follow-up turn runs without reasoning."""
-    response = await stack_client.post("/conversations", json={"agent_id": main_id, "origin_type": "user_chat"})
-    assert response.status_code == 200, response.text
-    conversation_id = response.json()["conversation"]["id"]
-    capture = _mark()
-
-    response = await stack_client.post(
-        f"/conversations/{conversation_id}/goal",
-        json={"objective": "Write a one-sentence haiku about the sea and report that it is done."},
-    )
-    assert response.status_code == 201, response.text
-    await _usage(stack_client, conversation_id, {"MainAgent"})
-
-    assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"low"}
-    response = await stack_client.post(f"/conversations/{conversation_id}/goal/cancel")
-    assert response.status_code == 200, response.text

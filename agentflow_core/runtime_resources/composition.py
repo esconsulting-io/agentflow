@@ -12,7 +12,6 @@ from agentflow_core.artifacts.defaults import is_llm_authored_artifact_type
 from agentflow_core.context.tool_context import get_auth_principal
 from agentflow_core.database.proposed_assignments import UnsavedSkill, active_proposed_setup, assignment_text
 from agentflow_core.execution.scoped_runtime import runtime_resource_is_enabled
-from agentflow_core.goals import GOAL_SKILL_NAME
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.resource_catalog import RuntimeResourceCatalog
 from agentflow_core.runtime_resources.dependencies import (
@@ -83,7 +82,6 @@ async def _assigned_skills(
     agent_id: str,
     skill_scope: list[str] | None,
     selected: RuntimeResourceCatalog | None,
-    goal_mode_active: bool,
     enabled: _Enabled,
 ) -> list[Skill]:
     """The agent's independently selected skills, with its setup's unsaved skills replacing namesakes."""
@@ -94,7 +92,7 @@ async def _assigned_skills(
             if selected is not None
             else await list_skills(db=db, agent_id=agent_id, scope=skill_scope, session=session)
         )
-        if (goal_mode_active or s.name != GOAL_SKILL_NAME) and enabled(("skill", s.name), s)
+        if enabled(("skill", s.name), s)
     ]
     setup = active_proposed_setup(agent_id)
     if setup is None:
@@ -139,7 +137,6 @@ async def _root_refs(
     selected: RuntimeResourceCatalog | None,
     candidates: set[str],
     tool_names: frozenset[str] | None,
-    goal_mode_active: bool,
     independent_tool_names: set[str],
 ) -> set[ResourceRef]:
     """Independent selections are the only roots; records independently assigned tools as it reads them."""
@@ -153,8 +150,6 @@ async def _root_refs(
             await _independent_tools(session, agent_id, candidates if tool_names is None else tool_names)
         )
         roots.update(("tool", name) for name in independent_tool_names.intersection(candidates))
-    if goal_mode_active:
-        roots.add(("skill", GOAL_SKILL_NAME))
     return roots
 
 
@@ -262,11 +257,7 @@ class _Composition:
             if not error:
                 surviving.add(root)
                 continue
-            if (
-                (root[0] == "tool" and not self.omit_unavailable_producers)
-                or scope is not None
-                or root == ("skill", GOAL_SKILL_NAME)
-            ):
+            if (root[0] == "tool" and not self.omit_unavailable_producers) or scope is not None:
                 raise ResourceCompositionError(error)
             self.omitted_roots.add(root)
             if root[0] == "tool":
@@ -319,7 +310,6 @@ async def runtime_resource_catalog(
     skill_scope: list[str] | None = None,
     artifact_scope: list[str] | None = None,
     tool_names: frozenset[str] | None = None,
-    goal_mode_active: bool = False,
     include_body: bool = False,
     selected: RuntimeResourceCatalog | None = None,
     omit_unavailable_producers: bool = False,
@@ -344,7 +334,6 @@ async def runtime_resource_catalog(
             agent_id=agent_id,
             skill_scope=skill_scope,
             selected=selected,
-            goal_mode_active=goal_mode_active,
             enabled=enabled,
         )
         assigned_artifacts = await _assigned_artifacts(
@@ -364,7 +353,6 @@ async def runtime_resource_catalog(
             selected=selected,
             candidates=candidates,
             tool_names=tool_names,
-            goal_mode_active=goal_mode_active,
             independent_tool_names=independent_tool_names,
         )
         skills = {s.name: s for s in assigned_skills}
