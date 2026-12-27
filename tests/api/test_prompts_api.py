@@ -256,7 +256,11 @@ class InMemoryPromptConfigService:
     ) -> tuple[dict[str, Any], list[PromptBlockData]]:
         del role
         selected = list(validate_prompt_block_ids(block_ids, field_name="block_ids"))
-        projected: list[PromptBlockData] = []
+        projected = list(
+            await catalog_projection.load_db_prompt_blocks(
+                agent_name, owner_agent_id=agent_id, include_unavailable=True
+            )
+        )
         for mutation in block_mutations:
             if mutation["action"] == "update" and mutation.get("body") is not None:
                 raise ValueError("fake prompt block updates are not supported")
@@ -2235,3 +2239,26 @@ async def test_saved_full_preview_uses_draft_identity_preferences_and_blocks_wit
     assert unknown.status_code == 422
     assert unknown.json()["details"]["errors"][0]["loc"] == ["body", "agent_draft", "unknown_setting"]
     assert unknown.json()["details"]["errors"][0]["type"] == "extra_forbidden"
+
+
+async def test_saved_unavailable_runtime_block_can_be_removed_but_not_republished(prompt_api_harness, monkeypatch):
+    path = f"/api/v1/agents/{prompt_api_harness['agent_id']}/prompt-blocks"
+    row = prompt_block_row("optional_context", type="dynamic", available=False)
+    monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", AsyncMock(return_value=[row]))
+    read = await _request("GET", path)
+    assert read.status_code == 200, read.text
+    data = read.json()
+    assert data["prompt_block_ids"] == DEFAULT_COMPOSITION
+    assert data["effective_prompt_block_ids"] == DEFAULT_COMPOSITION[:-1]
+    update = {
+        "prompt_block_ids": DEFAULT_COMPOSITION,
+        "expected_revision": data["revision"],
+        "expected_catalog_revision": data["catalog_revision"],
+    }
+    rejected = await _request("PUT", path, json=update)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["code"] == "prompt_composition_invalid"
+    assert prompt_api_harness["prompt_config_service"].publish_calls == []
+    repaired = await _request("PUT", path, json={**update, "prompt_block_ids": DEFAULT_COMPOSITION[:-1]})
+    assert repaired.status_code == 200, repaired.text
+    assert (await _request("GET", path)).json()["prompt_block_ids"] == DEFAULT_COMPOSITION[:-1]

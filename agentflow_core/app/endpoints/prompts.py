@@ -135,7 +135,7 @@ from agentflow_core.plugins.contracts import PluginProviderUnavailableError
 from agentflow_core.prompts.agent_targets import validate_agent_execution_role
 from agentflow_core.prompts.block_registry import prompt_block_registry, wrap_prompt_block
 from agentflow_core.prompts.block_selection import registered_prompt_block_overrides
-from agentflow_core.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
+from agentflow_core.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision, unavailable_runtime_ids
 from agentflow_core.prompts.catalog_projection import load_agent_prompt_block_catalog
 from agentflow_core.prompts.context_snapshots import build_context_snapshot_map
 from agentflow_core.prompts.db_blocks import build_registered_prompt_blocks, runtime_db_prompt_blocks
@@ -323,7 +323,11 @@ async def _load_agent_prompt_blocks(
         )
     prompt_block_ids = validate_prompt_block_ids(saved["block_ids"], field_name="prompt_block_ids")
     try:
-        effective_prompt_block_ids = project_prompt_block_ids(catalog, prompt_block_ids)
+        # Keep the saved IDs visible for removal. Preview, publication and chat remain strict.
+        missing = unavailable_runtime_ids(catalog, prompt_block_ids)
+        effective_prompt_block_ids = project_prompt_block_ids(
+            catalog, [name for name in prompt_block_ids if name not in missing]
+        )
     except PromptBlockContractError as exc:
         raise _saved_prompt_configuration_invalid(exc) from exc
     return AgentPromptBlocksResponse(

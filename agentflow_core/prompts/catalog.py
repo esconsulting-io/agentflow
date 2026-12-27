@@ -172,6 +172,9 @@ def prompt_block_catalog_item(
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
+    # A persisted runtime snapshot contains metadata only. Its builder must still be installed.
+    if managed_runtime and (registration is None or registration.builder is None):
+        available = False
     source_kind = _source_kind(block_type=block_type, body=body)
     used_names = validate_user_prompt_template(body) if source_kind == "template" and isinstance(body, str) else set()
     if owner_agent_id is None:
@@ -331,6 +334,15 @@ def prompt_catalog_revision(items: list[PromptBlockCatalogItem]) -> str:
         "available_inputs": [item.model_dump() for item in USER_PROMPT_TEMPLATE_INPUTS],
     }
     return hashlib.sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+
+
+def unavailable_runtime_ids(items: list[PromptBlockCatalogItem], selected: list[str]) -> set[str]:
+    """Identify saved runtime selections requiring explicit repair in Prompt Builder."""
+    return {
+        item.id
+        for item in items
+        if not item.available and item.source_kind == "managed_runtime" and item.id in selected
+    }
 
 
 def project_prompt_block_ids(
