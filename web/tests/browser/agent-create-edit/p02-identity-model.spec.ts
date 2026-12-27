@@ -624,7 +624,7 @@ test("sdk/config.agents.configure.memory-preserve", async ({ page, context }) =>
   expect(api.configs[specialistId].memory_policy).toEqual(expected);
 });
 
-test("specialist configuration has no separate approval switch", async ({ page, context }) => {
+test("sdk/config.agents.configure.no-agent-approval", async ({ page, context }) => {
   await openEdit(page, context);
   await expect(toggle(page, "Requires approval")).toHaveCount(0);
 });

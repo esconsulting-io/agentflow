@@ -1572,6 +1572,8 @@ export const unassignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdDelet
 
 /**
  * Assign one of the guardrails to the agent
+ *
+ * Assign the resource to this agent. Omit the request body to preserve existing assignment settings.
  */
 export const assignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPut = <ThrowOnError extends boolean = false>(options: Options<AssignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPutData, ThrowOnError>): RequestResult<AssignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPutResponses, AssignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPutErrors, ThrowOnError> => (options.client ?? client).put<AssignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPutResponses, AssignAgentGuardrailsApiV1AgentsAgentIdGuardrailsGuardrailIdPutErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -1897,6 +1899,8 @@ export const unassignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdDelete =
 
 /**
  * Assign one of the sub-agents to the agent
+ *
+ * Assign the resource to this agent. Omit the request body to preserve existing assignment settings.
  */
 export const assignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPut = <ThrowOnError extends boolean = false>(options: Options<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutData, ThrowOnError>): RequestResult<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponses, AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutErrors, ThrowOnError> => (options.client ?? client).put<AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponses, AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -1943,6 +1947,8 @@ export const unassignAgentToolsApiV1AgentsAgentIdToolsToolIdDelete = <ThrowOnErr
 
 /**
  * Assign one of the tools to the agent
+ *
+ * Assign the resource to this agent. Omit the request body to preserve existing assignment settings.
  */
 export const assignAgentToolsApiV1AgentsAgentIdToolsToolIdPut = <ThrowOnError extends boolean = false>(options: Options<AssignAgentToolsApiV1AgentsAgentIdToolsToolIdPutData, ThrowOnError>): RequestResult<AssignAgentToolsApiV1AgentsAgentIdToolsToolIdPutResponses, AssignAgentToolsApiV1AgentsAgentIdToolsToolIdPutErrors, ThrowOnError> => (options.client ?? client).put<AssignAgentToolsApiV1AgentsAgentIdToolsToolIdPutResponses, AssignAgentToolsApiV1AgentsAgentIdToolsToolIdPutErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],

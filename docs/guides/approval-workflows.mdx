@@ -123,7 +123,7 @@ class ContractReviewAgent(SubAgent):
     pass
 ```
 
-Configure each parent independently with `PUT /api/v1/agents/{parent_id}/sub-agents/{child_id}`. A body of `{"approval_required": true}` enables approval and keeps any timeout declared in code.
+Configure each parent independently with `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`. A body of `{"approval_required": true}` enables approval and keeps any timeout declared in code.
 
 ## Durable background pauses and revalidation
 

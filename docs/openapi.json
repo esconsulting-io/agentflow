@@ -70643,6 +70643,7 @@
         ]
       },
       "put": {
+        "description": "Assign the resource to this agent. Omit the request body to preserve existing assignment settings.",
         "operationId": "assign_agent_guardrails_api_v1_agents__agent_id__guardrails__guardrail_id__put",
         "parameters": [
           {
@@ -72915,6 +72916,7 @@
         ]
       },
       "put": {
+        "description": "Assign the resource to this agent. Omit the request body to preserve existing assignment settings.",
         "operationId": "assign_agent_sub_agents_api_v1_agents__agent_id__sub_agents__sub_agent_id__put",
         "parameters": [
           {
@@ -73284,6 +73286,7 @@
         ]
       },
       "put": {
+        "description": "Assign the resource to this agent. Omit the request body to preserve existing assignment settings.",
         "operationId": "assign_agent_tools_api_v1_agents__agent_id__tools__tool_id__put",
         "parameters": [
           {

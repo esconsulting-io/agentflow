@@ -10,8 +10,8 @@ import ts from 'typescript';
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scenesDir = join(root, "docs/workflows/scenes");
 const specDir = "tests/browser/agent-create-edit";
-export const expectedCounts = { P01: 10, P02: 26, P03: 36, P05: 16, P06: 4, P07: 9, P08: 18, P09: 24, P10: 35, P11: 20, P12: 54, P13: 12, P14: 20, P15: 12, P16: 7, P17: 8 };
-export const expectedTotal = 311;
+export const expectedCounts = { P01: 10, P02: 25, P03: 36, P05: 16, P06: 4, P07: 9, P08: 18, P09: 24, P10: 35, P11: 20, P12: 54, P13: 12, P14: 20, P15: 12, P16: 7, P17: 8 };
+export const expectedTotal = 310;
 
 export function readManifests() {
   const manifests = Object.keys(expectedCounts).map(scene => JSON.parse(readFileSync(join(scenesDir, `${scene.toLowerCase()}.json`), "utf8")));

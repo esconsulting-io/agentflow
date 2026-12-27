@@ -152,7 +152,7 @@ In extension code, a code-defined sub-agent can also pass `exclude_prompt_block_
 
 A sub-agent can be gated just like a sensitive tool: the parent proposes the delegation, execution pauses, and a reviewer approves, modifies, or denies it.
 
-Set `approval_required` and an optional `approval_timeout` on `PUT /api/v1/agents/{parent_id}/sub-agents/{child_id}`. An empty object clears the overrides. Omitting the request body preserves them.
+Set `approval_required` and an optional `approval_timeout` on `PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`. An empty object clears the overrides. Omitting the request body preserves them.
 
 When creating a parent, include the child in `sub_agent_ids` and use `sub_agent_assignment_overrides` keyed by child ID. Each entry uses the same fields as `tool_assignment_overrides`, including `require_approval`.
 
