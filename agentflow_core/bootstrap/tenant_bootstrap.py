@@ -69,7 +69,12 @@ from agentflow_core.observability.metrics import safe_increment
 from agentflow_core.observability.usage_context import RESERVED_USAGE_AGENT_NAMES
 from agentflow_core.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from agentflow_core.prompts.block_selection import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
-from agentflow_core.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids, prompt_block_snapshots
+from agentflow_core.prompts.catalog import (
+    build_prompt_block_catalog,
+    default_prompt_block_ids,
+    prompt_block_snapshots,
+    unavailable_runtime_ids,
+)
 from agentflow_core.prompts.prompt_config_service import invalidate_prompt_block_caches
 from agentflow_core.security.redaction import exception_log_data
 from agentflow_core.settings.tenant_config_store import get_persisted_brand_assets
@@ -455,6 +460,15 @@ def _prompt_snapshot_seeds(
             block_ids = default_prompt_block_ids(catalog, agent_name=row.name)
             configuration_source = "system_default"
         else:
+            # Preserve the original selection if an extension disappeared. Never overwrite it
+            # with a partial snapshot or block startup for unrelated agents.
+            if missing := unavailable_runtime_ids(catalog, stored_block_ids):
+                logger.warning(
+                    "Saved prompt needs repair in Prompt Builder",
+                    event="tenant_bootstrap.unavailable_runtime_blocks",
+                    data={"agent_id": row.id, "block_ids": sorted(missing)},
+                )
+                continue
             block_ids = stored_block_ids
             configuration_source = cast(str, row.configuration_source)
         snapshot_blocks = prompt_block_snapshots(catalog, block_ids)

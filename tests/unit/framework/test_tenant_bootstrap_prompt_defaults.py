@@ -10,8 +10,9 @@ from agentflow_core.bootstrap.tenant_bootstrap import (
 )
 from agentflow_core.catalog.agent_definition_store import AgentDefinitionStore
 from agentflow_core.database.base import PromptBlockDefinition
-from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog
+from agentflow_core.prompts.catalog import build_agent_prompt_block_catalog, project_prompt_block_ids
 from agentflow_core.prompts.errors import PromptBlockContractError
+from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -125,3 +126,26 @@ def test_bootstrap_preserves_private_instructions_only_for_their_existing_agent(
     (seed,) = _prompt_snapshot_seeds([agent], [block], {})
     saved = next(row for row in seed["snapshot_blocks"] if row["block_id"] == block.name)
     assert (saved["body"], saved["owner_scope"]) == (block.body, scope)
+
+
+def test_missing_runtime_builder_preserves_custom_snapshot_and_allows_repair():
+    agent = SimpleNamespace(
+        id="advisor",
+        name="Advisor",
+        is_system_agent=False,
+        configuration_source="tenant_custom",
+        block_ids=["instructions", "removed_context"],
+    )
+    rows = [
+        prompt_block_row("instructions", body="Keep this"),
+        prompt_block_row("removed_context", type="dynamic"),
+    ]
+    catalog = build_agent_prompt_block_catalog(agent_name=agent.name, owner_agent_id=agent.id, db_prompt_blocks=rows)
+    assert not next(item for item in catalog if item.id == "removed_context").available
+    with pytest.raises(PromptBlockContractError, match="cannot include disabled blocks"):
+        project_prompt_block_ids(catalog, agent.block_ids)
+    assert _prompt_snapshot_seeds([agent], rows, {}) == []
+    agent.block_ids = ["instructions"]
+    (seed,) = _prompt_snapshot_seeds([agent], rows, {})
+    assert seed["block_ids"] == ["instructions"]
+    assert next(row for row in seed["snapshot_blocks"] if row["block_id"] == "instructions")["body"] == "Keep this"
