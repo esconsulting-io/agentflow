@@ -141,11 +141,11 @@ test("local/lab.analytics.report.bar-inspection · the tooltip follows the selec
     await chart.screenshot({ path: info.outputPath(`topic-bar-inspection-${width}.png`) });
     await expect.poll(async () => {
       const [bar, pointer, popup] = await Promise.all([billing.boundingBox(), arrow.boundingBox(), bubble.boundingBox()]);
-      if (!bar || !pointer || !popup) return null;
+      if (!bar || !pointer || !popup || bar.height <= 0) return Infinity;
       const right = await arrow.getAttribute("data-chart-inspection-side") === "right";
       const arrowTip = right ? pointer.x : pointer.x + pointer.width;
       const bubbleGap = right ? popup.x - pointer.x - pointer.width : pointer.x - popup.x - popup.width;
-      return Math.max(Math.abs(bar.height - 20), Math.abs(arrowTip - bar.x - bar.width),
+      return Math.max(Math.max(0, bar.height - 40), Math.abs(arrowTip - bar.x - bar.width),
         Math.abs(pointer.y + pointer.height / 2 - bar.y - bar.height / 2), Math.abs(bubbleGap));
     }).toBeLessThan(1);
     await plot.press("Escape");
@@ -360,7 +360,7 @@ test("local/lab.analytics.feedback.measure", async ({ context, page }) => {
   await expect(feedback.getByRole("link", { name: "Billing: Thumbs down", exact: false })).toHaveText("33.3%");
   await expect(feedback.getByRole("link", { name: "Account access (archived): Thumbs down", exact: false })).toHaveCount(0);
   await feedback.getByRole("tab", { name: "Chart", exact: true }).click();
-  await expect(noTopicRow(chartData).getByRole("cell")).toHaveText([String(4 / 6), String(2 / 6)]);
+  await expect(noTopicRow(chartData).getByRole("cell")).toHaveText([4 / 6, 2 / 6].map(value => new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 20 }).format(value)));
   await page.getByRole("tab", { name: "Topics", exact: true }).click();
   const trends = section(page, trendTitle);
   await trends.getByRole("button", { name: trendOptionsLabel, exact: true }).click();

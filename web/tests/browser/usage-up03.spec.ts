@@ -160,7 +160,7 @@ test('entity trends use chronological daily aggregates and keep all entity rows 
   const section = entitySection(page, model);
   for (const [family, counts] of [[model, ['720', '480']], [families[1], ['75', '45']], [families[2], ['160', '140']]] as const) {
     const chartData = entitySection(page, family).getByRole('table', { name: family.title, exact: true });
-    await expect(chartData.getByRole('rowheader')).toHaveText(['Nov 17', 'Nov 18']);
+    await expect(chartData.getByRole('rowheader')).toHaveText(['Nov 17, 2026', 'Nov 18, 2026']);
     await expect(dailyCounts(page, family)).toHaveText(counts);
     const figure = entitySection(page, family).getByRole('figure', { name: family.title, exact: true });
     await expect(figure.locator('svg text').filter({ hasText: 'UTC day' }).first()).toBeVisible();
@@ -257,8 +257,8 @@ test('entity charts use named series and keep entities outside the top five in t
     const chartTable = card.getByRole('table', { name: title, exact: true });
     await expect(chartTable.getByRole('columnheader').filter({ hasNotText: /^(Category|Coordinate)$/ })).toHaveText(names);
     for (const [date, counts] of [['Nov 17', first], ['Nov 18', second]] as const) {
-      const day = chartTable.getByRole('row').filter({ has: page.getByRole('rowheader', { name: date, exact: true }) });
-      await expect(day.locator('td:not(:first-of-type)')).toHaveText(counts);
+      const day = chartTable.getByRole('row').filter({ has: page.getByRole('rowheader', { name: date + ', 2026', exact: true }) });
+      await expect(day.getByRole('cell')).toHaveText(counts);
     }
     const figure = card.getByRole('figure', { name: title, exact: true });
     await figure.scrollIntoViewIfNeeded();
@@ -288,10 +288,10 @@ test('entity charts use named series and keep entities outside the top five in t
   await expect(modelSwatches).toHaveCount(5);
   const paints = await modelSwatches.evaluateAll(swatches => swatches.map(swatch => ({
     family: (swatch as HTMLElement).style.getPropertyValue('--series-color'),
-    background: getComputedStyle(swatch).backgroundColor,
+    stroke: getComputedStyle(swatch).borderBlockStartColor,
   })));
   expect(paints.every(paint => paint.family.includes('--acorn-chart-category-green'))).toBe(true);
-  expect(new Set(paints.map(paint => paint.background)).size).toBe(5);
+  expect(new Set(paints.map(paint => paint.stroke)).size).toBe(5);
   await usageBreakdown(page, modelTitle).press('Enter');
   const table = section.getByRole('table', { name: 'By model', exact: true });
   await expect(table.getByRole('row')).toHaveCount(7);
@@ -317,6 +317,6 @@ test('sparse all-time entity trends plot idle intervals at zero', async ({ page 
 
   await expect(chart.getByRole('columnheader', { name: 'Claude Sonnet 4', exact: true })).toBeVisible();
 
-  await expect(chart.getByRole('rowheader')).toHaveText(['Sep 14', 'Sep 15', 'Sep 16', 'Sep 17', 'Nov 16', 'Nov 17']);
+  await expect(chart.getByRole('rowheader')).toHaveText(['Sep 14, 2026', 'Sep 15, 2026', 'Sep 16, 2026', 'Sep 17, 2026', 'Nov 16, 2026', 'Nov 17, 2026']);
   await expect(dailyCounts(page, model)).toHaveText(['4', '0', '3', '0', '0', '4']);
 });

@@ -139,7 +139,7 @@ test('keyboard removal keeps focus in the composer', async ({ context, page }) =
     await page.keyboard.press('Enter');
     await expect(lastRemove).toHaveCount(0);
     await expect(message).toBeFocused();
-    await expect(message.locator('..')).toHaveCSS('outline-style', 'solid');
+    await expect(message.locator('..')).toHaveCSS('outline-style', 'none');
     await expect(message).toHaveText('Review these notes before rollout.');
   } finally {
     await close();

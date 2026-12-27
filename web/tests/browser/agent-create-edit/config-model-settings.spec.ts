@@ -44,7 +44,7 @@ async function openEdit(page: Page, context: BrowserContext, prepare?: (api: Api
   return api;
 }
 
-test("p02/Config keeps its section order: identity, parents, model, response format, approval, style, advanced, prompts", async ({ page, context }) => {
+test("p02/Config keeps its section order: identity, parents, model, response format, style, advanced, prompts", async ({ page, context }) => {
   await connect(context, page, undefined, seeded("model-ready"));await openSpecialist(page);
   await expect(textbox(page, "Temperature")).toBeVisible();
   // Each landmark is found by role or text and placed by where it is drawn.
@@ -53,7 +53,7 @@ test("p02/Config keeps its section order: identity, parents, model, response for
   const landmarks: [string, ReturnType<typeof heading>][] = [
     ["Description", textbox(page, "Description")], ["Agent relationships", heading("Agent relationships")], ["Model settings", heading("Model settings")],
     ["Model and reasoning", agentModelPicker(page)], ["Temperature", textbox(page, "Temperature")],
-    ["Response format", heading("Response format")], ["Requires approval", main(page).getByText("Requires approval", { exact: true }).first()],
+    ["Response format", heading("Response format")],
     ["Response style and memory", summary("Response style and memory")], ["Advanced model settings", summary("Advanced model settings")],
     ["Suggested starting prompts", heading("Suggested starting prompts")], ["Delete agent", heading("Delete agent")],
   ];

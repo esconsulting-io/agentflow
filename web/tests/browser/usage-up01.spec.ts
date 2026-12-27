@@ -155,7 +155,7 @@ test('local/usage.requests.inspect', async ({ page }, info) => {
           const bar = chart.locator(`[data-chart-row="${index}"]`).first();
           await expect.poll(async () => {
             const [mark, label] = await Promise.all([bar.boundingBox(), tick.boundingBox()]);
-            return mark && label ? Math.max(Math.abs(mark.width - 20), Math.abs(mark.x + mark.width / 2 - label.x - label.width / 2)) : Infinity;
+            return mark && label ? Math.max(Math.abs(mark.width - 40), Math.abs(mark.x + mark.width / 2 - label.x - label.width / 2)) : Infinity;
           }).toBeLessThan(1);
         }
         const firstBar = chart.locator('[data-chart-row="0"]').first();
@@ -208,7 +208,7 @@ test('local/usage.requests.inspect', async ({ page }, info) => {
       expect(metricCardBounds).toBeTruthy();
       expect(sparklineGeometry.host.bottom).toBeLessThanOrEqual(metricCardBounds!.y + metricCardBounds!.height + 1);
     }
-    await expect(page.getByRole('table', { name: 'Requests over time', exact: true }).getByRole('row', { name: 'Nov 17 720', exact: true })).toHaveCount(1);
+    await expect(page.getByRole('table', { name: 'Requests over time', exact: true }).getByRole('row', { name: presentation === 'scoped' ? 'Nov 17 720' : 'Nov 17, 2026 720', exact: true })).toHaveCount(1);
     await chart.focus();
     await page.keyboard.press('Home');
     const inspection = card.locator('acorn-chart [aria-live="polite"]');
