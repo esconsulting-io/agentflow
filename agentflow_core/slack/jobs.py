@@ -25,7 +25,9 @@ async def process_slack_turn_job(*, job_id: str, tenant_id: str, request_payload
             if await _linked_principal_id(tenant_id, request) != request.linked_principal_id:
                 raise ValueError("Slack user link changed after this request was accepted.")
             dispatcher = get_slack_http_dispatcher(request.bot_id)
-            if request.kind == "event":
+            if request.kind == "peer":
+                operation = dispatcher.dispatch_peer_reply(request.payload, tenant_id)
+            elif request.kind == "event":
                 operation = dispatcher.dispatch_event_callback(request.payload, tenant_id)
             elif request.kind == "interactivity":
                 operation = dispatcher.dispatch_interactivity(request.payload, tenant_id)

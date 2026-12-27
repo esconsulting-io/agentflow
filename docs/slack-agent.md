@@ -225,3 +225,8 @@ the agent chooses silence. This bounds exchanges even if every agent always repl
 
 For regression QA, mention three agents together, ask one to address another, then check that unrelated
 agents stay quiet and the thread settles. A new human request should allow another handoff.
+
+A streamed answer may have no usable message callback. After Slack acknowledges a reply, the worker queues
+its channel, thread and message timestamps for the other bound agents in one batch. Each recipient reads
+that exact message with its own installation before ordinary thread admission. The same per-sender claim
+covers both delivery paths. A peer gets chat permission only in the verified receiving conversation.

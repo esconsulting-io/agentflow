@@ -7,18 +7,20 @@ from contextlib import aclosing
 from typing import Any
 
 from agentflow_core.app.agent_chat_execution import start_agent_chat
+from agentflow_core.app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from agentflow_core.app.endpoints.shared import BaseAgentRequest
 from agentflow_core.budget.contributed_context import attach_budget_actor, resolve_budget_context
 from agentflow_core.budget.providers import tenant_budget_context
 from agentflow_core.channels.runtime import ChannelRuntimeRequest
 from agentflow_core.chat_runs.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
+from agentflow_core.database.base import SLACK_THREAD_ORIGIN_TYPE
 from agentflow_core.database.connection import set_current_tenant
 from agentflow_core.identity.plugin_adapter import to_plugin_auth_principal
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.plugins.budget_context import BudgetGuardrailIdentity
 from agentflow_core.streaming.agent_events import AgentEventStream
 from agentflow_core.utils.json_types import JsonObject
-from agentflow_core.utils.principal_ref import is_chat_bot_principal, parse_canonical_principal_id
+from agentflow_core.utils.principal_ref import SLACK_BOT_PROVIDER, is_chat_bot_principal, parse_canonical_principal_id
 
 AgentChatFunc = Callable[..., Awaitable[JsonObject | AgentEventStream]]
 
@@ -41,11 +43,15 @@ class AgentFlowChannelRuntimeService:
         email: str | None = None,
         name: str | None = None,
         charged_principal_id: str | None = None,
+        peer_conversation_id: str | None = None,
         agent_chat_func: AgentChatFunc = start_agent_chat,
     ) -> None:
         identity = parse_canonical_principal_id(principal_user_id)
+        self._peer_conversation_id = peer_conversation_id
         if identity.kind != "human" and not (
-            charged_principal_id is not None
+            bot_provider == SLACK_BOT_PROVIDER
+            and peer_conversation_id
+            and charged_principal_id is not None
             and principal_user_id != charged_principal_id
             and is_chat_bot_principal(principal_user_id, tenant_id=tenant_id, provider=bot_provider)
         ):
@@ -94,6 +100,20 @@ class AgentFlowChannelRuntimeService:
             )
             budget_context = attach_budget_actor(principal=actor, context=budget_context)
         principal = self._principal.model_copy(update={"runtime_budget_context": budget_context})
+        if principal.is_machine:
+            # A verified peer may only enter the existing thread of its receiving installation.
+            if (
+                request.origin_type != SLACK_THREAD_ORIGIN_TYPE
+                or not self._peer_conversation_id
+                or request.conversation_id != self._peer_conversation_id
+                or not self._charged_principal_id
+                or not request.origin_metadata
+                or request.origin_metadata.get("slack_bot_id")
+                != parse_canonical_principal_id(self._charged_principal_id).subject
+                or request.regenerate_after_user_part_id is not None
+            ):
+                raise ValueError("Slack peer turn must match its verified thread and receiving bot")
+            principal = principal.model_copy(update={"token_scopes": (MACHINE_AGENT_CHAT_SCOPE,)})
         payload = BaseAgentRequest(
             **request.model_dump(exclude={"agent_ref", "stream"}, exclude_unset=True),
             stream=request.stream,

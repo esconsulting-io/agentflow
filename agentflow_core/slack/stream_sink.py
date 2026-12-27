@@ -341,7 +341,7 @@ class SlackStreamSink:
         markdown_text = rendered.markdown_text.strip()
         if self._fallback_to_post_message:
             await self._stop_stream_best_effort()
-            await post_slack_blocks_message(
+            self._stream_ts = await post_slack_blocks_message(
                 self._slack_client,
                 channel_id=self._channel_id,
                 thread_ts=self._thread_ts,
@@ -375,7 +375,7 @@ class SlackStreamSink:
                     data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(stream_exc)},
                 )
             await self._stop_stream_best_effort()
-            await post_slack_blocks_message(
+            self._stream_ts = await post_slack_blocks_message(
                 self._slack_client,
                 channel_id=self._channel_id,
                 thread_ts=self._thread_ts,
@@ -387,7 +387,7 @@ class SlackStreamSink:
         await self.flush()
         if self._fallback_to_post_message:
             await self._stop_stream_best_effort()
-            await post_slack_blocks_message(
+            self._stream_ts = await post_slack_blocks_message(
                 self._slack_client,
                 channel_id=self._channel_id,
                 thread_ts=self._thread_ts,
@@ -396,7 +396,7 @@ class SlackStreamSink:
             )
             return
         if not self._stream_ts:
-            await post_slack_blocks_message(
+            self._stream_ts = await post_slack_blocks_message(
                 self._slack_client,
                 channel_id=self._channel_id,
                 thread_ts=self._thread_ts,
@@ -421,7 +421,7 @@ class SlackStreamSink:
                 event="slack_stream_fallback",
                 data={"channel_id": self._channel_id, "stream_ts": self._stream_ts, "reason": str(exc)},
             )
-            await post_slack_blocks_message(
+            self._stream_ts = await post_slack_blocks_message(
                 self._slack_client,
                 channel_id=self._channel_id,
                 thread_ts=self._thread_ts,
@@ -461,7 +461,7 @@ class SlackStreamSink:
             return
         if not text.strip():
             text = self._empty_fallback_text
-        await _post_rendered_slack_message(
+        self._stream_ts = await _post_rendered_slack_message(
             self._slack_client,
             channel_id=self._channel_id,
             thread_ts=self._thread_ts,
@@ -476,7 +476,9 @@ async def post_slack_message(slack_client: Any, *, channel_id: str, thread_ts: s
     )
 
 
-async def _post_rendered_slack_message(slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str) -> None:
+async def _post_rendered_slack_message(
+    slack_client: Any, *, channel_id: str, thread_ts: str | None, text: str
+) -> str | None:
     response = await _call_slack_api(
         slack_client,
         "chat.postMessage",
@@ -484,7 +486,7 @@ async def _post_rendered_slack_message(slack_client: Any, *, channel_id: str, th
         thread_ts=thread_ts,
         markdown_text=_outbound_slack_text(text),
     )
-    _ensure_ok(response)
+    return _response_ts(_ensure_ok(response))
 
 
 async def delete_slack_message(slack_client: Any, *, channel_id: str, ts: str) -> None:
@@ -503,7 +505,7 @@ async def post_slack_blocks_message(
     thread_ts: str | None,
     text: str,
     blocks: Sequence[Mapping[str, Any]],
-) -> None:
+) -> str | None:
     """Post a Block Kit message.
 
     ``text`` is the notification/fallback string Slack shows where blocks cannot render.
@@ -516,7 +518,7 @@ async def post_slack_blocks_message(
         text=_outbound_slack_text(text),
         blocks=blocks,
     )
-    _ensure_ok(response)
+    return _response_ts(_ensure_ok(response))
 
 
 async def update_slack_blocks_message(

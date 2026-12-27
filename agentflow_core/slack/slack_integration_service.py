@@ -29,6 +29,7 @@ from agentflow_core.database._sqlstate import PG_UNDEFINED_TABLE, constraint_nam
 from agentflow_core.database.connection import get_database, tenant_context
 from agentflow_core.database.migration_models import (
     Agent,
+    PersistenceOutbox,
     SlackBot,
     SlackEventReceipt,
     SlackInstallation,
@@ -56,6 +57,7 @@ from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+HANDLER_SLACK_EVENT_CALLBACK = "slack_event_callback"
 logger = get_logger()
 
 SLACK_OAUTH_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize"
@@ -1397,6 +1399,40 @@ class SlackIntegrationService:
             if existing_after_race is None:
                 raise
             return existing_after_race, False
+
+    async def notify_thread_peers(
+        self, tenant_id: str, team_id: str, channel_id: str, thread_ts: str, message_ts: str, channel_type: str | None
+    ) -> None:
+        """Slack streams need not emit a final message event. Queue only a pointer, never the answer or a user link."""
+        if channel_type == "mpim" or channel_id.startswith("D"):
+            return
+        async with self._database_for_tenant(tenant_id) as db, write_scope(db, None) as session:
+            peers = await session.scalars(
+                sa.select(SlackThreadBinding.bot_id).where(
+                    SlackThreadBinding.bot_id != self.bot_id,
+                    SlackThreadBinding.slack_team_id == team_id,
+                    SlackThreadBinding.slack_channel_id == channel_id,
+                    SlackThreadBinding.slack_thread_ts == thread_ts,
+                    SlackThreadBinding.archived_at.is_(None),
+                )
+            )
+            pointer = {
+                "event_id": f"peer:{team_id}:{channel_id}:{message_ts}",
+                "team_id": team_id,
+                "channel": channel_id,
+                "thread_ts": thread_ts,
+                "ts": message_ts,
+                "channel_type": channel_type,
+            }
+            rows = [
+                {
+                    "handler": HANDLER_SLACK_EVENT_CALLBACK,
+                    "payload": {"tenant_id": tenant_id, "bot_id": str(peer), "peer": True, "payload": pointer},
+                }
+                for peer in peers
+            ]
+            if rows:
+                await session.execute(sa.insert(PersistenceOutbox), rows)
 
     async def start_human_turn(self, tenant_id: str, conversation_id: str, message_ts: str) -> None:
         """Only a newer human message can reopen peer turns, even across concurrent workers."""

@@ -1,5 +1,7 @@
 """Exercise shared chat delivery through the funded, detached chat runtime and persisted history."""
 
+from uuid import uuid4
+
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -7,11 +9,13 @@ import sqlalchemy as sa
 from agentflow_core.agent_catalog.shared_registry import agent_registry_slot
 from agentflow_core.app.channel_runtime import AgentFlowChannelRuntimeService
 from agentflow_core.bootstrap.database_registry import DatabaseBackedRegistry
+from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_async_session
 from agentflow_core.database.migration_models import ConversationPart, ConversationRun
 from agentflow_core.execution.runtime_partition import bound_scope_partition
 from agentflow_core.slack.agent_bridge import SlackAgentBridge
 from agentflow_core.slack.events import normalize_slack_event
+from agentflow_core.slack.identity import slack_bot_identity
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
@@ -31,7 +35,8 @@ async def shared_agent(request, funded_agent_runtime):
         yield state, mode, len(first), expected
 
 
-async def test_thread_listens_then_uses_the_message_on_a_direct_mention(shared_agent):
+@pytest.mark.parametrize("peer", [False, True], ids=["human", "peer"])
+async def test_thread_listens_then_uses_the_message_on_a_direct_mention(shared_agent, peer):
     state, mode, first_calls, expected = shared_agent
     posts = []
 
@@ -40,11 +45,25 @@ async def test_thread_listens_then_uses_the_message_on_a_direct_mention(shared_a
             posts.append(kwargs)
             return {"ok": True, "ts": "1737677022.000001"}
 
+    actor = state.owner
+    receiver = uuid4()
+    if peer:
+        actor = slack_bot_identity(state.tenant, uuid4()).user_id
+        await ConversationService.upsert_grant(
+            conversation_id=state.cid,
+            grantee_type="user",
+            grantee_id=actor,
+            access_level="editor",
+            grant_source="slack_thread",
+            granted_by_user_id=actor,
+        )
     runtime = AgentFlowChannelRuntimeService(
         bot_provider="slack-bot",
         budget_source_version="slack-workspace-access/v1",
         tenant_id=state.tenant,
-        principal_user_id=state.owner,
+        principal_user_id=actor,
+        charged_principal_id=slack_bot_identity(state.tenant, receiver).user_id if peer else None,
+        peer_conversation_id=state.cid if peer else None,
     )
     bridge = SlackAgentBridge(
         runtime_service=runtime, slack_client=Slack(), agent_ref=state.agent_id, streaming_enabled=False
@@ -65,6 +84,7 @@ async def test_thread_listens_then_uses_the_message_on_a_direct_mention(shared_a
         }
     )
     assert turn is not None
+    turn.origin_metadata["slack_bot_id"] = str(receiver)
     await bridge.handle_turn(turn, conversation_id=state.cid)
     assert [post["markdown_text"] for post in posts] == expected
     assert len(state.provider_calls) == first_calls
@@ -85,7 +105,9 @@ async def test_thread_listens_then_uses_the_message_on_a_direct_mention(shared_a
         }
     )
     assert follow_up is not None
+    follow_up.origin_metadata["slack_bot_id"] = str(receiver)
     assert await bridge.handle_turn(follow_up, conversation_id=state.cid) == "Teal."
+    assert bridge.delivered_ts == "1737677022.000001"
     assert [post["markdown_text"] for post in posts] == [*expected, "Teal."]
     assert len(state.provider_calls) == first_calls + 1
     assert "I prefer teal." in str(state.provider_calls[-1])

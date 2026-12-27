@@ -11,9 +11,11 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 import uuid
 
 import pytest
+import sqlalchemy as sa
 
 from agentflow_core.bundled.tools.conversations.read_slack_channel import read_slack_channel
 from agentflow_core.context.entity_resolvers import (
@@ -24,10 +26,10 @@ from agentflow_core.context.entity_resolvers import (
 from agentflow_core.context.tool_context import get_auth_principal, set_auth_principal, set_conversation_id
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_async_session, get_database
-from agentflow_core.database.migration_models import Agent, Conversation, SlackUserLink
+from agentflow_core.database.migration_models import Agent, Conversation, PersistenceOutbox, SlackUserLink
 from agentflow_core.exceptions import ToolError
 from agentflow_core.execution.runtime_context import RuntimeContext
-from agentflow_core.slack import thread_context
+from agentflow_core.slack import http_dispatcher, thread_context
 from agentflow_core.slack.events import SLACK_THREAD_GRANT_SOURCE, SLACK_THREAD_REF_SYSTEM, normalize_slack_event
 from agentflow_core.slack.identity import slack_member_identity
 from agentflow_core.slack.slack_integration_service import SlackIntegrationService
@@ -329,7 +331,9 @@ async def test_channel_access_denied_before_reading_history(bound_thread, channe
     assert not bound_thread["slack"].calls
 
 
-async def test_bound_peer_turns_are_finite_even_with_concurrent_delivery(bound_thread: dict[str, Any]) -> None:
+async def test_bound_peer_turns_are_finite_even_with_concurrent_delivery(
+    bound_thread: dict[str, Any], monkeypatch
+) -> None:
     tenant = bound_thread["tenant"]
     receiver = bound_thread["receiver"]
     peer = SlackIntegrationService(bot_id=uuid.uuid4())
@@ -364,6 +368,44 @@ async def test_bound_peer_turns_are_finite_even_with_concurrent_delivery(bound_t
     assert await claim(TRIGGER_TS) is None
     await peer.create_thread_binding(**thread, conversation_id=bound_thread["other_conversation_id"])
     await receiver.start_human_turn(tenant, binding.conversation_id, THREAD_TS)
+    # No incoming bot callback. The recipient must read the exact reply, skipping the parent.
+    await peer.notify_thread_peers(tenant, TEAM_ID, CHANNEL_ID, THREAD_TS, TRIGGER_TS, "channel")
+    async with get_async_session() as session:
+        [delivery] = (
+            await session.scalars(
+                sa.select(PersistenceOutbox.payload).where(
+                    PersistenceOutbox.handler == http_dispatcher.HANDLER_SLACK_EVENT_CALLBACK
+                )
+            )
+        ).all()
+    assert delivery["bot_id"] == str(receiver.bot_id)
+    client = bound_thread["slack"]
+    client.conversations_replies = AsyncMock(
+        return_value={
+            "ok": True,
+            "messages": [
+                {"ts": THREAD_TS},
+                {
+                    "ts": TRIGGER_TS,
+                    "thread_ts": THREAD_TS,
+                    "user": "UPEER",
+                    "bot_id": "BPEER",
+                    "blocks": [{"type": "markdown", "text": "Choose a color?"}],
+                },
+            ],
+        }
+    )
+
+    def recipient_client(token):
+        assert token == BOT_TOKEN
+        return client
+
+    monkeypatch.setattr(http_dispatcher, "_slack_client_factory", recipient_client)
+    dispatcher = http_dispatcher.SlackHttpDispatcher(integration_service=receiver)
+    dispatcher.dispatch_turn = AsyncMock()
+    await dispatcher.dispatch_peer_reply(delivery["payload"], tenant)
+    routed = dispatcher.dispatch_turn.await_args.kwargs["turn"]
+    assert (routed.text, routed.user_id, routed.message_ts) == ("Choose a color?", "UPEER", TRIGGER_TS)
     results = await asyncio.gather(claim(TRIGGER_TS), claim(TRIGGER_TS))
     assert [r.id for r in results if r is not None] == [peer.bot_id]
     await receiver.start_human_turn(tenant, binding.conversation_id, THREAD_TS)
