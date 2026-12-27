@@ -273,6 +273,6 @@ def derive_status(spec: Artifact, state: dict[str, Any]) -> str:
     the most-terminal / highest-priority label comes last.
     """
     for action_name in reversed(list(spec.actions)):
-        if state.get(action_name):
+        if action_name not in {"viewed", "downloaded"} and state.get(action_name) is True:
             return action_name
     return spec.default_status

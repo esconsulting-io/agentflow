@@ -44,8 +44,7 @@ class EvaluationConfigurationConflict(ValueError):
 # Every resource is read in the same statement, regardless of descendant count.
 _PROJECTIONS = {
     "agents": "SELECT to_jsonb(a) - ARRAY['created_at','updated_at','created_by_user_id','extra_metadata',"
-    "'icon','icon_type','prompt_chips','sub_agent_count'] || jsonb_build_object("
-    "'behavior_metadata',jsonb_build_object('require_approval',a.extra_metadata->'require_approval')) AS value "
+    "'icon','icon_type','prompt_chips','sub_agent_count'] AS value "
     "FROM agents a JOIN reachable r ON r.id=a.id",
     # archived_at is the link's lifecycle (always NULL here), not authored state; leaving it out keeps fingerprints
     # captured before CQ-093's expand comparable.
@@ -400,8 +399,6 @@ def _split_by_owner(
             continue
         fields = {"id", "name", "is_active", "available"} | ownership["overridden_fields"]
         person.append(["agents", {key: value for key, value in row.items() if key in fields}])
-        if "require_approval" in fields:
-            person.append(["behavior_metadata", row["behavior_metadata"]])
         # A deploy keeps a person's choice of these without listing it, and only fills in a missing one.
         deploy.extend(
             (["llm_config", key], row["llm_config"][key])

@@ -1,66 +1,66 @@
 {
   "kind": "published-registry-package",
-  "acornRevision": "af7162afb5e0aa8d209ec140baffbef39506bd3c",
-  "runtimeRevision": "af7162afb5e0aa8d209ec140baffbef39506bd3c",
-  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/1016",
+  "acornRevision": "de972af19f961a17a9e6e61bba164ce2cee67079",
+  "runtimeRevision": "de972af19f961a17a9e6e61bba164ce2cee67079",
+  "sourcePullRequest": "https://github.com/esconsulting-io/agentflow-ui-neutral/pull/1021",
   "registry": "https://registry.npmjs.org",
   "releaseChannel": "stable",
-  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/51717007271",
+  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/52055771884",
   "versionPolicy": "All consumed Acorn packages use one exact coordinated stable npmjs release, installed without consumer patches or registry credentials. Each source entry names the GitHub Packages archive the npmjs copy was made from. No source archive is required.",
   "sdkPin": "3.0.0-rc.4165",
   "packages": [
     {
       "name": "@es-agentflow/acorn-ui-core",
-      "version": "0.87.150",
-      "integrity": "sha512-AQTEBE+sPUZJJpyoSzUOai4pZAbKOxeFllacPcKojBl2zPuFUO+CwNhNoDLPSs9GlNyYuqd5iYvrx72uFLVD+w==",
+      "version": "0.87.151",
+      "integrity": "sha512-4Q6YhuZjbzL04aHKD7yPIoyZJw4DlyAJhmrdNkEpT+Y9bUwjxg0cmXESz2a6Se8uZHqIZKxumRB7Jl6vyIf38g==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-core",
-        "integrity": "sha512-inbV1oz9260ls72x6hSA6Mg0oq8iecdxBBFcHieA2daRblsefao8+bdo6RVhA3iC/NO9564wsfGZSjhrfGHoDA=="
+        "integrity": "sha512-zmYZ4+KFoHkOBhnHVoGTetsmnT7/bUeQUjqazqj/rLHbxB0YfBrf9R1aQxkfsDr3Rn5PLEvJENzXlGTzhr2K/w=="
       }
     },
     {
       "name": "@es-agentflow/acorn-ui-tokens",
-      "version": "0.87.150",
-      "integrity": "sha512-Xhlww/AsPfPlt8SPIzF7d/oJ+hZmSCk0t0jjr2DIfZLOL0/Ec3Pl6xGWb/9BAIb6vm5dmq1fv0oi+J5KQcj7Xg==",
+      "version": "0.87.151",
+      "integrity": "sha512-dT0b5+xwTV8OVNDUsM6gPU7zUe1Jq6t7KIMzCmN+lN0smMmb96K3yc0+zmAZbII6ypxJeTlFTMFwTCXUc+BnkQ==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-tokens",
-        "integrity": "sha512-yC9R9+JD0IfRoP+Q7dhWtkSf85Y5Koj3dBWzvzdlM8NbuVf/stCQslZjPL0gCQRgJpzzVh0QYzh1fuY+IhDLiQ=="
+        "integrity": "sha512-BzWK53Feu0Y1pdEZ9/8j+zHJnu98oghvNXssfEJVhttea9ShsLvRQd3PXxQn7puggPiiWUjcZBgmsckLuEqVtQ=="
       }
     },
     {
       "name": "@es-agentflow/acorn-ui-elements",
-      "version": "0.87.150",
-      "integrity": "sha512-UMJg+PV5JL+oGaV5Ob6vBoH2Sis/ivXbBLS+f1fp4+mDmYtlxPdG75AZH7IsQaSwJdjvSM8sNqnvQmecl+eJwg==",
+      "version": "0.87.151",
+      "integrity": "sha512-qz0s59YBmnA8WdjmsPJK3bILJql/O861Fohd0rXyAMuQulilFX2Xb9sVNP9ApI0NeSp1x83uqyGHeQgoB03akw==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-elements",
-        "integrity": "sha512-mX07PofVU3uSwhFWJauNc6f5fGSxxkDNzQqos6ZY0+/odD9XarpbOgTkRP+fygk60ozaY/DmxZWjUrA6am1oBA=="
+        "integrity": "sha512-BQ58A/t5KRGlwJV4DQiRPzuUVF7TVuBcUvRKp1KIEQCfI6g42Abne1MUafZfc0YOFEmyUUtR2eqAUQlCW+QEsw=="
       }
     },
     {
       "name": "@es-agentflow/acorn-ui-vue",
-      "version": "0.87.150",
-      "integrity": "sha512-YaSSQVUK+Zzv5e4lRcfm1KzOaor7FaznlfNAhJ2W6+qBlQ9PmRU1j4gYWA3I+1M+UCbj2z2UyAo0WDSAkVuRNw==",
+      "version": "0.87.151",
+      "integrity": "sha512-mn0b87vRCZ5m31HAkau7UicaFUFRzfzqWOMOEeFp3vo96QbUv7ikmGeB3h0iDqdNxSAwmOsuAvCfTYHF3E2Omg==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-vue",
-        "integrity": "sha512-8JAwVrv7k6WWdeOD0/wOEB6LSWpuabjUE4LiRfLmePTwfQ0y34PdzFWgTVwd3pfVk7VZHw0QRS0bh90HEhuQkg=="
+        "integrity": "sha512-DUIsFAE6b8DejhMpYHworhwxN0HZD+eZMxjEalzZKYHAxl9R/MxzovlI3G0q1S/pMe0cFZopuE0IrwlfR4Z71g=="
       }
     },
     {
       "name": "@es-agentflow/acorn-ui-lint",
-      "version": "0.87.150",
-      "integrity": "sha512-mdJda1YQkCZUaS3rtWLG3N21IikbssJu2KewBteMCpQrdarqdi7xS0EtCIaTgDid3OysIHpRy53BfnJHttdezQ==",
+      "version": "0.87.151",
+      "integrity": "sha512-/J5u04zA0hM+lom7WQNV9o+KhuKGXhLOSUxx4ororzMDQK2QL7T4XV7JUFd8+pm6pbpKROzuELbEAhlEbLYerg==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-lint",
-        "integrity": "sha512-0vnucT8VmrP1BS/xWK1GMc5DI8YHOxq3jnkds42opeI73q6iXEzlshRIl6LZZ32QLHw1FPxosIQKM0YCdvGjyA=="
+        "integrity": "sha512-Aot+c8dS6QouttPh7Mn/cOZydA5fH+6JTvZgPBUGys+Lc6ds/4QZ/8yOQq7aJuqlD9l/nifrZ+7vq4QcCilEpg=="
       }
     },
     {
       "name": "@es-agentflow/acorn-ui-agentflow",
-      "version": "0.87.150",
-      "integrity": "sha512-XOZlU03ZQEkZLzCDbM7RbRTshEtq2Q9yU3uTqq0D7mJ4eGNsnHHEbDajlt8iV1zOYhdKv8aEfxFnYe7Hc3jmyA==",
+      "version": "0.87.151",
+      "integrity": "sha512-65hxoSWExR4zWKSr8B9lMX5jZzJxXv8eR8QbFPHd9Km4DnBnchScv3S5w0Qx+Wa1ZwtzLasfq/rF8VJzLDY+Uw==",
       "source": {
         "name": "@esconsulting-io/acorn-ui-agentflow",
-        "integrity": "sha512-hFfexW9sON/BnMhk/aT5arr1isa6phJc8y9PwEuoAwb6nwxxikbsiI/7OHdlSW3KEQhcYqt3Og3e8HAAKp2ubQ=="
+        "integrity": "sha512-iP1PkIgBbI5rjudkkRt1nw5VyDuMYyhFj14HHLyC9Mwt9RYgEwfcw2HvmaIkTjSmyEnk6q47xsQE7XFmpRb0gg=="
       }
     }
   ]

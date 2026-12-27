@@ -18,7 +18,7 @@ const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.
 const model = (id: string, efforts: string[] | null) => ({ id, name: id, available: true, provider_accessible: true, supported_reasoning_efforts: efforts, capabilities: { supported_sampling_parameters: [] } });
 const repository = (models: unknown[] | Error) => ({ configModels: async () => { if (models instanceof Error) throw models;return models; } }) as never;
 const slices = (draft: { model: string; reasoning: string }, saved: { model: string; reasoning: string }, name = "billing") => {
-  const rest = { "config.sampling.temperature": "", "config.sampling.maxTokens": "", "config.sampling.topP": "", "config.sampling.frequencyPenalty": "", "config.sampling.presencePenalty": "", "config.style": { voice: "default", style: "default" }, "config.memory": { savedMemories: false, pastConversations: false }, "config.approval": false };
+  const rest = { "config.sampling.temperature": "", "config.sampling.maxTokens": "", "config.sampling.topP": "", "config.sampling.frequencyPenalty": "", "config.sampling.presencePenalty": "", "config.style": { voice: "default", style: "default" }, "config.memory": { savedMemories: false, pastConversations: false } };
   return { drafts: { "config.model": draft, "config.identity": { name, icon: "" }, ...rest }, baselines: { "config.model": saved, "config.identity": { name: "billing", icon: "" }, ...rest } };
 };
 const check = (input: ReturnType<typeof slices>, dirty: string[], models: unknown[] | Error = [model("plain", null), model("ready", ["low", "high"])]) =>

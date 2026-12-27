@@ -313,9 +313,9 @@ test("a save the server normalises is confirmed, and a scene can say what counts
     assert.equal(config.description, "Trailing space", "the confirming read is what the caller adopts");
     assert.deepEqual([...api.configs[specialistId].tool_ids].sort(), ["90000000-0000-4000-8000-000000000010", "90000000-0000-4000-8000-000000000011"]);
     const detail = await repository.detail(specialistId, signal());
-    const saved = await repository.saveConfig(specialistId, { ...detail.config, description: "Edited " }, { require_approval: true, tool_ids: ["90000000-0000-4000-8000-000000000011", "90000000-0000-4000-8000-000000000010"] } as AgentFields);
+    const saved = await repository.saveConfig(specialistId, { ...detail.config, description: "Edited " }, { max_turns: 12, tool_ids: ["90000000-0000-4000-8000-000000000011", "90000000-0000-4000-8000-000000000010"] } as AgentFields);
     assert.equal(saved.config.description, "Edited");const patches = api.calls.filter(call => call.method === "PATCH");
-    assert.deepEqual(Object.keys(patches.at(-1)!.body).sort(), ["description", "require_approval"], "the Config form and contributed fields share one PATCH");assert.equal(patches.length, 2);
+    assert.deepEqual(Object.keys(patches.at(-1)!.body).sort(), ["description", "max_turns"], "the Config form and contributed fields share one PATCH");assert.equal(patches.length, 2);
     await assert.rejects(repository.saveConfig(specialistId, saved.config, { description: "from another scene" }), /already saves/);
   } finally { (wireDomains as unknown as unknown[]).shift(); }
 });
@@ -329,8 +329,8 @@ test("an answered but unapplied Config or instructions save carries the state th
   assert.equal(config.status, "unconfirmed");
   const seen = config.status === "unconfirmed" ? config.observed as { config: { description: string }; detail: { id: string; config: { description: string } } } : null;
   assert.equal(seen?.detail.id, specialistId);assert.equal(seen?.detail.config.description, "Authoritative saved description");assert.equal(seen?.config.description, "Authoritative saved description");
-  const extra = await outcomeOf(() => repository.saveConfig(specialistId, detail.config, { require_approval: true }));
-  assert.equal(extra.status === "unconfirmed" && (extra.observed as { config: { require_approval: boolean } }).config.require_approval, false);
+  const extra = await outcomeOf(() => repository.saveConfig(specialistId, detail.config, { max_turns: 12 }));
+  assert.equal(extra.status === "unconfirmed" && (extra.observed as { config: { max_turns: number } }).config.max_turns, 10);
   const text = await outcomeOf(() => repository.saveInstructions(specialistId, "Ignored text"));
   assert.equal(text.status === "unconfirmed" && (text.observed as { detail: { instructions: string } }).detail.instructions, "Authoritative saved instructions.");
   // The name is one request and the other fields another: the first can land while the second is ignored.

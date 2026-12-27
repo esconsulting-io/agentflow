@@ -17,7 +17,8 @@ import { readSupportFiles, supportFilePathError } from '../../lib/skills-support
 import { toolsActiveElement } from '../../lib/tools-focus';
 import type { SkillsCompanionView } from '../../lib/skills';
 
-const props = defineProps<{ view: SkillsCompanionView; paths: readonly string[]; primaryPath: string; playbookRendered?: string; playbookHeadingLevel?: number }>();
+type FileSource = { view: SkillsCompanionView; draft?: never } | { view?: never; draft: { body: string; files: Record<string, string> } };
+const props = defineProps<FileSource & { paths: readonly string[]; primaryPath: string; playbookRendered?: string; playbookHeadingLevel?: number }>();
 const emit = defineEmits<{ 'pending-change': [pending: boolean]; 'entry-change': [open: boolean] }>();
 const fileBrowser = ref<AcornFileBrowserRef | null>(null);
 const editorHeading = ref<HTMLHeadingElement | null>(null);
@@ -34,7 +35,7 @@ const pathError = ref('');
 const removalPath = ref('');
 const markdownKey = ref(0);
 
-const editor = computed(() => props.view.editor);
+const editor = computed(() => props.view?.editor);
 const disabled = computed(() => Boolean(editor.value?.busy));
 const adding = computed(() => fileEntry.value !== null);
 const isPlaybook = computed(() => selected.value === props.primaryPath);
@@ -44,8 +45,9 @@ const pendingInput = computed(() => Boolean(newPath.value.trim() || upload.value
 const fileState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 const fileContent = ref('');
 const selectedContent = computed(() => {
-  if (isPlaybook.value) return editor.value?.draft.body ?? props.view.detail?.body ?? '';
-  return editor.value ? editor.value.draft.files[selected.value] ?? '' : fileContent.value;
+  if (isPlaybook.value) return editor.value?.draft.body ?? props.draft?.body ?? props.view?.detail?.body ?? '';
+  const local = editor.value?.draft ?? props.draft;
+  return local ? local.files[selected.value] : fileContent.value;
 });
 let request: AbortController | null = null;
 
@@ -53,7 +55,7 @@ async function readFile() {
   request?.abort();
   request = null;
   const path = selected.value;
-  if (editor.value || isPlaybook.value || !props.paths.includes(path)) {
+  if (!props.view || editor.value || isPlaybook.value || !props.paths.includes(path)) {
     fileState.value = 'idle';
     return;
   }
@@ -70,7 +72,7 @@ async function readFile() {
   }
 }
 
-watch([selected, () => editor.value?.token, () => props.view.detail?.revision], readFile);
+watch([selected, () => editor.value?.token, () => props.view?.detail?.revision], readFile);
 watch(() => props.paths, paths => {
   if (!paths.includes(selected.value)) selected.value = props.primaryPath;
 });
@@ -204,7 +206,7 @@ defineExpose({ reset, focusEditor });
 </script>
 
 <template>
-  <DrawerRegion fill class="skill-files-inset">
+  <DrawerRegion fill :flush="!!draft" class="skill-files-inset">
     <slot name="notice" />
     <AcornCard body-inset="flush" class="skill-files-frame">
       <AcornFileBrowser ref="fileBrowser" :preview-locked="adding">

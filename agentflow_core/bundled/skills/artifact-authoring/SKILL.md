@@ -17,9 +17,15 @@ Create one reviewable declarative custom artifact definition for the result desc
 application owns the artifact's name, description, availability, and technical id. For a direct catalog write, map mdx.source
 to mdx_source and keep example_data at the definition root.
 
+For a direct catalog write, use `display_mode` only when the schema allows it. Choose `inline` for quick reading or `panel` for focused work. This sets the reusable type’s default.
+
+For an individual new result, omit the attribute to inherit that default. Use <chart display_mode="inline">…</chart> for an answer that belongs in the conversation or <chart display_mode="panel">…</chart> for a clickable summary that opens beside chat. Honor explicit requests. Keep placement out of payloads, edits and saved references.
+
+Design for narrow panels and wide chat views. The host provides view controls. Keep them out of the A2MDX definition and example data.
+
 ## Workflow
 
-In a creation editor or on a preview request, draft for review. The panel handles registration.
+In a creation editor or on a preview request, draft for review. The draft’s Create action handles registration.
 For direct catalog changes outside the editor, use the approval flow in resource-authoring.
 Keep preview-only fields out of catalog writes.
 

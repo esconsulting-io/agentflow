@@ -2,9 +2,10 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, cast
 
-from sqlalchemy import select
+from sqlalchemy import case, func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +16,12 @@ from agentflow_core.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from agentflow_core.database.postgresql import PostgreSQLSessionPool
+
+
+class SlatMetadata(TypedDict):
+    title: str
+    status_label: NotRequired[str]
+    display_config: NotRequired[dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +60,8 @@ class ArtifactReadStore:
             e.add_note(f"Failed to get artifacts for conversation {conversation_id}")
             raise
 
-    async def authored_titles(self, conversation_id: str, artifact_ids: set[str]) -> dict[tuple[str, str], str]:
-        """Read only presentation labels for published custom cards referenced in this conversation."""
+    async def slat_metadata(self, conversation_id: str, artifact_ids: set[str]) -> dict[tuple[str, str], SlatMetadata]:
+        """Batch published slat titles and public status fields without returning the instance state."""
         if not artifact_ids:
             return {}
         stmt = (
@@ -63,21 +70,49 @@ class ArtifactReadStore:
                 ArtifactInstance.artifact_type,
                 ArtifactInstance.content["title"],
                 ArtifactModel.label,
+                ArtifactModel.actions,
+                ArtifactInstance.state["status_label"],
+                ArtifactInstance.state["stream_status"],
+                case(
+                    (
+                        ArtifactInstance.artifact_type == "draft_plan",
+                        func.jsonb_path_query_array(
+                            ArtifactInstance.content, func.cast(literal("$.steps[*].status"), JSONPATH), type_=JSONB
+                        ),
+                    ),
+                ),
+                func.jsonb_path_query_array(
+                    ArtifactInstance.state,
+                    func.cast(literal("$.keyvalue() ? (@.value == true).key"), JSONPATH),
+                    type_=JSONB,
+                ),
             )
             .join(ArtifactModel, ArtifactModel.name == ArtifactInstance.artifact_type)
             .where(
                 ArtifactInstance.conversation_id == conversation_id,
                 ArtifactInstance.id.in_(artifact_ids),
                 ArtifactInstance.draft_owner_call_id.is_(None),
-                ArtifactModel.mdx_source.is_not(None),
             )
         )
         async with session_scope(self.db, None) as session:
             rows = await session.execute(stmt)
-            return {
-                (id_, kind): title if isinstance(title, str) and title.strip() else label
-                for id_, kind, title, label in rows
-            }
+            metadata = {}
+            for id_, kind, title, label, actions, status, stream_status, steps, flags in rows:
+                ref: SlatMetadata = {"title": title if isinstance(title, str) and title.strip() else label}
+                if isinstance(status, str) and status.strip():
+                    ref["status_label"] = status
+                completed = {key: True for key in flags if key in actions}
+                display: dict[str, Any] = {}
+                if completed:
+                    display["action_state"] = completed
+                if stream_status in ("cancelled", "error", "in_progress", "executing"):
+                    display["stream_status"] = stream_status
+                if kind == "draft_plan" and steps:
+                    display["plan_progress"] = {"completed": steps.count("completed"), "total": len(steps)}
+                if display:
+                    ref["display_config"] = display
+                metadata[id_, kind] = ref
+            return metadata
 
     async def get_artifacts_by_ids(
         self,

@@ -24,7 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'conversation-change': [id: string | null] }>();
 
 const renderers: ChatArtifactRenderers = {
-  ...siteArtifactRenderers,
+  ...siteArtifactRenderers(props.repository),
   evaluation_results: ({ artifact }) => {
     const content = artifact.content;
     if (props.questionSets && content && typeof content === 'object' && 'run_id' in content &&

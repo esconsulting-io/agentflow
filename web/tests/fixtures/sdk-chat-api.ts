@@ -27,7 +27,10 @@ export function sdkChatApi(reasoningSettings?:{showReasoning:boolean}){
  const initial={creation_scope:{status:"unknown"},latest_run_status:null,owner_principal:null,id:savedChatId,agent_id:rootId,title:'Saved conversation',owner_user_id:base.identity.user,origin_type:'user_chat',access_level:'owner',has_active_generation:false};
  conversations.set(savedChatId,initial);messages.set(savedChatId,[{id:'saved-user',role:'user',content:'My saved question'},{id:'saved-answer',role:'assistant',content:'My saved answer'}]);
  const calls:{path:string;method:string;body:Record<string,unknown>;headers:Record<string,string>;query:string}[]=[],failures=new Map<string,number>();let hold=false,gate=false,release:()=>void=()=>{},firstFrame:()=>void=()=>{},advance:()=>void=()=>{},started!:()=>void;
- const artifactViews=new Map<string, {mdx_source:string;example_data:Record<string, unknown>}>();
+ const artifactViews=new Map<string, {
+  mdx_source?:string;example_data?:Record<string, unknown>;
+  default_status?:string;in_progress_status?:string;state_actions?:Record<string,string|null>;
+ }>();
  const artifactTypes=new Map<string, "inline" | "panel">();
  const artifacts=new Map<string,Record<string,unknown>>();let answer='Hello from Core',pendingCancellations=0,terminalCancellation=false,script:Record<string,unknown>[]|undefined,recovery:Record<string,unknown>[]|undefined,finishPending:()=>void=()=>{},runReceiptVisible=true,attachments=false;
  let savedEvents:Record<string,unknown>[]|undefined,cancelledEvents:Record<string,unknown>[]|undefined,holdRecovery=false,finishRecovery=()=>{},advanceRecovery=()=>{};

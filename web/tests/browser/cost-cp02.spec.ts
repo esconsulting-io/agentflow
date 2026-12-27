@@ -14,8 +14,8 @@ async function budgetTab(page:Page){await page.getByRole('tab',{name:'Budget',ex
 const inspect=(page:Page,id='cost-user-1')=>page.getByRole('button',{name:`View usage for ${id}`,exact:true});
 
 test('local/cost.breakdown.model',async({page})=>{
- const api=await installCost(page);await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-5','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other 4.125',exact:true})).toHaveCount(1);
- api.records.host.presentation='scoped';api.records.host.pooledBudgets=true;await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other 9.125',exact:true})).toHaveCount(1);await expect(users(page)).toHaveCount(0);
+ const api=await installCost(page);await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-5','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other $4.125',exact:true})).toHaveCount(1);
+ api.records.host.presentation='scoped';api.records.host.pooledBudgets=true;await breakdown(page);await expect(models(page).getByRole('rowheader')).toHaveText(['synthetic-model-1','synthetic-model-3','synthetic-model-2','synthetic-model-4','Other']);await expect(models(page).getByRole('row',{name:'Other $9.125',exact:true})).toHaveCount(1);await expect(users(page)).toHaveCount(0);
 });
 test('local/cost.breakdown.model-colors · related models share a color family and a labeled group across charts', async ({ page }) => {
  const api = await installCost(page);
@@ -154,7 +154,7 @@ test('local/cost.user-detail.loading',async({page})=>{
  const api=await installCost(page),hold=costDeferred();api.beforeRead=view=>view==='userDetail'?hold.promise:Promise.resolve();await breakdown(page);await inspect(page).click();await expect(details(page).getByText('Loading user details…',{exact:true})).toBeVisible();await details(page).getByRole('button',{name:'Close',exact:true}).click();hold.resolve();await expect(details(page)).toHaveCount(0);await expect(inspect(page)).toBeFocused();
 });
 test('local/cost.user-detail.empty',async({page})=>{
- const api=await installCost(page);api.records.summary.by_model=[];await breakdown(page);await inspect(page).click();await expect(details(page).getByRole('paragraph').filter({hasText:/^This user has no model usage in the selected range\.$/})).toBeVisible();await expect(details(page).getByRole('alert')).toHaveCount(0);
+ const api=await installCost(page);api.records.summary.by_model=[];await breakdown(page);await inspect(page).click();await expect(details(page).getByRole('row').filter({hasText:/^This user has no model usage in the selected range\.$/})).toBeVisible();await expect(details(page).getByRole('alert')).toHaveCount(0);
 });
 test('local/cost.user-detail.error',async({page})=>{
  const api=await installCost(page);api.failures.set('userDetail',503);await breakdown(page);await inspect(page).click();await expect(details(page).getByRole('alert')).toContainText('User usage details unavailable.');await expect(details(page).getByRole('button',{name:'Retry user details',exact:true})).toBeVisible();await expect(details(page).getByText('This user has no model usage in the selected range.',{exact:true})).toHaveCount(0);

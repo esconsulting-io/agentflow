@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 import agentflow_core.agents as agent_types
 from agentflow_core.agents.agent_build_snapshot import AgentBuildSnapshot, load_agent_build_snapshot
 from agentflow_core.agents.implementations import AgentImplementations
-from agentflow_core.approval_config import ApprovalConfig
 from agentflow_core.catalog.agent_relationship_authority_service import get_active_sub_agent_relationships
 from agentflow_core.catalog.agent_tool_assignment_service import active_tool_authority
 from agentflow_core.config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
@@ -207,7 +206,6 @@ class AgentFactory(AgentImplementations):
 
             # Initialize the runtime container before authoritative assignment hydration.
             agent._ensure_initialized()
-            agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
             assignments_by_agent_id = snapshot.assignments
             assignments = assignments_by_agent_id.get(agent_id)
@@ -259,8 +257,6 @@ class AgentFactory(AgentImplementations):
 
         # Initialize the runtime container before authoritative assignment hydration.
         agent._ensure_initialized()
-        if isinstance(agent, agent_types.SubAgent):
-            agent.approval_config = cls.sub_agent_approval_config(agent_data)
 
         assignments_by_agent_id = snapshot.assignments
         assignments = assignments_by_agent_id.get(agent_id)
@@ -362,43 +358,6 @@ class AgentFactory(AgentImplementations):
         agent.tool_manager.apply_assignment_policies(agent_id, tool_configs)
 
     @classmethod
-    def sub_agent_approval_config(cls, agent_data: Any) -> ApprovalConfig | None:
-        """Resolve the delegation approval config the runtime enforces for a sub-agent.
-
-        Dispatch reads the sub-agent instance's ``approval_config`` through
-        ``ToolManager.get_effective_approval_config`` (sub-agents have no tool
-        catalog row, so no per-agent override can shadow it). This method puts
-        that value on the instance at build time and answers the same question
-        for the sub-agent API, so the panel and dispatch cannot disagree.
-
-        ``agents.extra_metadata.require_approval`` is the tenant setting and
-        wins whenever it is present — for a code-defined sub-agent too, where
-        ``@sub_agent(require_approval=...)`` supplies only the default (and its
-        timeout/escalation terms, which a tenant "on" keeps).
-        """
-        metadata = {} if agent_data.metadata is None else agent_data.metadata
-        if not isinstance(metadata, dict):
-            raise ValueError("agents.metadata must be an object or null")
-
-        default_config: ApprovalConfig | None = None
-        if agent_data.is_system_agent:
-            cls.ensure_implementations_registered()
-            implementation = cls._implementations.get(agent_data.name)
-            if implementation is not None and issubclass(implementation, agent_types.SubAgent):
-                default_config = implementation._sub_agent_definition.approval_config
-
-        if "require_approval" not in metadata:
-            return default_config
-        require_approval = metadata["require_approval"]
-        if not isinstance(require_approval, bool):
-            raise ValueError("agents.metadata.require_approval must be a boolean")
-        if not require_approval:
-            return None
-        if default_config is not None:
-            return default_config.model_copy(update={"enabled": True})
-        return ApprovalConfig(enabled=True)
-
-    @classmethod
     async def _load_agent_knowledge_bases(
         cls, db: Any, agent: agent_types.Agent, agent_id: str, *, snapshot: AgentBuildSnapshot | None = None
     ) -> None:
@@ -494,6 +453,7 @@ class AgentFactory(AgentImplementations):
             for child_id, sub_agent in zip(to_load, results, strict=True):
                 loaded_by_child_id[child_id] = sub_agent
 
+            policies = {row.child_id: row.config for row in child_rows}
             for child_id in child_ids:
                 sub_agent = loaded_by_child_id[child_id]
                 sub_agent = cls._parent_scoped_sub_agent(parent_agent, sub_agent)
@@ -501,6 +461,7 @@ class AgentFactory(AgentImplementations):
                     if not isinstance(sub_agent, agent_types.SubAgent):
                         raise TypeError(f"Agent '{sub_agent.name}' is not a sub-agent")
                     parent_agent.register_sub_agent(sub_agent)
+                parent_agent.tool_manager.replace_assignment_policy(parent_id, sub_agent.name, policies[child_id])
                 parent_agent._sub_agents_cache[child_id] = sub_agent
                 logger.debug(f"Registered sub-agent '{sub_agent.name}' as tool for '{parent_agent.name}'")
 
@@ -583,6 +544,7 @@ class AgentFactory(AgentImplementations):
         for child in sub_agent.sub_agents.values():
             if child.name not in scoped.sub_agents:
                 scoped.register_sub_agent(child)
+                cls._copy_tool_policy(sub_agent, scoped, child.name)
         cls._copy_parent_plain_tools(parent_agent, scoped)
         cls._register_own_execution_tools(sub_agent, scoped)
         return scoped
@@ -628,10 +590,14 @@ class AgentFactory(AgentImplementations):
     @staticmethod
     def _copy_tool_registration(source: agent_types.Agent, target: agent_types.Agent, tool: Tool) -> None:
         target.register_tool(tool)
-        if source.tool_manager.has_approval_override(tool.name):
-            target.tool_manager.set_approval_override(tool.name, source.tool_manager.get_approval_override(tool.name))
-        if source.tool_manager.has_execution_timeout_override(tool.name):
+        AgentFactory._copy_tool_policy(source, target, tool.name)
+
+    @staticmethod
+    def _copy_tool_policy(source: agent_types.Agent, target: agent_types.Agent, name: str) -> None:
+        if source.tool_manager.has_approval_override(name):
+            target.tool_manager.set_approval_override(name, source.tool_manager.get_approval_override(name))
+        if source.tool_manager.has_execution_timeout_override(name):
             target.tool_manager.set_execution_timeout_override(
-                tool.name, source.tool_manager.get_execution_timeout_override(tool.name)
+                name, source.tool_manager.get_execution_timeout_override(name)
             )
-        target.tool_manager.set_locked_arguments(tool.name, source.tool_manager.get_locked_arguments(tool.name))
+        target.tool_manager.set_locked_arguments(name, source.tool_manager.get_locked_arguments(name))

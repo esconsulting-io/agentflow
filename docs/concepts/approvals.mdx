@@ -78,18 +78,16 @@ curl -X PUT "https://api.example.com/api/v1/agents/$AGENT_ID/tools/$TOOL_ID" \
 
 ### On sub-agent delegations
 
-A parent agent's delegation to a sub-agent can be gated in the same way using the sub-agent's tenant-editable `require_approval` field:
+Configure approval on the parent’s assignment. Other parents keep their own settings.
 
 ```bash
-curl -X PATCH "https://api.example.com/api/v1/agents/$AGENT_ID" \
+curl -X PUT "https://api.example.com/api/v1/agents/$AGENT_ID/sub-agents/$CHILD_ID" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "require_approval": true }'
+  -d '{ "approval_required": true }'
 ```
 
-- For code-defined sub-agents, `@sub_agent(require_approval=...)` supplies the initial default, and any tenant override survives future deploys while preserving declared approval terms (such as timeout).
-- Both `GET /api/v1/agents/{agent_id}` and `PATCH /api/v1/agents/{agent_id}` report the exact `require_approval` value enforced at runtime.
-- Sub-agents are not tool catalog entries, so `PUT /api/v1/agents/{agent_id}/tools/{tool_id}` does not configure sub-agent delegation gates. Once approved, a gated delegation follows the exact same decision, expiry, and cancellation contract as a gated tool.
+The same tool approval flow handles review, expiry and cancellation. A code-defined specialist supplies the default through `@sub_agent(require_approval=...)`.
 
 ## Durable background and foreground approvals
 

@@ -7,7 +7,7 @@ export function artifactRevision(artifact:Artifact){return JSON.stringify(ordere
 export function artifactDraftMatches(actual:ArtifactRendererLiteral|null,expected:ArtifactRendererLiteral):boolean{if(!actual||actual.definition!==expected.definition)return false;try{return JSON.stringify(ordered(JSON.parse(actual.example)))===JSON.stringify(ordered(JSON.parse(expected.example)));}catch{return false;}}
 function savedState(artifact:Artifact):Record<string,unknown>{
  const state=artifactObject(artifact.state)?artifact.state:{};
- if(typeof state.saved==='boolean'||text(state.saved_artifact_id))return state;
+ if(state.discarded===true||typeof state.saved==='boolean'||text(state.saved_artifact_id))return state;
  const content=artifactObject(artifact.content)?artifact.content:{};
  return artifactObject(content.metadata)?content.metadata:{};
 }
@@ -18,9 +18,9 @@ export function artifactSavedId(artifact:Artifact):string|null{
 export function readArtifactDraft(artifact:Artifact,identity:Pick<ArtifactDraftOccurrence,'artifactId'|'conversationId'|'attemptId'|'occurrenceId'>,capabilities:{edit:boolean;save:boolean},savedType:ArtifactDraftOccurrence['savedType']=null):ArtifactDraftOccurrence{
  if(artifact.id!==identity.artifactId||artifact.conversation_id!==identity.conversationId||artifact.artifact_type!=='draft_artifact_renderer'||!artifactObject(artifact.content))throw Error('Generated artifact instance identity could not be verified.');
  const content=structuredClone(artifact.content),mdx=content.mdx,metadata=savedState(artifact);
- const finalized=metadata.saved===true||text(metadata.saved_artifact_id)||savedType!==null;
+ const finalized=metadata.discarded===true||metadata.saved===true||text(metadata.saved_artifact_id)||savedType!==null;
  const draft:ArtifactRendererLiteral|null=artifactObject(mdx)&&typeof mdx.source==='string'&&artifactObject(content.example_data)?{kind:'a2mdx',definition:mdx.source,example:JSON.stringify(content.example_data,null,2)}:null;
- return{...identity,updatedAt:artifact.updated_at,revision:artifactRevision(artifact),draft,content,savedType,finalized:Boolean(finalized),canEdit:capabilities.edit&&!finalized,canSave:capabilities.save&&!finalized};
+ return{...identity,updatedAt:artifact.updated_at,revision:artifactRevision(artifact),draft,content,savedType,discarded:metadata.discarded===true,finalized:Boolean(finalized),canEdit:capabilities.edit&&!finalized,canSave:capabilities.save&&!finalized};
 }
 export function artifactDraftContent(content:Readonly<Record<string,unknown>>,draft:ArtifactRendererLiteral):Record<string,unknown>{
  if(draft.kind!=='a2mdx'||!draft.definition.trim())throw Error('Enter A2MDX source before saving.');

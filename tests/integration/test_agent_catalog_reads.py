@@ -243,18 +243,6 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             gated = await _list_agents(principal)
             assert next(agent for agent in gated if agent["id"] == agent_ids[0])["sub_agent_count"] == 48
 
-        # Metadata validation must retain the execution boundary's fail-closed
-        # treatment of invalid optional and required configurations.
-        # A falsy non-object document is an agent without metadata, as on the base mapper
-        # (test_agent_list_reads_falsy_non_object_metadata_as_empty); it is not an invalid policy.
-        for invalid_metadata in ({"require_approval": "invalid"}, {"require_approval": None}):
-            async with db.async_session_factory() as session:
-                await session.execute(
-                    text("UPDATE agents SET extra_metadata = CAST(:policy AS json) WHERE id = :id"),
-                    {"id": agent_ids[-1], "policy": json.dumps(invalid_metadata)},
-                )
-                await session.commit()
-            assert agent_ids[-1] not in {agent["id"] for agent in await _list_agents(principal)}
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET archived_at = now() WHERE id = :id"), {"id": agent_ids[0]})
             await session.commit()

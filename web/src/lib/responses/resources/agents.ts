@@ -15,7 +15,6 @@ export interface AgentCreateOptions {
   animation_type?: string | null;
   kb_retrieval_options?: KBRetrievalOptions;
   reply_mode?: ReplyMode;
-  require_approval?: boolean;
   voice?: Voice;
   style?: Style;
   verbosity?: Verbosity;
@@ -134,7 +133,6 @@ export interface AgentUpdateOptions {
   additional_context?: Record<string, unknown>;
   max_turns?: number;
   reply_mode?: ReplyMode;
-  require_approval?: boolean;
   voice?: Voice;
   style?: Style;
   verbosity?: Verbosity;

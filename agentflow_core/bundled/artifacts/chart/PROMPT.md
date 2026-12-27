@@ -1,6 +1,6 @@
 # Chart
 
-For a trend use line, for a comparison use bar. Change only `kind` to switch between them.
+For a trend use line, for a comparison of totals use bar. Change only `kind` to switch between them.
 Use one complete JSON object per chart. Include up to 2,000 rows in each chart unless using a cached dataset.
 
 <chart>{"kind":"line","rows":[{"month":"Jan","units":12},{"month":"Feb","units":18}],"label_key":"month","series":[{"key":"units","label":"Units"}]}</chart>
@@ -15,7 +15,7 @@ Use only fields for the chosen kind. Keep labels, dates, units and gaps. Never i
 For edits omit server-owned dataset and source. Replace data only with new rows or ref.
 In JSON strings inside XML escape < and > as \u003c and \u003e. Use HTML entities only in XML attributes and ordinary strings in update_artifact.
 
-Other kinds include scatter, bubble, donut, heatmap, waterfall, beeswarm and combo. Use the full reference for these, formatting, multiple series, grouping, forecasts or annotations.
+Use beeswarm to compare distributions of individual observations across categories, such as delivery times by service. Other kinds include scatter, bubble, donut, heatmap, waterfall and combo. Use the full reference for these, formatting, multiple series, grouping, forecasts or annotations.
 
 <!-- agentflow:reference -->
 
@@ -35,6 +35,7 @@ For repeated categories in these four kinds use `group_key` with one series and 
 - line: optional series `role` (actual or forecast), bands, members and annotations.
 - bar: optional annotations, `horizontal` for long labels and `stacked` for additive quantities with the same unit.
 - scatter: numeric x column in `label_key`. Optional `x_label`, `y_label`, `x_scale`, `y_scale` (linear or log, strictly positive for log).
+  Circles are the default. Only for scatter, optionally use `auto_markers: true` to distinguish groups or series by shape. To specify shapes, use `"markers":[{"key":"Commercial","shape":"diamond"}]`. Each key is an exact group value when grouped, otherwise a series key. Overrides take precedence. Shapes: circle, diamond, square, triangle, plus, cross, line, star, sparkle.
 - bubble: scatter plus `size_key` for positive finite values proportional to bubble area.
 - donut: exactly one entry in `series`. Unique nonempty string labels, finite nonnegative slices with positive total.
 - heatmap: one series per column. Unique nonempty string labels, finite cells, optional `show_values`.
@@ -49,8 +50,8 @@ The server adds steps to baseline. Omit total. Optional `baseline_note`, `total_
 
 <chart kind="waterfall" ref="cr_0123456789ab" label_key="step" value_key="change" baseline="1200" baseline_label="Opening balance" total_label="Closing balance" value_format="currency" currency="USD" title="Balance changes" />
 
-Beeswarm: up to 20 categories in first-seen order and 6,000 points (one per row). Keep all points.
-Optional `detail_key` for nullable hover text (≤80), `x_label` (≤60).
+For a beeswarm, repeat the category (`label_key`) for each observation and plot its numeric measurement (`value_key`) in the original units. Keep every point, including ties. Use up to 20 categories in first-seen order and 6,000 points.
+Use `x_label` (≤60) for the measure and units, and optional `detail_key` for nullable hover text (≤80). Only add color for a meaningful second measurement.
 With `color_key` (0–1 or null), include `color_low_label` and `color_high_label` (1–20 each), optionally `color_label` (≤40). Otherwise omit color fields.
 
 <chart kind="beeswarm" ref="cr_0123456789ab" label_key="region" value_key="order_value" color_key="discount_share" color_low_label="No discount" color_high_label="Full discount" color_label="Discount" x_label="Order value" value_format="currency" currency="USD" title="Order values by region" />

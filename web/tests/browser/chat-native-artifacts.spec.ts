@@ -23,6 +23,7 @@ const artifacts = [
   } },
   { type: 'tasks_table', title: 'Linked tasks', content: { taskUuids: ['linked-task'] } },
   { type: 'automation', title: 'Weekly digest', content: {
+    automationUuid: '31fe4f8a-d6b4-44ad-8d08-49360fca9395', triggerKind: 'SCHEDULE',
     name: 'Weekly digest', status: 'ACTIVE', triggerText: 'Every Monday', steps: [{ label: 'Prepare the renewal digest' }],
   } },
   { type: 'model_council', title: 'Council review', content: {
@@ -109,11 +110,15 @@ test('artifact rows open the canvas and a wide result can expand and collapse', 
   const { close } = await connectLiveChat(context, page, wire);
   try {
     const unavailable = page.locator('acorn-artifact-result-item').filter({ has: opener(page, 'Renewal report') });
-    await expect(unavailable.locator('acorn-badge')).toHaveText('Unavailable');
+    await expect(unavailable.locator('[data-acorn-timeline-region=artifact-status]')).toHaveText('Failed');
     await expect(opener(page, 'Renewal report')).toBeDisabled();
     const stopped = opener(page, 'Stopped forecast');
     await expect(stopped).toBeDisabled();
-    await expect(page.locator('acorn-artifact-result-item').filter({ has: stopped }).locator('acorn-badge')).toHaveText('Unavailable');
+    for (const title of [opener(page, 'Renewal report'), stopped]) {
+      await expect(title).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+      await expect(title).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+    }
+    await expect(page.locator('acorn-artifact-result-item').filter({ has: stopped }).locator('[data-acorn-timeline-region=artifact-status]')).toHaveText('Cancelled');
     const open = opener(page, 'Python analysis');
     const row = page.getByRole('group', { name: 'Python analysis', exact: true }).filter({ has: open }).last();
     await expect(open).toHaveAttribute('aria-pressed', 'false');
@@ -318,6 +323,10 @@ test('an inline preview retries its own read and retires on conversation switch'
 
 test('plan editing sends a scoped step operation and reopening shows the saved plan', async ({ context, page }) => {
   const wire = fixture(artifacts.filter(artifact => artifact.type === 'draft_plan'));
+  wire.messages.get(savedChatId)![1]!.artifact_refs = [{
+    artifact_id: 'saved-artifact-0', artifact_type: 'draft_plan', title: 'Retention plan',
+    display_config: { plan_progress: { completed: 0, total: 1 } },
+  }];
   const original = wire.fetcher;
   const writes: unknown[] = [];
   wire.fetcher = async (input, init) => {
@@ -331,13 +340,15 @@ test('plan editing sends a scoped step operation and reopening shows the saved p
         ...prior, version: prior.version + 1,
         steps: [...prior.steps, { id: 'step_2', content: body.ops[0].stepContent, status: 'pending' }],
       };
-      return Response.json(value);
+      return Response.json({ ...value, content_hash: 'b'.repeat(64) });
     }
     return original(input, init);
   };
   const { close } = await connectLiveChat(context, page, wire);
   try {
     const open = opener(page, 'Retention plan');
+    const slat = page.locator('acorn-artifact-result-item').filter({ has: open });
+    await expect(slat).toContainText('0 of 1 complete');
     await open.click();
     await companion(page).getByRole('button', { name: 'Add step', exact: true }).click();
     const step = companion(page).getByRole('textbox', { name: 'New plan step' });
@@ -345,10 +356,68 @@ test('plan editing sends a scoped step operation and reopening shows the saved p
     await step.press('Enter');
     await expect(companion(page).getByText('Check the renewal owner', { exact: true })).toBeVisible();
     await expect.poll(() => writes).toEqual([{ ops: [{ operation: 'add_step', stepContent: 'Check the renewal owner' }] }]);
+    await expect(slat).toContainText('0 of 2 complete');
     await page.getByRole('button', { name: 'Close artifact', exact: true }).click();
     await open.click();
     await expect(companion(page).getByText('Check the renewal owner', { exact: true })).toBeVisible();
   } finally {
     await close();
   }
+});
+
+test('a narrow warehouse result keeps measures visible and sorts them numerically', async ({ context, page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  const wire = sdkChatApi();
+  const id = 'art_daily_orders';
+  const type = 'warehouse_query_result';
+  const title = 'Daily orders';
+  wire.artifactTypes.set(type, 'panel');
+  wire.artifacts.set(id, {
+    id, artifact_type: type, conversation_id: savedChatId, preview: { title }, state: { stream_status: 'complete' },
+    content: {
+      fields: ['Date', 'Orders', 'Returns'],
+      columns: [{ name: 'Date', type_family: 'temporal' }, { name: 'Orders', type_family: 'numeric' },
+        { name: 'Returns', type_family: 'numeric' }],
+      records: [{ Date: '2026-01-01', Orders: 10, Returns: 1 }, { Date: '2026-01-02', Orders: 2, Returns: 0 }],
+      sql_executed: 'SELECT Date, Orders, Returns FROM daily_orders',
+    },
+  });
+  wire.messages.get(savedChatId)!.push({ id: 'daily', role: 'assistant',
+    content: `<artifact-marker id="${id}" type="${type}" title="${title}" stream_status="complete" />` });
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await opener(page, title).click();
+    const panel = companion(page);
+    await expect(panel.getByRole('heading', { name: title })).toHaveCount(1);
+    await expect(panel.getByRole('columnheader')).toHaveCount(3, {timeout: 15000});
+    await panel.getByRole('button', { name: 'Sort Orders' }).click();
+    await expect(panel.getByRole('row').nth(1)).toContainText('2026-01-02');
+    const sql = panel.locator('acorn-button[slot="actions"]').getByRole('button', { name: 'View SQL' });
+    await sql.press('Enter');
+    await expect(panel.getByRole('button', { name: 'Hide SQL' })).toHaveAttribute('aria-expanded', 'true');
+    const viewer = panel.locator('acorn-code-viewer:visible');
+    await expect(viewer.getByText('SQL', { exact: true })).toBeVisible();
+    await viewer.hover();
+    await viewer.getByRole('button', { name: 'Copy code' }).click({ trial: true });
+  } finally {
+    await close();
+  }
+});
+
+test('standalone automation previews use only the saved artifact', async ({ context, page }) => {
+  const wire = fixture(artifacts.filter(item => item.type === 'automation'));
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/(?:agent-automations|automations|goal\/waits)(?:\/|$)/.test(path)) requests.push(path);
+  });
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await opener(page, 'Weekly digest').click();
+    const panel = companion(page);
+    await expect(panel.getByText('Prepare the renewal digest', { exact: true }).first()).toBeVisible();
+    await expect(panel.getByRole('button', { name: /pause|cancel|resume/i })).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Close artifact' }).click();
+    expect(requests).toEqual([]);
+  } finally { await close(); }
 });

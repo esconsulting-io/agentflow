@@ -3,10 +3,10 @@
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentflow_core.artifacts.state_models import ArtifactStreamStatus
+from agentflow_core.artifacts.state_models import ArtifactDraftState
 from agentflow_core.audit.catalog_audit_service import record_catalog_mutation
 from agentflow_core.catalog_authoring.catalog_draft_service import lock_catalog_draft, mark_catalog_draft_created
 from agentflow_core.database.migration_models import ArtifactInstance
@@ -32,9 +32,7 @@ class ResourceDraftContent(BaseModel):
         return value
 
 
-class ResourceDraftState(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    stream_status: ArtifactStreamStatus | None = None
+class ResourceDraftState(ArtifactDraftState):
     created: bool = False
     created_at: str | None = None
     agent_id: str | None = None
@@ -44,6 +42,12 @@ class ResourceDraftState(BaseModel):
     assigned: bool = False
     discarded: bool = False
     discarded_at: str | None = None
+
+    @model_validator(mode="after")
+    def exclusive_resolution(self) -> "ResourceDraftState":
+        if self.created and self.discarded:
+            raise ValueError("A created draft cannot be discarded.")
+        return self
 
 
 class GuardrailDraftContent(BaseModel):

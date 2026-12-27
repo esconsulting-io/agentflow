@@ -18,7 +18,7 @@ export function createArtifactAuthoringHost(repository:ArtifactsRepository,retur
  const persistence=repository.authoring;if(!persistence)throw Error('Artifact authoring is unavailable in this workspace.');
  const recorded=new Map<string,{occurrence:ArtifactDraftOccurrence;type:{id:string;name:string}}>();
  return{
-  send:(...args)=>persistence.send(...args),read:(...args)=>persistence.read(...args),save:(...args)=>persistence.save(...args),finalize:(...args)=>persistence.finalize(...args),assign:(...args)=>persistence.assign(...args),
+  send:(...args)=>persistence.send(...args),read:(...args)=>persistence.read(...args),save:(...args)=>persistence.save(...args),discard:(...args)=>persistence.discard(...args),finalize:(...args)=>persistence.finalize(...args),assign:(...args)=>persistence.assign(...args),
   async record(intent,occurrence,type,request){
    const accepted=await persistence.read(intent,occurrence,request);
    if(accepted.savedType?.id!==type.id||accepted.savedType.name!==type.name)throw Error('The saved artifact could not be reconciled with this conversation.');

@@ -2417,13 +2417,15 @@ def unassign_agent_sub_agents_api_v1_agents__agent_id__sub_agents__sub_agent_id_
 
 ### `client.agents.assign_agent_sub_agents_api_v1_agents__agent_id__sub_agents__sub_agent_id__put`
 
-`PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`, operation reference `/paths/~1api~1v1~1agents~1{agent_id}~1sub-agents~1{sub_agent_id}/put`
+`PUT /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}`, operation reference `/paths/~1api~1v1~1agents~1{agent_id}~1sub-agents~1{sub_agent_id}/put`, request body as `body=` only (`application/json`)
 
 ```python
 def assign_agent_sub_agents_api_v1_agents__agent_id__sub_agents__sub_agent_id__put(
     *,
     agent_id: str,
     sub_agent_id: str,
+    body: models.ApiV1AgentsAgentIdSubAgentsSubAgentIdPutRequest | UNSET = UNSET,
+    media_type: Literal['application/json'] | None = None,
     response_media_type: Literal['application/json'] | None = None,
     options: RequestOptions | None = None,
 ) -> AssignAgentSubAgentsApiV1AgentsAgentIdSubAgentsSubAgentIdPutResponse: ...

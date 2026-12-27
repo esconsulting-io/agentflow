@@ -54,9 +54,10 @@ function opener(page: Page, title: string) {
 const mapActions = (page: Page) => page.locator('acorn-panel[data-acorn-chat-artifact] > [slot="actions"]');
 const mapViewer = (page: Page) => page.locator('[data-acorn-map-artifact]');
 
-async function closeArtifact(page: Page, title: string) {
+async function closeArtifact(page: Page, title: string, failed = false) {
   await page.getByRole('button', { name: 'Close artifact', exact: true }).press('Enter');
-  await expect(opener(page, title)).toBeFocused();
+  if (failed) await expect(opener(page, title)).toBeDisabled();
+  else await expect(opener(page, title)).toBeFocused();
 }
 
 test('saved maps use their versioned geography and export the visible features', async ({ context, page }) => {
@@ -129,14 +130,14 @@ test('saved maps retain their place list and report incomplete, failed, and mism
     await closeArtifact(page, 'Dispatch sites');
 
     await opener(page, 'Saving coverage').press('Enter');
-    await expect(page.getByText('Loading artifact…', { exact: true })).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Loading artifact' }).locator('acorn-skeleton').last()).toBeVisible();
     await expect(mapViewer(page)).toHaveCount(0);
     await closeArtifact(page, 'Saving coverage');
 
     await opener(page, 'Failed coverage').press('Enter');
-    await expect(page.getByText('Couldn’t load this map.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'Generation failed.' })).toBeVisible();
     await expect(mapViewer(page)).toHaveCount(0);
-    await closeArtifact(page, 'Failed coverage');
+    await closeArtifact(page, 'Failed coverage', true);
 
     await opener(page, 'Unmatched catalog').press('Enter');
     const map = mapViewer(page);

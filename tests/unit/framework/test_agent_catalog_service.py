@@ -258,24 +258,6 @@ async def test_a_malformed_tool_assignment_is_skipped_as_an_error_naming_the_age
     assert "stored-tool-name-do-not-log" not in caplog.text
 
 
-async def test_a_malformed_sub_agent_approval_setting_is_named_without_its_value(monkeypatch, caplog):
-    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
-    db.rows = [
-        AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True),
-        AgentConfig(
-            id="approval", name="custom_approval", is_system_agent=False, metadata={"require_approval": "secret-ish"}
-        ),
-    ]
-    tags = _record_skip_metrics(monkeypatch)
-
-    listed = await catalog.list_agent_catalog(_ReadyRegistry())
-
-    assert [entry.name for entry, _payload in listed] == ["MainAgent"]
-    assert tags == [["reason:invalid_sub_agent_approval_setting"]]
-    assert "invalid_sub_agent_approval_setting" in caplog.text
-    assert "secret-ish" not in caplog.text
-
-
 async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch):
     db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
     helper = AgentConfig(id="helper", name="custom_helper", description="Researches accounts", is_system_agent=False)
@@ -300,22 +282,6 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
     assert again["custom_helper"]["tool_definition"] == loaded["tool_definition"]
 
 
-async def test_system_agent_metadata_is_not_validated_as_user_approval_policy(monkeypatch):
-    monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
-    db, _bootstraps = _wire_unconverged_tenant(monkeypatch)
-    main = AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
-    db.rows = [main]
-
-    async def get_agent(_agent_id, **_kwargs):
-        return main
-
-    monkeypatch.setattr(db, "get_agent", get_agent, raising=False)
-    # The execution build never read require_approval from a system agent's
-    # metadata, so the row neither hides the agent nor fails its lookup.
-    assert (await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())).config.id == MAIN_ID
-    assert [entry.name for entry, _payload in await catalog.list_agent_catalog(_ReadyRegistry())] == ["MainAgent"]
-
-
 async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkeypatch):
     """The settings read routes resolve their agent through this entry lookup."""
     monkeypatch.setattr("agentflow_core.agents.catalog.AgentDefinitionStore", lambda db: db)
@@ -338,18 +304,8 @@ async def test_settings_identity_lookup_keeps_the_registry_error_contract(monkey
     assert isinstance(raised.value.__cause__, ValueError)
     assert raised.value.operation == "get_agent_by_id"
 
-    async def invalid_user_agent(agent_id, **_kwargs):
-        return AgentConfig(
-            id=agent_id, name="custom_parent", is_system_agent=False, metadata={"require_approval": "yes"}
-        )
-
-    monkeypatch.setattr(db, "get_agent", invalid_user_agent, raising=False)
-    with pytest.raises(AgentRegistryUnavailable) as raised:
-        await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())
-    assert isinstance(raised.value.__cause__, ValueError)
-
     async def system_agent(agent_id, **_kwargs):
-        return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True, metadata={"require_approval": "yes"})
+        return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True)
 
     monkeypatch.setattr(db, "get_agent", system_agent, raising=False)
     entry = await catalog.get_active_agent_catalog_entry(MAIN_ID, session=object())

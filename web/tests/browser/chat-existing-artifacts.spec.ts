@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
 
@@ -21,11 +21,12 @@ const renewalWorkbook = {
   ] },
 };
 const artifacts = {
-  chart: { title: 'Renewal chart', content: { categories: ['January', 'February'], series: [{ name: 'Renewals', type: 'bar', data: [5, 7] }] } },
+  html_canvas: { title: 'Renewal canvas', content: { html: '' } },
+  chart: { title: 'Renewal chart', content: { kind: 'bar', label_key: 'month', dataset: { total_rows: 2, truncated: false, columns: [{ name: 'month' }, { name: 'count' }], rows: [{ month: 'January', count: 5 }, { month: 'February', count: 7 }] }, series: [{key:'count', label:'Renewals'}] } },
   sparkline: { title: 'Renewal trend', content: { values: [5, 7, 8] } },
   timeline: { title: 'Renewal timeline', content: { items: [{ title: 'Send the renewal notice', status: 'current', date: '2026-11-23' }] } },
   quiz: { title: 'Renewal quiz', content: { questions: [{ question: 'Who owns the renewal?', options: ['Account owner', 'Recruiter'], correct: 0, explanation: 'The owner reviews the agreement.' }] } },
-  kpi_card: { title: 'Renewal metrics', content: { kpis: [{ title: 'Active accounts', value: 42, change: 3, trend: 'up' }] } },
+  kpi_card: { title: 'Renewal metrics', content: { kpis: [{ title: 'Active accounts', value: 42, change: 3, trend: 'up' }, { title: 'Revenue', unit: '$', value: 184250, target: 200000 }] } },
   word_cloud: { title: 'Renewal themes', content: { words: [{ text: 'Expansion', weight: 9 }, { text: 'Retention', weight: 6 }] } },
   youtube_video: { title: 'Renewal walkthrough', content: { videoId: 'dQw4w9WgXcQ', channel: 'Renewal team' } },
   generated_image: { title: 'Renewal illustration', content: { image_file_id: 'illustration-png', filename: 'renewal.png', width: 1, height: 1 } },
@@ -35,8 +36,8 @@ const artifacts = {
     sheets: [{ name: 'Forecast', cells: { A1: { formula: '=6*7' } } }],
     calculation: { sheets: [{ name: 'Forecast', row_count: 3, column_count: 2, cells: { A1: { display: '42', value: 42 } } }] },
   } },
-  draft_skill: { title: 'Renewal skill draft', content: { name: 'renewal-review', description: 'Review contract dates.', body: '# Renewal steps\n\nCheck the approval period.' } },
-  draft_tool: { title: 'Renewal tool draft', content: { name: 'renewal_status', description: 'Return the current renewal status.', function_code: 'export function renewal_status() { return "current"; }', args_schema: { type: 'object' } } },
+  draft_skill: { title: 'Renewal skill draft', content: { name: 'renewal-review', description: 'Review contract dates.', body: '# Renewal steps\n\nCheck the approval period.', files: { 'templates/review.md': '## Approval\n\nVerify **dates**.' } } },
+  draft_tool: { title: 'Renewal tool draft', content: { name: 'renewal_status', description: 'Return the current renewal status.', function_code: 'export function renewal_status() { return "current"; }', approval_required: true, args_schema: { type: 'object', properties: { account: { type: 'string' } }, required: ['account'] } } },
   draft_artifact_renderer: { title: 'Renewal renderer draft', content: { mdx: { catalog_id: 'basic', source: '@surface renewal catalog=basic\n@root\n<Text id="preview">Renewal renderer preview</Text>' }, example_data: {} } },
   report: { title: 'Renewal report', content: { content: '# Contract outlook\n\nAnnual renewals are on track.' } },
 };
@@ -75,6 +76,32 @@ function fixture(types: readonly (keyof typeof artifacts)[]) {
   return wire;
 }
 
+test('weighted word cloud keeps every term readable when chat narrows', async ({ context, page }) => {
+  const wire = fixture(['word_cloud']);
+  wire.artifactTypes.set('word_cloud', 'inline');
+  const labels = 'Onboarding Reliability Support Pricing Setup Speed Communication Value Billing Plans Stability Help'.split(' ');
+  const words = labels.map((text, i) => ({ text, weight: labels.length - i }));
+  wire.artifacts.set('saved-word_cloud', {
+    id: 'saved-word_cloud', conversation_id: savedChatId, artifact_type: 'word_cloud', content: { words }, state: {},
+  });
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await waitForChatComposer(page);
+    const terms = page.locator('[data-acorn-cloud-word]');
+    for (const width of [1360, 375, 1360]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(terms.locator('bdi')).toHaveText(labels);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await expect.poll(() => terms.evaluateAll(nodes => {
+        const boxes = nodes.map(node => node.getBoundingClientRect());
+        return boxes.every((a, i) => a.width > 0 && a.left >= 0 && a.right <= innerWidth &&
+          boxes.slice(i + 1).every(b => b.left >= a.right || b.right <= a.left || b.top >= a.bottom || b.bottom <= a.top));
+      })).toBe(true);
+      await expect(page.locator('[data-acorn-cloud-legend]')).toBeHidden();
+    }
+  } finally { await close(); }
+});
+
 function opener(page: Page, type: keyof typeof artifacts) {
   return page.getByRole('button', { name: 'Open ' + artifacts[type].title, exact: true });
 }
@@ -112,6 +139,11 @@ test('saved visual artifacts and workbooks open Acorn viewers from the live time
     ] as const) {
       const body = await openArtifact(page, type);
       await expect(body.getByText(value, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+      if (type === 'kpi_card') {
+        await expect(body.getByText('$184,250', { exact: true })).toHaveCount(1);
+        await expect(body.getByRole('meter')).toHaveAttribute('aria-valuetext', '$184,250 of $200,000');
+        await expect(body.getByText(/Target:/)).toHaveCount(0);
+      }
       if (type === 'spreadsheet') await expect(body.locator('acorn-workbook-reader').getByText('42', { exact: true }).filter({ visible: true }).first()).toBeVisible();
       await closeArtifact(page, type);
     }
@@ -288,8 +320,108 @@ test('live Chat uses dedicated read-only draft viewers', async ({ context, page 
       const body = await openArtifact(page, type);
       await expect(body.getByText(value, { exact: true }).filter({ visible: true }).first()).toBeVisible();
       await expect(body.getByRole('button', { name: /^(save|create|register|discard)/i })).toBeHidden();
+      if (type === 'draft_tool') {
+        const tabs = body.getByRole('tablist', { name: 'Tool sections' });
+        const gap = async (content: Locator) => {
+          const bottom = await tabs.evaluate(el => el.getBoundingClientRect().bottom);
+          return (await content.evaluate(el => el.getBoundingClientRect().top)) - bottom;
+        };
+        const overviewGap = await gap(body.getByText(value, { exact: true }));
+        expect(overviewGap).toBeGreaterThan(0);
+        await expect(body.getByText('Required', { exact: true })).toBeVisible();
+        await expect(body.getByRole('rowheader', { name: /account/ })).toBeVisible();
+        await body.getByRole('button', { name: 'JSON schema' }).click();
+        await expect(body.getByRole('region', { name: 'Tool input schema' })).toContainText('properties');
+        await body.getByRole('tab', { name: 'Code' }).click();
+        await expect(body.getByRole('region', { name: 'Tool source' })).toContainText('renewal_status');
+        expect(await gap(body.getByRole('tabpanel', { name: 'Code' }).locator('acorn-code-viewer'))).toBeCloseTo(overviewGap, 0);
+      }
+      if (type === 'draft_skill') {
+        await expect(body.getByRole('heading', { name: 'Renewal steps' })).toBeVisible();
+        await body.getByRole('tab', { name: 'Files · 2' }).click();
+        await body.getByRole('treeitem', { name: 'review.md' }).click();
+        await expect(body.getByRole('heading', { name: 'Approval' })).toBeVisible();
+        await body.getByRole('radio', { name: 'Source' }).click();
+        await expect(body.getByText('Verify **dates**.', { exact: false }).first()).toBeVisible();
+        await body.getByRole('radio', { name: 'Rendered' }).click();
+        await expect(body.getByRole('heading', { name: 'Approval' })).toBeVisible();
+      }
       await closeArtifact(page, type);
     }
     expect(wire.calls.filter(call => ['POST', 'PATCH', 'DELETE'].includes(call.method) && /\/(artifacts|skills|tools)\b/.test(call.path))).toEqual([]);
+  } finally { await close(); }
+});
+
+downloadTest('HTML canvas embeds native and saved figures in its sandbox and offline download', async ({page, context}) => {
+  const wire = fixture(['html_canvas']);
+  wire.artifactTypes.set('html_canvas', 'inline');
+  const canvas = wire.artifacts.get('saved-html_canvas')!;
+  const native = { type: 'bar', categories: ['Jan', 'Feb'], series: [{name: 'Sales', data: [2, 5]}] };
+  const table = { title: 'Accounts', content: { dataset: artifacts.chart.content.dataset } };
+  const kpi = { title: 'Metrics', content: { kpis: [
+    { title: 'Orders', value: 42, unit: 'orders' }, { title: 'Growth', value: 12, unit: '%' },
+  ] } };
+  const references = { chart: artifacts.chart, kpi_card: kpi, generated_image: artifacts.generated_image, table };
+  let html = `<style>.generated_image img{height:40px!important}</style><figure data-chart='${JSON.stringify(native)}'></figure>`;
+  for (const [type, {title, content}] of Object.entries(references)) {
+    const id = 'art_' + type;
+    wire.artifacts.set(id, {id, conversation_id: savedChatId, artifact_type: type, content_hash: id, content: {title, ...content}, state: {}});
+    html += `<figure class="${type}" data-artifact="${id}"></figure>`;
+  }
+  canvas.content = {title: 'Renewal canvas', html};
+  const fetch = wire.fetcher;
+  wire.fetcher = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith('/attachments/illustration-png/download') && url.searchParams.get('artifact_id') === 'art_generated_image') {
+      return new Response(png, {headers: {'Content-Type': 'image/png'}});
+    }
+    return fetch(input, init);
+  };
+  const {close} = await connectLiveChat(context, page, wire);
+  try {
+    const view = page.locator('[data-media-kind=html_canvas][data-media-inspection]').first();
+    const inner = view.frameLocator('iframe').frameLocator('iframe');
+    await expect(inner.locator('figure img:visible')).toHaveCount(1);
+    const charts = view.locator('acorn-chart');
+    await expect(charts).toHaveCount(2);
+    await charts.first().locator('[data-chart-plot]').press('End');
+    const tooltip = charts.first().locator('[data-chart-inspection-tooltip]');
+    await expect(tooltip).toContainText('Feb');
+    await expect(tooltip).toContainText('5');
+    await charts.first().locator('[data-chart-plot]').press('ArrowLeft');
+    await expect(tooltip).toContainText('Jan');
+    await charts.first().locator('[data-chart-plot]').press('Escape');
+    await expect(inner.locator('td').first()).toHaveText('January');
+    await expect(inner.locator('strong')).toHaveText(['42', '12%']);
+    await page.setViewportSize({width: 375, height: 900});
+    await expect.poll(() => inner.locator('table').evaluate(table =>
+      table.getBoundingClientRect().bottom <= table.ownerDocument.documentElement.clientHeight,
+    )).toBe(true);
+    const downloaded = page.waitForEvent('download');
+    await view.getByRole('button', {name: 'Download HTML canvas'}).click();
+    const source = await readFile(await (await downloaded).path(), 'utf8');
+    expect(source).toContain('data:image/png;base64,');
+    expect(source).toContain('12%');
+    expect(source).toContain('data:image/svg+xml;base64,');
+    await view.getByRole('button', {name:'Open HTML canvas in larger view'}).click();
+    const expanded = page.locator('[data-acorn-dialog-content]').filter({has:page.locator('iframe')}).last();
+    await expanded.getByRole('radio', {name:'Source'}).check();
+    await expect(expanded.locator('acorn-code-viewer')).toHaveJSProperty('content', html);
+    await expect(expanded.locator('iframe')).toBeHidden();
+    await expanded.getByRole('radio', {name:'Preview'}).check();
+    await expect(expanded.locator('acorn-chart').first()).toBeVisible();
+    expect(source).not.toContain('data-artifact=');
+  } finally { await close(); }
+});
+
+test('HTML canvas cannot read a figure from another conversation', async ({page, context}) => {
+  const wire = fixture(['html_canvas']);
+  wire.artifactTypes.set('html_canvas', 'inline');
+  wire.artifacts.get('saved-html_canvas')!.content = {title: 'Renewal canvas', html: '<figure data-artifact="art_private"></figure>'};
+  wire.artifacts.set('art_private', {id:'art_private',conversation_id:'other',artifact_type:'kpi_card',content:artifacts.kpi_card.content,state:{}});
+  const {close} = await connectLiveChat(context, page, wire);
+  try {
+    await expect(page.getByText('A referenced artifact is unavailable in this conversation.')).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Download HTML canvas'})).toBeDisabled();
   } finally { await close(); }
 });

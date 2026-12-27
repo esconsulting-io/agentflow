@@ -99,10 +99,6 @@ class SystemAgentNotInRelease(CatalogRowRejected):
     reason_code = "system_agent_not_in_release"
 
 
-class InvalidSubAgentApprovalSetting(CatalogRowRejected):
-    reason_code = "invalid_sub_agent_approval_setting"
-
-
 class MalformedToolAuthorityMetadata(CatalogRowRejected):
     reason_code = "malformed_tool_authority_metadata"
 
@@ -116,12 +112,6 @@ def agent_catalog_entry(config: AgentConfig) -> AgentCatalogEntry:
                 f"Invariant violation: missing implementation for system agent '{config.name}'"
             )
     else:
-        # Same boundary as the execution build: validate the tenant approval
-        # setting here so a malformed row fails before it reaches dispatch.
-        try:
-            AgentFactory.sub_agent_approval_config(config)
-        except ValueError as exc:
-            raise InvalidSubAgentApprovalSetting(str(exc)) from exc
         implementation = SubAgent
     defaults = getattr(implementation, "_agent_config", None)
     return AgentCatalogEntry(

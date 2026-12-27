@@ -22,6 +22,8 @@ class GeneratedImageContent(BaseModel):
     name="generated_image",
     label="Generated Image",
     icon="image",
+    default_status="Ready",
+    in_progress_status="Generating",
     content_schema=GeneratedImageContent,
     supports_streaming=False,
     display_mode="inline",
@@ -39,4 +41,4 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     artifacts that accept image_file_id or file_id. Do not invent a public URL or regenerate to display."""
     if not content:
         return {"title": "Generated image", "subtitle": "Generated image", "content_preview": ""}
-    return {"title": content["title"], "subtitle": "Generated image", "content_preview": content["filename"]}
+    return {"title": content["title"], "subtitle": "Generated image", "content_preview": content.get("filename", "")}

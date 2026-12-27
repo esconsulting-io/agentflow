@@ -256,6 +256,7 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
             current_user: CurrentUser,
             body: AssignBody = None,  # pyright: ignore[reportInvalidTypeForm]
         ) -> Any:
+            """Assign the resource to this agent. Omit the request body to preserve existing assignment settings."""
             agent = await load_configurable_agent(agent_id, current_user)
             return await spec.assign(agent, resource_id, current_user, body, **request_kwargs(request))
 

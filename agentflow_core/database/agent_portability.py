@@ -25,6 +25,8 @@ SELECT jsonb_build_object(
                FROM agent_knowledge_bases WHERE agent_id=:id AND archived_at IS NULL),
   'parent_ids', (SELECT COALESCE(jsonb_agg(parent_id ORDER BY parent_id), '[]')
                FROM agent_subagents WHERE child_id=:id AND archived_at IS NULL),
+  'sub_agent_assignment_overrides', (SELECT COALESCE(jsonb_object_agg(child_id, config), '{}')
+               FROM agent_subagents WHERE parent_id=:id AND archived_at IS NULL AND config <> '{}'::jsonb),
   'sub_agent_ids', (SELECT COALESCE(jsonb_agg(child_id ORDER BY child_id), '[]')
                FROM agent_subagents WHERE parent_id=:id AND archived_at IS NULL),
   'guardrails', EXISTS(SELECT 1 FROM agent_guardrails WHERE agent_id=:id AND archived_at IS NULL),

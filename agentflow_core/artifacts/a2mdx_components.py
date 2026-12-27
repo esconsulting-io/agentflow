@@ -1059,6 +1059,27 @@ def _validate_series_row(
             raise ValueError(f"{name} logarithmic y values must be positive")
 
 
+def _validate_scatter_markers(attributes: dict[str, str], targets: set[str]) -> None:
+    if attributes.get("auto_markers", "false") not in {"true", "false"}:
+        raise ValueError("ScatterChart.auto_markers must be true or false")
+    if "markers" not in attributes:
+        return
+    markers = _array(attributes["markers"], "ScatterChart.markers")
+    if not markers:
+        raise ValueError("ScatterChart.markers must contain at least one override")
+    shapes = ("circle", "diamond", "square", "triangle", "plus", "cross", "line", "star", "sparkle")
+    seen: set[str] = set()
+    for marker in markers:
+        if not isinstance(marker, dict) or marker.keys() != {"key", "shape"}:
+            raise ValueError("ScatterChart.markers entries require exactly key and shape")
+        key = _string(marker["key"], "ScatterChart marker key")
+        if key not in targets or key in seen:
+            raise ValueError("ScatterChart marker keys must be unique and match a group value or ungrouped series key")
+        if marker["shape"] not in shapes:
+            raise ValueError(f"ScatterChart marker shape must be one of {', '.join(shapes)}")
+        seen.add(key)
+
+
 def _validate_chart_series(
     name: str,
     attributes: dict[str, str],
@@ -1112,6 +1133,8 @@ def _validate_chart_series(
             seen_labels=seen_labels,
             null_series_gaps=null_series_gaps,
         )
+    if name == "ScatterChart":
+        _validate_scatter_markers(attributes, groups if group_key is not None else keys)
     # After the row contracts, so every label and series value the annotations are checked against is valid.
     if "annotations" in attributes:
         _validate_annotations(name, attributes["annotations"], records, label_key, keys)

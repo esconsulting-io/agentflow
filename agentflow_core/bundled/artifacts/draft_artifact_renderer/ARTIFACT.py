@@ -19,15 +19,16 @@ from agentflow_core.artifacts.custom_renderer import (
     content_schema=CustomArtifactDefinition,
     state_schema=CustomArtifactDraftState,
     actions={
+        "discarded": StateAction(timestamp_key="discarded_at"),
         "saved": StateAction(timestamp_key="saved_at"),
     },
     requires_review=True,
-    review_resolves_on=["saved"],
+    review_resolves_on=["saved", "discarded"],
     in_progress_status="Drafting",
     supports_streaming=False,
     auto_open="on_output",
     display_mode="panel",
-    server_managed_state_keys=("saved", "saved_at", "saved_artifact_id"),
+    server_managed_state_keys=("discarded_at", "saved", "saved_at", "saved_artifact_id"),
     agent=["ResourceAuthorAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

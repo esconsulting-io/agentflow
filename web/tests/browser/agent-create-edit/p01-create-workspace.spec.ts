@@ -82,7 +82,7 @@ test("sdk/config.agents.create.default-resolution", async ({ page, context, brow
     name: validName, description: validDescription, reply_mode: "mentions_only", llm_config: { model: "model-ready" },
     parent_ids: [rootId], guardrail_ids: [creationIds.piiGuardrail],
     knowledge_base_ids: [],
-    voice: "default", style: "default", verbosity: "medium", require_approval: false,
+    voice: "default", style: "default", verbosity: "medium",
     memory_policy: { archival_auto_recall: false, conversation_auto_recall: false },
   });
   await expect(newAgentDialog(page)).toBeHidden();

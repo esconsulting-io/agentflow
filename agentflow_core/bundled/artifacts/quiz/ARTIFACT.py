@@ -9,6 +9,7 @@ from agentflow_core.artifacts.inline_visuals import QuizContent, summarize_visua
     label="Quiz",
     icon="checklist",
     default_status="Ready",
+    in_progress_status="Writing",
     supports_streaming=False,
     display_mode="inline",
     content_schema=QuizContent,

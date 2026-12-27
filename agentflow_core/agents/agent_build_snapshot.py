@@ -50,7 +50,9 @@ _CHILD_AGENT = aliased(AgentRow)
 _ACTIVE_CHILD_IDS = (
     select(
         AgentSubagents.parent_id,
-        func.array_agg(aggregate_order_by(_CHILD_AGENT.id, _CHILD_AGENT.id)).label("child_ids"),
+        func.jsonb_agg(
+            aggregate_order_by(func.jsonb_build_array(_CHILD_AGENT.id, AgentSubagents.config), _CHILD_AGENT.id)
+        ).label("child_ids"),
     )
     .join(_CHILD_AGENT, _CHILD_AGENT.id == AgentSubagents.child_id)
     .where(
@@ -138,9 +140,9 @@ async def _read_agent_build_snapshot(
     relationships: dict[str, tuple[ActiveSubAgentRelationship, ...]] = {}
     for parent, children in rows:
         relationship_rows = []
-        for child_id in children or ():
+        for child_id, config in children or ():
             child = agent_rows[child_id]
-            relationship_rows.append((parent.id, child_id, child.name, child.extra_metadata, child.updated_at))
+            relationship_rows.append((parent.id, child_id, child.name, child.extra_metadata, child.updated_at, config))
         # Projected per parent so one malformed child row refuses only that
         # parent's build; the rows are already in memory, so this adds no read.
         try:

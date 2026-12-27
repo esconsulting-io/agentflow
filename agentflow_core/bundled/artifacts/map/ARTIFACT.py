@@ -96,6 +96,7 @@ def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition | None:
     label="Map",
     icon="map",
     default_status="Ready",
+    in_progress_status="Mapping",
     supports_streaming=False,
     display_mode="inline",
     content_schema=LayeredMapContent,

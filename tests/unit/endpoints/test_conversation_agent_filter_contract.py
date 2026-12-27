@@ -85,15 +85,7 @@ def agent_row(monkeypatch):
 
 async def test_agent_filter_reports_invalid_agent_metadata_as_registry_unavailable(agent_row) -> None:
     """A malformed agent row stays a retryable 503, never a 400 with internal detail or a 500."""
-    agent_row.get_agent.return_value = AgentConfig(
-        id=AGENT_ID,
-        name="Custom Helper",
-        description="d",
-        is_active=True,
-        is_system_agent=False,
-        metadata={"require_approval": "yes"},
-    )
-
+    agent_row.get_agent.side_effect = ValueError("Invalid persisted agent row")
     with pytest.raises(AgentRegistryUnavailable):
         await conversations_endpoint.count_conversation_inbox(**COUNTS)
     with pytest.raises(AgentRegistryUnavailable):

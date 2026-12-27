@@ -27,6 +27,9 @@ def source(data=None):
             "without Apex options",
         ),
         ('<figure data-chart="bad"></figure>', "valid chart JSON"),
+        ('<figure data-artifact="other"></figure>', "single artifact ID"),
+        ('<figure data-artifact="art_a" data-chart="{}"></figure>', "no data-chart"),
+        ('<figure data-artifact="art_a"></figure>' * 8 + source(), "at most 8"),
         (source().replace("</figure>", "<svg></svg></figure>"), "empty figure"),
     ],
 )

@@ -51,10 +51,10 @@ export const configDomain: WireDomain = {
       const saved = state.configs[target.id] as Record<string, unknown>;
       if (target.sub) {
         const { icon_color: _color, additional_context: _context, mention_type_keys: _mentions, ...rest } = saved;
-        return request.reply({ ...rest, parent_ids: saved.parent_ids ?? [], require_approval: saved.require_approval ?? false });
+        return request.reply({ ...rest, parent_ids: saved.parent_ids ?? [] });
       }
       if (state.subs.some(agent => agent.id === target.id)) {
-        const { parent_ids: _parents, require_approval: _approval, ...rest } = saved;
+        const { parent_ids: _parents, ...rest } = saved;
         return request.reply({ ...rest, icon_color: null, additional_context: null, mention_type_keys: null });
       }
       return request.reply(saved);

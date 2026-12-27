@@ -624,50 +624,8 @@ test("sdk/config.agents.configure.memory-preserve", async ({ page, context }) =>
   expect(api.configs[specialistId].memory_policy).toEqual(expected);
 });
 
-// ---- P02.E · Dispatch approval -------------------------------------------------------------------
-
-test("sdk/config.agents.configure.dispatch-approval", async ({ page, context, browser }) => {
-  const warnings = acornWarnings(page);
-  const api = await openEdit(page, context);
-  const approval = toggle(page, "Requires approval");
-  await expect(approval).not.toBeChecked();
-  let since = mark(api);
-  await approval.check();expectNoWrites(api, since);await save(page);
-  await expectCalls(api, specialistPatch, 1, since);
-  expect(await expectBody(api, specialistPatch, since)).toEqual({ require_approval: true });
-  expect(api.configs[specialistId].require_approval).toBe(true);
-  await reloadAndReadBack(page, api, async reloaded => { await expect(toggle(reloaded, "Requires approval")).toBeChecked(); });
-  await enterAgentEdit(page);since = mark(api);
-  await toggle(page, "Requires approval").uncheck();await save(page);
-  expect(await expectBody(api, specialistPatch, since)).toEqual({ require_approval: false });
-  // The main agent has no delegation-approval setting.
-  const second = await another(browser);
-  try {
-    await openMain(second.page, second.context);
-    await expect(toggle(second.page, "Requires approval")).toHaveCount(0);
-    await enterAgentEdit(second.page);await expect(textbox(second.page, "Description")).toBeEditable();
-    await expect(toggle(second.page, "Requires approval")).toHaveCount(0);
-  } finally { await second.context.close(); }
-  expect(warnings).toEqual([]);
-});
-
-test("sdk/config.agents.configure.approval-distinction", async ({ page, context }) => {
-  const api = await openEdit(page, context);
-  // The dispatch flag is labeled as approval for handing work to this specialist, and points to where tool approval lives.
-  const approval = toggle(page, "Requires approval");
-  await expect(approval).toBeVisible();
-  await expect(main(page).getByText("Ask for approval before another agent hands work to this specialist. Approval for individual tools is set on Tools.", { exact: true })).toBeVisible();
-  const since = mark(api);
-  await approval.check();await save(page);
-  // Saved as its own policy: one specialist update with the dispatch flag and no tool-approval override.
-  const body = await expectBody(api, specialistPatch, since);
-  expect(body).toEqual({ require_approval: true });expect("tool_approval_overrides" in body).toBe(false);
-  expect(writeSequence(api, since)).toEqual([specialistPatch]);
-  expect(callsTo(api, /\/tools\//, since).filter(call => call.method !== "GET")).toHaveLength(0);
-  // The Tools section does not carry the dispatch flag, so neither control stands in for the other.
-  await page.getByRole("navigation", { name: "Agent sections", exact: true }).getByRole("link", { name: /^Tools/ }).click();
-  await expect(page).toHaveURL(new RegExp(`${agentsPath}/${specialistId}/tools`));
-  await expect(page.getByRole("heading", { name: "Tools", exact: true, level: 3 })).toBeVisible();
+test("sdk/config.agents.configure.no-agent-approval", async ({ page, context }) => {
+  await openEdit(page, context);
   await expect(toggle(page, "Requires approval")).toHaveCount(0);
 });
 
@@ -700,17 +658,6 @@ async function saveAgain(page: Page, api: Api) {
   expect(await expectBody(api, specialistPatch, since)).toEqual({ voice: "quirky" });
   expect(api.configs[specialistId].voice).toBe("quirky");
 }
-test("p02/a second Save after a partly reflected save keeps the approval that was saved", async ({ page, context }) => {
-  const api = await openEdit(page, context);
-  const since = mark(api);
-  await toggle(page, "Requires approval").check();
-  await expandStyleMemory(page);await choose(page, "Voice", "Quirky");
-  await saveWithVoiceNotApplied(page, api);
-  expect(await expectBody(api, specialistPatch, since)).toEqual({ require_approval: true, voice: "quirky" });
-  await saveAgain(page, api);
-  expect(api.configs[specialistId].require_approval).toBe(true);await expect(toggle(page, "Requires approval")).toBeChecked();
-  await reloadAndReadBack(page, api, async reloaded => { await expect(toggle(reloaded, "Requires approval")).toBeChecked(); });
-});
 test("p02/a second Save after a partly reflected save keeps the recall flags that were saved", async ({ page, context }) => {
   const api = await openEdit(page, context, fixture => { Object.assign(fixture.configs[specialistId].memory_policy, { archival_auto_recall: false, conversation_auto_recall: false }); });
   const since = mark(api);
@@ -945,10 +892,8 @@ test("p02/a confirmed save is said on the page until the next change", async ({ 
 
 // ---- Adversarial re-check (N3, N5) ----------------------------------------------------------------
 test("p02/after a partly reflected save, undoing what was not saved leaves nothing unsaved", async ({ page, context }) => {
-  // N3: the model and approval were saved by the first Save. The form's own copy of them must follow the
-  // saved detail, or it reads as an edit that no control can undo.
   const api = await openEdit(page, context, withModels([ready, other], "model-ready"));
-  await chooseModel(page, "Other model");await choose(page, "Reasoning effort", "Low");await toggle(page, "Requires approval").check();
+  await chooseModel(page, "Other model");await choose(page, "Reasoning effort", "Low");
   await expandStyleMemory(page);await choose(page, "Voice", "Quirky");
   await saveWithVoiceNotApplied(page, api);
   const since = mark(api);
