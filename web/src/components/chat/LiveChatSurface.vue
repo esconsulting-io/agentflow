@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
 import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
 import type { ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
@@ -7,10 +7,11 @@ import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import ChatQuestionSetArtifact from './ChatQuestionSetArtifact.vue';
-import { siteArtifactRenderers } from '../../artifacts/renderers';
+import type { AutomationTransport } from '../../artifacts/automation';
+import { automationRenderers, siteArtifactRenderers } from '../../artifacts/renderers';
 
-defineProps<{
-  repository: ChatRepository;
+const props=defineProps<{
+  repository: ChatRepository & {automation?: AutomationTransport};
   mode?: 'workspace' | 'conversation' | 'focused' | 'inbox';
   conversationId?: string;
   artifactSplit?: SplitLayoutElement;
@@ -21,6 +22,7 @@ defineProps<{
 }>();
 const emit = defineEmits<{ 'conversation-change': [id: string | null] }>();
 
+const renderers=computed(()=>props.repository.automation?automationRenderers(props.repository.automation):siteArtifactRenderers);
 const startupPending = ref(true);
 const surface = ref<InstanceType<typeof AgentFlowConversation>>();
 holdStartupWhile(() => startupPending.value);
@@ -42,7 +44,7 @@ defineExpose({
     v-bind="$props"
     :mode="mode ?? (conversationId ? 'conversation' : 'workspace')"
     :question-set-renderer="ChatQuestionSetArtifact"
-    :artifact-renderers="siteArtifactRenderers"
+    :artifact-renderers="renderers"
     @ready="startupPending = false"
     @conversation-change="emit('conversation-change', $event)"
   />
