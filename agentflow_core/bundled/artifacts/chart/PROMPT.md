@@ -5,7 +5,7 @@ Use one complete JSON object per chart. Include up to 2,000 rows in each chart u
 
 <chart>{"kind":"line","rows":[{"month":"Jan","units":12},{"month":"Feb","units":18}],"label_key":"month","series":[{"key":"units","label":"Units"}]}</chart>
 
-Use the exact structure above for each simple chart. Keep series as an array. Choose a numeric measure and one row per distinct label.
+Use the exact structure above for each simple chart. Keep series as an array. For a simple comparison, separate the label from its numeric measure. For example, “West 17, East 4” means rows [{"region":"West","units":17},{"region":"East","units":4}]. Keep numbers that belong to names or periods such as “Route 66” or “Q2”. Preserve source order unless asked to sort. Keep all series values with their original category and group, including zeros, negatives and missing values.
 
 With cached data, use the exact conversation ref instead of rows. Attribute values are strings, with single quotes around JSON arrays.
 
