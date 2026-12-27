@@ -177,6 +177,7 @@ class SlackChannelRuntimeFactory(Protocol):
         email: str | None,
         name: str | None,
         charged_principal_id: str | None,
+        peer_conversation_id: str | None = None,
     ) -> SlackChannelRuntime: ...
 
 
@@ -293,7 +294,9 @@ class SlackAgentTurnHandler:
             charged_principal_id=charged_principal_id,
         )
 
-    def _build_runtime(self, context: _ResolvedTurnContext) -> SlackChannelRuntime:
+    def _build_runtime(
+        self, context: _ResolvedTurnContext, *, peer_conversation_id: str | None = None
+    ) -> SlackChannelRuntime:
         return self._runtime_factory(
             bot_provider=SLACK_BOT_PROVIDER,
             budget_source_version="slack-workspace-access/v1",
@@ -302,6 +305,7 @@ class SlackAgentTurnHandler:
             email=context.email,
             name=context.display_name,
             charged_principal_id=context.charged_principal_id,
+            **({"peer_conversation_id": peer_conversation_id} if peer_conversation_id else {}),
         )
 
     async def _resolve_runtime_agent_id(self, conversation_id: str | None = None) -> str:
@@ -471,7 +475,7 @@ class SlackAgentTurnHandler:
             )
             return
 
-        runtime = self._build_runtime(context)
+        runtime = self._build_runtime(context, peer_conversation_id=conversation_id if turn.bot_id else None)
         await set_assistant_thread_status(
             context.slack_client,
             turn,
@@ -480,16 +484,28 @@ class SlackAgentTurnHandler:
         )
         assistant_text: str | None = None
         try:
-            assistant_text = await SlackAgentBridge(
+            bridge = SlackAgentBridge(
                 runtime_service=runtime,
                 slack_client=context.slack_client,
                 agent_ref=agent_id,
                 artifact_callback=self._artifact_delivery_callback(turn, context, runtime),
                 status_callback=self._assistant_status_callback(context.slack_client, turn),
-            ).handle_turn(self._runtime_turn(turn), attachment_ids=attachment_ids, conversation_id=conversation_id)
+            )
+            assistant_text = await bridge.handle_turn(
+                self._runtime_turn(turn), attachment_ids=attachment_ids, conversation_id=conversation_id
+            )
         finally:
             await set_assistant_thread_status(context.slack_client, turn, "")
         if assistant_text and conversation_id is not None:
+            if turn.route in {"app_mention", "message.thread"} and turn.thread_ts and bridge.delivered_ts:
+                await self._integration_service.notify_thread_peers(
+                    self._tenant_id,
+                    turn.team_id,
+                    turn.channel_id,
+                    turn.thread_ts,
+                    bridge.delivered_ts,
+                    turn.raw_event.get("channel_type"),
+                )
             await self._set_generated_follow_up_prompts(
                 slack_client=context.slack_client,
                 turn=turn,

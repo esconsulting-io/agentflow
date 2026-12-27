@@ -29,9 +29,11 @@ from agentflow_core.slack.http_events import (
 from agentflow_core.slack.interactive import SlackRegenerateAction, normalize_regenerate_action
 from agentflow_core.slack.slack_integration_service import (
     DEFAULT_SLACK_BOT_ID,
+    HANDLER_SLACK_EVENT_CALLBACK,
     SlackIntegrationService,
     get_slack_integration_service,
 )
+from agentflow_core.slack.stream_sink import _call_slack_api, _ensure_ok
 from agentflow_core.slack.tenant_config import configured_slack_tenants
 from agentflow_core.slack.turn_job import SlackTurnJob
 from agentflow_core.slack.views import SLACK_INLINE_RESPONSE_SECONDS, normalize_view_submission
@@ -39,7 +41,7 @@ from agentflow_core.utils.startup_slot import StartupSlot
 
 logger = get_logger()
 
-HANDLER_SLACK_EVENT_CALLBACK = "slack_event_callback"
+
 HANDLER_SLACK_INTERACTIVITY = "slack_interactivity"
 SlackTurnHandlerFactory = Callable[..., Any]
 slack_turn_handler_factory_slot: StartupSlot[SlackTurnHandlerFactory] = StartupSlot(
@@ -77,6 +79,47 @@ class SlackHttpDispatcher:
             tenant_id=resolved_tenant_id,
             bot_id=self._integration_service.bot_id,
             payload=payload,
+        )
+
+    async def dispatch_peer_reply(self, pointer: dict[str, Any], tenant_id: str) -> None:
+        """Read the delivered reply with the recipient's own access before entering normal Slack admission."""
+        team = pointer["team_id"]
+        channel = pointer["channel"]
+        thread = pointer["thread_ts"]
+        ts = pointer["ts"]
+        service = self._integration_service
+        await service.require_enabled_installation(tenant_id=tenant_id, slack_team_id=team)
+        tokens = await service.get_installation_tokens(tenant_id=tenant_id, slack_team_id=team)
+        page = _ensure_ok(
+            await _call_slack_api(
+                _slack_client_factory(tokens.bot_token),
+                "conversations.replies",
+                channel=channel,
+                ts=thread,
+                oldest=ts,
+                inclusive=True,
+                limit=2,
+            )
+        )
+        for message in page["messages"]:
+            if message.get("ts") != ts or message.get("thread_ts") != thread or not message.get("bot_id"):
+                continue
+            text = message.get("text") or "\n".join(
+                block["text"] for block in message.get("blocks", []) if block.get("type") == "markdown"
+            )
+            event = {
+                **message,
+                "type": "message",
+                "channel": channel,
+                "channel_type": pointer["channel_type"] or ("group" if channel.startswith("G") else "channel"),
+                "text": text,
+            }
+            await self.dispatch_event_callback(
+                {"team_id": team, "event_id": pointer["event_id"], "event": event}, tenant_id
+            )
+            return
+        logger.info(
+            "Completed reply unavailable to Slack peer", event="slack_peer_reply_unavailable", data={"message_ts": ts}
         )
 
     async def dispatch_event_callback(self, payload: dict[str, Any], tenant_id: str | None = None) -> None:
@@ -485,7 +528,11 @@ async def _handle_slack_event_callback_outbox(payload: dict[str, Any], *, sessio
     async with tenant_context(tenant_id):
         await turn_job.queue_slack_turn(
             tenant_id=tenant_id,
-            request=SlackTurnJob(bot_id=uuid.UUID(payload["bot_id"]), kind="event", payload=event_payload),
+            request=SlackTurnJob(
+                bot_id=uuid.UUID(payload["bot_id"]),
+                kind="peer" if payload.get("peer") is True else "event",
+                payload=event_payload,
+            ),
             delivery_id=event_payload["event_id"],
             session=session,
         )

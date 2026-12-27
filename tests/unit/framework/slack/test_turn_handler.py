@@ -362,6 +362,8 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
     captured: dict[str, object] = {}
 
     class LinkedIntegrationService(FakeIntegrationService):
+        notify_thread_peers = AsyncMock()
+
         async def find_user_link_by_slack_user(self, tenant_id, slack_team_id, slack_user_id):
             assert tenant_id == "tenant-a"
             assert slack_team_id == "T123"
@@ -378,6 +380,8 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
             self.last_conversation_id = None
 
     class Bridge:
+        delivered_ts = "1737678002.123456"
+
         def __init__(self, **kwargs) -> None:
             captured["bridge_init"] = kwargs
 
@@ -429,6 +433,10 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
 
     await handler.handle_turn(turn)
 
+    if channel_type in ("group", "channel"):
+        LinkedIntegrationService.notify_thread_peers.assert_awaited_once_with(
+            "tenant-a", "T123", "C123", turn.thread_ts, Bridge.delivered_ts, channel_type
+        )
     assert ingest.await_args.args == ("FPARENT",)
     assert captured["attachment_ids"] == [parent_id]
     assert captured["binding_lookup"] == {
@@ -1709,4 +1717,4 @@ async def test_peer_turn_uses_its_own_identity_and_normal_addressing(text, route
     assert routed.route == route
     assert context.principal_user_id == slack_bot_identity("tenant-a", peer.id).user_id
     assert context.charged_principal_id == slack_bot_identity("tenant-a", integration.bot_id).user_id
-    handler._build_runtime(context)
+    handler._build_runtime(context, peer_conversation_id="conv1")

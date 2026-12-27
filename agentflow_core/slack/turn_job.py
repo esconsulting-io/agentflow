@@ -21,7 +21,7 @@ class SlackTurnJob(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     bot_id: uuid.UUID
-    kind: Literal["event", "interactivity", "command"]
+    kind: Literal["event", "interactivity", "command", "peer"]
     payload: dict[str, Any]
     linked_principal_id: str | None = None
     stale_recovery_policy: Literal["fail"] = FAIL_ON_STALE_RECOVERY_POLICY
@@ -31,6 +31,8 @@ async def _linked_principal_id(
     tenant_id: str, request: SlackTurnJob, *, session: AsyncSession | None = None
 ) -> str | None:
 
+    if request.kind == "peer":
+        return None
     if request.kind == "command":
         command = SlackCommand.model_validate(request.payload)
         team_id, user_id = command.team_id, command.user_id

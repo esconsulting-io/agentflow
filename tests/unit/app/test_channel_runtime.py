@@ -109,3 +109,39 @@ async def test_teams_enters_shared_start_with_exact_actor_budget_and_text_contra
     assert payload.conversation_id == "conv-teams"
     assert payload.message_id == "teams-message"
     assert payload.stream is False
+
+
+@pytest.mark.parametrize("mismatch", ["conversation", "receiver", "regeneration"])
+async def test_peer_cannot_reuse_thread_authority_for_another_turn(monkeypatch, mismatch):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from agentflow_core.channels.runtime import ChannelRuntimeRequest
+    from agentflow_core.database.base import SLACK_THREAD_ORIGIN_TYPE
+
+    start = AsyncMock()
+    monkeypatch.setattr(
+        "agentflow_core.app.channel_runtime.resolve_agent_db_id_by_name_or_id", AsyncMock(return_value="ag")
+    )
+    monkeypatch.setattr("agentflow_core.app.channel_runtime.set_current_tenant", lambda _: None)
+    runtime = AgentFlowChannelRuntimeService(
+        tenant_id="tenant-a",
+        bot_provider="slack-bot",
+        budget_source_version="channel-test/v1",
+        principal_user_id=slack_bot_identity("tenant-a", uuid4()).user_id,
+        charged_principal_id=slack_bot_identity("tenant-a", BOT_ID).user_id,
+        peer_conversation_id="bound",
+        agent_chat_func=start,
+    )
+    request = ChannelRuntimeRequest(
+        agent_ref="ag",
+        message="Continue",
+        message_id="msg",
+        origin_type=SLACK_THREAD_ORIGIN_TYPE,
+        conversation_id="other" if mismatch == "conversation" else "bound",
+        origin_metadata={"slack_bot_id": str(uuid4() if mismatch == "receiver" else BOT_ID)},
+        regenerate_after_user_part_id="earlier" if mismatch == "regeneration" else None,
+    )
+    with pytest.raises(ValueError, match="verified thread"):
+        await runtime.run_turn(request)
+    start.assert_not_awaited()

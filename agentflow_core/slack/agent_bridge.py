@@ -107,6 +107,7 @@ class SlackAgentBridge:
         artifact_callback: Callable[[str, str | None], Awaitable[bool]] | None = None,
         progress_message_ts: str | None = None,
     ) -> None:
+        self.delivered_ts: str | None = None
         self._runtime_service = runtime_service
         self._slack_client = slack_client
         self._agent_ref = agent_ref
@@ -183,7 +184,9 @@ class SlackAgentBridge:
                     "Agent chose to listen", event="slack_thread_no_reply", data={"conversation_id": conversation_id}
                 )
                 return None
-            return await self._deliver_answer(state, sink, turn)
+            answer = await self._deliver_answer(state, sink, turn)
+            self.delivered_ts = sink.stream_ts
+            return answer
         except SlackOutputDeliveryError:
             logger.exception("Slack saved-output delivery failed", event="slack_output_delivery_failed")
             if sink.started:
